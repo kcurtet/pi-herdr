@@ -39,7 +39,7 @@ export interface DagrHook {
 	born(o: { agent: string; paneId: string; title: string; blocked: boolean }): void;
 	/** Despacho fallido tras reserva: libera el id, sin tarea (ruling R-E). */
 	release(agent: string): void;
-	/** Auto-exención de pi-herdr en hijos activa (herdr_dagr_children && recorder vivo). */
+	/** Auto-exención de pi-dispatch en hijos activa (herdr_dagr_children && recorder vivo). */
 	readonly childrenExempt: boolean;
 	prompt(agent: string, note: string): void;
 	blocked(agent: string): void;
@@ -134,7 +134,7 @@ export class DagrRecorder implements DagrHook {
 		this.doc = doc;
 		this.childrenExempt = childrenExempt;
 		this.deps = {
-			warn: deps.warn ?? ((m) => console.warn(`pi-herdr dagr: ${m}`)),
+			warn: deps.warn ?? ((m) => console.warn(`pi-dispatch dagr: ${m}`)),
 			now: deps.now ?? (() => new Date()),
 			compose: deps.compose ?? (async () => undefined),
 			validate: deps.validate ?? defaultValidate,
@@ -168,7 +168,7 @@ export class DagrRecorder implements DagrHook {
 					}
 				: { session: o.sessionId, workspace: o.workspaceLabel, pane: o.env.HERDR_PANE_ID };
 		const title = o.cwdTitle || o.workspaceLabel || o.sessionId;
-		const warns = deps.warn ?? ((m: string) => console.warn(`pi-herdr dagr: ${m}`));
+		const warns = deps.warn ?? ((m: string) => console.warn(`pi-dispatch dagr: ${m}`));
 
 		let doc: DagrDoc | undefined;
 		let adopted = false;

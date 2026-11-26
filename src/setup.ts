@@ -34,11 +34,11 @@ export function parseSetupMode(setupCommand: string | undefined, worktree: boole
 	// omitido: auto en despachos worktree (default opinionado), no-op fuera (cero regresión)
 	if (setupCommand === undefined) return worktree ? { kind: "auto" } : { kind: "none" };
 	if (setupCommand === "") {
-		throw new Error('pi-herdr: setupCommand "" no válido (usa "none" para desactivar o un comando real)');
+		throw new Error('pi-dispatch: setupCommand "" no válido (usa "none" para desactivar o un comando real)');
 	}
 	if (!worktree) {
 		throw new Error(
-			`pi-herdr: setupCommand "${setupCommand}" solo aplica con worktree:true (ejecutarlo en el cwd real es un side effect no pedido)`,
+			`pi-dispatch: setupCommand "${setupCommand}" solo aplica con worktree:true (ejecutarlo en el cwd real es un side effect no pedido)`,
 		);
 	}
 	if (setupCommand === "auto") return { kind: "auto" };
@@ -109,11 +109,11 @@ export async function runSetup(
 			// se distingue por el flag, no se etiqueta a ciegas (minor 3, issue #18)
 			const e = err as RunFailure;
 			const reason = e.timedOut === true ? "timeout" : `excepción: ${e.message}`;
-			throw new Error(`pi-herdr: setup "${o.command}" falló (${reason})\n${tailOf(e.stderr ?? "", e.stdout ?? "")}`);
+			throw new Error(`pi-dispatch: setup "${o.command}" falló (${reason})\n${tailOf(e.stderr ?? "", e.stdout ?? "")}`);
 		}
 		if (result.code !== 0) {
 			throw new Error(
-				`pi-herdr: setup "${o.command}" falló (exit ${result.code})\n${tailOf(result.stderr, result.stdout)}`,
+				`pi-dispatch: setup "${o.command}" falló (exit ${result.code})\n${tailOf(result.stderr, result.stdout)}`,
 			);
 		}
 		return { elapsedMs: Date.now() - entered, queuedMs };

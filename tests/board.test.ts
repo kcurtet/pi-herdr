@@ -35,7 +35,7 @@ describe("displayFromEvent — evento → estado display (D2)", () => {
 		expect(displayFromEvent("interrupted")).toBe("interrupted");
 	});
 
-	it("stranded → STRANDED (wait muerto, herdr_stop decide)", () => {
+	it("stranded → STRANDED (wait muerto, dispatch_stop decide)", () => {
 		expect(displayFromEvent("stranded")).toBe("stranded");
 	});
 
@@ -413,13 +413,13 @@ describe("Board — clase + componente (D1, D4, D5, D7; R1–R6, R11–R14)", ()
 		dispatchB(registry, board, { agent: "a" });
 		expect(widgets.some((w) => w.id === WIDGET_ID && typeof w.content === "function")).toBe(true);
 
-		board.setEnabled(false); // /herdr config board off en caliente
+		board.setEnabled(false); // /dispatch config board off en caliente
 		expect(widgets.some((w) => w.id === WIDGET_ID && w.content === undefined)).toBe(true);
 		const calls = statusCalls.length;
 		await vi.advanceTimersByTimeAsync(INTERVAL * 5);
 		expect(statusCalls.length).toBe(calls); // timer parado
 
-		board.setEnabled(true); // /herdr config board on: reaparición
+		board.setEnabled(true); // /dispatch config board on: reaparición
 		const factories = widgets.filter((w) => w.id === WIDGET_ID && typeof w.content === "function");
 		expect(factories).toHaveLength(2); // re-registro
 		const comp = (factories[1]!.content as WidgetFactory)({ requestRender() {} }, plainTheme);

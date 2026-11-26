@@ -191,13 +191,13 @@ export interface CleanupDeps {
 	dagr?: DagrHook;
 }
 
-/** herdr_stop: abandona ya — cleanup worktree + close + markClosed. */
+/** dispatch_stop: abandona ya — cleanup worktree + close + markClosed. */
 export async function stopAgent(deps: CleanupDeps, agent: string): Promise<string> {
 	const rec = deps.registry.get(agent);
-	if (!rec) throw new Error(`pi-herdr: despacho "${agent}" no encontrado. Usa herdr_agents para listar.`);
-	if (rec.status === "closed") throw new Error(`pi-herdr: "${agent}" ya está cerrado.`);
+	if (!rec) throw new Error(`pi-dispatch: despacho "${agent}" no encontrado. Usa dispatch_agents para listar.`);
+	if (rec.status === "closed") throw new Error(`pi-dispatch: "${agent}" ya está cerrado.`);
 	const closeErr = await abandonDispatch(deps, rec);
-	deps.dagr?.canceled(agent, "herdr_stop");
+	deps.dagr?.canceled(agent, "dispatch_stop");
 	if (closeErr) {
 		// issue #9: jamás afirmar 'cerrado' si el close falló — la tab puede seguir abierta
 		return `Despacho ${agent} detenido; ojo: close de ${rec.topology} ${rec.targetId} falló — ${closeErr.message}. Revisa la tab a mano.`;
@@ -205,7 +205,7 @@ export async function stopAgent(deps: CleanupDeps, agent: string): Promise<strin
 	return `Despacho ${agent} detenido y ${rec.topology} cerrado.`;
 }
 
-/** herdr_stop completo (spec D1): para el watcher ANTES de cerrar el despacho.
+/** dispatch_stop completo (spec D1): para el watcher ANTES de cerrar el despacho.
  * Issue #17: el handle parado sale del map — sin esto queda huérfano aunque
  * ya no vigila nada (la membresía solo la consultan stopDispatch/prompt). */
 export async function stopDispatch(

@@ -1,5 +1,5 @@
 /**
- * Config persistida de pi-herdr (spec 002 D7/D8): defaults de dispatch en
+ * Config persistida de pi-dispatch (spec 002 D7/D8; spec 009 D1 rename): defaults de dispatch en
  * $PI_HOME/extensions-config/pi-dispatch.json (spec 009 D3: lectura con
  * fallback del legacy pi-herdr.json, escrituras SIEMPRE al nuevo),
  * jerarquía param > config > builtin.
@@ -107,7 +107,7 @@ function validate(raw: unknown): { defaults: DispatchDefaults; warnings: string[
 export interface DagrFlags {
 	enabled: boolean;
 	children: boolean;
-	/** Origen de cada flag para /herdr ("config" si se fijó explícitamente). */
+	/** Origen de cada flag para /dispatch ("config" si se fijó explícitamente). */
 	origin: { enabled: "config" | "builtin"; children: "config" | "builtin" };
 }
 

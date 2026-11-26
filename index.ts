@@ -1,7 +1,7 @@
 /**
- * pi-herdr — dispatch visible en herdr como tools de pi.
+ * pi-dispatch — dispatch de agentes visibles (backend herdr; local llega en 010)
  *
- * Una llamada herdr_dispatch = tab + agente + prompt + vigilancia + cierre.
+ * Una llamada dispatch = tab + agente + prompt + vigilancia + cierre.
  * Eventos (blocked/settled/gone) llegan como mensajes que disparan turno.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -29,7 +29,7 @@ import {
 import type { WatchHandle } from "./src/watch.ts";
 import { defaultResourceDirs, listExtNames, listSkillNames } from "./src/resources.ts";
 import { loadConfigWithFallback, saveDefaults, BUILTIN } from "./src/config.ts";
-import { makeHerdrCommand } from "./src/command.ts";
+import { makeDispatchCommand } from "./src/command.ts";
 import { formatByProject, groupByProject, listGlobal, listWorkspaces, scopeFrom, Watches } from "./src/global.ts";
 import { DagrRecorder, NO_DAGR, stateDirOf, type DagrHook } from "./src/dagr.ts";
 import { composeFrom, findRoot, fsComposeIO } from "./src/dagrcompose.ts";
@@ -45,13 +45,13 @@ const DispatchParams = Type.Object(
 		kind: Type.Optional(Type.String({ description: "Kind de agente herdr (pi|claude|codex|gemini|cursor|...). Default pi." })),
 		worktree: Type.Optional(Type.Boolean({ description: "Crear worktree aislado (rama hd/<name>, dir hermano .hd-worktrees/<name>) y arrancar el agente allí. Cleanup conservador al cerrar." })),
 		setupCommand: Type.Optional(Type.String({ description: "Preparación del worktree (solo con worktree:true): omitido/\"auto\" = detectar por lockfile (pnpm>bun>yarn>npm); \"none\" = sin setup; literal = bash -c <cmd> en el worktree (10 min máx). Corre antes del agente; si falla, el dispatch se aborta con rollback conservador." })),
-		keepOpen: Type.Optional(Type.Boolean({ description: "No auto-cerrar al settle: el pane queda para más rondas (herdr_prompt/herdr_stop). Default false." })),
+		keepOpen: Type.Optional(Type.Boolean({ description: "No auto-cerrar al settle: el pane queda para más rondas (dispatch_prompt/dispatch_stop). Default false." })),
 		skills: Type.Optional(Type.Union([Type.Boolean(), Type.Array(Type.String())], { description: "Skills del agente despachado: false (default) = ninguna (--no-skills); true = herencia nativa completa; [lista] = solo esas (nombres o paths, resueltos antes de crear nada)." })),
 		extensions: Type.Optional(Type.Union([Type.Boolean(), Type.Array(Type.String())], { description: "Extensiones del agente despachado: false (default) = ninguna (--no-extensions, salvo la integración de estado de herdr); true = herencia nativa; [lista] = solo esas (nombres instalados, paths o builtin:<name>)." })),
 		contextFiles: Type.Optional(Type.Boolean({ description: "Context files (AGENTS.md/CLAUDE.md) del agente: false (default) = --no-context-files (system prompt base de pi, sin AGENTS.md global ni del repo — la task debe llevar el contexto); true = discovery nativo de pi (hereda también el AGENTS.md global). Solo kind pi." })),
 		appendSystemPrompt: Type.Optional(Type.String({ description: "Añade al system prompt del agente un texto o el contenido de un fichero (--append-system-prompt; pi lee el path si existe, el resto es literal). Reemplaza el discovery de APPEND_SYSTEM.md. Solo kind pi." })),
 	},
-	{ $id: "HerdrDispatchParams" },
+	{ $id: "DispatchParams" },
 );
 
 const PromptParams = Type.Object(
@@ -65,7 +65,7 @@ const PromptParams = Type.Object(
 			}),
 		),
 	},
-	{ $id: "HerdrPromptParams" },
+	{ $id: "DispatchPromptParams" },
 );
 
 const ReadParams = Type.Object(
@@ -73,21 +73,21 @@ const ReadParams = Type.Object(
 		agent: Type.String({ description: "Nombre del agente." }),
 		lines: Type.Optional(Type.Number({ description: "Últimas N líneas (default 200)." })),
 	},
-	{ $id: "HerdrReadParams" },
+	{ $id: "DispatchReadParams" },
 );
 
 const WatchParams = Type.Object(
 	{
-		agent: Type.String({ description: "Agente a vigilar: nombre o pane_id (p.ej. w1D:p1), tal como sale en herdr_agents." }),
+		agent: Type.String({ description: "Agente a vigilar: nombre o pane_id (p.ej. w1D:p1), tal como sale en dispatch_agents." }),
 		keep: Type.Optional(Type.Boolean({ description: "Seguir vigilando tras el primer 'terminado' (avisar cada ronda). Default false: un aviso y fin." })),
 		label: Type.Optional(Type.String({ description: "Cómo llamarlo en los avisos (p.ej. 'el agente de screeps'). Default: kind + carpeta." })),
 	},
-	{ $id: "HerdrWatchParams" },
+	{ $id: "DispatchWatchParams" },
 );
 
 const UnwatchParams = Type.Object(
 	{ agent: Type.String({ description: "Agente vigilado (nombre o pane_id)." }) },
-	{ $id: "HerdrUnwatchParams" },
+	{ $id: "DispatchUnwatchParams" },
 );
 
 /** Label del workspace de la sesión para el dir del run dagr (fallback: id/default). */
@@ -106,10 +106,10 @@ const StopParams = Type.Object(
 	{
 		agent: Type.String({ description: "Nombre del despacho a abandonar." }),
 	},
-	{ $id: "HerdrStopParams" },
+	{ $id: "DispatchStopParams" },
 );
 
-export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<DispatchDeps>) {
+export default function dispatchExtension(pi: ExtensionAPI, inject?: Partial<DispatchDeps>) {
 	const registry = new Registry(pi);
 	const watchers = new Map<string, WatchHandle>();
 	// spec 009 D3: escrituras SIEMPRE a pi-dispatch.json; lectura con fallback
@@ -145,8 +145,8 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 		const { warnings } = loadConfig();
 		if (warnings.length === 0) return;
 		pi.sendMessage({
-			customType: "herdr-config-warning",
-			content: `pi-herdr: ⚠ config con problemas (esas claves se ignoran): ${warnings.join(" · ")}`,
+			customType: "dispatch-config-warning",
+			content: `pi-dispatch: ⚠ config con problemas (esas claves se ignoran): ${warnings.join(" · ")}`,
 			display: true,
 		});
 	});
@@ -191,7 +191,7 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 			resolveBackend(process.env, deps.getConfig().backend ?? BUILTIN.backend);
 			return undefined;
 		} catch {
-			return "pi-herdr: esta tool requiere herdr: corre la sesión dentro de herdr (HERDR_ENV=1) o config backend herdr. El backend local llega con la spec 010.";
+			return "pi-dispatch: esta tool requiere herdr: corre la sesión dentro de herdr (HERDR_ENV=1) o config backend herdr. El backend local llega con la spec 010.";
 		}
 	};
 	// spec 007: board persistente de subagentes. El adaptador de status es
@@ -210,7 +210,7 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 		settleFor: () => trackedSettle(makeSettleHandler({ run, registry, emit, cleanupWorktree, dagr: dagrHook }), watchers),
 		resourceDirs,
 		getConfig: () => loadConfig().defaults, // recargada por dispatch (R6)
-		watchers, // issue #17: herdr_prompt informa según vigilancia real del map
+		watchers, // issue #17: dispatch_prompt informa según vigilancia real del map
 		dagr: dagrHook,
 		board, // spec 007 R1: onDispatched justo tras registry.add
 		...inject,
@@ -222,7 +222,7 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 		run,
 		spawnWait: deps.spawnWait,
 		emit: (content, details) =>
-			pi.sendMessage({ customType: "herdr-watch-event", content, display: true, details }, { triggerTurn: true }),
+			pi.sendMessage({ customType: "dispatch-watch-event", content, display: true, details }, { triggerTurn: true }),
 		onOwnEvent: (target, ev) => {
 			const rec = registry.get(target) ?? registry.list().find((r) => r.paneId === target);
 			if (!rec) return; // agente ajeno: el grafo no se contamina (v1)
@@ -244,8 +244,8 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 	});
 
 	pi.registerTool({
-		name: "herdr_dispatch",
-		label: "Herdr Dispatch",
+		name: "dispatch",
+		label: "Dispatch",
 		description:
 			"Despacha un agente VISIBLE en herdr (default: tab nueva en la workspace actual) y devuelve al instante {agent, paneId, taskId}. " +
 			"El resultado llega solo: eventos blocked/settled/gone llegan como mensajes que disparan turno en idle — no hagas polling ni duermas. " +
@@ -255,8 +255,8 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 		promptGuidelines: [
 			"Una llamada basta: task con todo el contexto; el resto tiene defaults.",
 			"No vigiles con monitor ni duermas: los eventos de settle llegan solos como mensajes.",
-			"Tras settle, el resultado ya viene en el evento; usa herdr_read solo si necesitas más salida.",
-			"Para otra ronda con el mismo agente usa herdr_prompt (requiere keepOpen o agente aún vivo).",
+			"Tras settle, el resultado ya viene en el evento; usa dispatch_read solo si necesitas más salida.",
+			"Para otra ronda con el mismo agente usa dispatch_prompt (requiere keepOpen o agente aún vivo).",
 		],
 		parameters: DispatchParams,
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
@@ -270,8 +270,8 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 	});
 
 	pi.registerTool({
-		name: "herdr_prompt",
-		label: "Herdr Prompt",
+		name: "dispatch_prompt",
+		label: "Dispatch Prompt",
 		description:
 			"Envía otra ronda de prompt a un agente despachado y aún vivo de esta sesión. " +
 			"Con interrupt:true, si el agente está working se interrumpe además el tool call en curso (esc) para que el steering encolado se procese ya: prompt+esc es una operación atómica.",
@@ -284,8 +284,8 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 	});
 
 	pi.registerTool({
-		name: "herdr_read",
-		label: "Herdr Read",
+		name: "dispatch_read",
+		label: "Dispatch Read",
 		description:
 			scope === "global"
 				? "Lee la salida terminal de CUALQUIER agente de herdr (nombre o pane_id como w1D:p1), despachado o no (recent-unwrapped)."
@@ -299,8 +299,8 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 	});
 
 	pi.registerTool({
-		name: "herdr_stop",
-		label: "Herdr Stop",
+		name: "dispatch_stop",
+		label: "Dispatch Stop",
 		description: "Abandona un despacho ya: cierra su tab/pane/workspace y limpia su worktree (conservador).",
 		parameters: StopParams,
 		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
@@ -312,13 +312,13 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 	});
 
 	pi.registerTool({
-		name: "herdr_agents",
-		label: "Herdr Agents",
+		name: "dispatch_agents",
+		label: "Dispatch Agents",
 		description:
 			scope === "global"
 				? "Lista los despachos de esta sesión Y todos los agentes de herdr agrupados por proyecto (workspace): orquestador de cada uno, sus trabajadores y lo bloqueado primero, con objetivo (nombre o pane_id), estado, cwd y título."
 				: "Lista los despachos de esta sesión (agente, estado, topología, worktree).",
-		parameters: Type.Object({}, { $id: "HerdrAgentsParams" }),
+		parameters: Type.Object({}, { $id: "DispatchAgentsParams" }),
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
 		execute: async () => {
 			let text = listDispatches(deps);
@@ -337,15 +337,15 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 
 	if (scope === "global") {
 		pi.registerTool({
-			name: "herdr_watch",
-			label: "Herdr Watch",
+			name: "dispatch_watch",
+			label: "Dispatch Watch",
 			description:
 				"Vigila un agente de herdr que NO despachaste (nombre o pane_id) y avisa como mensaje cuando termine, se bloquee o desaparezca. " +
 				"No lo cierra ni lo toca. Un aviso por defecto (keep:true = cada ronda).",
 			promptSnippet: "vigilar un agente ajeno de herdr y ser avisado cuando termine o se bloquee",
 			promptGuidelines: [
 				"Úsalo cuando te pidan 'avísame cuando termine X'. No hagas polling ni duermas: el aviso llega solo.",
-				"El objetivo es el nombre o el pane_id que muestra herdr_agents.",
+				"El objetivo es el nombre o el pane_id que muestra dispatch_agents.",
 			],
 			parameters: WatchParams,
 			annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
@@ -358,9 +358,9 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 		});
 
 		pi.registerTool({
-			name: "herdr_unwatch",
-			label: "Herdr Unwatch",
-			description: "Deja de vigilar un agente (herdr_watch).",
+			name: "dispatch_unwatch",
+			label: "Dispatch Unwatch",
+			description: "Deja de vigilar un agente (dispatch_watch).",
 			parameters: UnwatchParams,
 			annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 			execute: async (_id, params) => {
@@ -421,7 +421,7 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 			if (restored.list().length > 0) {
 				const reArmed = await reconcile({ ...deps, emit, cleanupWorktree, dagr: dagrHook });
 				if (reArmed.length > 0) {
-					emit(`pi-herdr: vigilancia re-armada tras resume para ${reArmed.join(", ")}`, {
+					emit(`pi-dispatch: vigilancia re-armada tras resume para ${reArmed.join(", ")}`, {
 						customType: "herdr-dispatch-event",
 						reArmed,
 					});
@@ -435,8 +435,8 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 			// aquí — handler de evento, no cuerpo de la factory; rev issues #7/#4).
 			if (liveRestored.length > 0) {
 				pi.sendMessage({
-					customType: "herdr-reconcile-warning",
-					content: `pi-herdr: ⚠ no se pudo re-armar la vigilancia tras resume: ${(err as Error).message}. ${liveRestored.join(", ")} queda(n) live sin watcher: están en herdr_agents — ciérralos con herdr_stop si ya no importan, o re-despacha.`,
+					customType: "dispatch-reconcile-warning",
+					content: `pi-dispatch: ⚠ no se pudo re-armar la vigilancia tras resume: ${(err as Error).message}. ${liveRestored.join(", ")} queda(n) live sin watcher: están en dispatch_agents — ciérralos con dispatch_stop si ya no importan, o re-despacha.`,
 					display: true,
 				});
 			}
@@ -458,8 +458,8 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 		await recorder?.flush(); // spec 005: drena la cola de writes del grafo
 	});
 
-	// /herdr — defaults configurables (spec 002 D6)
-	const cmd = makeHerdrCommand({
+	// /dispatch — defaults configurables (spec 002 D6)
+	const cmd = makeDispatchCommand({
 		configPath,
 		load: loadConfig,
 		save: (d) => saveDefaults(configPath, d),
@@ -469,8 +469,8 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 		// spec 007 D6/R10: config board on|off surte en la sesión viva
 		onBoardChange: (v) => board.setEnabled(v === "on"),
 	});
-	pi.registerCommand("herdr", {
-		description: "Defaults de herdr_dispatch: /herdr [config <key> <valor> | reset [key]]",
+	pi.registerCommand("dispatch", {
+		description: "Defaults de dispatch: /dispatch [config <key> <valor> | reset [key]]",
 		handler: async (args, ctx) => cmd.handler(args, ctx as unknown as Parameters<typeof cmd.handler>[1]),
 		getArgumentCompletions: (argumentPrefix: string) => cmd.completions(argumentPrefix),
 	});

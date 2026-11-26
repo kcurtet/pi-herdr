@@ -72,13 +72,13 @@ export function resolveBackend(
 ): { mode: "herdr" | "local" } {
 	const inHerdr = env.HERDR_ENV === "1";
 	if (backend === "local") {
-		throw new Error("pi-herdr: backend local aún no implementado (llega con la spec 010) — usa herdr o espera a 010");
+		throw new Error("pi-dispatch: backend local aún no implementado (llega con la spec 010) — usa herdr o espera a 010");
 	}
 	if (backend === "herdr" && !inHerdr) {
-		throw new Error('pi-herdr: backend "herdr" forzado pero la sesión no corre dentro de herdr (HERDR_ENV unset)');
+		throw new Error('pi-dispatch: backend "herdr" forzado pero la sesión no corre dentro de herdr (HERDR_ENV unset)');
 	}
 	if (inHerdr) return { mode: "herdr" };
-	throw new Error("pi-herdr: backend local aún no implementado (llega con la spec 010) — usa herdr o espera a 010");
+	throw new Error("pi-dispatch: backend local aún no implementado (llega con la spec 010) — usa herdr o espera a 010");
 }
 
 export interface AgentInfo {
@@ -208,7 +208,7 @@ export async function agentRead(run: RunFn, o: { name: string; lines?: number })
 		String(o.lines ?? 200),
 	]);
 	// el snapshot crudo trae el chrome del TUI de pi (reglas, statusline, padding):
-	// se recorta antes de que la salida llegue a eventos settle o a herdr_read
+	// se recorta antes de que la salida llegue a eventos settle o a dispatch_read
 	return cleanAgentRead(stdout);
 }
 

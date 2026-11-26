@@ -294,7 +294,7 @@ describe("armWatcher", () => {
 });
 
 describe("armWatcher — fallo del wait: verificación de vida antes de declarar gone (issue #14)", () => {
-	it("wait exit ≠ 0 con agente VIVO (verifyAgent=true): stranded con guía herdr_stop, verificado UNA vez, sin re-arm", async () => {
+	it("wait exit ≠ 0 con agente VIVO (verifyAgent=true): stranded con guía dispatch_stop, verificado UNA vez, sin re-arm", async () => {
 		const spawnCount = { n: 0 };
 		const verifications: string[] = [];
 		const spawnWait = (_n: string): ChildProcess => {
@@ -313,7 +313,7 @@ describe("armWatcher — fallo del wait: verificación de vida antes de declarar
 		expect(events[0].kind).toBe("stranded");
 		const reason = (events[0] as { reason: string }).reason;
 		expect(reason).toMatch(/SIGUE vivo/);
-		expect(reason).toMatch(/herdr_stop/);
+		expect(reason).toMatch(/dispatch_stop/);
 		expect(reason).toMatch(/server unreachable/);
 		expect(verifications).toEqual(["t"]); // una sola verificación, con el nombre del agente
 		expect(spawnCount.n).toBe(1); // watcher detenido: sin re-arm
@@ -335,7 +335,7 @@ describe("armWatcher — fallo del wait: verificación de vida antes de declarar
 		expect(ev.kind).toBe("stranded");
 		expect(ev.reason).toMatch(/spawn error/);
 		expect(ev.reason).toMatch(/SIGUE vivo/);
-		expect(ev.reason).toMatch(/herdr_stop/);
+		expect(ev.reason).toMatch(/dispatch_stop/);
 		expect(spawnCount.n).toBe(1);
 	});
 
@@ -351,7 +351,7 @@ describe("armWatcher — fallo del wait: verificación de vida antes de declarar
 		expect(events[0].kind).toBe("stranded");
 		const reason = (events[0] as { reason: string }).reason;
 		expect(reason).toMatch(/no se pudo verificar|server unreachable/);
-		expect(reason).toMatch(/herdr_stop/);
+		expect(reason).toMatch(/dispatch_stop/);
 	});
 });
 

@@ -1,5 +1,5 @@
 /**
- * Comando /herdr (spec 002 D6): estado de defaults, set directo, wizard
+ * Comando /dispatch (spec 002 D6): estado de defaults, set directo, wizard
  * interactivo y autocompletado. Patrón turnkit.
  */
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
@@ -89,7 +89,7 @@ const VALUE_SPECS: Record<ConfigKey, ValueSpec> = {
 /** Key de config válido, o notify de error (reset y config comparten). */
 function asConfigKey(raw: string, ctx: CommandCtxLike): ConfigKey | undefined {
 	if ((CONFIG_KEYS as readonly string[]).includes(raw)) return raw as ConfigKey;
-	ctx.ui.notify(`pi-herdr: key desconocida "${raw}" (${CONFIG_KEYS.join(", ")})`, "error");
+	ctx.ui.notify(`pi-dispatch: key desconocida "${raw}" (${CONFIG_KEYS.join(", ")})`, "error");
 	return undefined;
 }
 
@@ -108,7 +108,7 @@ function saveValue(
 	const next = { ...loadRawDefaults(deps.configPath) } as Record<string, unknown>;
 	next[key] = value;
 	deps.save(next as DispatchDefaults);
-	ctx.ui.notify(`pi-herdr: ${key} = ${fmt(value)} (config)`, "info");
+	ctx.ui.notify(`pi-dispatch: ${key} = ${fmt(value)} (config)`, "info");
 	// spec 007 D6: el board es estado de SESIÓN — el cambio surte ya, no tras reiniciar
 	if (key === "board") deps.onBoardChange?.(value as "on" | "off");
 	warnIfUndispatchable(key, next, ctx);
@@ -131,7 +131,7 @@ function warnIfUndispatchable(
 		next.skills !== undefined || next.extensions !== undefined || next.contextFiles !== undefined || next.appendSystemPrompt !== undefined;
 	if (touchesCombo && kind !== DEFAULTS.kind && hasResources) {
 		ctx.ui.notify(
-			`pi-herdr: ⚠ combinación no despachable: kind "${kind}" + skills/extensions/contextFiles/appendSystemPrompt en config — todo herdr_dispatch fallará el gate "solo aplican a kind pi". Quita los recursos (reset skills / extensions / contextFiles / appendSystemPrompt) o usa kind pi.`,
+			`pi-dispatch: ⚠ combinación no despachable: kind "${kind}" + skills/extensions/contextFiles/appendSystemPrompt en config — todo dispatch fallará el gate "solo aplican a kind pi". Quita los recursos (reset skills / extensions / contextFiles / appendSystemPrompt) o usa kind pi.`,
 			"warning",
 		);
 	}
@@ -145,42 +145,42 @@ function statusText(deps: CommandDeps): string {
 		return `  ${key.padEnd(19)} ${shown}`;
 	});
 	return [
-		"pi-herdr defaults (param de la tool > config > builtin):",
+		"pi-dispatch defaults (param de la tool > config > builtin):",
 		...lines,
 		"",
 		`  herdr_dagr          ${dagr.enabled} (${dagr.origin.enabled}) — graba el grafo dagr de la sesión`,
-		`  herdr_dagr_children ${dagr.children} (${dagr.origin.children}) — auto-exime pi-herdr en hijos`,
+		`  herdr_dagr_children ${dagr.children} (${dagr.origin.children}) — auto-exime pi-dispatch en hijos`,
 		...(warnings.length > 0 ? ["", `⚠ config: ${warnings.join(" · ")}`] : []),
 		"",
 		"Comandos:",
-		"  /herdr config                       wizard interactivo",
-		"  /herdr config <key> <valor>         e.g. /herdr config skills writing-specs,triage",
-		"  /herdr reset [key]                  volver a builtin",
+		"  /dispatch config                       wizard interactivo",
+		"  /dispatch config <key> <valor>         e.g. /dispatch config skills writing-specs,triage",
+		"  /dispatch reset [key]                  volver a builtin",
 	].join("\n");
 }
 
 async function wizard(deps: CommandDeps, ctx: CommandCtxLike): Promise<void> {
 	while (true) {
-		const key = await ctx.ui.select("pi-herdr — default a configurar", [...CONFIG_KEYS, "Done"]);
+		const key = await ctx.ui.select("pi-dispatch — default a configurar", [...CONFIG_KEYS, "Done"]);
 		if (key === undefined || key === "Done") return;
 		const k = key as ConfigKey;
 		const opts = VALUE_SPECS[k].options(deps);
 		// spec 008 D5: valor libre (sin opciones) — input de texto si la UI lo trae
 		if (opts.length === 0) {
 			if (ctx.ui.input === undefined) {
-				ctx.ui.notify(`pi-herdr: ${k} requiere texto libre: usa /herdr config ${k} <texto o path>`, "info");
+				ctx.ui.notify(`pi-dispatch: ${k} requiere texto libre: usa /dispatch config ${k} <texto o path>`, "info");
 				continue;
 			}
-			const raw = await ctx.ui.input(`pi-herdr — ${k} (texto o path; vacío = cancelar)`);
+			const raw = await ctx.ui.input(`pi-dispatch — ${k} (texto o path; vacío = cancelar)`);
 			if (raw !== undefined && raw.trim().length > 0) saveValue(deps, k, raw, ctx);
 			continue;
 		}
-		const hint = k === "skills" || k === "extensions" ? " (listas: /herdr config <key> a,b)" : "";
-		const value = await ctx.ui.select(`pi-herdr — ${k}${hint}`, [...opts, "Back"]);
+		const hint = k === "skills" || k === "extensions" ? " (listas: /dispatch config <key> a,b)" : "";
+		const value = await ctx.ui.select(`pi-dispatch — ${k}${hint}`, [...opts, "Back"]);
 		if (value === undefined || value === "Back") continue;
 		const parsed = VALUE_SPECS[k].parse(value);
 		if (parsed === undefined) {
-			ctx.ui.notify(`pi-herdr: valor "${value}" no válido para ${k}`, "error");
+			ctx.ui.notify(`pi-dispatch: valor "${value}" no válido para ${k}`, "error");
 			continue;
 		}
 		saveValue(deps, k, parsed, ctx);
@@ -202,11 +202,11 @@ function makeHandler(deps: CommandDeps) {
 				const next = { ...loadRawDefaults(deps.configPath) } as Record<string, unknown>;
 				delete next[key];
 				deps.save(next as DispatchDefaults);
-				ctx.ui.notify(`pi-herdr: ${parts[1]} vuelto a builtin`, "info");
+				ctx.ui.notify(`pi-dispatch: ${parts[1]} vuelto a builtin`, "info");
 				if (key === "board") deps.onBoardChange?.("on"); // builtin = on (D6)
 			} else {
 				deps.save({});
-				ctx.ui.notify("pi-herdr: config vaciada (todo builtin)", "info");
+				ctx.ui.notify("pi-dispatch: config vaciada (todo builtin)", "info");
 				deps.onBoardChange?.("on"); // reset total: TODAS las claves a builtin
 			}
 			return;
@@ -214,7 +214,7 @@ function makeHandler(deps: CommandDeps) {
 		if (parts[0] === "config") {
 			if (parts.length === 1) {
 				if (!ctx.hasUI) {
-					ctx.ui.notify("Usage: /herdr config <key> <valor>  (wizard requiere UI interactiva)", "error");
+					ctx.ui.notify("Usage: /dispatch config <key> <valor>  (wizard requiere UI interactiva)", "error");
 					return;
 				}
 				await wizard(deps, ctx);
@@ -227,18 +227,18 @@ function makeHandler(deps: CommandDeps) {
 				// sin lista de opciones (valor libre) → hint de qué acepta (spec 008 D5)
 				const opts = VALUE_SPECS[key].options(deps);
 				const list = opts.length > 0 ? opts.join(" | ") : "(texto o path a un fichero)";
-				ctx.ui.notify(`pi-herdr: falta el valor. Opciones: ${list}`, "error");
+				ctx.ui.notify(`pi-dispatch: falta el valor. Opciones: ${list}`, "error");
 				return;
 			}
 			const parsed = VALUE_SPECS[key].parse(raw);
 			if (parsed === undefined) {
-				ctx.ui.notify(`pi-herdr: valor "${raw}" no válido para ${key}`, "error");
+				ctx.ui.notify(`pi-dispatch: valor "${raw}" no válido para ${key}`, "error");
 				return;
 			}
 			saveValue(deps, key, parsed, ctx);
 			return;
 		}
-		ctx.ui.notify(`pi-herdr: subcomando desconocido "${parts[0]}" (config | reset)`, "error");
+		ctx.ui.notify(`pi-dispatch: subcomando desconocido "${parts[0]}" (config | reset)`, "error");
 	};
 }
 
@@ -272,7 +272,7 @@ function makeCompletions(deps: CommandDeps) {
 	};
 }
 
-export function makeHerdrCommand(deps: CommandDeps): {
+export function makeDispatchCommand(deps: CommandDeps): {
 	handler: (args: string, ctx: CommandCtxLike) => Promise<void>;
 	completions: (argumentPrefix: string) => AutocompleteItem[] | null;
 } {

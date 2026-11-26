@@ -231,16 +231,16 @@ describe("makeSettleHandler — stranded (issue #14: wait falló con el agente v
 		});
 		const again = await handler("impl-x", {
 			kind: "stranded",
-			reason: "wait exited 3: herdr: server unreachable pero el agente SIGUE vivo — no se cierra; usa herdr_stop si quieres abortarlo",
+			reason: "wait exited 3: herdr: server unreachable pero el agente SIGUE vivo — no se cierra; usa dispatch_stop si quieres abortarlo",
 		});
 		expect(again).toBe(false);
-		expect(registry.get("impl-x")!.status).toBe("live"); // herdr_stop sigue disponible
+		expect(registry.get("impl-x")!.status).toBe("live"); // dispatch_stop sigue disponible
 		expect(calls).toHaveLength(0); // sin close: la tab sigue abierta
 		expect(cleanups).toHaveLength(0); // sin cleanup: el worktree sigue en juego
 		expect(emitted).toHaveLength(1);
 		expect(emitted[0].content).toContain("[impl-x] stranded");
 		expect(emitted[0].content).toMatch(/SIGUE vivo/);
-		expect(emitted[0].content).toMatch(/herdr_stop/);
+		expect(emitted[0].content).toMatch(/dispatch_stop/);
 		expect(emitted[0].details.kind).toBe("stranded");
 	});
 
@@ -308,8 +308,8 @@ describe("makeSettleHandler — anti-blip + grace del interrupt (spec 006)", () 
 		expect(s.emitted[0]!.details.kind).toBe("interrupted");
 		expect(s.emitted[0]!.details.agent).toBe("impl-x");
 		expect(s.emitted[0]!.content).toMatch(/\[impl-x\] interrupted/);
-		expect(s.emitted[0]!.content).toMatch(/herdr_prompt/);
-		expect(s.emitted[0]!.content).toMatch(/herdr_stop/);
+		expect(s.emitted[0]!.content).toMatch(/dispatch_prompt/);
+		expect(s.emitted[0]!.content).toMatch(/dispatch_stop/);
 		expect(s.calls.filter((c) => c.args[1] === "close")).toHaveLength(0);
 		expect(s.cleanups).toHaveLength(0);
 		expect(s.registry.get("impl-x")!.status).toBe("live");

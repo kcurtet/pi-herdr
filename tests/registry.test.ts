@@ -269,14 +269,14 @@ describe("grabado dagr en stop/reconcile/shutdown (spec 005 D0)", () => {
 		return { hook, calls };
 	}
 
-	it("stopAgent → canceled 'herdr_stop'", async () => {
+	it("stopAgent → canceled 'dispatch_stop'", async () => {
 		const { hook, calls } = dagrFake();
 		const run = agentListRun(["x"]);
 		const registry = new Registry();
 		registry.add(rec({ agent: "a1" }));
 		const msg = await stopAgent({ run, registry, cleanupWorktree: async () => ({ removed: true }), dagr: hook }, "a1");
 		expect(msg).toMatch(/detenido/);
-		expect(calls).toEqual([{ what: "canceled", arg: ["a1", "herdr_stop"] }]);
+		expect(calls).toEqual([{ what: "canceled", arg: ["a1", "dispatch_stop"] }]);
 	});
 
 	it("shutdownCleanup → cada live canceled 'fin de sesión'; ya cerrados nada", async () => {

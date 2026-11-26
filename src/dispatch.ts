@@ -78,7 +78,7 @@ export interface DispatchDeps {
 	getConfig: () => DispatchDefaults;
 	/** Grabado del grafo dagr (spec 005); ausente = dagr off, tools idénticas. */
 	dagr?: DagrHook;
-	/** Map de watchers de la sesión (solo lectura, issue #17): herdr_prompt
+	/** Map de watchers de la sesión (solo lectura, issue #17): dispatch_prompt
 	 * informa según vigilancia REAL — un record live restaurado sin watcher
 	 * (reconcile fallido, I4 rev #13) no debe oír "el watcher activo notificará".
 	 * Ausente = asume vigilado (compat con seams de test sin wiring). */
@@ -96,7 +96,7 @@ function avoidRegistry(name: string, registry: Registry, live: Set<string>): str
 		const cand = withSuffix(name, `-${i}`);
 		if (!taken(cand)) return cand;
 	}
-	throw new Error(`pi-herdr: sin nombre libre para "${name}" tras 98 colisiones — usa name explicito`);
+	throw new Error(`pi-dispatch: sin nombre libre para "${name}" tras 98 colisiones — usa name explicito`);
 }
 
 /**
@@ -126,7 +126,7 @@ export function herdrWaitSpawn(name: string, phase: WaitPhase = "settle"): Child
 	return spawn("herdr", waitArgs(name, phase), { stdio: ["ignore", "pipe", "pipe"] });
 }
 
-/** herdr_prompt: segunda ronda sobre un agente vivo de esta sesión.
+/** dispatch_prompt: segunda ronda sobre un agente vivo de esta sesión.
  * spec 006 D2/D3/D7: `interrupt: true` = prompt (steering encolado DENTRO de
  * pi) + esc al tool call en curso si — y solo si — el agente está working:
  * una sola operación atómica, en ese orden. blocked/idle|done NO reciben esc
@@ -135,10 +135,10 @@ export function herdrWaitSpawn(name: string, phase: WaitPhase = "settle"): Child
 export async function promptAgent(deps: DispatchDeps, name: string, text: string, interrupt = false): Promise<string> {
 	const rec = deps.registry.get(name);
 	if (!rec) {
-		throw new Error(`pi-herdr: despacho "${name}" no encontrado en esta sesión. Usa herdr_agents para listar los vivos.`);
+		throw new Error(`pi-dispatch: despacho "${name}" no encontrado en esta sesión. Usa dispatch_agents para listar los vivos.`);
 	}
 	if (rec.status === "closed") {
-		throw new Error(`pi-herdr: "${name}" ya está cerrado. Lanza un herdr_dispatch nuevo para otra tarea.`);
+		throw new Error(`pi-dispatch: "${name}" ya está cerrado. Lanza un dispatch nuevo para otra tarea.`);
 	}
 	const r = await agentPrompt(deps.run, { name, text });
 	if (r === "blocked") {
@@ -162,11 +162,11 @@ export async function promptAgent(deps: DispatchDeps, name: string, text: string
 				rec.interruptGrace = true; // D5: esc con éxito → grace hasta el próximo settle
 				interruptNote =
 					" Agente working: esc enviado al pane (abort del tool call en curso); el steering encolado arranca la siguiente ronda al asentarse el abort." +
-					" Ojo: si el agente asienta sin retomar la ronda, el despacho NO se cerrará solo — llegará un evento interrupted para que decidas (herdr_prompt/herdr_stop).";
+					" Ojo: si el agente asienta sin retomar la ronda, el despacho NO se cerrará solo — llegará un evento interrupted para que decidas (dispatch_prompt/dispatch_stop).";
 			} catch (err) {
 				interruptNote =
 					` ⚠ El prompt SÍ quedó encolado, pero la interrupción falló: ${(err as Error).message}. ` +
-					"El steering esperará a que el tool call acabe por sí solo; reintenta herdr_prompt con interrupt:true si sigue colgado.";
+					"El steering esperará a que el tool call acabe por sí solo; reintenta dispatch_prompt con interrupt:true si sigue colgado.";
 			}
 		} else if (status !== undefined) {
 			interruptNote = ` El agente no estaba trabajando (${status}): sin esc — el prompt se procesa directamente.`;
@@ -175,27 +175,27 @@ export async function promptAgent(deps: DispatchDeps, name: string, text: string
 	// issue #17: mensaje honesto según vigilancia real — membership en el map
 	// equivale a watcher vivo (trackedSettle/stopDispatch sueltan los muertos)
 	if (deps.watchers !== undefined && !deps.watchers.has(name)) {
-		return `Prompt enviado a ${name}.${interruptNote} Ojo: este despacho está SIN watcher — el próximo settle NO llegará como evento; sigue su salida con herdr_read y ciérralo con herdr_stop.`;
+		return `Prompt enviado a ${name}.${interruptNote} Ojo: este despacho está SIN watcher — el próximo settle NO llegará como evento; sigue su salida con dispatch_read y ciérralo con dispatch_stop.`;
 	}
 	return `Prompt enviado a ${name}.${interruptNote} El watcher activo notificará el próximo settle; no re-armes nada.`;
 }
 
-/** herdr_read: salida del agente (recent-unwrapped). */
+/** dispatch_read: salida del agente (recent-unwrapped). */
 export async function readAgent(deps: DispatchDeps, name: string, lines?: number): Promise<string> {
 	return agentRead(deps.run, { name, lines });
 }
 
-/** Content de herdr_dispatch: estado del despacho al instante (issue #2: blocked visible). */
+/** Content de dispatch: estado del despacho al instante (issue #2: blocked visible). */
 export function dispatchReport(r: DispatchResult): string {
 	const base = `Despachado ${r.agent} en ${r.paneId} (task ${r.taskId}${r.worktreePath ? `, worktree ${r.worktreePath}` : ""}).`;
 	const setup = r.setupNote ? ` ${r.setupNote}.` : "";
 	if (r.initialBlocked) {
-		return `${base}${setup} ATENCIÓN: el prompt inicial fue rechazado con agent_blocked — el agente espera aprobación o input en su pane; decídelo ahí o con herdr_prompt.`;
+		return `${base}${setup} ATENCIÓN: el prompt inicial fue rechazado con agent_blocked — el agente espera aprobación o input en su pane; decídelo ahí o con dispatch_prompt.`;
 	}
 	return `${base}${setup} Recibirás el resultado como evento; sigue con tu trabajo.`;
 }
 
-/** herdr_agents: despachos de la sesión, línea por agente. */
+/** dispatch_agents: despachos de la sesión, línea por agente. */
 export function listDispatches(deps: DispatchDeps): string {
 	const recs = deps.registry.list();
 	if (recs.length === 0) return "Sin despachos en esta sesión.";
@@ -217,10 +217,10 @@ export async function dispatch(
 	env: Record<string, string | undefined>,
 ): Promise<DispatchResult> {
 	const task = input.task.trim();
-	if (!task) throw new Error("pi-herdr: `task` es obligatoria (texto completo de la tarea)");
+	if (!task) throw new Error("pi-dispatch: `task` es obligatoria (texto completo de la tarea)");
 	// spec 008 D2: vacío/whitespace muere aquí — cero llamadas de creación
 	if (input.appendSystemPrompt !== undefined && !input.appendSystemPrompt.trim()) {
-		throw new Error("pi-herdr: appendSystemPrompt no puede estar vacío (texto o path a un fichero)");
+		throw new Error("pi-dispatch: appendSystemPrompt no puede estar vacío (texto o path a un fichero)");
 	}
 
 	// spec 002: param > config > builtin, gate kind!=pi, piArgs tempranos (D4/D7)
@@ -235,14 +235,14 @@ export async function dispatch(
 		config.skills !== undefined || config.extensions !== undefined || config.contextFiles !== undefined || config.appendSystemPrompt !== undefined;
 	if (effective.kind !== "pi" && resourcesSpecified) {
 		throw new Error(
-			`pi-herdr: skills/extensions/contextFiles/appendSystemPrompt solo aplican a kind "pi" (pedido: "${effective.kind}"). Quita esos params o usa kind pi.`,
+			`pi-dispatch: skills/extensions/contextFiles/appendSystemPrompt solo aplican a kind "pi" (pedido: "${effective.kind}"). Quita esos params o usa kind pi.`,
 		);
 	}
 	// los flags son de la CLI de pi: jamás fluyen a otros kinds (D4).
-	// spec 005 D2b: con dagr activo, los hijos heredan pi-herdr auto-exento.
+	// spec 005 D2b: con dagr activo, los hijos heredan pi-dispatch auto-exento.
 	const piArgs =
 		effective.kind === "pi"
-			? buildPiArgs(effective, deps.resourceDirs, deps.dagr?.childrenExempt ? { exemptExtensions: ["pi-herdr"] } : {})
+			? buildPiArgs(effective, deps.resourceDirs, deps.dagr?.childrenExempt ? { exemptExtensions: ["pi-dispatch"] } : {})
 			: [];
 
 	const cwd = input.cwd ?? deps.cwd;
@@ -287,7 +287,7 @@ async function dispatchArmed(
 		setupCommand = detectSetupCommand(repoRoot);
 		if (setupCommand === undefined) {
 			throw new Error(
-				`pi-herdr: sin lockfile conocido en ${repoRoot} (buscados: ${LOCKFILE_COMMANDS.map((c) => c.file).join(", ")}) — pasa setupCommand: "none" si no quieres setup, o el comando explícito`,
+				`pi-dispatch: sin lockfile conocido en ${repoRoot} (buscados: ${LOCKFILE_COMMANDS.map((c) => c.file).join(", ")}) — pasa setupCommand: "none" si no quieres setup, o el comando explícito`,
 			);
 		}
 	} else if (setupMode.kind === "literal") {

@@ -47,7 +47,7 @@ export function displayFromEvent(kind: EventKind, keepOpen?: boolean): BoardDisp
 /**
  * Tabla de transiciones del tick (D10), LITERAL:
  * - stranded: intocable — su watcher está muerto y ningún evento vendrá a
- *   corregir una sobreescritura; solo herdr_stop/shutdown lo saca.
+ *   corregir una sobreescritura; solo dispatch_stop/shutdown lo saca.
  * - interrupted: sticky — el tick solo puede levantarlo a working (la ronda
  *   encolada arrancó); jamás lo degrada a idle (perdería la señal de decisión
  *   pendiente).
@@ -317,7 +317,7 @@ export class Board implements BoardEvents {
 		}
 	}
 
-	/** /herdr config board off|on en caliente (D6/R10): clear/stop inmediato. */
+	/** /dispatch config board off|on en caliente (D6/R10): clear/stop inmediato. */
 	setEnabled(on: boolean): void {
 		try {
 			this.enabled = on;

@@ -5,7 +5,7 @@
  * markClosed. blocked → aviso, nunca close. gone → markClosed + cleanup, sin
  * close (el pane ya no existe). stranded (issue #14: el wait falló pero el
  * agente SIGUE vivo o no se pudo verificar) → SOLO evento visible: record en
- * live (herdr_stop sigue disponible), sin close ni cleanup — nada de lo que
+ * live (dispatch_stop sigue disponible), sin close ni cleanup — nada de lo que
  * el agente esté usando se destruye. Todo idempotente por el estado del registry.
  */
 import { closeTarget, safeAgentStatus, type RunFn } from "./herdr.ts";
@@ -35,9 +35,9 @@ export interface SettleDeps {
 export function formatEvent(name: string, ev: WatchEvent): string {
 	switch (ev.kind) {
 		case "blocked":
-			return `[${name}] blocked — el agente espera aprobación o input. Decídelo en su pane (visible en herdr) o responde con herdr_prompt.`;
+			return `[${name}] blocked — el agente espera aprobación o input. Decídelo en su pane (visible en herdr) o responde con dispatch_prompt.`;
 		case "settled":
-			return `[${name}] settled (${ev.state})\n\n${ev.output.trim() === "" ? "(sin captura de salida — léelo con herdr_read si sigue vivo)" : ev.output}`;
+			return `[${name}] settled (${ev.state})\n\n${ev.output.trim() === "" ? "(sin captura de salida — léelo con dispatch_read si sigue vivo)" : ev.output}`;
 		case "gone":
 			return `[${name}] gone — ${ev.reason}`;
 		case "stranded":
@@ -99,10 +99,10 @@ export function makeSettleHandler(deps: SettleDeps): SettleHandler {
 			if (rec.interruptGrace) {
 				// D5: abort de esta sesión ≠ cierre — señalización para el orquestador.
 				// El record queda live y el watcher re-armado; si nunca vuelve a
-				// trabajar, queda colgado en rearm (hang aceptado): escape herdr_stop.
+				// trabajar, queda colgado en rearm (hang aceptado): escape dispatch_stop.
 				rec.interruptGrace = false;
 				deps.emit(
-					`[${name}] interrupted — la interrupción de esta sesión asentó al agente (${verified ?? "estado no verificable"}) sin que la ronda encolada arrancara. El pane queda abierto y el despacho live: herdr_prompt para la continuación o herdr_stop para cerrar.`,
+					`[${name}] interrupted — la interrupción de esta sesión asentó al agente (${verified ?? "estado no verificable"}) sin que la ronda encolada arrancara. El pane queda abierto y el despacho live: dispatch_prompt para la continuación o dispatch_stop para cerrar.`,
 					{ customType: "herdr-dispatch-event", agent: name, kind: "interrupted" },
 				);
 				deps.dagr?.note(name, "interrupted — idle a la espera de decisión");
@@ -111,7 +111,7 @@ export function makeSettleHandler(deps: SettleDeps): SettleHandler {
 		}
 
 		if (ev.kind === "settled" && rec.keepOpen) {
-			const content = `${formatEvent(name, ev)}\n\n(keepOpen: el pane queda abierto — usa herdr_prompt para otra ronda o herdr_stop para cerrar)`;
+			const content = `${formatEvent(name, ev)}\n\n(keepOpen: el pane queda abierto — usa dispatch_prompt para otra ronda o dispatch_stop para cerrar)`;
 			deps.emit(content, { customType: "herdr-dispatch-event", agent: name, kind: ev.kind, keepOpen: true });
 			deps.dagr?.settled(name, ev.state);
 			return true;
@@ -120,7 +120,7 @@ export function makeSettleHandler(deps: SettleDeps): SettleHandler {
 		if (ev.kind === "stranded") {
 			// issue #14: el wait murió pero el agente (probablemente) SIGUE vivo —
 			// fallo del server herdr, no del despacho. NADA se cierra ni se limpia:
-			// el record queda live (herdr_stop disponible) y el watcher ya está
+			// el record queda live (dispatch_stop disponible) y el watcher ya está
 			// detenido (stranded nunca re-arma) → devolver false suelta el handle.
 			deps.emit(formatEvent(name, ev), { customType: "herdr-dispatch-event", agent: name, kind: ev.kind });
 			deps.dagr?.note(name, `stranded — ${ev.reason}`);

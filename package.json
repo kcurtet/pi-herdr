@@ -1,8 +1,8 @@
 {
-	"name": "pi-herdr",
+	"name": "pi-dispatch",
 	"version": "0.1.0",
 	"type": "module",
-	"description": "herdr-dispatch as pi tools: one call = full visible dispatch in a herdr pane",
+	"description": "agent dispatch as pi tools: one call = full visible dispatch in a herdr pane (local backend coming)",
 	"keywords": [
 		"pi-package"
 	],
