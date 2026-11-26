@@ -1,5 +1,15 @@
 # Ledger — plan: docs/specs/009-rename-deteccion/plan.md
 
+Task 4: complete (commit 895b815, tests: npx vitest run → 503 passed / 19 files, tsc --noEmit limpio). RECORD_TYPE/CLOSE_TYPE → dispatch-record/dispatch-close con LEGACY_* aceptados en fromEntries (dual-read), settle/index emiten dispatch-event, board.ts comentario, README: sección Migración + backend en defaults + intro de backend. Plan 009 cerrado (T1–T4): 4 commits de tarea + 4 chore(ledger).
+
+Ruling (grep previo de readers del event, paso 8): NINGÚN reader de entries con customType herdr-dispatch-event — los emisores son settle.ts (details) e index.ts (embudo sendMessage + re-arm); el único lector de entries es Registry.fromEntries (record/close), y board recibe los eventos por parámetro, no consultando entries. Sin reader no contemplado → NO se añade dual-read al event, solo se cambia el emisor (como preveía el plan: "verificar sin readers"); coste si me equivoco: un lector externo del event en entries perdería los nuevos — no existe (grep en repo).
+
+Ruling (cobertura del dual-read en la factory): el liveEntry de tests/index.test.ts se deja con customType VIEJO a propósito — así el resume vía factory (session_start) ejercita la rama legacy del dual-read, además de los tests unit de registry; coste: ninguno.
+
+Ruling (README install): `pi install github:kcurtet/pi-herdr` se mantiene — la URL es el REPO fuente, que no cambia de nombre; lo que cambia es el dir de la extensión (pi-dispatch, tras reinstalar o renombrando la copia manual), documentado en la sección Migración; coste si me equivoco: si el repo github se renombrara algún día, el comando del README quedaría viejo (redirección de github lo cubriría).
+
+Minor diferido: la description de la tool `dispatch` sigue diciendo "Requiere correr dentro de herdr (HERDR_ENV=1)" — veraz hoy, pero la spec 010 (backend local) la reescribirá de todos modos junto al área; no se toca en 009 para no especular el wording del multi-backend.
+
 Task 3: complete (commit 0a49330, tests: npx vitest run → 498 passed / 19 files, tsc --noEmit limpio). Barrido mecánico total: tools dispatch_* (+labels/$ids Dispatch*Params), /dispatch, prefijo pi-dispatch: en ~40 mensajes, PI_DISPATCH_SCOPE con legacy, exención dagr "pi-dispatch", package.json name, README título/install/tabla, strings de tests.
 
 Ruling (customTypes de mensaje no-persistentes): herdr-config-warning / herdr-reconcile-warning / herdr-watch-event se renombran a dispatch-* en ESTA tarea — son surface propia, no se persisten como entries (sendMessage) y el grep de readers solo encuentra tests; el plan solo reserva para T4 los entries persistentes (record/close/event); coste si me equivoco: un filtro externo que leyera esos customTypes dejaría de verlos — no existe reader conocido.
