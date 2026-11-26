@@ -47,6 +47,7 @@ export interface DispatchInput {
 	keepOpen?: boolean;
 	skills?: boolean | string[];
 	extensions?: boolean | string[];
+	contextFiles?: boolean;
 }
 
 export interface DispatchResult {
@@ -221,12 +222,13 @@ export async function dispatch(
 	// spec 002: param > config > builtin, gate kind!=pi, piArgs tempranos (D4/D7)
 	const config = deps.getConfig();
 	const effective = mergeInput(input, config);
+	// gate por key PRESENTE (spec 008 D4): config explícita aunque iguale el builtin cuenta
 	const resourcesSpecified =
-		input.skills !== undefined || input.extensions !== undefined ||
-		config.skills !== undefined || config.extensions !== undefined;
+		input.skills !== undefined || input.extensions !== undefined || input.contextFiles !== undefined ||
+		config.skills !== undefined || config.extensions !== undefined || config.contextFiles !== undefined;
 	if (effective.kind !== "pi" && resourcesSpecified) {
 		throw new Error(
-			`pi-herdr: skills/extensions solo aplican a kind "pi" (pedido: "${effective.kind}"). Quita esos params o usa kind pi.`,
+			`pi-herdr: skills/extensions/contextFiles solo aplican a kind "pi" (pedido: "${effective.kind}"). Quita esos params o usa kind pi.`,
 		);
 	}
 	// los flags son de la CLI de pi: jamás fluyen a otros kinds (D4).

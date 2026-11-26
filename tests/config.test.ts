@@ -83,7 +83,7 @@ describe("saveDefaults / roundtrip", () => {
 describe("mergeInput — param > config > builtin", () => {
 	it("sin param ni config → builtin defaults", () => {
 		const r = mergeInput({}, {});
-		expect(r).toEqual({ skills: false, extensions: false, topology: "tab", kind: "pi", keepOpen: false, worktree: false, board: "on" });
+		expect(r).toEqual({ skills: false, extensions: false, topology: "tab", kind: "pi", keepOpen: false, worktree: false, board: "on", contextFiles: false });
 	});
 	it("config llena keys sin param", () => {
 		const r = mergeInput({}, { skills: true, topology: "pane", worktree: true });
@@ -119,6 +119,24 @@ describe("loadDefaults — board (spec 007 D6)", () => {
 	it("builtin board = \"on\" (D6 default); config pisa", () => {
 		expect(mergeInput({}, {}).board).toBe("on");
 		expect(mergeInput({}, { board: "off" }).board).toBe("off");
+	});
+});
+
+describe("loadDefaults — contextFiles (spec 008 D1)", () => {
+	it("contextFiles boolean pasa; inválido → warning y descarte", () => {
+		const p = tmpPath();
+		writeFileSync(p, JSON.stringify({ defaults: { contextFiles: true } }));
+		expect(loadDefaults(p).defaults).toEqual({ contextFiles: true });
+		const p2 = tmpPath();
+		writeFileSync(p2, JSON.stringify({ defaults: { contextFiles: "si" } }));
+		const r = loadDefaults(p2);
+		expect(r.defaults).toEqual({});
+		expect(r.warnings.join(" ")).toMatch(/contextFiles/);
+	});
+
+	it("mergeInput contextFiles: config sin param → true; param false gana", () => {
+		expect(mergeInput({}, { contextFiles: true }).contextFiles).toBe(true);
+		expect(mergeInput({ contextFiles: false }, { contextFiles: true }).contextFiles).toBe(false);
 	});
 });
 

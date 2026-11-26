@@ -12,6 +12,8 @@ export interface DispatchDefaults {
 	kind?: string;
 	keepOpen?: boolean;
 	worktree?: boolean;
+	/** Spec 008 D1: context files (AGENTS.md) del agente — false = --no-context-files. */
+	contextFiles?: boolean;
 	/** Spec 007 D6: widget de subagentes on|off — viaja por el pipeline de
 	 * defaults aunque dispatch no lo consuma (letra de la spec). */
 	board?: "on" | "off";
@@ -25,6 +27,7 @@ export interface ResolvedDefaults {
 	kind: string;
 	keepOpen: boolean;
 	worktree: boolean;
+	contextFiles: boolean;
 	board: "on" | "off";
 }
 
@@ -35,6 +38,7 @@ export const BUILTIN: ResolvedDefaults = {
 	kind: "pi",
 	keepOpen: false,
 	worktree: false,
+	contextFiles: false, // spec 008 D1: limpio por defecto — la task lleva el contexto
 	board: "on",
 };
 
@@ -60,7 +64,7 @@ function validate(raw: unknown): { defaults: DispatchDefaults; warnings: string[
 	} else if (d.topology !== undefined) warnings.push(`topology: "${String(d.topology)}" no válido (${TOPOLOGIES.join("|")}) — se ignora`);
 	if (typeof d.kind === "string" && d.kind.length > 0) out.kind = d.kind;
 	else if (d.kind !== undefined) warnings.push(`kind: valor no válido — se ignora`);
-	for (const key of ["keepOpen", "worktree"] as const) {
+	for (const key of ["keepOpen", "worktree", "contextFiles"] as const) {
 		const v = d[key];
 		if (v === undefined) continue;
 		if (typeof v === "boolean") out[key] = v;

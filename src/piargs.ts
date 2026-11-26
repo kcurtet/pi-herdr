@@ -31,7 +31,7 @@ export interface PiArgsOpts {
 }
 
 export function buildPiArgs(
-	resolved: Pick<ResolvedDefaults, "skills" | "extensions">,
+	resolved: Pick<ResolvedDefaults, "skills" | "extensions" | "contextFiles">,
 	d: ResourceDirs,
 	opts: PiArgsOpts = {},
 ): string[] {
@@ -70,6 +70,9 @@ export function buildPiArgs(
 			}
 		}
 	}
+
+	// spec 008 D1: fuera del if de extensions — true (herencia) también lo emite
+	if (resolved.contextFiles === false) args.push("--no-context-files");
 
 	return args;
 }

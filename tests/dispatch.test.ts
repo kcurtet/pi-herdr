@@ -326,15 +326,15 @@ describe("dispatch — skills/extensions", () => {
 		return d;
 	}
 
-	it("default: piArgs al agentStart tras -- (--no-skills --no-extensions -e state) y en el record", async () => {
+	it("default: piArgs al agentStart tras -- (--no-skills --no-extensions -e state --no-context-files) y en el record", async () => {
 		const { run, calls } = fakeRun(routes);
 		const registry = new Registry();
 		const { deps } = makeDeps({ run, registry, resourceDirs: resDirsFixture() });
 		const r = await dispatch(deps, { task: "revisa el login" }, { HERDR_ENV: "1" });
 		const startCall = calls.find((c) => c.args[1] === "start")!;
 		const dash = startCall.args.indexOf("--");
-		expect(startCall.args.slice(dash + 1)).toEqual(["--no-skills", "--no-extensions", "-e", deps.resourceDirs.stateExt]);
-		expect(registry.get(r.agent)!.piArgs).toEqual(["--no-skills", "--no-extensions", "-e", deps.resourceDirs.stateExt]);
+		expect(startCall.args.slice(dash + 1)).toEqual(["--no-skills", "--no-extensions", "-e", deps.resourceDirs.stateExt, "--no-context-files"]);
+		expect(registry.get(r.agent)!.piArgs).toEqual(["--no-skills", "--no-extensions", "-e", deps.resourceDirs.stateExt, "--no-context-files"]);
 	});
 
 	it("config skills:true → child SIN --no-skills", async () => {
@@ -392,6 +392,30 @@ describe("dispatch — skills/extensions", () => {
 		await dispatch(deps, { task: "revisa el login otra" }, { HERDR_ENV: "1" });
 		const c2 = calls.filter((c) => c.args[1] === "start")[1]!.args;
 		expect(c2).not.toContain("--no-skills");
+	});
+
+	it("contextFiles:true param → SIN --no-context-files", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run, resourceDirs: resDirsFixture() });
+		await dispatch(deps, { task: "revisa el login", contextFiles: true }, { HERDR_ENV: "1" });
+		const startCall = calls.find((c) => c.args[1] === "start")!;
+		expect(startCall.args).not.toContain("--no-context-files");
+		expect(startCall.args).toContain("--no-skills"); // el resto de flags intacto
+	});
+
+	it("config contextFiles:true + param false explícito → param gana (flag presente)", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run, resourceDirs: resDirsFixture(), config: { contextFiles: true } });
+		await dispatch(deps, { task: "revisa el login", contextFiles: false }, { HERDR_ENV: "1" });
+		const startCall = calls.find((c) => c.args[1] === "start")!;
+		expect(startCall.args).toContain("--no-context-files");
+	});
+
+	it("kind!=pi con contextFiles config explícita (aunque valga builtin) → error temprano", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run, resourceDirs: resDirsFixture(), config: { contextFiles: false } });
+		await expect(dispatch(deps, { task: "x", kind: "claude" }, { HERDR_ENV: "1" })).rejects.toThrow(/contextFiles/);
+		expect(calls.filter((c) => c.args[1] === "create")).toHaveLength(0);
 	});
 });
 
