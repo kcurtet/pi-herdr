@@ -66,19 +66,22 @@ export const localRun: RunFn = async (file, args, opts) => {
  * devuelve {mode:"local"}; el tipo lo declara para cuando 010 aterrice.
  * `herdr` forzado sin HERDR_ENV lanza ANTES de cualquier side effect.
  */
+/** Error único del backend local pendiente (spec 010): un solo literal para el swap de 010. */
+const LOCAL_PENDING = "pi-dispatch: backend local aún no implementado (llega con la spec 010) — usa herdr o espera a 010";
+
 export function resolveBackend(
 	env: Record<string, string | undefined>,
 	backend: "auto" | "herdr" | "local",
 ): { mode: "herdr" | "local" } {
 	const inHerdr = env.HERDR_ENV === "1";
 	if (backend === "local") {
-		throw new Error("pi-dispatch: backend local aún no implementado (llega con la spec 010) — usa herdr o espera a 010");
+		throw new Error(LOCAL_PENDING);
 	}
 	if (backend === "herdr" && !inHerdr) {
 		throw new Error('pi-dispatch: backend "herdr" forzado pero la sesión no corre dentro de herdr (HERDR_ENV unset)');
 	}
 	if (inHerdr) return { mode: "herdr" };
-	throw new Error("pi-dispatch: backend local aún no implementado (llega con la spec 010) — usa herdr o espera a 010");
+	throw new Error(LOCAL_PENDING);
 }
 
 export interface AgentInfo {

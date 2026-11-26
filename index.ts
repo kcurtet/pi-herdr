@@ -364,6 +364,8 @@ export default function dispatchExtension(pi: ExtensionAPI, inject?: Partial<Dis
 			parameters: UnwatchParams,
 			annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 			execute: async (_id, params) => {
+				const guard = herdrOnly();
+				if (guard) return { content: [{ type: "text", text: guard }], details: { agent: params.agent } };
 				const text = watches.unwatch(params.agent);
 				return { content: [{ type: "text", text }], details: { agent: params.agent } };
 			},

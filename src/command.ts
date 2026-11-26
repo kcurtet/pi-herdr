@@ -84,7 +84,7 @@ const VALUE_SPECS: Record<ConfigKey, ValueSpec> = {
 	contextFiles: { parse: parseBool, options: () => ["true", "false"] },
 	appendSystemPrompt: { parse: (raw) => (raw.trim() ? raw : undefined), options: () => [] },
 	backend: { parse: parseBackend, options: () => [...BACKENDS] },
-};;
+};
 
 /** Key de config válido, o notify de error (reset y config comparten). */
 function asConfigKey(raw: string, ctx: CommandCtxLike): ConfigKey | undefined {

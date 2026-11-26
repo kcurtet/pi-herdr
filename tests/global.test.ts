@@ -232,6 +232,8 @@ describe("index en modo global (A1/A2)", () => {
 			expect(agents.content[0]!.text).not.toContain("Agentes de herdr por proyecto"); // rama global cortada, no casca
 			const watch = await tools.find((t) => t.name === "dispatch_watch")!.execute!("1", { agent: "w1D:p1" });
 			expect(watch.content[0]!.text).toMatch(/requiere herdr/);
+			const unwatch = await tools.find((t) => t.name === "dispatch_unwatch")!.execute!("1", { agent: "w1D:p1" });
+			expect(unwatch.content[0]!.text).toMatch(/requiere herdr/);
 		} finally {
 			if (prevEnv !== undefined) process.env.HERDR_ENV = prevEnv;
 		}
