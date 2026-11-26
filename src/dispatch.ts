@@ -8,7 +8,7 @@ import {
 	agentRead,
 	agentSendKeys,
 	agentStart,
-	assertHerdrEnv,
+	resolveBackend,
 	safeAgentStatus,
 	closeTarget,
 	paneSplitRight,
@@ -222,11 +222,13 @@ export async function dispatch(
 	if (input.appendSystemPrompt !== undefined && !input.appendSystemPrompt.trim()) {
 		throw new Error("pi-herdr: appendSystemPrompt no puede estar vacío (texto o path a un fichero)");
 	}
-	assertHerdrEnv(env);
 
 	// spec 002: param > config > builtin, gate kind!=pi, piArgs tempranos (D4/D7)
 	const config = deps.getConfig();
 	const effective = mergeInput(input, config);
+	// spec 009 D2: gate backend-aware — sustituye a assertHerdrEnv con el mismo
+	// contrato de cero side effects previos (auto→local y forzados fallan aquí)
+	resolveBackend(env, effective.backend);
 	// gate por key PRESENTE (spec 008 D4): config explícita aunque iguale el builtin cuenta
 	const resourcesSpecified =
 		input.skills !== undefined || input.extensions !== undefined || input.contextFiles !== undefined || input.appendSystemPrompt !== undefined ||

@@ -59,13 +59,26 @@ export const localRun: RunFn = async (file, args, opts) => {
 	}
 };
 
-/** Falla si la sesión pi no corre dentro de herdr. Debe llamarse ANTES de cualquier side effect. */
-export function assertHerdrEnv(env: Record<string, string | undefined>): void {
-	if (env.HERDR_ENV !== "1") {
-		throw new Error(
-			"pi-herdr: esta sesión no corre dentro de herdr (HERDR_ENV unset). Los dispatches visibles requieren herdr.",
-		);
+/**
+ * Resolución de backend (spec 009 D2): pura, sin side effects. `auto` = herdr
+ * si HERDR_ENV=1, si no local. El modo local AÚN NO EXISTE (spec 010): todo
+ * camino que resuelva a local lanza el error claro — por eso hoy nunca
+ * devuelve {mode:"local"}; el tipo lo declara para cuando 010 aterrice.
+ * `herdr` forzado sin HERDR_ENV lanza ANTES de cualquier side effect.
+ */
+export function resolveBackend(
+	env: Record<string, string | undefined>,
+	backend: "auto" | "herdr" | "local",
+): { mode: "herdr" | "local" } {
+	const inHerdr = env.HERDR_ENV === "1";
+	if (backend === "local") {
+		throw new Error("pi-herdr: backend local aún no implementado (llega con la spec 010) — usa herdr o espera a 010");
 	}
+	if (backend === "herdr" && !inHerdr) {
+		throw new Error('pi-herdr: backend "herdr" forzado pero la sesión no corre dentro de herdr (HERDR_ENV unset)');
+	}
+	if (inHerdr) return { mode: "herdr" };
+	throw new Error("pi-herdr: backend local aún no implementado (llega con la spec 010) — usa herdr o espera a 010");
 }
 
 export interface AgentInfo {

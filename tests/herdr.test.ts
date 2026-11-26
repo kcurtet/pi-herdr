@@ -7,7 +7,7 @@ import {
 	agentRead,
 	agentSendKeys,
 	agentStart,
-	assertHerdrEnv,
+	resolveBackend,
 	closeTarget,
 	localRun,
 	type RunFn,
@@ -41,12 +41,10 @@ function fakeRun(routes: Record<string, { code: number; stdout: string; stderr?:
 
 const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
 
-describe("assertHerdrEnv", () => {
-	it("lanza sin HERDR_ENV", () => {
-		expect(() => assertHerdrEnv({})).toThrow(/herdr/i);
-	});
-	it("pasa con HERDR_ENV=1", () => {
-		expect(() => assertHerdrEnv({ HERDR_ENV: "1" })).not.toThrow();
+describe("resolveBackend — heredera de assertHerdrEnv (spec 009 D2)", () => {
+	it("dentro de herdr (auto o herdr): no lanza, mode herdr", () => {
+		expect(resolveBackend({ HERDR_ENV: "1" }, "auto").mode).toBe("herdr");
+		expect(resolveBackend({ HERDR_ENV: "1" }, "herdr").mode).toBe("herdr");
 	});
 });
 

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { dispatch, dispatchReport, listDispatches, promptAgent, readAgent, waitArgs, type DispatchDeps, type DispatchResult } from "../src/dispatch.ts";
+import { resolveBackend } from "../src/herdr.ts";
 import { defaultResourceDirs } from "../src/resources.ts";
 import { saveDefaults, loadDefaults } from "../src/config.ts";
 import { Registry } from "../src/registry.ts";
@@ -465,6 +466,66 @@ describe("dispatch — skills/extensions", () => {
 		const { deps } = makeDeps({ run, resourceDirs: resDirsFixture() });
 		await expect(dispatch(deps, { task: "x", kind: "claude", appendSystemPrompt: "y" }, { HERDR_ENV: "1" })).rejects.toThrow(/appendSystemPrompt/);
 		expect(calls.filter((c) => c.args[1] === "create")).toHaveLength(0);
+	});
+});
+
+describe("resolveBackend (spec 009 D2)", () => {
+	it("auto: herdr con HERDR_ENV, local sin él; herdr forzado ok dentro de herdr", () => {
+		expect(resolveBackend({ HERDR_ENV: "1" }, "auto")).toEqual({ mode: "herdr" });
+		expect(resolveBackend({ HERDR_ENV: "1" }, "herdr")).toEqual({ mode: "herdr" });
+	});
+	it("auto sin HERDR_ENV → error que nombra el backend local como pendiente (R2)", () => {
+		expect(() => resolveBackend({}, "auto")).toThrow(/local aún no implementado.*010|010.*local/);
+	});
+	it("herdr forzado sin HERDR_ENV → error descriptivo ANTES de side effects (R3)", () => {
+		expect(() => resolveBackend({}, "herdr")).toThrow(/forzado.*HERDR_ENV/);
+	});
+	it("local explícito → error 010 aunque haya HERDR_ENV", () => {
+		expect(() => resolveBackend({ HERDR_ENV: "1" }, "local")).toThrow(/local aún no implementado/);
+		expect(() => resolveBackend({}, "local")).toThrow(/local aún no implementado/);
+	});
+});
+
+describe("dispatch — gate de backend (spec 009 D2)", () => {
+	it("sin HERDR_ENV y sin config (auto→local): error 010/local, CERO llamadas herdr", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run });
+		await expect(dispatch(deps, { task: "revisa el login" }, {})).rejects.toThrow(/local aún no implementado.*010|010.*local/);
+		expect(calls).toHaveLength(0);
+	});
+
+	it("config backend 'herdr' sin HERDR_ENV: error de forzado ANTES de side effects", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run, config: { backend: "herdr" } });
+		await expect(dispatch(deps, { task: "revisa el login" }, {})).rejects.toThrow(/forzado.*HERDR_ENV/);
+		expect(calls).toHaveLength(0);
+	});
+
+	it("config backend 'local' DENTRO de herdr: mismo error 010 (local no existe aún)", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run, config: { backend: "local" } });
+		await expect(dispatch(deps, { task: "revisa el login" }, { HERDR_ENV: "1" })).rejects.toThrow(/local aún no implementado/);
+		expect(calls).toHaveLength(0);
+	});
+
+	it("dentro de herdr sin config: flujo byte-idéntico (auto→herdr, mismo startCall)", async () => {
+		const { run, calls } = fakeRun(routes);
+		const registry = new Registry();
+		const { deps, armedWith } = makeDeps({ run, registry });
+		const r = await dispatch(deps, { task: "revisa el login" }, { HERDR_ENV: "1" });
+		expect(r.agent).toBe("revisa-login");
+		const startCall = calls.find((c) => c.args[1] === "start")!;
+		expect(startCall.args).toContain("--kind");
+		expect(startCall.args[startCall.args.indexOf("--kind") + 1]).toBe("pi");
+		expect(armedWith).toEqual(["revisa-login"]);
+	});
+
+	it("config backend 'herdr' dentro de herdr: dispatch OK", async () => {
+		const { run } = fakeRun(routes);
+		const registry = new Registry();
+		const { deps } = makeDeps({ run, registry, config: { backend: "herdr" } });
+		const r = await dispatch(deps, { task: "revisa el login" }, { HERDR_ENV: "1" });
+		expect(registry.get(r.agent)!.status).toBe("live");
 	});
 });
 

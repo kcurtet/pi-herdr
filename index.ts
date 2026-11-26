@@ -6,7 +6,7 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { localRun, safeAgentStatus } from "./src/herdr.ts";
+import { localRun, resolveBackend, safeAgentStatus } from "./src/herdr.ts";
 import {
 	dispatch,
 	dispatchReport,
@@ -183,6 +183,17 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 	};
 
 	const run = inject?.run ?? localRun;
+	// spec 009 D5: guard informativo para las tools herdr-only (scope global):
+	// con backend efectivo local informan "requiere herdr" en vez de cascar.
+	// NO se llama durante la carga: solo dentro de los execute de esas tools.
+	const herdrOnly = (): string | undefined => {
+		try {
+			resolveBackend(process.env, deps.getConfig().backend ?? BUILTIN.backend);
+			return undefined;
+		} catch {
+			return "pi-herdr: esta tool requiere herdr: corre la sesión dentro de herdr (HERDR_ENV=1) o config backend herdr. El backend local llega con la spec 010.";
+		}
+	};
 	// spec 007: board persistente de subagentes. El adaptador de status es
 	// EXPLÍCITO (safeAgentStatus devuelve { status?, error? }): parcializarla
 	// cruda rompería el reconcile del tick en silencio.
@@ -312,6 +323,8 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 		execute: async () => {
 			let text = listDispatches(deps);
 			if (scope === "global") {
+				const guard = herdrOnly();
+				if (guard) return { content: [{ type: "text", text: guard }], details: { count: registry.list().length, scope } };
 				const [agents, workspaces] = await Promise.all([listGlobal(run), listWorkspaces(run)]);
 				const projects = groupByProject(agents, workspaces, process.env.HERDR_PANE_ID);
 				text += `\n\nAgentes de herdr por proyecto (orquestador = sin nombre, lo lanzó la persona; trabajadores = con nombre):\n${formatByProject(projects)}`;
@@ -337,6 +350,8 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 			parameters: WatchParams,
 			annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
 			execute: async (_id, params) => {
+				const guard = herdrOnly();
+				if (guard) return { content: [{ type: "text", text: guard }], details: { agent: params.agent } };
 				const text = await watches.watch(params.agent, { keep: params.keep, label: params.label });
 				return { content: [{ type: "text", text }], details: { agent: params.agent } };
 			},

@@ -167,7 +167,7 @@ describe("Watches", () => {
 
 describe("index en modo global (A1/A2)", () => {
 	type Tool = { name: string; description: string; execute?: (id: string, p: Record<string, unknown>) => Promise<{ content: { text: string }[] }> };
-	function load(env: string | undefined) {
+	function load(env: string | undefined, inject?: Record<string, unknown>) {
 		const prev = process.env.PI_HERDR_SCOPE;
 		if (env === undefined) delete process.env.PI_HERDR_SCOPE;
 		else process.env.PI_HERDR_SCOPE = env;
@@ -181,7 +181,7 @@ describe("index en modo global (A1/A2)", () => {
 		};
 		try {
 			const { run } = fakeRun({ ...routes });
-			extension(api as never, { run });
+			extension(api as never, { run, ...inject });
 		} finally {
 			if (prev === undefined) delete process.env.PI_HERDR_SCOPE;
 			else process.env.PI_HERDR_SCOPE = prev;
@@ -202,6 +202,21 @@ describe("index en modo global (A1/A2)", () => {
 		expect(out.content[0]!.text).toContain("Agentes de herdr por proyecto");
 		expect(out.content[0]!.text).toContain("## screeps [w1D]");
 		expect(out.content[0]!.text).toContain("orquestador: w1D:p1 · pi · working");
+	});
+
+	it("spec 009 D5: sin HERDR_ENV → herdr_agents y herdr_watch informan 'requiere herdr' (sin lanzar)", async () => {
+		const prevEnv = process.env.HERDR_ENV;
+		delete process.env.HERDR_ENV;
+		try {
+			const tools = load("global", { getConfig: () => ({}) });
+			const agents = await tools.find((t) => t.name === "herdr_agents")!.execute!("1", {});
+			expect(agents.content[0]!.text).toMatch(/requiere herdr/);
+			expect(agents.content[0]!.text).not.toContain("Agentes de herdr por proyecto"); // rama global cortada, no casca
+			const watch = await tools.find((t) => t.name === "herdr_watch")!.execute!("1", { agent: "w1D:p1" });
+			expect(watch.content[0]!.text).toMatch(/requiere herdr/);
+		} finally {
+			if (prevEnv !== undefined) process.env.HERDR_ENV = prevEnv;
+		}
 	});
 });
 
