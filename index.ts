@@ -123,7 +123,7 @@ export default function dispatchExtension(pi: ExtensionAPI, inject?: Partial<Dis
 	const loadConfig = () => loadConfigWithFallback(configPath, legacyConfigPath);
 
 	const emit: EmitFn = (content, details) => {
-		pi.sendMessage({ customType: "herdr-dispatch-event", content, display: true, details }, { triggerTurn: true });
+		pi.sendMessage({ customType: "dispatch-event", content, display: true, details }, { triggerTurn: true });
 		// spec 007 D1: el board cuelga del embudo único de eventos — consumidor
 		// pasivo y no-throw (R14); isEventKind filtra kinds no reconocidos (el
 		// cast ciego dejaba mutar displays con cualquier string) y los eventos
@@ -422,7 +422,7 @@ export default function dispatchExtension(pi: ExtensionAPI, inject?: Partial<Dis
 				const reArmed = await reconcile({ ...deps, emit, cleanupWorktree, dagr: dagrHook });
 				if (reArmed.length > 0) {
 					emit(`pi-dispatch: vigilancia re-armada tras resume para ${reArmed.join(", ")}`, {
-						customType: "herdr-dispatch-event",
+						customType: "dispatch-event",
 						reArmed,
 					});
 				}

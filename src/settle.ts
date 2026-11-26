@@ -72,7 +72,7 @@ export function makeSettleHandler(deps: SettleDeps): SettleHandler {
 		if (rec.status === "closed") return false;
 
 		if (ev.kind === "blocked") {
-			deps.emit(formatEvent(name, ev), { customType: "herdr-dispatch-event", agent: name, kind: ev.kind });
+			deps.emit(formatEvent(name, ev), { customType: "dispatch-event", agent: name, kind: ev.kind });
 			deps.dagr?.blocked(name);
 			return true;
 		}
@@ -103,7 +103,7 @@ export function makeSettleHandler(deps: SettleDeps): SettleHandler {
 				rec.interruptGrace = false;
 				deps.emit(
 					`[${name}] interrupted — la interrupción de esta sesión asentó al agente (${verified ?? "estado no verificable"}) sin que la ronda encolada arrancara. El pane queda abierto y el despacho live: dispatch_prompt para la continuación o dispatch_stop para cerrar.`,
-					{ customType: "herdr-dispatch-event", agent: name, kind: "interrupted" },
+					{ customType: "dispatch-event", agent: name, kind: "interrupted" },
 				);
 				deps.dagr?.note(name, "interrupted — idle a la espera de decisión");
 				return true;
@@ -112,7 +112,7 @@ export function makeSettleHandler(deps: SettleDeps): SettleHandler {
 
 		if (ev.kind === "settled" && rec.keepOpen) {
 			const content = `${formatEvent(name, ev)}\n\n(keepOpen: el pane queda abierto — usa dispatch_prompt para otra ronda o dispatch_stop para cerrar)`;
-			deps.emit(content, { customType: "herdr-dispatch-event", agent: name, kind: ev.kind, keepOpen: true });
+			deps.emit(content, { customType: "dispatch-event", agent: name, kind: ev.kind, keepOpen: true });
 			deps.dagr?.settled(name, ev.state);
 			return true;
 		}
@@ -122,7 +122,7 @@ export function makeSettleHandler(deps: SettleDeps): SettleHandler {
 			// fallo del server herdr, no del despacho. NADA se cierra ni se limpia:
 			// el record queda live (dispatch_stop disponible) y el watcher ya está
 			// detenido (stranded nunca re-arma) → devolver false suelta el handle.
-			deps.emit(formatEvent(name, ev), { customType: "herdr-dispatch-event", agent: name, kind: ev.kind });
+			deps.emit(formatEvent(name, ev), { customType: "dispatch-event", agent: name, kind: ev.kind });
 			deps.dagr?.note(name, `stranded — ${ev.reason}`);
 			return false;
 		}
@@ -155,7 +155,7 @@ export function makeSettleHandler(deps: SettleDeps): SettleHandler {
 		}
 		deps.registry.markClosed(name);
 		deps.emit(formatEvent(name, ev) + cleanupNote + closeNote, {
-			customType: "herdr-dispatch-event",
+			customType: "dispatch-event",
 			agent: name,
 			kind: ev.kind,
 		});

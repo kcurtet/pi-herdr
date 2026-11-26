@@ -45,6 +45,20 @@ function setup(over: Partial<DispatchRecord> = {}) {
 	return { handler, rec, registry, emitted, calls, cleanups };
 }
 
+describe("makeSettleHandler — customType del evento (spec 009 D1)", () => {
+	it("el settle emite customType dispatch-event en los details", async () => {
+		const { handler, emitted } = setup();
+		await handler("impl-x", { kind: "settled", state: "idle", output: "x" });
+		expect(emitted[0]!.details.customType).toBe("dispatch-event");
+	});
+
+	it("blocked e interrupted también viajan con dispatch-event", async () => {
+		const { handler, emitted } = setup();
+		await handler("impl-x", { kind: "blocked" });
+		expect(emitted[0]!.details.customType).toBe("dispatch-event");
+	});
+});
+
 describe("makeSettleHandler — settled", () => {
 	it("sin keepOpen: emite evento final, cierra el target UNA vez, markClosed, devuelve false", async () => {
 		const { handler, registry, emitted, calls } = setup();

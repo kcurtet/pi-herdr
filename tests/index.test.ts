@@ -350,7 +350,7 @@ describe("factory de la extensión", () => {
 				expect(String(warnings[0]!.msg.content)).toMatch(/impl-x/);
 				expect(String(warnings[0]!.msg.content)).toMatch(/herdr caído/);
 				// nada re-armado, ningún evento de settle
-				expect(messages.filter((m) => m.msg.customType === "herdr-dispatch-event")).toHaveLength(0);
+				expect(messages.filter((m) => m.msg.customType === "dispatch-event")).toHaveLength(0);
 				expect(spawns).toBe(0);
 				// los records siguen live y visibles
 				const t = tools.find((x) => x.name === "dispatch_agents")!;
@@ -379,7 +379,7 @@ describe("factory de la extensión", () => {
 				});
 				extension(api as never, { run, spawnWait: idleChild, getConfig: () => ({}) });
 				await runStarts(handlers, [liveEntry]);
-				const evs = messages.filter((m) => m.msg.customType === "herdr-dispatch-event");
+				const evs = messages.filter((m) => m.msg.customType === "dispatch-event");
 				expect(evs).toHaveLength(1);
 				expect(String(evs[0]!.msg.content)).toMatch(/re-armada/);
 				expect(evs[0]!.opts).toEqual({ triggerTurn: true });
@@ -429,8 +429,8 @@ describe("factory de la extensión", () => {
 					// agente ultra-rápido: done ya en fase arm
 					child.stdout.emit("data", JSON.stringify({ result: { agent: { agent_status: "done" } } }));
 					child.emit("close", 0);
-					await waitFor(() => messages.some((m) => m.msg.customType === "herdr-dispatch-event"), "evento settled");
-					const ev = messages.find((m) => m.msg.customType === "herdr-dispatch-event")!;
+					await waitFor(() => messages.some((m) => m.msg.customType === "dispatch-event"), "evento settled");
+					const ev = messages.find((m) => m.msg.customType === "dispatch-event")!;
 					expect(String(ev.msg.content)).toMatch(/settled \(done\)/);
 					expect(String(ev.msg.content)).toMatch(/salida final del agente/);
 					expect(calls.some((c) => c.args[1] === "close" && c.args[0] === "tab")).toBe(true);

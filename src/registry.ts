@@ -1,8 +1,9 @@
 /**
  * Registro de despachos de la sesión: in-memory + persistencia vía
- * appendEntry (customType herdr-dispatch-record / herdr-dispatch-close) y
- * reconstrucción desde la rama activa. reconcile re-arma vigilancia tras
- * resume/crash (spec D6/R10).
+ * appendEntry (customType dispatch-record / dispatch-close — spec 009 D1;
+ * el restore acepta TAMBIÉN los legacy herdr-dispatch-* para que el resume
+ * de sesiones vivas pre-rename no pierda despachos) y reconstrucción desde
+ * la rama activa. reconcile re-arma vigilancia tras resume/crash (spec D6/R10).
  */
 import { agentList, closeTarget, type RunFn } from "./herdr.ts";
 import type { SettleHandler } from "./settle.ts";
@@ -44,8 +45,11 @@ export interface RegistryHost {
 	appendEntry(customType: string, data?: unknown): void;
 }
 
-const RECORD_TYPE = "herdr-dispatch-record";
-const CLOSE_TYPE = "herdr-dispatch-close";
+const RECORD_TYPE = "dispatch-record";
+const CLOSE_TYPE = "dispatch-close";
+/** Entries pre-rename (spec 009 D1 dual-read): SOLO lectura en fromEntries. */
+const LEGACY_RECORD_TYPE = "herdr-dispatch-record";
+const LEGACY_CLOSE_TYPE = "herdr-dispatch-close";
 
 export class Registry {
 	private readonly map = new Map<string, DispatchRecord>();
@@ -104,9 +108,9 @@ export class Registry {
 		for (const e of entries) {
 			const entry = e as { type?: string; customType?: string; data?: { agent?: string } & Partial<DispatchRecord> };
 			if (entry?.type !== "custom") continue;
-			if (entry.customType === RECORD_TYPE && entry.data?.agent) {
+			if ((entry.customType === RECORD_TYPE || entry.customType === LEGACY_RECORD_TYPE) && entry.data?.agent) {
 				r.map.set(entry.data.agent, entry.data as DispatchRecord);
-			} else if (entry.customType === CLOSE_TYPE && entry.data?.agent) {
+			} else if ((entry.customType === CLOSE_TYPE || entry.customType === LEGACY_CLOSE_TYPE) && entry.data?.agent) {
 				const rec = r.map.get(entry.data.agent);
 				if (rec) rec.status = "closed";
 			}

@@ -1,8 +1,8 @@
 # pi-dispatch
 
-Extensión de [pi](https://github.com/earendil-works/pi) que convierte el flujo de despacho visible en herdr en tools: **una llamada `dispatch` = tab nueva + agente + prompt + vigilancia + cierre automático**.
+Extensión de [pi](https://github.com/earendil-works/pi) que convierte el flujo de despacho de agentes en tools: **una llamada `dispatch` = tab nueva + agente + prompt + vigilancia + cierre automático**.
 
-Requiere correr dentro de herdr (`HERDR_ENV=1`).
+Backend herdr (visible): requiere correr dentro de herdr (`HERDR_ENV=1`), o forzarlo con `backend: "herdr"` en config. El backend local (headless, sin herdr) llega con la spec 010; sin herdr el dispatch falla con un error claro que lo explica.
 
 ## Tools
 
@@ -98,7 +98,7 @@ Estilo turnkit: wizard + autocompletado + persistencia en `$PI_HOME/extensions-c
 /dispatch reset [key]
 ```
 
-Los defaults: `skills`, `extensions`, `topology`, `kind`, `keepOpen`, `worktree`, `board`, `contextFiles`, `appendSystemPrompt`. Jerarquía: **param de la tool > config > builtin**.
+Los defaults: `skills`, `extensions`, `topology`, `kind`, `keepOpen`, `worktree`, `board`, `contextFiles`, `appendSystemPrompt`, `backend` (`auto` | `herdr` | `local`; builtin `auto` = herdr dentro de herdr, local fuera — aún pendiente 010). Jerarquía: **param de la tool > config > builtin**.
 
 ## Auto-dagr (spec 005)
 
@@ -116,7 +116,19 @@ Con `HERDR_ENV=1` cada sesión con pi-dispatch graba **su propio grafo dagr** (c
 pi install github:kcurtet/pi-herdr
 ```
 
-o copia/symlink a `~/.pi/agent/extensions/` (el dir de la extensión pasa a llamarse `pi-dispatch` tras el rename; la migración de config se detalla en la sección Migración).
+o copia/symlink a `~/.pi/agent/extensions/` (el dir de la extensión pasa a llamarse `pi-dispatch` tras el rename; ver Migración).
+
+## Migración desde pi-herdr (spec 009)
+
+El paquete se renombró (`pi-herdr` → `pi-dispatch`) con rename limpio, sin aliases:
+
+- **Tools**: `herdr_dispatch`/`herdr_prompt`/`herdr_read`/`herdr_stop`/`herdr_agents`/`herdr_watch`/`herdr_unwatch` → `dispatch`/`dispatch_prompt`/`dispatch_read`/`dispatch_stop`/`dispatch_agents`/`dispatch_watch`/`dispatch_unwatch`. Un prompt que use los nombres viejos recibe "tool desconocida" — el AGENTS.md que orqueste con estas tools (p.ej. el global de `~/.pi/agent/AGENTS.md`) hay que actualizarlo a mano: es FUERA de este repo.
+- **Comando**: `/herdr` → `/dispatch` (mismos subcomandos config/reset).
+- **Config**: se lee de `$PI_HOME/extensions-config/pi-dispatch.json`; si no existe, cae al legacy `pi-herdr.json` (misma shape, cero pérdida — se escribe el nuevo en el primer `/dispatch config|reset`; con ambos, el nuevo gana y el legacy se ignora con warning). No hay que copiar nada a mano.
+- **Env**: `PI_HERDR_SCOPE=global` sigue funcionando (legacy); la nueva es `PI_DISPATCH_SCOPE`.
+- **Sesiones vivas**: los entries de sesión persistían `herdr-dispatch-*`; el restore acepta AMBOS nombres (`dispatch-*` nuevo), así que un resume tras el upgrade no pierde despachos ni deja tabs/worktrees huérfanos.
+- **Dagr**: la auto-exención de hijos pasa a resolverse como `pi-dispatch` (reinstala con el nombre nuevo para que la resolución por `packages[]`/`extensions` del settings la encuentre). Los flags `herdr_dagr`/`herdr_dagr_children` y el state dir no cambian.
+- **Dónde reinstalar**: `pi install github:kcurtet/pi-herdr` sigue siendo la URL del repo (el repo no cambia de nombre); tras el install, el dir de la extensión pasa a llamarse `pi-dispatch`. Si tenías copia/symlink manual, renómbralo.
 
 ## Dev
 

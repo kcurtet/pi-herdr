@@ -11,7 +11,7 @@ import type { DispatchRecord, Registry } from "./registry.ts";
 /** Estado display de una línea del board (D2). */
 export type BoardDisplay = "working" | "blocked" | "idle" | "interrupted" | "stranded";
 
-/** Kinds de evento que el watcher emite vía herdr-dispatch-event (settle.ts). */
+/** Kinds de evento que el watcher emite vía dispatch-event (settle.ts). */
 export type EventKind = "blocked" | "settled" | "interrupted" | "stranded" | "gone";
 
 const EVENT_KINDS: ReadonlySet<string> = new Set(["blocked", "settled", "interrupted", "stranded", "gone"]);
