@@ -3,9 +3,9 @@
  * interactivo y autocompletado. Patrón turnkit.
  */
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
-import { BUILTIN as DEFAULTS, TOPOLOGIES, loadRawDefaults, type DispatchDefaults, type DagrFlags } from "./config.ts";
+import { BUILTIN as DEFAULTS, BACKENDS, TOPOLOGIES, loadRawDefaults, type DispatchDefaults, type DagrFlags } from "./config.ts";
 
-export const CONFIG_KEYS = ["skills", "extensions", "topology", "kind", "keepOpen", "worktree", "board", "contextFiles", "appendSystemPrompt"] as const;
+export const CONFIG_KEYS = ["skills", "extensions", "topology", "kind", "keepOpen", "worktree", "board", "contextFiles", "appendSystemPrompt", "backend"] as const;
 export type ConfigKey = (typeof CONFIG_KEYS)[number];
 
 /** Display del builtin por key, DERIVADO de config.ts (única fuente de verdad). */
@@ -63,6 +63,10 @@ const parseBool = (raw: string): boolean | undefined =>
 const parseOnOff = (raw: string): "on" | "off" | undefined =>
 	raw === "on" || raw === "off" ? raw : undefined;
 
+/** Spec 009 D2: backend auto|herdr|local — mismo patrón enum que parseOnOff. */
+const parseBackend = (raw: string): "auto" | "herdr" | "local" | undefined =>
+	(BACKENDS as readonly string[]).includes(raw) ? (raw as "auto" | "herdr" | "local") : undefined;
+
 /** Tabla por key: única fuente para parse y options (adiós switches paralelos). */
 const VALUE_SPECS: Record<ConfigKey, ValueSpec> = {
 	skills: { parse: parseListOrBool, options: (d) => ["true", "false", ...d.skillNames()] },
@@ -79,7 +83,8 @@ const VALUE_SPECS: Record<ConfigKey, ValueSpec> = {
 	// libre (options vacías: ni wizard-select ni autocompletado tienen lista)
 	contextFiles: { parse: parseBool, options: () => ["true", "false"] },
 	appendSystemPrompt: { parse: (raw) => (raw.trim() ? raw : undefined), options: () => [] },
-};
+	backend: { parse: parseBackend, options: () => [...BACKENDS] },
+};;
 
 /** Key de config válido, o notify de error (reset y config comparten). */
 function asConfigKey(raw: string, ctx: CommandCtxLike): ConfigKey | undefined {

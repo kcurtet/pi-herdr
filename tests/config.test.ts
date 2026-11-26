@@ -1,8 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { loadDefaults, loadRawDefaults, mergeInput, saveDefaults, type DispatchDefaults } from "../src/config.ts";
+import { loadConfigWithFallback, loadDefaults, loadRawDefaults, mergeInput, saveDefaults, type DispatchDefaults } from "../src/config.ts";
 
 const tmpDirs: string[] = [];
 afterEach(() => {
@@ -13,6 +13,13 @@ function tmpPath(): string {
 	const d = mkdtempSync(join(tmpdir(), "pi-herdr-cfg-"));
 	tmpDirs.push(d);
 	return join(d, "pi-herdr.json");
+}
+
+/** Par de paths nueva/legacy en el mismo dir (spec 009 D3). */
+function tmpPair(): { newPath: string; legacyPath: string } {
+	const d = mkdtempSync(join(tmpdir(), "pi-herdr-cfg-"));
+	tmpDirs.push(d);
+	return { newPath: join(d, "pi-dispatch.json"), legacyPath: join(d, "pi-herdr.json") };
 }
 
 describe("loadDefaults", () => {
@@ -83,7 +90,7 @@ describe("saveDefaults / roundtrip", () => {
 describe("mergeInput — param > config > builtin", () => {
 	it("sin param ni config → builtin defaults", () => {
 		const r = mergeInput({}, {});
-		expect(r).toEqual({ skills: false, extensions: false, topology: "tab", kind: "pi", keepOpen: false, worktree: false, board: "on", contextFiles: false });
+		expect(r).toEqual({ skills: false, extensions: false, topology: "tab", kind: "pi", keepOpen: false, worktree: false, board: "on", contextFiles: false, backend: "auto" });
 	});
 	it("config llena keys sin param", () => {
 		const r = mergeInput({}, { skills: true, topology: "pane", worktree: true });
@@ -160,6 +167,72 @@ describe("loadDefaults — appendSystemPrompt (spec 008 D2)", () => {
 		expect(mergeInput({}, { appendSystemPrompt: "cfg" }).appendSystemPrompt).toBe("cfg");
 		expect(mergeInput({ appendSystemPrompt: "param" }, { appendSystemPrompt: "cfg" }).appendSystemPrompt).toBe("param");
 		expect(mergeInput({}, {}).appendSystemPrompt).toBeUndefined();
+	});
+});
+
+describe("loadDefaults — backend (spec 009 D2)", () => {
+	it("auto|herdr|local pasan validate; inválido → warning y descarte", () => {
+		for (const v of ["auto", "herdr", "local"] as const) {
+			const p = tmpPath();
+			writeFileSync(p, JSON.stringify({ defaults: { backend: v } }));
+			expect(loadDefaults(p).defaults).toEqual({ backend: v });
+		}
+		const p2 = tmpPath();
+		writeFileSync(p2, JSON.stringify({ defaults: { backend: "x" } }));
+		const r = loadDefaults(p2);
+		expect(r.defaults).toEqual({});
+		expect(r.warnings.join(" ")).toMatch(/backend/);
+	});
+
+	it("builtin backend = 'auto' (D2); config pisa; mergeInput lo resuelve", () => {
+		expect(mergeInput({}, {}).backend).toBe("auto");
+		expect(mergeInput({}, { backend: "herdr" }).backend).toBe("herdr");
+		expect(mergeInput({}, { backend: "local" }).backend).toBe("local");
+	});
+});
+
+describe("loadConfigWithFallback — migración legacy (spec 009 D3)", () => {
+	it("solo legacy → hereda defaults y flags dagr; CERO escritura (legacy intacto, nuevo no se crea)", () => {
+		const { newPath, legacyPath } = tmpPair();
+		const legacyRaw = JSON.stringify({ defaults: { skills: true }, herdr_dagr: false, herdr_dagr_children: true });
+		writeFileSync(legacyPath, legacyRaw);
+		const r = loadConfigWithFallback(newPath, legacyPath);
+		expect(r.defaults).toEqual({ skills: true });
+		expect(r.warnings).toEqual([]);
+		expect(r.dagr).toMatchObject({ enabled: false, children: true });
+		expect(readFileSync(legacyPath, "utf8")).toBe(legacyRaw); // lectura pura
+		expect(existsSync(newPath)).toBe(false); // jamás se auto-escribe el nuevo
+	});
+
+	it("ambos → nuevo gana + warning exacto de legacy ignorada", () => {
+		const { newPath, legacyPath } = tmpPair();
+		writeFileSync(legacyPath, JSON.stringify({ defaults: { kind: "claude" } }));
+		saveDefaults(newPath, { kind: "codex", topology: "pane" });
+		const r = loadConfigWithFallback(newPath, legacyPath);
+		expect(r.defaults).toEqual({ kind: "codex", topology: "pane" });
+		expect(r.warnings).toContain("config legacy pi-herdr.json ignorada");
+	});
+
+	it("solo nuevo → loadDefaults(new) sin warning de legacy", () => {
+		const { newPath, legacyPath } = tmpPair();
+		saveDefaults(newPath, { keepOpen: true });
+		const r = loadConfigWithFallback(newPath, legacyPath);
+		expect(r.defaults).toEqual({ keepOpen: true });
+		expect(r.warnings).toEqual([]);
+	});
+
+	it("ninguno → {} sin warnings (loadDefaults del nuevo inexistente)", () => {
+		const { newPath, legacyPath } = tmpPair();
+		const r = loadConfigWithFallback(newPath, legacyPath);
+		expect(r).toEqual({ defaults: {}, warnings: [], dagr: { enabled: true, children: true, origin: { enabled: "builtin", children: "builtin" } } });
+	});
+
+	it("legacy corrupto → mismo tratamiento que hoy (warning, ignora)", () => {
+		const { newPath, legacyPath } = tmpPair();
+		writeFileSync(legacyPath, "{broken");
+		const r = loadConfigWithFallback(newPath, legacyPath);
+		expect(r.defaults).toEqual({});
+		expect(r.warnings.length).toBe(1);
 	});
 });
 

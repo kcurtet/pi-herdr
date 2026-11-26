@@ -28,7 +28,7 @@ import {
 } from "./src/registry.ts";
 import type { WatchHandle } from "./src/watch.ts";
 import { defaultResourceDirs, listExtNames, listSkillNames } from "./src/resources.ts";
-import { loadDefaults, saveDefaults, BUILTIN } from "./src/config.ts";
+import { loadConfigWithFallback, saveDefaults, BUILTIN } from "./src/config.ts";
 import { makeHerdrCommand } from "./src/command.ts";
 import { formatByProject, groupByProject, listGlobal, listWorkspaces, scopeFrom, Watches } from "./src/global.ts";
 import { DagrRecorder, NO_DAGR, stateDirOf, type DagrHook } from "./src/dagr.ts";
@@ -112,11 +112,15 @@ const StopParams = Type.Object(
 export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<DispatchDeps>) {
 	const registry = new Registry(pi);
 	const watchers = new Map<string, WatchHandle>();
-	const configPath = join(
+	// spec 009 D3: escrituras SIEMPRE a pi-dispatch.json; lectura con fallback
+	// del legacy pi-herdr.json (solo si el nuevo no existe)
+	const configDir = join(
 		process.env.PI_HOME ?? join(process.env.HOME ?? "/home/user", ".pi", "agent"),
 		"extensions-config",
-		"pi-herdr.json",
 	);
+	const configPath = join(configDir, "pi-dispatch.json");
+	const legacyConfigPath = join(configDir, "pi-herdr.json");
+	const loadConfig = () => loadConfigWithFallback(configPath, legacyConfigPath);
 
 	const emit: EmitFn = (content, details) => {
 		pi.sendMessage({ customType: "herdr-dispatch-event", content, display: true, details }, { triggerTurn: true });
@@ -138,7 +142,7 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 	// stubs que lanzan hasta bindCore() — llamarlo durante la carga tumba toda
 	// la extensión si el config del usuario tiene warnings (rev issue #4, F1).
 	pi.on("session_start", () => {
-		const { warnings } = loadDefaults(configPath);
+		const { warnings } = loadConfig();
 		if (warnings.length === 0) return;
 		pi.sendMessage({
 			customType: "herdr-config-warning",
@@ -194,7 +198,7 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 		arm: armTracked,
 		settleFor: () => trackedSettle(makeSettleHandler({ run, registry, emit, cleanupWorktree, dagr: dagrHook }), watchers),
 		resourceDirs,
-		getConfig: () => loadDefaults(configPath).defaults, // recargada por dispatch (R6)
+		getConfig: () => loadConfig().defaults, // recargada por dispatch (R6)
 		watchers, // issue #17: herdr_prompt informa según vigilancia real del map
 		dagr: dagrHook,
 		board, // spec 007 R1: onDispatched justo tras registry.add
@@ -356,7 +360,7 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 	// reconcile quedan grabados. Init jamás rompe la sesión (catch-all).
 	pi.on("session_start", async (_event, ctx) => {
 		try {
-			const { dagr } = loadDefaults(configPath);
+			const { dagr } = loadConfig();
 			if (dagr.enabled && process.env.HERDR_ENV === "1") {
 				let sessionId: string | undefined;
 				try {
@@ -427,7 +431,7 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 		// sin entries también arrancan el board; un fallo de reconcile no lo salta.
 		// D6: enabled inicial del fichero (defaults es el PARTIAL crudo: sin clave
 		// en disco es undefined → builtin); los cambios viajan por onBoardChange.
-		board.setEnabled((loadDefaults(configPath).defaults.board ?? BUILTIN.board) === "on");
+		board.setEnabled((loadConfig().defaults.board ?? BUILTIN.board) === "on");
 		board.start(ctx?.mode === "tui" ? (ctx?.ui as BoardUi | undefined) : undefined);
 		void board.tick(); // D4: tick inmediato fija el estado real de los restaurados
 	});
@@ -442,7 +446,7 @@ export default function herdrExtension(pi: ExtensionAPI, inject?: Partial<Dispat
 	// /herdr — defaults configurables (spec 002 D6)
 	const cmd = makeHerdrCommand({
 		configPath,
-		load: () => loadDefaults(configPath),
+		load: loadConfig,
 		save: (d) => saveDefaults(configPath, d),
 		skillNames: () => listSkillNames(resourceDirs),
 		extNames: () => listExtNames(resourceDirs),

@@ -182,7 +182,7 @@ describe("completions", () => {
 	it("posición 1: keys para config y reset", () => {
 		const { cmd } = setup();
 		const vals = (p: string) => (cmd.completions(p) ?? []).map((i) => i.value);
-		expect(vals("config ")).toEqual(["skills ", "extensions ", "topology ", "kind ", "keepOpen ", "worktree ", "board ", "contextFiles ", "appendSystemPrompt "]);
+		expect(vals("config ")).toEqual(["skills ", "extensions ", "topology ", "kind ", "keepOpen ", "worktree ", "board ", "contextFiles ", "appendSystemPrompt ", "backend "]);
 		expect(vals("config sk")).toEqual(["skills "]);
 		expect(vals("reset sk")).toEqual(["skills "]);
 	});
@@ -194,6 +194,41 @@ describe("completions", () => {
 		expect(vals("config kind ")).toEqual(["pi", "claude", "codex"]);
 		expect(vals("config skills ")).toEqual(["true", "false", "writing-specs", "triage"]);
 		expect(vals("config extensions ")).toEqual(["true", "false", "pi-monitor"]);
+	});
+});
+
+describe("/herdr config backend (spec 009 D2)", () => {
+	it("bare: muestra backend con origen — builtin auto", async () => {
+		const { cmd, ctx, notifies } = setup();
+		await cmd.handler("", ctx);
+		expect(notifies[0]!.msg).toMatch(/backend\s+auto \(builtin\)/);
+	});
+
+	it("config backend herdr → persiste", async () => {
+		const { cmd, ctx, configPath } = setup();
+		await cmd.handler("config backend herdr", ctx);
+		expect(read(configPath)).toEqual({ backend: "herdr" });
+	});
+
+	it("valor inválido → error y no cambia", async () => {
+		const { cmd, ctx, configPath, notifies } = setup({ keepOpen: true });
+		await cmd.handler("config backend x", ctx);
+		expect(read(configPath)).toEqual({ keepOpen: true });
+		expect(notifies.some((n) => n.level === "error")).toBe(true);
+	});
+
+	it("wizard lista backend con opciones auto | herdr | local", async () => {
+		const { cmd, ctx, configPath, setQueue } = setup();
+		setQueue(["backend", "local", "Done"]);
+		await cmd.handler("config", ctx);
+		expect(read(configPath)).toEqual({ backend: "local" });
+	});
+
+	it("completions: backend → auto|herdr|local; aparece en las keys", () => {
+		const { cmd } = setup();
+		const vals = (p: string) => (cmd.completions(p) ?? []).map((i) => i.value);
+		expect(vals("config backend ")).toEqual(["auto", "herdr", "local"]);
+		expect(vals("config ")).toContain("backend ");
 	});
 });
 

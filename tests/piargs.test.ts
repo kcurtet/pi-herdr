@@ -43,6 +43,7 @@ function r(over: Partial<ResolvedDefaults>): ResolvedDefaults {
 		board: "on", // spec 007 D6: board viaja por el pipeline de defaults
 		contextFiles: false, // spec 008 D1: default limpio
 		appendSystemPrompt: undefined, // spec 008 D2: builtin ausente (key explícita para mergeInput)
+		backend: "auto", // spec 009 D2: builtin auto
 		...over,
 	};
 }
