@@ -41,6 +41,8 @@ function r(over: Partial<ResolvedDefaults>): ResolvedDefaults {
 		keepOpen: false,
 		worktree: false,
 		board: "on", // spec 007 D6: board viaja por el pipeline de defaults
+		contextFiles: false, // spec 008 D1: default limpio
+		appendSystemPrompt: undefined, // spec 008 D2: builtin ausente (key explícita para mergeInput)
 		...over,
 	};
 }
@@ -48,20 +50,20 @@ function r(over: Partial<ResolvedDefaults>): ResolvedDefaults {
 describe("buildPiArgs", () => {
 	it("default: --no-skills --no-extensions + exención de estado", () => {
 		const d = dirs(true);
-		expect(buildPiArgs(r({}), d)).toEqual(["--no-skills", "--no-extensions", "-e", d.stateExt]);
+		expect(buildPiArgs(r({}), d)).toEqual(["--no-skills", "--no-extensions", "-e", d.stateExt, "--no-context-files"]);
 	});
 	it("skills:true → sin flags de skills", () => {
 		const d = dirs(true);
-		expect(buildPiArgs(r({ skills: true }), d)).toEqual(["--no-extensions", "-e", d.stateExt]);
+		expect(buildPiArgs(r({ skills: true }), d)).toEqual(["--no-extensions", "-e", d.stateExt, "--no-context-files"]);
 	});
 	it("extensions:true → sin flags de extensions (ni exención)", () => {
 		const d = dirs(true);
-		expect(buildPiArgs(r({ extensions: true }), d)).toEqual(["--no-skills"]);
+		expect(buildPiArgs(r({ extensions: true }), d)).toEqual(["--no-skills", "--no-context-files"]);
 	});
 	it("skills lista → --no-skills + --skill por ítem resuelto", () => {
 		const d = dirs(true);
 		const p = join(d.piSkills, "a", "SKILL.md");
-		expect(buildPiArgs(r({ skills: ["a", p] }), d)).toEqual(["--no-skills", "--skill", p, "--skill", p, "--no-extensions", "-e", d.stateExt]);
+		expect(buildPiArgs(r({ skills: ["a", p] }), d)).toEqual(["--no-skills", "--skill", p, "--skill", p, "--no-extensions", "-e", d.stateExt, "--no-context-files"]);
 	});
 	it("extensions lista → --no-extensions + -e por ítem + exención al final; builtin pasa", () => {
 		const d = dirs(true);
@@ -74,6 +76,7 @@ describe("buildPiArgs", () => {
 			"builtin:x",
 			"-e",
 			d.stateExt,
+			"--no-context-files",
 		]);
 	});
 	it("extensions lista que YA contiene stateExt → un solo -e para él", () => {
@@ -87,7 +90,7 @@ describe("buildPiArgs", () => {
 
 	it("stateExt ausente → sin -e de exención", () => {
 		const d = dirs(false);
-		expect(buildPiArgs(r({}), d)).toEqual(["--no-skills", "--no-extensions"]);
+		expect(buildPiArgs(r({}), d)).toEqual(["--no-skills", "--no-extensions", "--no-context-files"]);
 	});
 	it("nombre de skill irresoluble → throw", () => {
 		const d = dirs(true);
@@ -111,6 +114,7 @@ describe("buildPiArgs — auto-exención de pi-herdr en hijos (spec 005 D2b)", (
 			d.stateExt,
 			"-e",
 			join(d.extensions, "pi-herdr", "index.ts"),
+			"--no-context-files",
 		]);
 	});
 	it("extensions lista + exempt → dedup si el usuario ya la pidió", () => {
@@ -120,22 +124,53 @@ describe("buildPiArgs — auto-exención de pi-herdr en hijos (spec 005 D2b)", (
 		writeFileSync(entry, "// herdr");
 		const args = buildPiArgs(r({ extensions: ["pi-herdr"] }), d, { exemptExtensions: ["pi-herdr"] });
 		expect(args.filter((a) => a === entry).length).toBe(1);
-		expect(args.at(-1)).toBe(entry);
+		// sigue siendo el último -e: tras él solo va el flag de context files (spec 008 D1)
+		expect(args.slice(-2)).toEqual([entry, "--no-context-files"]);
 	});
 	it("extensions:true → SIN exención (herencia natural, intacto)", () => {
 		const d = dirs(true);
 		mkdirSync(join(d.extensions, "pi-herdr"), { recursive: true });
 		writeFileSync(join(d.extensions, "pi-herdr", "index.ts"), "// herdr");
-		expect(buildPiArgs(r({ extensions: true }), d, { exemptExtensions: ["pi-herdr"] })).toEqual(["--no-skills"]);
+		expect(buildPiArgs(r({ extensions: true }), d, { exemptExtensions: ["pi-herdr"] })).toEqual(["--no-skills", "--no-context-files"]);
 	});
 	it("exempt irresoluble (no instalado) → se omite en silencio", () => {
 		const d = dirs(true);
-		expect(buildPiArgs(r({}), d, { exemptExtensions: ["pi-herdr"] })).toEqual(["--no-skills", "--no-extensions", "-e", d.stateExt]);
+		expect(buildPiArgs(r({}), d, { exemptExtensions: ["pi-herdr"] })).toEqual(["--no-skills", "--no-extensions", "-e", d.stateExt, "--no-context-files"]);
 	});
 	it("sin opts → args idénticos a hoy (regresión)", () => {
 		const d = dirs(true);
 		mkdirSync(join(d.extensions, "pi-herdr"), { recursive: true });
 		writeFileSync(join(d.extensions, "pi-herdr", "index.ts"), "// herdr");
-		expect(buildPiArgs(r({}), d)).toEqual(["--no-skills", "--no-extensions", "-e", d.stateExt]);
+		expect(buildPiArgs(r({}), d)).toEqual(["--no-skills", "--no-extensions", "-e", d.stateExt, "--no-context-files"]);
+	});
+});
+
+describe("buildPiArgs — contextFiles (spec 008 D1)", () => {
+	it("contextFiles false → --no-context-files tras las extensiones", () => {
+		const d = dirs(true);
+		expect(buildPiArgs(r({ contextFiles: false }), d)).toEqual(["--no-skills", "--no-extensions", "-e", d.stateExt, "--no-context-files"]);
+	});
+	it("contextFiles true → sin flag (discovery nativo)", () => {
+		const d = dirs(true);
+		expect(buildPiArgs(r({ contextFiles: true }), d)).toEqual(["--no-skills", "--no-extensions", "-e", d.stateExt]);
+	});
+});
+
+describe("buildPiArgs — appendSystemPrompt (spec 008 D2)", () => {
+	it("appendSystemPrompt → --append-system-prompt <valor> al final", () => {
+		const d = dirs(true);
+		expect(buildPiArgs(r({ appendSystemPrompt: "Eres un revisor meticuloso" }), d)).toEqual(
+			["--no-skills", "--no-extensions", "-e", d.stateExt, "--no-context-files", "--append-system-prompt", "Eres un revisor meticuloso"]);
+	});
+	it("appendSystemPrompt ausente → sin flag", () => {
+		const d = dirs(true);
+		const args = buildPiArgs(r({}), d);
+		expect(args).not.toContain("--append-system-prompt");
+	});
+	it("composición: contextFiles true + append → ambos flags", () => {
+		const d = dirs(true);
+		const args = buildPiArgs(r({ contextFiles: true, appendSystemPrompt: "x" }), d);
+		expect(args).not.toContain("--no-context-files");
+		expect(args.slice(-2)).toEqual(["--append-system-prompt", "x"]);
 	});
 });

@@ -304,6 +304,20 @@ describe("herdr_agents", () => {
 		expect(lines.some((l) => l.includes("dos") && l.includes("--no-skills") && l.includes("--skill"))).toBe(true);
 		expect(lines.some((l) => l.includes("dos") && l.includes("closed") && l.includes("workspace") && l.includes("hd/dos"))).toBe(true);
 	});
+
+	it("pinta los flags de context files/prompt en la línea del agente (spec 008 R9/D6)", () => {
+		const registry = new Registry();
+		registry.add({
+			...baseRecord,
+			agent: "tres",
+			piArgs: ["--no-skills", "--no-extensions", "-e", "/x/state.ts", "--no-context-files", "--append-system-prompt", "Eres un revisor meticuloso"],
+		});
+		const out = listDispatches({ ...makeDeps({ registry }).deps, registry });
+		const line = out.split("\n").find((l) => l.includes("tres"))!;
+		expect(line).toContain("--no-context-files");
+		expect(line).toContain("--append-system-prompt");
+		expect(line).toContain("Eres un revisor meticuloso");
+	});
 });
 
 describe("dispatch — skills/extensions", () => {
@@ -326,15 +340,15 @@ describe("dispatch — skills/extensions", () => {
 		return d;
 	}
 
-	it("default: piArgs al agentStart tras -- (--no-skills --no-extensions -e state) y en el record", async () => {
+	it("default: piArgs al agentStart tras -- (--no-skills --no-extensions -e state --no-context-files) y en el record", async () => {
 		const { run, calls } = fakeRun(routes);
 		const registry = new Registry();
 		const { deps } = makeDeps({ run, registry, resourceDirs: resDirsFixture() });
 		const r = await dispatch(deps, { task: "revisa el login" }, { HERDR_ENV: "1" });
 		const startCall = calls.find((c) => c.args[1] === "start")!;
 		const dash = startCall.args.indexOf("--");
-		expect(startCall.args.slice(dash + 1)).toEqual(["--no-skills", "--no-extensions", "-e", deps.resourceDirs.stateExt]);
-		expect(registry.get(r.agent)!.piArgs).toEqual(["--no-skills", "--no-extensions", "-e", deps.resourceDirs.stateExt]);
+		expect(startCall.args.slice(dash + 1)).toEqual(["--no-skills", "--no-extensions", "-e", deps.resourceDirs.stateExt, "--no-context-files"]);
+		expect(registry.get(r.agent)!.piArgs).toEqual(["--no-skills", "--no-extensions", "-e", deps.resourceDirs.stateExt, "--no-context-files"]);
 	});
 
 	it("config skills:true → child SIN --no-skills", async () => {
@@ -392,6 +406,65 @@ describe("dispatch — skills/extensions", () => {
 		await dispatch(deps, { task: "revisa el login otra" }, { HERDR_ENV: "1" });
 		const c2 = calls.filter((c) => c.args[1] === "start")[1]!.args;
 		expect(c2).not.toContain("--no-skills");
+	});
+
+	it("contextFiles:true param → SIN --no-context-files", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run, resourceDirs: resDirsFixture() });
+		await dispatch(deps, { task: "revisa el login", contextFiles: true }, { HERDR_ENV: "1" });
+		const startCall = calls.find((c) => c.args[1] === "start")!;
+		expect(startCall.args).not.toContain("--no-context-files");
+		expect(startCall.args).toContain("--no-skills"); // el resto de flags intacto
+	});
+
+	it("config contextFiles:true + param false explícito → param gana (flag presente)", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run, resourceDirs: resDirsFixture(), config: { contextFiles: true } });
+		await dispatch(deps, { task: "revisa el login", contextFiles: false }, { HERDR_ENV: "1" });
+		const startCall = calls.find((c) => c.args[1] === "start")!;
+		expect(startCall.args).toContain("--no-context-files");
+	});
+
+	it("kind!=pi con contextFiles config explícita (aunque valga builtin) → error temprano", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run, resourceDirs: resDirsFixture(), config: { contextFiles: false } });
+		await expect(dispatch(deps, { task: "x", kind: "claude" }, { HERDR_ENV: "1" })).rejects.toThrow(/contextFiles/);
+		expect(calls.filter((c) => c.args[1] === "create")).toHaveLength(0);
+	});
+
+	it("param appendSystemPrompt texto con espacios → valor entero en el passthrough y el record", async () => {
+		const { run, calls } = fakeRun(routes);
+		const registry = new Registry();
+		const { deps } = makeDeps({ run, registry, resourceDirs: resDirsFixture() });
+		const r = await dispatch(deps, { task: "revisa el login", appendSystemPrompt: "Eres un revisor meticuloso" }, { HERDR_ENV: "1" });
+		const startCall = calls.find((c) => c.args[1] === "start")!;
+		const dash = startCall.args.indexOf("--");
+		expect(startCall.args.slice(dash + 1)).toEqual(
+			["--no-skills", "--no-extensions", "-e", deps.resourceDirs.stateExt, "--no-context-files", "--append-system-prompt", "Eres un revisor meticuloso"]);
+		expect(registry.get(r.agent)!.piArgs).toContain("Eres un revisor meticuloso");
+	});
+
+	it("param appendSystemPrompt whitespace-only → error ANTES de crear tab", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run, resourceDirs: resDirsFixture() });
+		await expect(dispatch(deps, { task: "x", appendSystemPrompt: "   " }, { HERDR_ENV: "1" })).rejects.toThrow(/appendSystemPrompt/);
+		expect(calls.filter((c) => c.args[1] === "create")).toHaveLength(0);
+	});
+
+	it("config appendSystemPrompt → flag presente sin param, path intacto (R6-style)", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run, resourceDirs: resDirsFixture(), config: { appendSystemPrompt: "/p/prompt.md" } });
+		await dispatch(deps, { task: "revisa el login" }, { HERDR_ENV: "1" });
+		const startCall = calls.find((c) => c.args[1] === "start")!;
+		expect(startCall.args).toContain("--append-system-prompt");
+		expect(startCall.args).toContain("/p/prompt.md"); // passthrough literal: sin resolver el path
+	});
+
+	it("kind!=pi con appendSystemPrompt param → error temprano", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run, resourceDirs: resDirsFixture() });
+		await expect(dispatch(deps, { task: "x", kind: "claude", appendSystemPrompt: "y" }, { HERDR_ENV: "1" })).rejects.toThrow(/appendSystemPrompt/);
+		expect(calls.filter((c) => c.args[1] === "create")).toHaveLength(0);
 	});
 });
 

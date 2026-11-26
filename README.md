@@ -8,7 +8,7 @@ Requiere correr dentro de herdr (`HERDR_ENV=1`).
 
 | Tool | Propósito |
 |---|---|
-| `herdr_dispatch` | Despacha un agente visible (default: tab en la workspace actual, kind pi) y devuelve `{agent, paneId, taskId}` al instante. Params: `task` (requerida), `name`, `cwd`, `topology` (tab\|pane\|workspace), `kind`, `worktree`, `keepOpen`, `skills`, `extensions`. |
+| `herdr_dispatch` | Despacha un agente visible (default: tab en la workspace actual, kind pi) y devuelve `{agent, paneId, taskId}` al instante. Params: `task` (requerida), `name`, `cwd`, `topology` (tab\|pane\|workspace), `kind`, `worktree`, `keepOpen`, `skills`, `extensions`, `contextFiles`, `appendSystemPrompt`. |
 | `herdr_prompt` | Segunda ronda a un agente vivo de esta sesión. `interrupt: true`: encara además el tool call colgado — esc al pane si el agente está `working` (abort; pi: `app.interrupt`) para que el steering encolado arranque ya. |
 | `herdr_read` | Salida del agente (recent-unwrapped, default 200 líneas), limpia de chrome del TUI de pi: reglas full-width, statusline y padding no llegan al consumidor. |
 | `herdr_stop` | Abandona ya: cierra su tab/pane/workspace y limpia su worktree. |
@@ -73,7 +73,18 @@ Por defecto el agente despachado arranca **limpio**: `--no-skills --no-extension
 
 - `skills: false` (default) — sin skills · `skills: true` — herencia nativa completa · `skills: ["writing-specs", "/abs/SKILL.md"]` — solo esas (nombres o paths, resueltos en el padre antes de crear nada).
 - `extensions` igual; nombres resueltos de `~/.pi/agent/extensions`, `packages[]`/`extensions[]` de settings (`npm:`, `git:`), o `builtin:<name>`/paths directos.
-- `kind` distinto de `pi` + skills/extensions → error temprano.
+- `kind` distinto de `pi` + skills/extensions/contextFiles/appendSystemPrompt → error temprano.
+
+## Context files y system prompt del agente despachado
+
+Por defecto el agente también nace sin context files: `--no-context-files` — system prompt base de pi (coding assistant), **sin ningún AGENTS.md** (ni el global de `~/.pi/agent/AGENTS.md` ni el del repo/worktree). Motivo: heredar "por accidente" el rol de un AGENTS.md ajeno (p.ej. un orquestador que dice "no trabajes tú") es silencioso y contraproducente — la task debe llevar el contexto que el agente necesita.
+
+- `contextFiles: false` (default) — `--no-context-files`, trade-off incluido: TAMBIÉN se pierden los AGENTS.md del repo (convenciones de proyecto). Quien los quiera: meterlos en la task o pasar `contextFiles: true` (que arrastra también el global — pi no soporta discovery selectivo).
+- `contextFiles: true` — discovery nativo íntegro de pi (global + repo). Cuidado con AGENTS.md globales con roles de orquestador.
+- `AGENTS.override.md` NO es alternativa: solo reemplaza en su mismo directorio, no apaga el global.
+- `appendSystemPrompt: "<texto o path>"` — añade una sección al system prompt del agente (`--append-system-prompt`); pi lee el path si existe y si no lo trata como texto literal (herdr NO resuelve ni valida: passthrough intacto). Con valor CLI, el discovery de `APPEND_SYSTEM.md` se ignora (la fuente CLI gana). Composición libre: `contextFiles: true` + append custom conviven.
+- Persistido como default: `/herdr config appendSystemPrompt /path/worker-prompt.md` (o `config contextFiles true`); `reset appendSystemPrompt` lo borra (vuelve a ausente).
+- Los piArgs resultantes viajan en el `DispatchRecord` y `herdr_agents` los pinta (`pi: …`) — el default efectivo siempre es visible.
 
 ## Defaults configurables: `/herdr`
 
@@ -87,7 +98,7 @@ Estilo turnkit: wizard + autocompletado + persistencia en `$PI_HOME/extensions-c
 /herdr reset [key]
 ```
 
-Los defaults: `skills`, `extensions`, `topology`, `kind`, `keepOpen`, `worktree`, `board`. Jerarquía: **param de la tool > config > builtin**.
+Los defaults: `skills`, `extensions`, `topology`, `kind`, `keepOpen`, `worktree`, `board`, `contextFiles`, `appendSystemPrompt`. Jerarquía: **param de la tool > config > builtin**.
 
 ## Auto-dagr (spec 005)
 

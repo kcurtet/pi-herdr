@@ -65,6 +65,16 @@ describe("/herdr bare", () => {
 		expect(msg).toMatch(/extensions.*builtin|extensions.*default/);
 		expect(msg).toContain("/herdr config");
 	});
+
+	it("config inválida en las keys nuevas → warning visible en el status (spec 008 R8/GWT8)", async () => {
+		const { cmd, ctx, notifies, configPath } = setup();
+		injectRaw(configPath, { contextFiles: "si", appendSystemPrompt: "" });
+		await cmd.handler("", ctx);
+		const msg = notifies[0]!.msg;
+		expect(msg).toContain("⚠ config");
+		expect(msg).toContain("contextFiles");
+		expect(msg).toContain("appendSystemPrompt");
+	});
 });
 
 describe("/herdr config <key> <valor>", () => {
@@ -172,7 +182,7 @@ describe("completions", () => {
 	it("posición 1: keys para config y reset", () => {
 		const { cmd } = setup();
 		const vals = (p: string) => (cmd.completions(p) ?? []).map((i) => i.value);
-		expect(vals("config ")).toEqual(["skills ", "extensions ", "topology ", "kind ", "keepOpen ", "worktree ", "board "]);
+		expect(vals("config ")).toEqual(["skills ", "extensions ", "topology ", "kind ", "keepOpen ", "worktree ", "board ", "contextFiles ", "appendSystemPrompt "]);
 		expect(vals("config sk")).toEqual(["skills "]);
 		expect(vals("reset sk")).toEqual(["skills "]);
 	});
@@ -228,5 +238,82 @@ describe("/herdr config board (spec 007 D6)", () => {
 		setQueue(["board", "off", "Done"]);
 		await cmd.handler("config", ctx);
 		expect(read(configPath)).toEqual({ board: "off" });
+	});
+});
+
+describe("/herdr — contextFiles y appendSystemPrompt (spec 008 D5)", () => {
+	it("bare: muestra las dos keys con origen; ausente se pinta '(ausente)'", async () => {
+		const { cmd, ctx, notifies } = setup({ contextFiles: true });
+		await cmd.handler("", ctx);
+		const msg = notifies[0]!.msg;
+		expect(msg).toContain("contextFiles");
+		expect(msg).toMatch(/contextFiles\s+true \(config\)/);
+		expect(msg).toMatch(/appendSystemPrompt\s+\(ausente\) \(builtin\)/);
+	});
+
+	it("config contextFiles true → persiste", async () => {
+		const { cmd, ctx, configPath } = setup();
+		await cmd.handler("config contextFiles true", ctx);
+		expect(read(configPath)).toEqual({ contextFiles: true });
+	});
+
+	it("config appendSystemPrompt 'texto largo' → persiste entero (join de parts)", async () => {
+		const { cmd, ctx, configPath } = setup();
+		await cmd.handler("config appendSystemPrompt Eres un revisor meticuloso", ctx);
+		expect(read(configPath)).toEqual({ appendSystemPrompt: "Eres un revisor meticuloso" });
+	});
+
+	it("config appendSystemPrompt sin valor → error, hint de texto libre y sin cambio", async () => {
+		const { cmd, ctx, configPath, notifies } = setup({ keepOpen: true });
+		await cmd.handler("config appendSystemPrompt", ctx);
+		expect(read(configPath)).toEqual({ keepOpen: true });
+		const err = notifies.find((n) => n.level === "error");
+		expect(err?.msg).toMatch(/texto o path/);
+	});
+
+	it("reset appendSystemPrompt → key borrada del fichero crudo (ausente), otras intactas", async () => {
+		const { cmd, ctx, configPath } = setup();
+		injectRaw(configPath, { appendSystemPrompt: "x", kind: "claude" });
+		await cmd.handler("reset appendSystemPrompt", ctx);
+		const raw = readRaw(configPath);
+		expect("appendSystemPrompt" in raw).toBe(false);
+		expect(raw.kind).toBe("claude");
+	});
+
+	it("wizard appendSystemPrompt: usa ui.input cuando existe", async () => {
+		const { cmd, ctx, configPath, setQueue } = setup();
+		const titles: string[] = [];
+		ctx.ui.input = async (title) => {
+			titles.push(title);
+			return "Eres un revisor meticuloso";
+		};
+		setQueue(["appendSystemPrompt", "Done"]);
+		await cmd.handler("config", ctx);
+		expect(read(configPath)).toEqual({ appendSystemPrompt: "Eres un revisor meticuloso" });
+		expect(titles).toHaveLength(1);
+		expect(titles[0]).toMatch(/appendSystemPrompt/);
+	});
+
+	it("wizard sin ui.input → notify usage sin crash, nada persistido", async () => {
+		const { cmd, ctx, configPath, notifies, setQueue } = setup();
+		setQueue(["appendSystemPrompt", "Done"]);
+		await cmd.handler("config", ctx);
+		expect(read(configPath)).toEqual({});
+		expect(notifies.some((n) => /config appendSystemPrompt/.test(n.msg))).toBe(true);
+	});
+
+	it("completions: contextFiles → true|false; appendSystemPrompt → sin opciones", () => {
+		const { cmd } = setup();
+		const vals = (p: string) => (cmd.completions(p) ?? []).map((i) => i.value);
+		expect(vals("config contextFiles ")).toEqual(["true", "false"]);
+		expect(vals("config appendSystemPrompt ")).toEqual([]);
+	});
+
+	it("M3: set contextFiles con kind≠pi en config → warning de combinación no despachable", async () => {
+		const { cmd, ctx, notifies, configPath } = setup({ kind: "claude" });
+		await cmd.handler("config contextFiles true", ctx);
+		expect(read(configPath)).toEqual({ kind: "claude", contextFiles: true });
+		const warn = notifies.find((n) => n.level === "warning");
+		expect(warn?.msg).toMatch(/contextFiles/);
 	});
 });
