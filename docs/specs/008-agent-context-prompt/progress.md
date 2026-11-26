@@ -1,5 +1,7 @@
 # Ledger — plan: docs/specs/008-agent-context-prompt/plan.md
 
+Task 4: complete (commit d7c8e7a, tests: npx vitest run → 473 passed / 19 files, tsc --noEmit limpio). Plan 008 cerrado (T1–T4): 4 commits de tarea + 4 chore(ledger). Sin residuales ni minors diferidos. R9 ya cubierto: piArgs persisten en DispatchRecord y herdr_agents los pinta (tests de record de T1/T2).
+
 Task 3: complete (commit f2cf092, tests: npx vitest run → 473 passed / 19 files, tsc --noEmit limpio)
 
 Ruling: el notify del wizard sin ui.input lleva level "info" (no error) — el plan no fija el nivel; es un hint de alternativa (usa config <key> <valor>), no un fallo de input del usuario; coste si me equivoco: cosmético (un toast info donde iría un warning).
