@@ -103,7 +103,7 @@ describe("DagrRecorder.init", () => {
 		const stateDir = tmpStateDir();
 		const { r: r1 } = await initRecorder({ stateDir });
 		r1.born({ agent: "builder", paneId: "w1:p3", title: "tarea uno", blocked: false });
-		r1.canceled("builder", "herdr_stop");
+		r1.canceled("builder", "dispatch_stop");
 		await r1.flush();
 		const { r: r2 } = await initRecorder({ stateDir });
 		const doc = readDoc(r2);

@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { makeHerdrCommand, type CommandCtxLike } from "../src/command.ts";
+import { makeDispatchCommand, type CommandCtxLike } from "../src/command.ts";
 import { loadDefaults, saveDefaults, type DispatchDefaults } from "../src/config.ts";
 
 const tmpDirs: string[] = [];
@@ -25,7 +25,7 @@ function setup(saved: DispatchDefaults = {}, options?: { skillNames?: string[]; 
 		kinds: ["pi", "claude", "codex"],
 		onBoardChange: (v: "on" | "off") => boardChanges.push(v),
 	};
-	const cmd = makeHerdrCommand(deps);
+	const cmd = makeDispatchCommand(deps);
 	const notifies: { msg: string; level: string }[] = [];
 	const selects: string[] = [];
 	let queue: string[] = [];
@@ -53,7 +53,7 @@ function injectRaw(p: string, defaults: Record<string, unknown>): void {
 const readRaw = (p: string): Record<string, unknown> =>
 	(JSON.parse(readFileSync(p, "utf8")) as { defaults: Record<string, unknown> }).defaults;
 
-describe("/herdr bare", () => {
+describe("/dispatch bare", () => {
 	it("muestra los 6 defaults con origen y la ayuda", async () => {
 		const { cmd, ctx, notifies } = setup({ skills: true });
 		await cmd.handler("", ctx);
@@ -63,7 +63,7 @@ describe("/herdr bare", () => {
 		}
 		expect(msg).toMatch(/skills.*config/); // origen
 		expect(msg).toMatch(/extensions.*builtin|extensions.*default/);
-		expect(msg).toContain("/herdr config");
+		expect(msg).toContain("/dispatch config");
 	});
 
 	it("config inválida en las keys nuevas → warning visible en el status (spec 008 R8/GWT8)", async () => {
@@ -77,7 +77,7 @@ describe("/herdr bare", () => {
 	});
 });
 
-describe("/herdr config <key> <valor>", () => {
+describe("/dispatch config <key> <valor>", () => {
 	it("bool y lista y enum", async () => {
 		const { cmd, ctx, configPath } = setup();
 		await cmd.handler("config skills true", ctx);
@@ -104,7 +104,7 @@ describe("/herdr config <key> <valor>", () => {
 	});
 });
 
-describe("/herdr config — preservación de claves crudas (M2)", () => {
+describe("/dispatch config — preservación de claves crudas (M2)", () => {
 	it("guardar un default NO elimina otras claves del fichero (p.ej. inválidas)", async () => {
 		const { cmd, ctx, configPath } = setup();
 		injectRaw(configPath, { topology: "Matrix", kind: "claude" });
@@ -124,7 +124,7 @@ describe("/herdr config — preservación de claves crudas (M2)", () => {
 	});
 });
 
-describe("/herdr config — aviso de combinación no despachable (M3)", () => {
+describe("/dispatch config — aviso de combinación no despachable (M3)", () => {
 	it("set skills con kind≠pi configurado → warning", async () => {
 		const { cmd, ctx, notifies, configPath } = setup({ kind: "claude" });
 		await cmd.handler("config skills true", ctx);
@@ -146,7 +146,7 @@ describe("/herdr config — aviso de combinación no despachable (M3)", () => {
 	});
 });
 
-describe("/herdr reset", () => {
+describe("/dispatch reset", () => {
 	it("reset total y por key", async () => {
 		const { cmd, ctx, configPath } = setup({ skills: true, topology: "pane" });
 		await cmd.handler("reset skills", ctx);
@@ -182,7 +182,7 @@ describe("completions", () => {
 	it("posición 1: keys para config y reset", () => {
 		const { cmd } = setup();
 		const vals = (p: string) => (cmd.completions(p) ?? []).map((i) => i.value);
-		expect(vals("config ")).toEqual(["skills ", "extensions ", "topology ", "kind ", "keepOpen ", "worktree ", "board ", "contextFiles ", "appendSystemPrompt "]);
+		expect(vals("config ")).toEqual(["skills ", "extensions ", "topology ", "kind ", "keepOpen ", "worktree ", "board ", "contextFiles ", "appendSystemPrompt ", "backend "]);
 		expect(vals("config sk")).toEqual(["skills "]);
 		expect(vals("reset sk")).toEqual(["skills "]);
 	});
@@ -197,7 +197,42 @@ describe("completions", () => {
 	});
 });
 
-describe("/herdr bare — flags dagr readonly (spec 005 D5)", () => {
+describe("/dispatch config backend (spec 009 D2)", () => {
+	it("bare: muestra backend con origen — builtin auto", async () => {
+		const { cmd, ctx, notifies } = setup();
+		await cmd.handler("", ctx);
+		expect(notifies[0]!.msg).toMatch(/backend\s+auto \(builtin\)/);
+	});
+
+	it("config backend herdr → persiste", async () => {
+		const { cmd, ctx, configPath } = setup();
+		await cmd.handler("config backend herdr", ctx);
+		expect(read(configPath)).toEqual({ backend: "herdr" });
+	});
+
+	it("valor inválido → error y no cambia", async () => {
+		const { cmd, ctx, configPath, notifies } = setup({ keepOpen: true });
+		await cmd.handler("config backend x", ctx);
+		expect(read(configPath)).toEqual({ keepOpen: true });
+		expect(notifies.some((n) => n.level === "error")).toBe(true);
+	});
+
+	it("wizard lista backend con opciones auto | herdr | local", async () => {
+		const { cmd, ctx, configPath, setQueue } = setup();
+		setQueue(["backend", "local", "Done"]);
+		await cmd.handler("config", ctx);
+		expect(read(configPath)).toEqual({ backend: "local" });
+	});
+
+	it("completions: backend → auto|herdr|local; aparece en las keys", () => {
+		const { cmd } = setup();
+		const vals = (p: string) => (cmd.completions(p) ?? []).map((i) => i.value);
+		expect(vals("config backend ")).toEqual(["auto", "herdr", "local"]);
+		expect(vals("config ")).toContain("backend ");
+	});
+});
+
+describe("/dispatch bare — flags dagr readonly (spec 005 D5)", () => {
 	it("muestra herdr_dagr/herdr_dagr_children con origen", async () => {
 		const s = setup();
 		await s.cmd.handler("", s.ctx);
@@ -207,7 +242,7 @@ describe("/herdr bare — flags dagr readonly (spec 005 D5)", () => {
 	});
 });
 
-describe("/herdr config board (spec 007 D6)", () => {
+describe("/dispatch config board (spec 007 D6)", () => {
 	it("config board off → persiste y llama onBoardChange(off)", async () => {
 		const { cmd, ctx, configPath, boardChanges } = setup();
 		await cmd.handler("config board off", ctx);
@@ -241,7 +276,7 @@ describe("/herdr config board (spec 007 D6)", () => {
 	});
 });
 
-describe("/herdr — contextFiles y appendSystemPrompt (spec 008 D5)", () => {
+describe("/dispatch — contextFiles y appendSystemPrompt (spec 008 D5)", () => {
 	it("bare: muestra las dos keys con origen; ausente se pinta '(ausente)'", async () => {
 		const { cmd, ctx, notifies } = setup({ contextFiles: true });
 		await cmd.handler("", ctx);

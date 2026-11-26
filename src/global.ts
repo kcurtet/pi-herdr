@@ -1,9 +1,10 @@
 /**
  * Modo global (spec 004): ver, leer y VIGILAR agentes que esta sesión no despachó.
  *
- * Activado por PI_HERDR_SCOPE=global en el entorno de la sesión (D1). Los agentes
- * ajenos son de solo lectura + vigilancia (D2): nunca se cierran ni se promptean desde
- * aquí, y su watcher no pasa por settle.ts (D4).
+ * Activado por PI_DISPATCH_SCOPE=global en el entorno de la sesión (D1; spec 009
+ * D5: PI_HERDR_SCOPE aceptado como legacy — la nueva manda si está presente). Los
+ * agentes ajenos son de solo lectura + vigilancia (D2): nunca se cierran ni se
+ * promptean desde aquí, y su watcher no pasa por settle.ts (D4).
  */
 import { agentList, agentRead, type RunFn } from "./herdr.ts";
 import { armWatcher, type WatchDeps, type WatchEvent, type WatchHandle } from "./watch.ts";
@@ -11,7 +12,9 @@ import { armWatcher, type WatchDeps, type WatchEvent, type WatchHandle } from ".
 export type Scope = "session" | "global";
 
 export function scopeFrom(env: Record<string, string | undefined>): Scope {
-	return env.PI_HERDR_SCOPE?.trim().toLowerCase() === "global" ? "global" : "session";
+	// spec 009 D5: PI_DISPATCH_SCOPE manda; PI_HERDR_SCOPE solo si la nueva no está
+	const raw = env.PI_DISPATCH_SCOPE !== undefined ? env.PI_DISPATCH_SCOPE : env.PI_HERDR_SCOPE;
+	return raw?.trim().toLowerCase() === "global" ? "global" : "session";
 }
 
 /** Info de `herdr agent list` que usamos (el resto de campos se ignora). */
@@ -76,7 +79,7 @@ export interface Project {
 
 /**
  * Agrupa por workspace (= proyecto). Orquestador = agente sin nombre (lo lanzó la persona);
- * trabajadores = agentes con nombre (los despacha pi-herdr). Lo bloqueado primero.
+ * trabajadores = agentes con nombre (los despacha pi-dispatch). Lo bloqueado primero.
  */
 export function groupByProject(agents: GlobalAgent[], workspaces: Workspace[], selfPane?: string): Project[] {
 	const labels = new Map(workspaces.map((w) => [w.workspace_id, w.label || w.workspace_id]));
@@ -106,7 +109,7 @@ function agentLine(a: GlobalAgent, home: string | undefined): string {
 	return parts.join(" · ");
 }
 
-/** herdr_agents en modo global: un bloque por proyecto, orquestador y trabajadores. */
+/** dispatch_agents en modo global: un bloque por proyecto, orquestador y trabajadores. */
 export function formatByProject(projects: Project[], home = process.env.HOME): string {
 	if (projects.length === 0) return "No hay agentes en herdr.";
 	const out: string[] = [];
@@ -203,7 +206,7 @@ export class Watches {
 	async watch(target: string, opts: { keep?: boolean; label?: string } = {}): Promise<string> {
 		if (this.handles.has(target)) return `Ya estaba vigilando ${target}.`;
 		const found = await findAgent(this.deps.run, target);
-		if (!found) throw new Error(`pi-herdr: no hay ningún agente "${target}" en herdr (usa herdr_agents).`);
+		if (!found) throw new Error(`pi-dispatch: no hay ningún agente "${target}" en herdr (usa dispatch_agents).`);
 		const label = opts.label || describe(found);
 		const arm = this.deps.arm ?? armWatcher;
 		const verifyAgent = async (t: string): Promise<boolean> => !!(await findAgent(this.deps.run, t));

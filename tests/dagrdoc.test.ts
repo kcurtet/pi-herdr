@@ -140,7 +140,7 @@ describe("ciclo de vida D0 (reducers)", () => {
 		expect(task.state).toBe("working");
 		const a2 = task.attempts[1]!;
 		expect(a2).toMatchObject({ id: "b-1·a2", n: 2, state: "working" });
-		expect(a2.cause).toEqual({ type: "followup", ref: "b-1·a1", reason: "herdr_prompt: otra ronda" });
+		expect(a2.cause).toEqual({ type: "followup", ref: "b-1·a1", reason: "dispatch_prompt: otra ronda" });
 		expect(a2.liveness?.prompt_acknowledged).toBe(true);
 		// prompt rechazado con agent_blocked sobre tarea ya blocked: idempotente
 		taskBlocked(doc, "b", t(4));
@@ -181,12 +181,12 @@ describe("ciclo de vida D0 (reducers)", () => {
 	it("canceled → task canceled + intento lost con receipt", () => {
 		const doc = newDoc({ sessionId: "s1", title: "x", now: T0 });
 		taskBorn(doc, { agent: "b", paneId: "w1:p3", title: "t", blocked: false, now: t(1) });
-		taskCanceled(doc, "b", "herdr_stop", t(2));
+		taskCanceled(doc, "b", "dispatch_stop", t(2));
 		const task = doc.tasks[0]!;
 		expect(task.state).toBe("canceled");
 		expect(task.attempts[0]).toMatchObject({
 			state: "lost",
-			outcome: { result: "lost", evidence: "verified", receipt: "herdr_stop" },
+			outcome: { result: "lost", evidence: "verified", receipt: "dispatch_stop" },
 		});
 	});
 
@@ -270,12 +270,12 @@ describe("reconciliación de intentos al cierre del pane (issue #20 / W209)", ()
 		checkStrict(doc);
 	});
 
-	it("canceled (herdr_stop/fin de sesión) reconcilia igual: intentos lost con el receipt", () => {
+	it("canceled (dispatch_stop/fin de sesión) reconcilia igual: intentos lost con el receipt", () => {
 		const doc = docW209();
-		taskCanceled(doc, "impl", "herdr_stop", t(3));
+		taskCanceled(doc, "impl", "dispatch_stop", t(3));
 		const task = doc.tasks[0]!;
 		expect(task.state).toBe("canceled");
-		expect(task.attempts.every((a) => a.state === "lost" && a.outcome?.receipt === "herdr_stop")).toBe(true);
+		expect(task.attempts.every((a) => a.state === "lost" && a.outcome?.receipt === "dispatch_stop")).toBe(true);
 		checkStrict(doc);
 	});
 });
@@ -285,7 +285,7 @@ describe("nextTaskId — ids estables por sesión+nombre+contador", () => {
 		const doc = newDoc({ sessionId: "s1", title: "x", now: T0 });
 		expect(nextTaskId(doc, "builder")).toBe("builder-1");
 		taskBorn(doc, { agent: "builder", paneId: "w1:p1", title: "t", blocked: false, now: t(1) });
-		taskCanceled(doc, "builder", "herdr_stop", t(2));
+		taskCanceled(doc, "builder", "dispatch_stop", t(2));
 		expect(nextTaskId(doc, "builder")).toBe("builder-2");
 		taskBorn(doc, { agent: "builder", paneId: "w9:p9", title: "t2", blocked: false, now: t(3) });
 		expect(nextTaskId(doc, "builder")).toBe("builder-3");

@@ -1,6 +1,8 @@
 /**
- * Config persistida de pi-herdr (spec 002 D7/D8): defaults de dispatch en
- * $PI_HOME/extensions-config/pi-herdr.json, jerarquía param > config > builtin.
+ * Config persistida de pi-dispatch (spec 002 D7/D8; spec 009 D1 rename): defaults de dispatch en
+ * $PI_HOME/extensions-config/pi-dispatch.json (spec 009 D3: lectura con
+ * fallback del legacy pi-herdr.json, escrituras SIEMPRE al nuevo),
+ * jerarquía param > config > builtin.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -19,6 +21,8 @@ export interface DispatchDefaults {
 	/** Spec 007 D6: widget de subagentes on|off — viaja por el pipeline de
 	 * defaults aunque dispatch no lo consuma (letra de la spec). */
 	board?: "on" | "off";
+	/** Spec 009 D2: backend de despacho — auto|herdr|local; builtin "auto". */
+	backend?: "auto" | "herdr" | "local";
 }
 
 /** Resultado del merge: TODOS los keys resueltos (builtin incluido). */
@@ -33,6 +37,8 @@ export interface ResolvedDefaults {
 	/** Ausente por builtin (key EXPLÍCITA abajo: mergeInput itera Object.keys). */
 	appendSystemPrompt?: string;
 	board: "on" | "off";
+	/** Spec 009 D2: resuelto siempre (builtin "auto"). */
+	backend: "auto" | "herdr" | "local";
 }
 
 export const BUILTIN: ResolvedDefaults = {
@@ -47,9 +53,11 @@ export const BUILTIN: ResolvedDefaults = {
 	// iteraría este key y la config persistida jamás aplicaría
 	appendSystemPrompt: undefined,
 	board: "on",
+	backend: "auto", // spec 009 D2: herdr si HERDR_ENV, si no local (010)
 };
 
 export const TOPOLOGIES = ["tab", "pane", "workspace"] as const;
+export const BACKENDS = ["auto", "herdr", "local"] as const;
 
 function validSkillValue(v: unknown): boolean {
 	return v === true || v === false || (Array.isArray(v) && v.every((x) => typeof x === "string" && x.length > 0));
@@ -86,6 +94,12 @@ function validate(raw: unknown): { defaults: DispatchDefaults; warnings: string[
 	// spec 007 D6: board on|off (mismo patrón que worktree, parse on/off)
 	if (d.board === "on" || d.board === "off") out.board = d.board;
 	else if (d.board !== undefined) warnings.push(`board: valor no válido (${JSON.stringify(d.board)}) — se ignora`);
+	// spec 009 D2: enum propio (patrón board on|off) — inválido → warning y builtin
+	if ((BACKENDS as readonly string[]).includes(d.backend as string)) {
+		out.backend = d.backend as "auto" | "herdr" | "local";
+	} else if (d.backend !== undefined) {
+		warnings.push(`backend: valor no válido (${JSON.stringify(d.backend)}) — se ignora`);
+	}
 	return { defaults: out, warnings };
 }
 
@@ -93,7 +107,7 @@ function validate(raw: unknown): { defaults: DispatchDefaults; warnings: string[
 export interface DagrFlags {
 	enabled: boolean;
 	children: boolean;
-	/** Origen de cada flag para /herdr ("config" si se fijó explícitamente). */
+	/** Origen de cada flag para /dispatch ("config" si se fijó explícitamente). */
 	origin: { enabled: "config" | "builtin"; children: "config" | "builtin" };
 }
 
@@ -127,6 +141,26 @@ export function loadDefaults(path: string): { defaults: DispatchDefaults; warnin
 			origin: { enabled: enabled.origin, children: children.origin },
 		},
 	};
+}
+
+/**
+ * Migración de config (spec 009 D3): lectura con fallback del legacy
+ * pi-herdr.json SOLO si el nuevo no existe (mismos defaults/warnings/dagr,
+ * cero escritura — no se auto-escribe el nuevo); ambos → nuevo gana + warning
+ * informativo; ninguno → loadDefaults(new) ({}).
+ */
+export function loadConfigWithFallback(newPath: string, legacyPath: string): {
+	defaults: DispatchDefaults;
+	warnings: string[];
+	dagr: DagrFlags;
+} {
+	if (existsSync(newPath)) {
+		const r = loadDefaults(newPath);
+		if (!existsSync(legacyPath)) return r;
+		return { ...r, warnings: [...r.warnings, "config legacy pi-herdr.json ignorada"] };
+	}
+	if (existsSync(legacyPath)) return loadDefaults(legacyPath);
+	return loadDefaults(newPath);
 }
 
 /**

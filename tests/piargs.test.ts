@@ -12,7 +12,7 @@ afterEach(() => {
 });
 
 function dirs(withState: boolean): ResourceDirs {
-	const base = mkdtempSync(join(tmpdir(), "pi-herdr-args-"));
+	const base = mkdtempSync(join(tmpdir(), "pi-dispatch-args-"));
 	tmpDirs.push(base);
 	const d: ResourceDirs = {
 		piSkills: join(base, "skills"),
@@ -43,6 +43,7 @@ function r(over: Partial<ResolvedDefaults>): ResolvedDefaults {
 		board: "on", // spec 007 D6: board viaja por el pipeline de defaults
 		contextFiles: false, // spec 008 D1: default limpio
 		appendSystemPrompt: undefined, // spec 008 D2: builtin ausente (key explícita para mergeInput)
+		backend: "auto", // spec 009 D2: builtin auto
 		...over,
 	};
 }
@@ -102,45 +103,45 @@ describe("buildPiArgs", () => {
 	});
 });
 
-describe("buildPiArgs — auto-exención de pi-herdr en hijos (spec 005 D2b)", () => {
-	it("exemptExtensions con extensions false → -e pi-herdr tras la de estado", () => {
+describe("buildPiArgs — auto-exención de pi-dispatch en hijos (spec 005 D2b)", () => {
+	it("exemptExtensions con extensions false → -e pi-dispatch tras la de estado", () => {
 		const d = dirs(true);
-		mkdirSync(join(d.extensions, "pi-herdr"), { recursive: true });
-		writeFileSync(join(d.extensions, "pi-herdr", "index.ts"), "// herdr");
-		expect(buildPiArgs(r({}), d, { exemptExtensions: ["pi-herdr"] })).toEqual([
+		mkdirSync(join(d.extensions, "pi-dispatch"), { recursive: true });
+		writeFileSync(join(d.extensions, "pi-dispatch", "index.ts"), "// herdr");
+		expect(buildPiArgs(r({}), d, { exemptExtensions: ["pi-dispatch"] })).toEqual([
 			"--no-skills",
 			"--no-extensions",
 			"-e",
 			d.stateExt,
 			"-e",
-			join(d.extensions, "pi-herdr", "index.ts"),
+			join(d.extensions, "pi-dispatch", "index.ts"),
 			"--no-context-files",
 		]);
 	});
 	it("extensions lista + exempt → dedup si el usuario ya la pidió", () => {
 		const d = dirs(true);
-		const entry = join(d.extensions, "pi-herdr", "index.ts");
-		mkdirSync(join(d.extensions, "pi-herdr"), { recursive: true });
+		const entry = join(d.extensions, "pi-dispatch", "index.ts");
+		mkdirSync(join(d.extensions, "pi-dispatch"), { recursive: true });
 		writeFileSync(entry, "// herdr");
-		const args = buildPiArgs(r({ extensions: ["pi-herdr"] }), d, { exemptExtensions: ["pi-herdr"] });
+		const args = buildPiArgs(r({ extensions: ["pi-dispatch"] }), d, { exemptExtensions: ["pi-dispatch"] });
 		expect(args.filter((a) => a === entry).length).toBe(1);
 		// sigue siendo el último -e: tras él solo va el flag de context files (spec 008 D1)
 		expect(args.slice(-2)).toEqual([entry, "--no-context-files"]);
 	});
 	it("extensions:true → SIN exención (herencia natural, intacto)", () => {
 		const d = dirs(true);
-		mkdirSync(join(d.extensions, "pi-herdr"), { recursive: true });
-		writeFileSync(join(d.extensions, "pi-herdr", "index.ts"), "// herdr");
-		expect(buildPiArgs(r({ extensions: true }), d, { exemptExtensions: ["pi-herdr"] })).toEqual(["--no-skills", "--no-context-files"]);
+		mkdirSync(join(d.extensions, "pi-dispatch"), { recursive: true });
+		writeFileSync(join(d.extensions, "pi-dispatch", "index.ts"), "// herdr");
+		expect(buildPiArgs(r({ extensions: true }), d, { exemptExtensions: ["pi-dispatch"] })).toEqual(["--no-skills", "--no-context-files"]);
 	});
 	it("exempt irresoluble (no instalado) → se omite en silencio", () => {
 		const d = dirs(true);
-		expect(buildPiArgs(r({}), d, { exemptExtensions: ["pi-herdr"] })).toEqual(["--no-skills", "--no-extensions", "-e", d.stateExt, "--no-context-files"]);
+		expect(buildPiArgs(r({}), d, { exemptExtensions: ["pi-dispatch"] })).toEqual(["--no-skills", "--no-extensions", "-e", d.stateExt, "--no-context-files"]);
 	});
 	it("sin opts → args idénticos a hoy (regresión)", () => {
 		const d = dirs(true);
-		mkdirSync(join(d.extensions, "pi-herdr"), { recursive: true });
-		writeFileSync(join(d.extensions, "pi-herdr", "index.ts"), "// herdr");
+		mkdirSync(join(d.extensions, "pi-dispatch"), { recursive: true });
+		writeFileSync(join(d.extensions, "pi-dispatch", "index.ts"), "// herdr");
 		expect(buildPiArgs(r({}), d)).toEqual(["--no-skills", "--no-extensions", "-e", d.stateExt, "--no-context-files"]);
 	});
 });

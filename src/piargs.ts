@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { ResolvedDefaults } from "./config.ts";
 import { packageEntry, resolveExtensions, resolveSkills, type ResourceDirs } from "./resources.ts";
 
-/** La resolución por nombre puede dar un DIRECTORIO (p.ej. extensions/pi-herdr):
+/** La resolución por nombre puede dar un DIRECTORIO (p.ej. extensions/pi-dispatch):
  * -e espera un fichero → package.json pi.extensions[0] o index.ts. */
 function entryFile(p: string): string | undefined {
 	if (!existsSync(p)) return undefined;
@@ -25,7 +25,7 @@ function entryFile(p: string): string | undefined {
 	}
 }
 
-/** Exenciones automáticas extra (spec 005 D2b: pi-herdr en hijos). */
+/** Exenciones automáticas extra (spec 005 D2b: pi-dispatch en hijos). */
 export interface PiArgsOpts {
 	exemptExtensions?: string[];
 }
@@ -58,7 +58,7 @@ export function buildPiArgs(
 		}
 		// exención interna: estados exactos para el watcher (spec D3), sin duplicar
 		if (existsSync(d.stateExt) && !args.includes(d.stateExt)) args.push("-e", d.stateExt);
-		// exención de pi-herdr para hijos con grafo (spec 005 D2b): irresoluble → silencio
+		// exención de pi-dispatch para hijos con grafo (spec 005 D2b): irresoluble → silencio
 		for (const name of opts.exemptExtensions ?? []) {
 			try {
 				for (const resolved of resolveExtensions([name], d)) {

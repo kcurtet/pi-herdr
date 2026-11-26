@@ -39,7 +39,7 @@ function isPath(item: string): boolean {
 function resolveSkillItem(item: string, d: ResourceDirs): string {
 	if (isPath(item)) {
 		if (existsSync(item)) return item;
-		throw new Error(`pi-herdr: skill path inexistente: ${item}`);
+		throw new Error(`pi-dispatch: skill path inexistente: ${item}`);
 	}
 	const dirs = [d.piSkills, d.agentsSkills];
 	for (const dir of dirs) {
@@ -50,7 +50,7 @@ function resolveSkillItem(item: string, d: ResourceDirs): string {
 		const p = join(dir, `${item}.md`);
 		if (existsSync(p)) return p;
 	}
-	throw new Error(`pi-herdr: skill "${item}" no encontrada (buscado en: ${dirs.join(", ")})`);
+	throw new Error(`pi-dispatch: skill "${item}" no encontrada (buscado en: ${dirs.join(", ")})`);
 }
 
 interface ParsedSettings {
@@ -70,7 +70,7 @@ function readSettings(d: ResourceDirs): ParsedSettings {
 export function packageEntry(pkgDir: string): string {
 	const pkgPath = join(pkgDir, "package.json");
 	if (!existsSync(pkgPath)) {
-		throw new Error(`pi-herdr: ${pkgDir} no tiene package.json (¿instalación incompleta?)`);
+		throw new Error(`pi-dispatch: ${pkgDir} no tiene package.json (¿instalación incompleta?)`);
 	}
 	try {
 		const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { pi?: { extensions?: string[] } };
@@ -78,7 +78,7 @@ export function packageEntry(pkgDir: string): string {
 		if (!entry) throw new Error("sin pi.extensions");
 		return join(pkgDir, entry);
 	} catch (err) {
-		throw new Error(`pi-herdr: package.json ilegible o sin pi.extensions en ${pkgDir}: ${(err as Error).message}`);
+		throw new Error(`pi-dispatch: package.json ilegible o sin pi.extensions en ${pkgDir}: ${(err as Error).message}`);
 	}
 }
 
@@ -104,7 +104,7 @@ function resolveExtensionItem(item: string, d: ResourceDirs): string {
 	if (item.startsWith("builtin:")) return item;
 	if (isPath(item)) {
 		if (existsSync(item)) return item;
-		throw new Error(`pi-herdr: extensión path inexistente: ${item}`);
+		throw new Error(`pi-dispatch: extensión path inexistente: ${item}`);
 	}
 	// 1. ~/.pi/agent/extensions/<name> (dir o .ts/.js)
 	for (const cand of [join(d.extensions, item), `${join(d.extensions, item)}.ts`, `${join(d.extensions, item)}.js`]) {
@@ -141,7 +141,7 @@ function resolveExtensionItem(item: string, d: ResourceDirs): string {
 			if (entry) return entry;
 		}
 	}
-	throw new Error(`pi-herdr: extensión "${item}" no encontrada (dirs + settings). Usa \`pi list\` para ver las instaladas.`);
+	throw new Error(`pi-dispatch: extensión "${item}" no encontrada (dirs + settings). Usa \`pi list\` para ver las instaladas.`);
 }
 
 export function resolveSkills(items: string[], d: ResourceDirs): string[] {

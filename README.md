@@ -1,37 +1,37 @@
-# pi-herdr
+# pi-dispatch
 
-Extensión de [pi](https://github.com/earendil-works/pi) que convierte el flujo de despacho visible en herdr en tools: **una llamada `herdr_dispatch` = tab nueva + agente + prompt + vigilancia + cierre automático**.
+Extensión de [pi](https://github.com/earendil-works/pi) que convierte el flujo de despacho de agentes en tools: **una llamada `dispatch` = tab nueva + agente + prompt + vigilancia + cierre automático**.
 
-Requiere correr dentro de herdr (`HERDR_ENV=1`).
+Backend herdr (visible): requiere correr dentro de herdr (`HERDR_ENV=1`), o forzarlo con `backend: "herdr"` en config. El backend local (headless, sin herdr) llega con la spec 010; sin herdr el dispatch falla con un error claro que lo explica.
 
 ## Tools
 
 | Tool | Propósito |
 |---|---|
-| `herdr_dispatch` | Despacha un agente visible (default: tab en la workspace actual, kind pi) y devuelve `{agent, paneId, taskId}` al instante. Params: `task` (requerida), `name`, `cwd`, `topology` (tab\|pane\|workspace), `kind`, `worktree`, `keepOpen`, `skills`, `extensions`, `contextFiles`, `appendSystemPrompt`. |
-| `herdr_prompt` | Segunda ronda a un agente vivo de esta sesión. `interrupt: true`: encara además el tool call colgado — esc al pane si el agente está `working` (abort; pi: `app.interrupt`) para que el steering encolado arranque ya. |
-| `herdr_read` | Salida del agente (recent-unwrapped, default 200 líneas), limpia de chrome del TUI de pi: reglas full-width, statusline y padding no llegan al consumidor. |
-| `herdr_stop` | Abandona ya: cierra su tab/pane/workspace y limpia su worktree. |
-| `herdr_agents` | Lista los despachos de la sesión. |
+| `dispatch` | Despacha un agente visible (default: tab en la workspace actual, kind pi) y devuelve `{agent, paneId, taskId}` al instante. Params: `task` (requerida), `name`, `cwd`, `topology` (tab\|pane\|workspace), `kind`, `worktree`, `keepOpen`, `skills`, `extensions`, `contextFiles`, `appendSystemPrompt`. |
+| `dispatch_prompt` | Segunda ronda a un agente vivo de esta sesión. `interrupt: true`: encara además el tool call colgado — esc al pane si el agente está `working` (abort; pi: `app.interrupt`) para que el steering encolado arranque ya. |
+| `dispatch_read` | Salida del agente (recent-unwrapped, default 200 líneas), limpia de chrome del TUI de pi: reglas full-width, statusline y padding no llegan al consumidor. |
+| `dispatch_stop` | Abandona ya: cierra su tab/pane/workspace y limpia su worktree. |
+| `dispatch_agents` | Lista los despachos de la sesión. |
 
 ## Modo global (spec 004)
 
-Por defecto cada sesión solo ve y orquesta **sus** despachos. Con `PI_HERDR_SCOPE=global` en el entorno de la sesión (p.ej. una orquestadora como Trinity de [jerga](https://github.com/kcurtet/jerga)):
+Por defecto cada sesión solo ve y orquesta **sus** despachos. Con `PI_DISPATCH_SCOPE=global` en el entorno de la sesión (`PI_HERDR_SCOPE` legacy aceptado; p.ej. una orquestadora como Trinity de [jerga](https://github.com/kcurtet/jerga)):
 
 | Tool | En global |
 |---|---|
-| `herdr_agents` | Despachos propios **+ todos los agentes de herdr** (pi, claude…): objetivo (nombre o `pane_id`), estado, cwd, título. |
-| `herdr_read` | Lee **cualquier** agente, por nombre o `pane_id` (`w1D:p1`). |
-| `herdr_watch` | Vigila un agente ajeno y avisa (mensaje con `triggerTurn`) cuando **termina**, **se bloquea** o **desaparece**. Un aviso por defecto; `keep: true` = cada ronda. |
-| `herdr_unwatch` | Deja de vigilar. |
+| `dispatch_agents` | Despachos propios **+ todos los agentes de herdr** (pi, claude…): objetivo (nombre o `pane_id`), estado, cwd, título. |
+| `dispatch_read` | Lee **cualquier** agente, por nombre o `pane_id` (`w1D:p1`). |
+| `dispatch_watch` | Vigila un agente ajeno y avisa (mensaje con `triggerTurn`) cuando **termina**, **se bloquea** o **desaparece**. Un aviso por defecto; `keep: true` = cada ronda. |
+| `dispatch_unwatch` | Deja de vigilar. |
 
-Los agentes ajenos son de **solo lectura + vigilancia**: nunca se cierran ni se promptean desde las tools (`herdr_prompt`/`herdr_stop` siguen limitadas a despachos propios). La variable es por sesión, no va en `pi-herdr.json`, para no cambiar el comportamiento de las demás sesiones.
+Los agentes ajenos son de **solo lectura + vigilancia**: nunca se cierran ni se promptean desde las tools (`dispatch_prompt`/`dispatch_stop` siguen limitadas a despachos propios). La variable es por sesión, no va en `pi-dispatch.json`, para no cambiar el comportamiento de las demás sesiones.
 
 ## Comportamiento
 
-- **Eventos, no polling**: un watcher interno (`herdr agent wait` driven) emite `blocked`/`settled`/`gone`/`stranded`/`interrupted` como mensajes que disparan turno cuando el agente principal está idle. El settle trae la salida del agente. `stranded` = el wait murió pero el agente SIGUE vivo (p.ej. server herdr caído/reiniciándose): nada se cierra, el despacho queda live — decide con `herdr_stop`.
+- **Eventos, no polling**: un watcher interno (`herdr agent wait` driven) emite `blocked`/`settled`/`gone`/`stranded`/`interrupted` como mensajes que disparan turno cuando el agente principal está idle. El settle trae la salida del agente. `stranded` = el wait murió pero el agente SIGUE vivo (p.ej. server herdr caído/reiniciándose): nada se cierra, el despacho queda live — decide con `dispatch_stop`.
 - **Auto-cierre**: al settle el tab se cierra solo (spec "un despacho = un pane = una vida"). `blocked` NUNCA cierra — la aprobación se decide en el pane visible. `keepOpen: true` desactiva el auto-cierre.
-- **Steering + interrupt** (`herdr_prompt` con `interrupt: true`, spec 006): el texto se encola como steering dentro de pi y, si el agente está `working`, se envía `esc` a su pane para abortar el tool call en curso — jamás `ctrl+c` (en pi borra el input encolado o mata al agente). `blocked`/`idle` nunca reciben esc. Anti-blip: un settle que llega con el agente YA `working` de nuevo (transición abort→steering, rounds encadenados, prompt manual del humano) se suprime — el que se entrega es el de la ronda completada. Grace: un settle tras una interrupción nuestra SIN recovery JAMÁS cierra el despacho — llega un evento `interrupted` y decides (`herdr_prompt` / `herdr_stop`). El abort MANUAL del humano en el pane (Esc a mano, sin `herdr_prompt`) no es distinguible de un settle normal y cierra según `keepOpen` (herdr no expone causa de settle). El grace es in-memory: un resume en la ventana esc→settle lo pierde.
+- **Steering + interrupt** (`dispatch_prompt` con `interrupt: true`, spec 006): el texto se encola como steering dentro de pi y, si el agente está `working`, se envía `esc` a su pane para abortar el tool call en curso — jamás `ctrl+c` (en pi borra el input encolado o mata al agente). `blocked`/`idle` nunca reciben esc. Anti-blip: un settle que llega con el agente YA `working` de nuevo (transición abort→steering, rounds encadenados, prompt manual del humano) se suprime — el que se entrega es el de la ronda completada. Grace: un settle tras una interrupción nuestra SIN recovery JAMÁS cierra el despacho — llega un evento `interrupted` y decides (`dispatch_prompt` / `dispatch_stop`). El abort MANUAL del humano en el pane (Esc a mano, sin `dispatch_prompt`) no es distinguible de un settle normal y cierra según `keepOpen` (herdr no expone causa de settle). El grace es in-memory: un resume en la ventana esc→settle lo pierde.
 - **Worktree opcional** (`worktree: true`): rama `hd/<name>` desde HEAD en `<repo>/../.hd-worktrees/<name>`. Cleanup conservador: solo se borra con working tree limpio y rama fully-merged; si hay WIP o commits sin merge, se conserva y se reporta (gate humano).
 - **Setup del worktree** (`setupCommand`, spec 003): con `worktree: true`, comando de preparación que corre oculto en el worktree recién creado, ANTES de crear tab/agente. Omitido o `"auto"` → detecta por lockfile en la raíz del repo (`pnpm-lock.yaml` > `bun.lock`/`bun.lockb` > `yarn.lock` > `package-lock.json`); `"none"` → sin setup (escape hatch para repos sin toolchain JS); cualquier otro string → literal vía `bash -c`. Timeout 10 min; los dispatches con setup se serializan entre sí (mutex en-proceso). Si el setup falla, el dispatch se aborta con rollback conservador del worktree y el error trae el tail de la salida.
 - **Resume/crash**: el registry se persiste en entries de sesión y `session_start` reconcilia contra `herdr agent list` — los agentes vivos recuperan watcher; los muertos se cierran (worktree pendiente se limpia una sola vez).
@@ -59,13 +59,13 @@ Cap de 5 líneas + `+k más` (orden por creación). Elapsed = tiempo **en el est
 | `WORKING` | dispatch / settle suprimido re-trabajando | reconcilia libre (working/blocked/idle) |
 | `BLOCKED` | evento `blocked` (+ toast) | reconcilia libre |
 | `IDLE` | `settled` con `keepOpen: true` | reconcilia libre (R7: prompt manual lo levanta) |
-| `INTERRUPTED` | evento `interrupted` (grace, decide con `herdr_prompt`/`herdr_stop`) | sticky: solo puede levantarse a `WORKING` |
-| `STRANDED` | evento `stranded` (wait muerto, agente quizá vivo — decide con `herdr_stop`) | **intocable** por el tick |
+| `INTERRUPTED` | evento `interrupted` (grace, decide con `dispatch_prompt`/`dispatch_stop`) | sticky: solo puede levantarse a `WORKING` |
+| `STRANDED` | evento `stranded` (wait muerto, agente quizá vivo — decide con `dispatch_stop`) | **intocable** por el tick |
 
 El settle sin `keepOpen` y `gone` no pintan estado: el despacho se cierra y la línea desaparece. Tras resume el board se repuebla desde los records restaurados (task/kind persisten en el registro) y arranca en `WORKING` hasta que un tick inmediato fija el estado real. Todo lo que pinta sale del registro — mismo board antes y después de un resume.
 
 - **Solo TUI**: el guard es `ctx.mode === "tui"` en el arranque — en `-p`, JSON o RPC no hay widget, ni timer, ni toasts (comportamiento idéntico a sin board). El board es cosmético y no-throw: ningún fallo suyo puede romper dispatch/watch/settle.
-- **Config**: `/herdr config board off` lo apaga en caliente (widget limpio + tick parado en la sesión viva); `on` (builtin) lo re-enciende. Sin despachos vivos el widget desaparece; `session_shutdown` para el tick y limpia.
+- **Config**: `/dispatch config board off` lo apaga en caliente (widget limpio + tick parado en la sesión viva); `on` (builtin) lo re-enciende. Sin despachos vivos el widget desaparece; `session_shutdown` para el tick y limpia.
 
 ## Skills y extensiones del agente despachado
 
@@ -83,32 +83,32 @@ Por defecto el agente también nace sin context files: `--no-context-files` — 
 - `contextFiles: true` — discovery nativo íntegro de pi (global + repo). Cuidado con AGENTS.md globales con roles de orquestador.
 - `AGENTS.override.md` NO es alternativa: solo reemplaza en su mismo directorio, no apaga el global.
 - `appendSystemPrompt: "<texto o path>"` — añade una sección al system prompt del agente (`--append-system-prompt`); pi lee el path si existe y si no lo trata como texto literal (herdr NO resuelve ni valida: passthrough intacto). Con valor CLI, el discovery de `APPEND_SYSTEM.md` se ignora (la fuente CLI gana). Composición libre: `contextFiles: true` + append custom conviven.
-- Persistido como default: `/herdr config appendSystemPrompt /path/worker-prompt.md` (o `config contextFiles true`); `reset appendSystemPrompt` lo borra (vuelve a ausente).
-- Los piArgs resultantes viajan en el `DispatchRecord` y `herdr_agents` los pinta (`pi: …`) — el default efectivo siempre es visible.
+- Persistido como default: `/dispatch config appendSystemPrompt /path/worker-prompt.md` (o `config contextFiles true`); `reset appendSystemPrompt` lo borra (vuelve a ausente).
+- Los piArgs resultantes viajan en el `DispatchRecord` y `dispatch_agents` los pinta (`pi: …`) — el default efectivo siempre es visible.
 
-## Defaults configurables: `/herdr`
+## Defaults configurables: `/dispatch`
 
-Estilo turnkit: wizard + autocompletado + persistencia en `$PI_HOME/extensions-config/pi-herdr.json`.
+Estilo turnkit: wizard + autocompletado + persistencia en `$PI_HOME/extensions-config/pi-dispatch.json`.
 
 ```
-/herdr                                  # estado (origen config/builtin)
-/herdr config                           # wizard interactivo
-/herdr config skills writing-specs,triage
-/herdr config topology pane
-/herdr reset [key]
+/dispatch                                  # estado (origen config/builtin)
+/dispatch config                           # wizard interactivo
+/dispatch config skills writing-specs,triage
+/dispatch config topology pane
+/dispatch reset [key]
 ```
 
-Los defaults: `skills`, `extensions`, `topology`, `kind`, `keepOpen`, `worktree`, `board`, `contextFiles`, `appendSystemPrompt`. Jerarquía: **param de la tool > config > builtin**.
+Los defaults: `skills`, `extensions`, `topology`, `kind`, `keepOpen`, `worktree`, `board`, `contextFiles`, `appendSystemPrompt`, `backend` (`auto` | `herdr` | `local`; builtin `auto` = herdr dentro de herdr, local fuera — aún pendiente 010). Jerarquía: **param de la tool > config > builtin**.
 
 ## Auto-dagr (spec 005)
 
-Con `HERDR_ENV=1` cada sesión con pi-herdr graba **su propio grafo dagr** (contrato v3) en `~/.local/state/herdr-dagr/<workspace-label>/<session-id>.json` — sin cooperación de ningún agente:
+Con `HERDR_ENV=1` cada sesión con pi-dispatch graba **su propio grafo dagr** (contrato v3) en `~/.local/state/herdr-dagr/<workspace-label>/<session-id>.json` — sin cooperación de ningún agente:
 
-- `herdr_dispatch` crea la tarea (id estable `<agente>-<n>`, kind `agent`) con intento a1 y el estado REAL de herdr; `herdr_prompt` añade intentos (a2, a3…); settle/blocked/gone/stop/reconcile/shutdown actualizan según el mapeo D0 (settle → `settled_unverified`/`asserted` — nunca éxito verificado; blocked → tarea `blocked` con unblock operator; gone → intento `lost` + tarea `failed`; stop/fin de sesión → tarea `canceled`).
-- **Linaje**: el dispatch inyecta `DAGR_RUN`/`DAGR_TASK` al hijo vía `--env` al crear la topología; la sesión hija registra `lineage` en su propio run. Con dagr activo los hijos arrancan con pi-herdr auto-exento (como herdr-agent-state) para que graben su subárbol — escape: `herdr_dagr_children: false`.
+- `dispatch` crea la tarea (id estable `<agente>-<n>`, kind `agent`) con intento a1 y el estado REAL de herdr; `dispatch_prompt` añade intentos (a2, a3…); settle/blocked/gone/stop/reconcile/shutdown actualizan según el mapeo D0 (settle → `settled_unverified`/`asserted` — nunca éxito verificado; blocked → tarea `blocked` con unblock operator; gone → intento `lost` + tarea `failed`; stop/fin de sesión → tarea `canceled`).
+- **Linaje**: el dispatch inyecta `DAGR_RUN`/`DAGR_TASK` al hijo vía `--env` al crear la topología; la sesión hija registra `lineage` en su propio run. Con dagr activo los hijos arrancan con pi-dispatch auto-exento (como herdr-agent-state) para que graben su subárbol — escape: `herdr_dagr_children: false`.
 - **Vista compuesta**: tras cada write, la sesión regenera `composed-<raíz>.json` (atómico, último-gana) integrando hijos bajo SU tarea mediante proyectos wrapper. Abre el pane de dagr sobre ese fichero y ves los tres niveles (Nyx → orquestadores → trabajadores) en vivo.
 - Grabado jamás rompe ni retrasa una tool: writes tmp→rename serializados, errores → warning y seguir; `dagr check --strict` sobre el tmp como validación blanda si el binario está (PATH o plugin instalado).
-- Config: `herdr_dagr: false` apaga todo (ni ficheros ni inyección); `PI_HERDR_DAGR_STATE_DIR` reubica el estado (tests/nichos). `/herdr` muestra ambos flags (readonly).
+- Config: `herdr_dagr: false` apaga todo (ni ficheros ni inyección); `PI_HERDR_DAGR_STATE_DIR` reubica el estado (tests/nichos). `/dispatch` muestra ambos flags (readonly).
 
 ## Install
 
@@ -116,7 +116,19 @@ Con `HERDR_ENV=1` cada sesión con pi-herdr graba **su propio grafo dagr** (cont
 pi install github:kcurtet/pi-herdr
 ```
 
-o copia/symlink a `~/.pi/agent/extensions/`.
+o copia/symlink a `~/.pi/agent/extensions/` (el dir de la extensión pasa a llamarse `pi-dispatch` tras el rename; ver Migración).
+
+## Migración desde pi-herdr (spec 009)
+
+El paquete se renombró (`pi-herdr` → `pi-dispatch`) con rename limpio, sin aliases:
+
+- **Tools**: `herdr_dispatch`/`herdr_prompt`/`herdr_read`/`herdr_stop`/`herdr_agents`/`herdr_watch`/`herdr_unwatch` → `dispatch`/`dispatch_prompt`/`dispatch_read`/`dispatch_stop`/`dispatch_agents`/`dispatch_watch`/`dispatch_unwatch`. Un prompt que use los nombres viejos recibe "tool desconocida" — el AGENTS.md que orqueste con estas tools (p.ej. el global de `~/.pi/agent/AGENTS.md`) hay que actualizarlo a mano: es FUERA de este repo.
+- **Comando**: `/herdr` → `/dispatch` (mismos subcomandos config/reset).
+- **Config**: se lee de `$PI_HOME/extensions-config/pi-dispatch.json`; si no existe, cae al legacy `pi-herdr.json` (misma shape, cero pérdida — se escribe el nuevo en el primer `/dispatch config|reset`; con ambos, el nuevo gana y el legacy se ignora con warning). No hay que copiar nada a mano.
+- **Env**: `PI_HERDR_SCOPE=global` sigue funcionando (legacy); la nueva es `PI_DISPATCH_SCOPE`.
+- **Sesiones vivas**: los entries de sesión persistían `herdr-dispatch-*`; el restore acepta AMBOS nombres (`dispatch-*` nuevo), así que un resume tras el upgrade no pierde despachos ni deja tabs/worktrees huérfanos.
+- **Dagr**: la auto-exención de hijos pasa a resolverse como `pi-dispatch` (reinstala con el nombre nuevo para que la resolución por `packages[]`/`extensions` del settings la encuentre). Los flags `herdr_dagr`/`herdr_dagr_children` y el state dir no cambian.
+- **Dónde reinstalar**: `pi install github:kcurtet/pi-herdr` sigue siendo la URL del repo (el repo no cambia de nombre); tras el install, el dir de la extensión pasa a llamarse `pi-dispatch`. Si tenías copia/symlink manual, renómbralo.
 
 ## Dev
 

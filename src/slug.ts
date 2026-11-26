@@ -52,12 +52,12 @@ export async function resolveName(run: RunFn, task: string, explicit?: string): 
 	if (explicit !== undefined) {
 		if (!NAME_RE.test(explicit)) {
 			throw new Error(
-				`pi-herdr: nombre inválido "${explicit}" (debe ser ^[a-z][a-z0-9_-]{0,31}$, máx ${MAX_LEN} chars)`,
+				`pi-dispatch: nombre inválido "${explicit}" (debe ser ^[a-z][a-z0-9_-]{0,31}$, máx ${MAX_LEN} chars)`,
 			);
 		}
 		if (taken.has(explicit)) {
 			const suggestion = withSuffix(explicit, "-2");
-			throw new Error(`pi-herdr: ya existe un agente vivo "${explicit}". Prueba "${suggestion}"`);
+			throw new Error(`pi-dispatch: ya existe un agente vivo "${explicit}". Prueba "${suggestion}"`);
 		}
 		return explicit;
 	}
@@ -75,5 +75,5 @@ export async function resolveName(run: RunFn, task: string, explicit?: string): 
 		const c = `dispatch-${n}`;
 		if (!taken.has(c)) return c;
 	}
-	throw new Error("pi-herdr: no quedó nombre disponible (inesperado)");
+	throw new Error("pi-dispatch: no quedó nombre disponible (inesperado)");
 }

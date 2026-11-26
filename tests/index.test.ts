@@ -87,7 +87,7 @@ describe("shutdownCleanup", () => {
 	});
 });
 
-describe("stopAgent (herdr_stop)", () => {
+describe("stopAgent (dispatch_stop)", () => {
 	it("live: cleanup worktree + close + markClosed", async () => {
 		const { run, calls } = fakeRun(closeRoutes);
 		const registry = new Registry();
@@ -126,7 +126,7 @@ describe("stopAgent (herdr_stop)", () => {
 	});
 });
 
-describe("stopDispatch (herdr_stop wiring)", () => {
+describe("stopDispatch (dispatch_stop wiring)", () => {
 	it("para el watcher ANTES de cerrar, con el mismo registro de despacho", async () => {
 		const order: string[] = [];
 		const watchers = new Map<string, WatchHandle>();
@@ -162,7 +162,7 @@ describe("factory de la extensión", () => {
 	 * el watcher queda armado sin tocar herdr real. */
 	const idleChild = (): ChildProcess => ({ on() {}, kill() {} }) as unknown as ChildProcess;
 
-	/** execute de herdr_dispatch pasa process.env: HERDR_ENV=1 solo durante el test. */
+	/** execute de dispatch pasa process.env: HERDR_ENV=1 solo durante el test. */
 	async function withHerdrEnv(fn: () => Promise<void> | void): Promise<void> {
 		const prev = process.env.HERDR_ENV;
 		process.env.HERDR_ENV = "1";
@@ -210,16 +210,17 @@ describe("factory de la extensión", () => {
 		};
 	}
 
-	it("registra las 5 tools y los handlers de sesión", () => {
+	it("registra las 5 tools renombradas y NINGÚN herdr_* queda registrado (spec 009 R6)", () => {
 		const { api, tools, handlers } = fakeApi();
 		extension(api as never);
 		expect(tools.map((t) => t.name).sort()).toEqual([
-			"herdr_agents",
-			"herdr_dispatch",
-			"herdr_prompt",
-			"herdr_read",
-			"herdr_stop",
+			"dispatch",
+			"dispatch_agents",
+			"dispatch_prompt",
+			"dispatch_read",
+			"dispatch_stop",
 		]);
+		expect(tools.some((t) => t.name.startsWith("herdr_"))).toBe(false);
 		expect(handlers.map((h) => h.event)).toContain("session_start");
 		expect(handlers.map((h) => h.event)).toContain("session_shutdown");
 	});
@@ -249,7 +250,7 @@ describe("factory de la extensión", () => {
 		});
 	});
 
-	it("session_start: config con warnings → UN herdr-config-warning tras cargar, cero durante la carga", async () => {
+	it("session_start: config con warnings → UN dispatch-config-warning tras cargar, cero durante la carga", async () => {
 		await withIsolatedPiHome(JSON.stringify({ defaults: { topology: "matrix" } }), async () => {
 			const { api, handlers, messages } = fakeApi();
 			extension(api as never);
@@ -257,7 +258,7 @@ describe("factory de la extensión", () => {
 			const starts = handlers.filter((h) => h.event === "session_start");
 			expect(starts.length).toBeGreaterThan(0);
 			for (const h of starts) await h.fn(undefined, { sessionManager: { getBranch: () => [] } });
-			const warnings = messages.filter((m) => m.msg.customType === "herdr-config-warning");
+			const warnings = messages.filter((m) => m.msg.customType === "dispatch-config-warning");
 			expect(warnings).toHaveLength(1);
 			expect(warnings[0]!.msg.display).toBe(true);
 			expect(warnings[0]!.opts).toBeUndefined(); // sin triggerTurn
@@ -271,14 +272,14 @@ describe("factory de la extensión", () => {
 			for (const h of handlers.filter((x) => x.event === "session_start")) {
 				await h.fn(undefined, { sessionManager: { getBranch: () => [] } });
 			}
-			expect(messages.filter((m) => m.msg.customType === "herdr-config-warning")).toHaveLength(0);
+			expect(messages.filter((m) => m.msg.customType === "dispatch-config-warning")).toHaveLength(0);
 		});
 	});
 
-	it("schema de herdr_dispatch: task requerida, topology enum tab|pane|workspace, skills/extensions unión bool|array", () => {
+	it("schema de dispatch: task requerida, topology enum tab|pane|workspace, skills/extensions unión bool|array", () => {
 		const { api, tools } = fakeApi();
 		extension(api as never);
-		const t = tools.find((x) => x.name === "herdr_dispatch")!;
+		const t = tools.find((x) => x.name === "dispatch")!;
 		const props = (t.parameters as { properties: Record<string, { type?: string; anyOf?: { const?: string; type?: string }[]; optional?: boolean }> }).properties;
 		expect(props.task?.type).toBe("string");
 		expect(props.topology?.anyOf?.map((a) => a.const)).toEqual(["tab", "pane", "workspace"]);
@@ -293,10 +294,10 @@ describe("factory de la extensión", () => {
 		expect(required).toContain("task");
 	});
 
-	it("schema de herdr_prompt: interrupt opcional boolean (spec 006 D2)", () => {
+	it("schema de dispatch_prompt: interrupt opcional boolean (spec 006 D2)", () => {
 		const { api, tools } = fakeApi();
 		extension(api as never);
-		const t = tools.find((x) => x.name === "herdr_prompt")!;
+		const t = tools.find((x) => x.name === "dispatch_prompt")!;
 		const props = (t.parameters as { properties: Record<string, { type?: string }>; required?: string[] }).properties;
 		expect(props.interrupt?.type).toBe("boolean");
 		expect(props.agent?.type).toBe("string");
@@ -327,7 +328,7 @@ describe("factory de la extensión", () => {
 			}
 		}
 
-		it("entries live restaurados + herdr caído (agent list falla) → warning visible herdr-reconcile-warning, records live SIN watcher", async () => {
+		it("entries live restaurados + herdr caído (agent list falla) → warning visible dispatch-reconcile-warning, records live SIN watcher", async () => {
 			await withIsolatedPiHome(JSON.stringify({ defaults: { topology: "pane" } }), async () => {
 				const { api, tools, handlers, messages } = fakeApi();
 				const { run } = fakeRun({ "agent list": { code: 1, stdout: "", stderr: "herdr caído" } });
@@ -341,7 +342,7 @@ describe("factory de la extensión", () => {
 					getConfig: () => ({}),
 				});
 				await runStarts(handlers, [liveEntry]);
-				const warnings = messages.filter((m) => m.msg.customType === "herdr-reconcile-warning");
+				const warnings = messages.filter((m) => m.msg.customType === "dispatch-reconcile-warning");
 				expect(warnings).toHaveLength(1);
 				expect(warnings[0]!.msg.display).toBe(true);
 				expect(warnings[0]!.opts).toBeUndefined(); // sin triggerTurn
@@ -349,10 +350,10 @@ describe("factory de la extensión", () => {
 				expect(String(warnings[0]!.msg.content)).toMatch(/impl-x/);
 				expect(String(warnings[0]!.msg.content)).toMatch(/herdr caído/);
 				// nada re-armado, ningún evento de settle
-				expect(messages.filter((m) => m.msg.customType === "herdr-dispatch-event")).toHaveLength(0);
+				expect(messages.filter((m) => m.msg.customType === "dispatch-event")).toHaveLength(0);
 				expect(spawns).toBe(0);
 				// los records siguen live y visibles
-				const t = tools.find((x) => x.name === "herdr_agents")!;
+				const t = tools.find((x) => x.name === "dispatch_agents")!;
 				const out = await t.execute!("a", {});
 				expect(out.content[0]!.text).toContain("impl-x");
 				expect(out.content[0]!.text).toContain("live");
@@ -378,16 +379,16 @@ describe("factory de la extensión", () => {
 				});
 				extension(api as never, { run, spawnWait: idleChild, getConfig: () => ({}) });
 				await runStarts(handlers, [liveEntry]);
-				const evs = messages.filter((m) => m.msg.customType === "herdr-dispatch-event");
+				const evs = messages.filter((m) => m.msg.customType === "dispatch-event");
 				expect(evs).toHaveLength(1);
 				expect(String(evs[0]!.msg.content)).toMatch(/re-armada/);
 				expect(evs[0]!.opts).toEqual({ triggerTurn: true });
-				expect(messages.filter((m) => m.msg.customType === "herdr-reconcile-warning")).toHaveLength(0);
+				expect(messages.filter((m) => m.msg.customType === "dispatch-reconcile-warning")).toHaveLength(0);
 			});
 		});
 	});
 
-	describe("herdr_dispatch — wiring del settle vía watcher real (M5, issue #13)", () => {
+	describe("dispatch — wiring del settle vía watcher real (M5, issue #13)", () => {
 		/** ChildProcess falso con EventEmitters reales: el test dispara stdout/close
 		 * para llevar al watcher REAL (armWatcher) hasta el evento settled. */
 		function controllableChild(): ChildProcess {
@@ -421,15 +422,15 @@ describe("factory de la extensión", () => {
 					for (const h of handlers.filter((x) => x.event === "session_start")) {
 						await h.fn(undefined, { sessionManager: { getBranch: () => [] } });
 						}
-					const t = tools.find((x) => x.name === "herdr_dispatch")!;
+					const t = tools.find((x) => x.name === "dispatch")!;
 					await t.execute!("c1", { task: "revisa el login" });
 					expect(children).toHaveLength(1); // armado en fase arm
 					const child = children[0] as unknown as { stdout: EventEmitter; emit(e: string, ...a: unknown[]): void };
 					// agente ultra-rápido: done ya en fase arm
 					child.stdout.emit("data", JSON.stringify({ result: { agent: { agent_status: "done" } } }));
 					child.emit("close", 0);
-					await waitFor(() => messages.some((m) => m.msg.customType === "herdr-dispatch-event"), "evento settled");
-					const ev = messages.find((m) => m.msg.customType === "herdr-dispatch-event")!;
+					await waitFor(() => messages.some((m) => m.msg.customType === "dispatch-event"), "evento settled");
+					const ev = messages.find((m) => m.msg.customType === "dispatch-event")!;
 					expect(String(ev.msg.content)).toMatch(/settled \(done\)/);
 					expect(String(ev.msg.content)).toMatch(/salida final del agente/);
 					expect(calls.some((c) => c.args[1] === "close" && c.args[0] === "tab")).toBe(true);
@@ -441,7 +442,7 @@ describe("factory de la extensión", () => {
 		});
 	});
 
-	describe("herdr_dispatch — wiring del content (issue #9)", () => {
+	describe("dispatch — wiring del content (issue #9)", () => {
 		it("prompt inicial agent_blocked: el CONTENT de la tool menciona blocked", async () => {
 			await withHerdrEnv(async () => {
 				const { api, tools } = fakeApi();
@@ -450,7 +451,7 @@ describe("factory de la extensión", () => {
 					"agent prompt": { code: 1, stdout: "", stderr: "agent_blocked" },
 				});
 				extension(api as never, { run, spawnWait: idleChild, getConfig: () => ({}) });
-				const t = tools.find((x) => x.name === "herdr_dispatch")!;
+				const t = tools.find((x) => x.name === "dispatch")!;
 				const out = await t.execute!("c1", { task: "revisa el login" });
 				const text = out.content[0]!.text;
 				expect(text).toMatch(/Despachado revisa-login/);
@@ -464,7 +465,7 @@ describe("factory de la extensión", () => {
 				const { api, tools } = fakeApi();
 				const { run } = fakeRun(dispatchRoutes);
 				extension(api as never, { run, spawnWait: idleChild, getConfig: () => ({}) });
-				const t = tools.find((x) => x.name === "herdr_dispatch")!;
+				const t = tools.find((x) => x.name === "dispatch")!;
 				const out = await t.execute!("c1", { task: "revisa el login" });
 				const text = out.content[0]!.text;
 				expect(text).toMatch(/Despachado revisa-login/);
@@ -473,11 +474,12 @@ describe("factory de la extensión", () => {
 		});
 	});
 
-	it("registra el comando /herdr con autocompletado", () => {
+	it("registra el comando /dispatch con autocompletado", () => {
 		const { api, commands } = fakeApi();
 		extension(api as never);
-		const cmd = commands.find((c) => c.name === "herdr");
+		const cmd = commands.find((c) => c.name === "dispatch");
 		expect(cmd).toBeDefined();
+		expect(commands.some((c) => c.name === "herdr")).toBe(false);
 		const completions = cmd!.getArgumentCompletions;
 		expect(typeof completions).toBe("function");
 		const items = (completions!("conf") ?? []) as { value: string }[];
@@ -626,7 +628,7 @@ describe("agent board wiring (spec 007 T4)", () => {
 					ui: { setWidget: (id: string, content: unknown) => widgets.push({ id, content }), notify: (msg: string, level: string) => notifies.push({ msg, level }) },
 				});
 				expect(widgets).toHaveLength(0); // sin líneas: nada registrado
-				const t = tools.find((x) => x.name === "herdr_dispatch")!;
+				const t = tools.find((x) => x.name === "dispatch")!;
 				await t.execute!("c1", { task: "revisa el login" });
 				expect(widgets.some((w) => w.id === "herdr-board" && typeof w.content === "function")).toBe(true);
 				expect(notifies).toHaveLength(0);
@@ -642,7 +644,7 @@ describe("agent board wiring (spec 007 T4)", () => {
 				extension(api as never, { run, spawnWait: idleChild, getConfig: () => ({}) });
 				const widgets: unknown[] = [];
 				await startAll(handlers, { sessionManager: { getBranch: () => [] } }); // sin mode ni ui
-				const t = tools.find((x) => x.name === "herdr_dispatch")!;
+				const t = tools.find((x) => x.name === "dispatch")!;
 				await t.execute!("c1", { task: "revisa el login" });
 				expect(widgets).toHaveLength(0);
 			});
@@ -671,7 +673,7 @@ describe("agent board wiring (spec 007 T4)", () => {
 					sessionManager: { getBranch: () => [] },
 					ui: { setWidget: (id: string, content: unknown) => widgets.push({ id, content }), notify: (msg: string, level: string) => notifies.push({ msg, level }) },
 				});
-				const t = tools.find((x) => x.name === "herdr_dispatch")!;
+				const t = tools.find((x) => x.name === "dispatch")!;
 				await t.execute!("c1", { task: "revisa el login" });
 				const child = children[0] as unknown as { stdout: EventEmitter; emit(e: string, ...a: unknown[]): void };
 				child.stdout.emit("data", JSON.stringify({ result: { agent: { agent_status: "blocked" } } }));
@@ -702,11 +704,11 @@ describe("agent board wiring (spec 007 T4)", () => {
 					sessionManager: { getBranch: () => [] },
 					ui: { setWidget: (id: string, content: unknown) => widgets.push({ id, content }), notify: () => {} },
 				});
-				const t = tools.find((x) => x.name === "herdr_dispatch")!;
+				const t = tools.find((x) => x.name === "dispatch")!;
 				await t.execute!("c1", { task: "revisa el login" });
 				expect(widgets).toHaveLength(0); // board off: sin widget
-				// /herdr config board on en caliente (comando real de la factory)
-				const cmd = commands.find((c) => c.name === "herdr")!;
+				// /dispatch config board on en caliente (comando real de la factory)
+				const cmd = commands.find((c) => c.name === "dispatch")!;
 				await (cmd.handler as (args: string, ctx: unknown) => Promise<void>)("config board on", {
 					hasUI: false,
 					ui: { notify: () => {}, select: async () => undefined },
@@ -717,7 +719,7 @@ describe("agent board wiring (spec 007 T4)", () => {
 		});
 	});
 
-	it("/herdr config board off con sesión TUI viva → clear inmediato del widget (R10)", async () => {
+	it("/dispatch config board off con sesión TUI viva → clear inmediato del widget (R10)", async () => {
 		await withHerdrEnv(async () => {
 			await withIsolatedPiHome(JSON.stringify({ defaults: {} }), async () => {
 				const { api, tools, handlers, commands } = fakeApi();
@@ -729,10 +731,10 @@ describe("agent board wiring (spec 007 T4)", () => {
 					sessionManager: { getBranch: () => [] },
 					ui: { setWidget: (id: string, content: unknown) => widgets.push({ id, content }), notify: () => {} },
 				});
-				const t = tools.find((x) => x.name === "herdr_dispatch")!;
+				const t = tools.find((x) => x.name === "dispatch")!;
 				await t.execute!("c1", { task: "revisa el login" });
 				expect(widgets.some((w) => w.id === "herdr-board" && typeof w.content === "function")).toBe(true);
-				const cmd = commands.find((c) => c.name === "herdr")!;
+				const cmd = commands.find((c) => c.name === "dispatch")!;
 				await (cmd.handler as (args: string, ctx: unknown) => Promise<void>)("config board off", {
 					hasUI: false,
 					ui: { notify: () => {}, select: async () => undefined },

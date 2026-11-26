@@ -151,7 +151,7 @@ function closeAttempt(
 
 /** Issue #20 (W209): reconciliación de intentos huérfanos al cierre del pane.
  * Los reducers terminales cierran UN intento vivo (el principal), pero un
- * pane puede dejar más intentos working (p.ej. herdr_prompt sobre un agente
+ * pane puede dejar más intentos working (p.ej. dispatch_prompt sobre un agente
  * con el turno colgado). Sin esto quedan stale para siempre y dagr load
  * reporta W209. Cada intento que SIGA working tras el cierre principal se
  * reconcilia como lost con receipt de la causa del cierre — mismo formato que
@@ -164,7 +164,7 @@ function reconcileLiveAttempts(doc: DagrDoc, task: DagrTask, actor: string, rece
 	}
 }
 
-/** herdr_dispatch nace: task (working|blocked) + intento a1 working. Devuelve el task id. */
+/** dispatch nace: task (working|blocked) + intento a1 working. Devuelve el task id. */
 export function taskBorn(
 	doc: DagrDoc,
 	o: { agent: string; paneId: string; title: string; blocked: boolean; now: Date; taskId?: string },
@@ -201,7 +201,7 @@ export function taskBorn(
 	return id;
 }
 
-/** herdr_prompt submitted: nuevo intento working con cause followup; task vuelve a working. */
+/** dispatch_prompt submitted: nuevo intento working con cause followup; task vuelve a working. */
 export function taskPrompt(doc: DagrDoc, agent: string, note: string, now: Date): void {
 	const task = taskOf(doc, agent);
 	if (!task) return;
@@ -211,7 +211,7 @@ export function taskPrompt(doc: DagrDoc, agent: string, note: string, now: Date)
 	task.attempts.push({
 		id: attemptId,
 		n,
-		cause: { type: "followup", ref: prev?.id, reason: `herdr_prompt: ${firstLine(note)}` },
+		cause: { type: "followup", ref: prev?.id, reason: `dispatch_prompt: ${firstLine(note)}` },
 		actor: agent,
 		locator: { pane: task.pane ?? task.attempts[0]?.locator?.pane ?? "", agent },
 		state: "working",
@@ -266,7 +266,7 @@ export function taskGone(doc: DagrDoc, agent: string, receipt: string, now: Date
 	reconcileLiveAttempts(doc, task, agent, receipt, now);
 }
 
-/** herdr_stop / fin de sesión: task canceled + intento lost con receipt.
+/** dispatch_stop / fin de sesión: task canceled + intento lost con receipt.
  * Issue #20: el resto de intentos vivos se reconcilia con la misma causa. */
 export function taskCanceled(doc: DagrDoc, agent: string, receipt: string, now: Date): void {
 	const task = taskOf(doc, agent);

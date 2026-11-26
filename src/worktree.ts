@@ -33,7 +33,7 @@ async function git(run: RunFn, args: string[]): Promise<{ code: number; stdout: 
 export async function resolveRepoRoot(run: RunFn, repo: string): Promise<string> {
 	const top = await git(run, [repo, "rev-parse", "--show-toplevel"]);
 	if (top.code !== 0) {
-		throw new Error(`pi-herdr: "${repo}" no es un repo git (worktree:true lo requiere)`);
+		throw new Error(`pi-dispatch: "${repo}" no es un repo git (worktree:true lo requiere)`);
 	}
 	return top.stdout.trim().split("\n")[0]!;
 }
@@ -45,12 +45,12 @@ export async function createWorktree(
 	const repoRoot = await resolveRepoRoot(run, o.repo);
 	const dir = join(dirname(repoRoot), ".hd-worktrees", o.name);
 	if (existsSync(dir)) {
-		throw new Error(`pi-herdr: el worktree destino ya existe: ${dir} (despacho previo sin limpiar)`);
+		throw new Error(`pi-dispatch: el worktree destino ya existe: ${dir} (despacho previo sin limpiar)`);
 	}
 	const branch = `hd/${o.name}`;
 	const add = await git(run, [repoRoot, "worktree", "add", "-b", branch, dir]);
 	if (add.code !== 0) {
-		throw new Error(`pi-herdr: git worktree add falló: ${add.stderr.trim()}`);
+		throw new Error(`pi-dispatch: git worktree add falló: ${add.stderr.trim()}`);
 	}
 	return { repo: repoRoot, dir, branch };
 }

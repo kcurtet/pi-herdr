@@ -31,14 +31,14 @@
  * - vivo o NO VERIFICABLE (agentList también falla → decisión conservadora:
  * no podemos afirmar que murió) → kind "stranded": evento visible con guía,
  * watcher detenido, record INTACTO en live (settle no toca nada) — el humano
- * decide con herdr_stop. Sin reintento del ciclo: el wait ya ha muerto dos
+ * decide con dispatch_stop. Sin reintento del ciclo: el wait ya ha muerto dos
  * veces de formas distintas en el peor caso; re-armar en bucle contra un
  * server caído sería spam.
  *
  * Hang aceptado (trade-off): un agente cuyo turno nunca arranca (pane vivo con
  * idle persistente, p.ej. pi muerto), o que queda blocked eternamente sin
  * decisión humana, deja el watcher bloqueado en fase arm/rearm/rearmBlocked
- * y el record `live` en herdr_agents. Escape manual: herdr_stop.
+ * y el record `live` en dispatch_agents. Escape manual: dispatch_stop.
  */
 import { type ChildProcess } from "node:child_process";
 import { agentList, agentRead, type RunFn } from "./herdr.ts";
@@ -125,14 +125,14 @@ export function armWatcher(
 				const alive = await verify(name);
 				await deliver(
 					alive
-					? { kind: "stranded", reason: `${failure} pero el agente SIGUE vivo — no se cierra; usa herdr_stop si quieres abortarlo` }
+					? { kind: "stranded", reason: `${failure} pero el agente SIGUE vivo — no se cierra; usa dispatch_stop si quieres abortarlo` }
 					: { kind: "gone", reason: failure },
 				);
 			} catch (err) {
 				// verificación imposible: no podemos afirmar que el agente murió
 				await deliver({
 					kind: "stranded",
-					reason: `${failure} y no se pudo verificar si el agente sigue vivo (${(err as Error).message}) — no se cierra; usa herdr_stop si quieres abortarlo`,
+					reason: `${failure} y no se pudo verificar si el agente sigue vivo (${(err as Error).message}) — no se cierra; usa dispatch_stop si quieres abortarlo`,
 				});
 			}
 		})();

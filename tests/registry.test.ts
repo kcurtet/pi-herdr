@@ -74,20 +74,20 @@ describe("Registry.nextTaskId — asignación atómica (issue #6)", () => {
 });
 
 describe("Registry persistencia", () => {
-	it("add persiste un entry herdr-dispatch-record cuando hay host", () => {
+	it("add persiste un entry dispatch-record cuando hay host (tipo NUEVO, spec 009 D1)", () => {
 		const { appended, host } = hostStub();
 		const r = new Registry(host);
 		r.add(rec());
 		expect(appended).toHaveLength(1);
-		expect(appended[0].customType).toBe("herdr-dispatch-record");
+		expect(appended[0].customType).toBe("dispatch-record");
 	});
 
-	it("markClosed persiste el cierre", () => {
+	it("markClosed persiste el cierre con el tipo nuevo", () => {
 		const { appended, host } = hostStub();
 		const r = new Registry(host);
 		r.add(rec());
 		r.markClosed("impl-x");
-		expect(appended[1].customType).toBe("herdr-dispatch-close");
+		expect(appended[1].customType).toBe("dispatch-close");
 	});
 
 	it("fromEntries repones solo entries propios; closures cierran; orden manda", () => {
@@ -102,6 +102,35 @@ describe("Registry persistencia", () => {
 		expect(r.get("a")!.status).toBe("closed");
 		expect(r.get("b")!.status).toBe("live");
 		expect(r.get("c")).toBeUndefined();
+	});
+});
+
+describe("Registry.fromEntries — dual-read de customTypes (spec 009 D1)", () => {
+	it("entries VIEJAS (herdr-dispatch-*) restauran igual: resume de sesiones pre-rename", () => {
+		const r = Registry.fromEntries([
+			{ type: "custom", customType: "herdr-dispatch-record", data: rec({ agent: "a" }) },
+			{ type: "custom", customType: "herdr-dispatch-record", data: rec({ agent: "b", topology: "pane" }) },
+			{ type: "custom", customType: "herdr-dispatch-close", data: { agent: "a" } },
+		]);
+		expect(r.get("a")!.status).toBe("closed");
+		expect(r.get("b")!.status).toBe("live");
+		expect(r.get("b")!.topology).toBe("pane");
+	});
+
+	it("entries NUEVAS (dispatch-*) restauran igual: sesiones post-rename", () => {
+		const r = Registry.fromEntries([
+			{ type: "custom", customType: "dispatch-record", data: rec({ agent: "n" }) },
+			{ type: "custom", customType: "dispatch-close", data: { agent: "n" } },
+		]);
+		expect(r.get("n")!.status).toBe("closed");
+	});
+
+	it("mezcla viejas+nuevas en la MISMA rama: orden manda (un close nuevo cierra un record viejo)", () => {
+		const r = Registry.fromEntries([
+			{ type: "custom", customType: "herdr-dispatch-record", data: rec({ agent: "mix" }) },
+			{ type: "custom", customType: "dispatch-close", data: { agent: "mix" } },
+		]);
+		expect(r.get("mix")!.status).toBe("closed");
 	});
 });
 
@@ -190,7 +219,7 @@ function orderedDeps() {
 	};
 	const host = {
 		appendEntry: (customType: string) => {
-			if (customType === "herdr-dispatch-close") order.push("markClosed");
+			if (customType === "dispatch-close") order.push("markClosed");
 		},
 	};
 	const registry = new Registry(host);
@@ -269,14 +298,14 @@ describe("grabado dagr en stop/reconcile/shutdown (spec 005 D0)", () => {
 		return { hook, calls };
 	}
 
-	it("stopAgent → canceled 'herdr_stop'", async () => {
+	it("stopAgent → canceled 'dispatch_stop'", async () => {
 		const { hook, calls } = dagrFake();
 		const run = agentListRun(["x"]);
 		const registry = new Registry();
 		registry.add(rec({ agent: "a1" }));
 		const msg = await stopAgent({ run, registry, cleanupWorktree: async () => ({ removed: true }), dagr: hook }, "a1");
 		expect(msg).toMatch(/detenido/);
-		expect(calls).toEqual([{ what: "canceled", arg: ["a1", "herdr_stop"] }]);
+		expect(calls).toEqual([{ what: "canceled", arg: ["a1", "dispatch_stop"] }]);
 	});
 
 	it("shutdownCleanup → cada live canceled 'fin de sesión'; ya cerrados nada", async () => {

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { dispatch, dispatchReport, listDispatches, promptAgent, readAgent, waitArgs, type DispatchDeps, type DispatchResult } from "../src/dispatch.ts";
+import { resolveBackend } from "../src/herdr.ts";
 import { defaultResourceDirs } from "../src/resources.ts";
 import { saveDefaults, loadDefaults } from "../src/config.ts";
 import { Registry } from "../src/registry.ts";
@@ -72,11 +73,11 @@ const baseRecord: import("../src/registry.ts").DispatchRecord = {
 	status: "live",
 };
 
-	describe("herdr_prompt", () => {
-	it("agente desconocido: error que remite a herdr_agents", async () => {
+	describe("dispatch_prompt", () => {
+	it("agente desconocido: error que remite a dispatch_agents", async () => {
 		const { run } = fakeRun(routes);
 		const { deps } = makeDeps({ run });
-		await expect(promptAgent(deps, "fantasma", "sigue")).rejects.toThrow(/no encontrado.*herdr_agents/s);
+		await expect(promptAgent(deps, "fantasma", "sigue")).rejects.toThrow(/no encontrado.*dispatch_agents/s);
 	});
 
 	it("record cerrado: error que sugiere nuevo dispatch", async () => {
@@ -84,7 +85,7 @@ const baseRecord: import("../src/registry.ts").DispatchRecord = {
 		const registry = new Registry();
 		const { deps } = makeDeps({ run, registry });
 		registry.add({ ...baseRecord, agent: "viejo", status: "closed" });
-		await expect(promptAgent(deps, "viejo", "sigue")).rejects.toThrow(/herdr_dispatch/);
+		await expect(promptAgent(deps, "viejo", "sigue")).rejects.toThrow(/dispatch/);
 	});
 
 	it("agent_blocked: devuelve aviso de aprobación sin lanzar", async () => {
@@ -129,7 +130,7 @@ const baseRecord: import("../src/registry.ts").DispatchRecord = {
 	});
 });
 
-describe("herdr_prompt — interrupt (spec 006)", () => {
+describe("dispatch_prompt — interrupt (spec 006)", () => {
 	/** Route `agent get` con el estado que queramos ver. */
 	const getRoute = (status: string) => ok(agentGetJson(status));
 	const sendKeysOk = ok('{"result":{"type":"ok"}}');
@@ -239,9 +240,9 @@ describe("herdr_prompt — interrupt (spec 006)", () => {
 		});
 		const registry = new Registry();
 		const { deps } = makeDeps({ run, registry });
-		await expect(promptAgent(deps, "fantasma", "x", true)).rejects.toThrow(/no encontrado.*herdr_agents/s);
+		await expect(promptAgent(deps, "fantasma", "x", true)).rejects.toThrow(/no encontrado.*dispatch_agents/s);
 		registry.add({ ...baseRecord, agent: "viejo", status: "closed" });
-		await expect(promptAgent(deps, "viejo", "x", true)).rejects.toThrow(/herdr_dispatch/);
+		await expect(promptAgent(deps, "viejo", "x", true)).rejects.toThrow(/dispatch/);
 		expect(calls).toHaveLength(0);
 	});
 
@@ -275,7 +276,7 @@ describe("herdr_prompt — interrupt (spec 006)", () => {
 	});
 });
 
-describe("herdr_read", () => {
+describe("dispatch_read", () => {
 	it("passthrough de agentRead con lines default 200", async () => {
 		const { run, calls } = fakeRun({ ...routes, "agent read": ok("texto del agente") });
 		const { deps } = makeDeps({ run });
@@ -285,7 +286,7 @@ describe("herdr_read", () => {
 	});
 });
 
-describe("herdr_agents", () => {
+describe("dispatch_agents", () => {
 	it("lista los despachos del registry en líneas legibles", () => {
 		const registry = new Registry();
 		registry.add({ ...baseRecord, agent: "uno", status: "live" });
@@ -394,7 +395,7 @@ describe("dispatch — skills/extensions", () => {
 		expect(startCall.args).not.toContain("-e");
 	});
 
-	it("config se recarga en cada dispatch: /herdr config aplica en la MISMA sesión (R6)", async () => {
+	it("config se recarga en cada dispatch: /dispatch config aplica en la MISMA sesión (R6)", async () => {
 		const { run, calls } = fakeRun(routes);
 		const rd = resDirsFixture();
 		const cfgPath = join(dirname(rd.settingsJson), "pi-herdr.json");
@@ -402,7 +403,7 @@ describe("dispatch — skills/extensions", () => {
 		await dispatch(deps, { task: "revisa el login" }, { HERDR_ENV: "1" });
 		let c1 = calls.find((c) => c.args[1] === "start")!.args;
 		expect(c1).toContain("--no-skills");
-		saveDefaults(cfgPath, { skills: true }); // /herdr config skills true
+		saveDefaults(cfgPath, { skills: true }); // /dispatch config skills true
 		await dispatch(deps, { task: "revisa el login otra" }, { HERDR_ENV: "1" });
 		const c2 = calls.filter((c) => c.args[1] === "start")[1]!.args;
 		expect(c2).not.toContain("--no-skills");
@@ -468,11 +469,71 @@ describe("dispatch — skills/extensions", () => {
 	});
 });
 
+describe("resolveBackend (spec 009 D2)", () => {
+	it("auto: herdr con HERDR_ENV, local sin él; herdr forzado ok dentro de herdr", () => {
+		expect(resolveBackend({ HERDR_ENV: "1" }, "auto")).toEqual({ mode: "herdr" });
+		expect(resolveBackend({ HERDR_ENV: "1" }, "herdr")).toEqual({ mode: "herdr" });
+	});
+	it("auto sin HERDR_ENV → error que nombra el backend local como pendiente (R2)", () => {
+		expect(() => resolveBackend({}, "auto")).toThrow(/local aún no implementado.*010|010.*local/);
+	});
+	it("herdr forzado sin HERDR_ENV → error descriptivo ANTES de side effects (R3)", () => {
+		expect(() => resolveBackend({}, "herdr")).toThrow(/forzado.*HERDR_ENV/);
+	});
+	it("local explícito → error 010 aunque haya HERDR_ENV", () => {
+		expect(() => resolveBackend({ HERDR_ENV: "1" }, "local")).toThrow(/local aún no implementado/);
+		expect(() => resolveBackend({}, "local")).toThrow(/local aún no implementado/);
+	});
+});
+
+describe("dispatch — gate de backend (spec 009 D2)", () => {
+	it("sin HERDR_ENV y sin config (auto→local): error 010/local, CERO llamadas herdr", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run });
+		await expect(dispatch(deps, { task: "revisa el login" }, {})).rejects.toThrow(/local aún no implementado.*010|010.*local/);
+		expect(calls).toHaveLength(0);
+	});
+
+	it("config backend 'herdr' sin HERDR_ENV: error de forzado ANTES de side effects", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run, config: { backend: "herdr" } });
+		await expect(dispatch(deps, { task: "revisa el login" }, {})).rejects.toThrow(/forzado.*HERDR_ENV/);
+		expect(calls).toHaveLength(0);
+	});
+
+	it("config backend 'local' DENTRO de herdr: mismo error 010 (local no existe aún)", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run, config: { backend: "local" } });
+		await expect(dispatch(deps, { task: "revisa el login" }, { HERDR_ENV: "1" })).rejects.toThrow(/local aún no implementado/);
+		expect(calls).toHaveLength(0);
+	});
+
+	it("dentro de herdr sin config: flujo byte-idéntico (auto→herdr, mismo startCall)", async () => {
+		const { run, calls } = fakeRun(routes);
+		const registry = new Registry();
+		const { deps, armedWith } = makeDeps({ run, registry });
+		const r = await dispatch(deps, { task: "revisa el login" }, { HERDR_ENV: "1" });
+		expect(r.agent).toBe("revisa-login");
+		const startCall = calls.find((c) => c.args[1] === "start")!;
+		expect(startCall.args).toContain("--kind");
+		expect(startCall.args[startCall.args.indexOf("--kind") + 1]).toBe("pi");
+		expect(armedWith).toEqual(["revisa-login"]);
+	});
+
+	it("config backend 'herdr' dentro de herdr: dispatch OK", async () => {
+		const { run } = fakeRun(routes);
+		const registry = new Registry();
+		const { deps } = makeDeps({ run, registry, config: { backend: "herdr" } });
+		const r = await dispatch(deps, { task: "revisa el login" }, { HERDR_ENV: "1" });
+		expect(registry.get(r.agent)!.status).toBe("live");
+	});
+});
+
 describe("dispatch — gates", () => {
 	it("sin HERDR_ENV: throw ANTES de cualquier llamada herdr (cero side effects)", async () => {
 		const { run, calls } = fakeRun(routes);
 		const { deps } = makeDeps({ run });
-		await expect(dispatch(deps, { task: "revisa el login" }, {})).rejects.toThrow(/herdr/i);
+		await expect(dispatch(deps, { task: "revisa el login" }, {})).rejects.toThrow(/dispatch/i);
 		expect(calls).toHaveLength(0);
 	});
 
@@ -640,7 +701,7 @@ describe("dispatch — worktree", () => {
 		return repo;
 	}
 
-	it("auto: pnpm gana sobre package-lock; setupNote + record + herdr_agents; bash ANTES de tab", async () => {
+	it("auto: pnpm gana sobre package-lock; setupNote + record + dispatch_agents; bash ANTES de tab", async () => {
 		const repo = tmpRepo(["pnpm-lock.yaml", "package-lock.json"]);
 		const { deps, calls, registry } = mkSetupDeps({ repoRoot: repo });
 		const r = await dispatch(deps, { task: "revisa el login", worktree: true }, { HERDR_ENV: "1" });
@@ -781,7 +842,7 @@ describe("dispatch — worktree", () => {
 	});
 });
 
-	it("prompt inicial agent_blocked → DispatchResult.initialBlocked true y el content de herdr_dispatch lo menciona", async () => {
+	it("prompt inicial agent_blocked → DispatchResult.initialBlocked true y el content de dispatch lo menciona", async () => {
 		const { run } = fakeRun({ ...routes, "agent prompt": { code: 1, stdout: "", stderr: "agent_blocked" } });
 		const registry = new Registry();
 		const { deps } = makeDeps({ run, registry });
@@ -1198,7 +1259,7 @@ describe("dispatch — task/kind en el record (spec 007 D9)", () => {
 	});
 });
 
-describe("herdr_prompt — grabado dagr (spec 005 D1)", () => {
+describe("dispatch_prompt — grabado dagr (spec 005 D1)", () => {
 	it("submitted → hook.prompt con el texto del prompt", async () => {
 		const { run } = fakeRun(routes);
 		const registry = new Registry();
