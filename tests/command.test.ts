@@ -65,6 +65,16 @@ describe("/herdr bare", () => {
 		expect(msg).toMatch(/extensions.*builtin|extensions.*default/);
 		expect(msg).toContain("/herdr config");
 	});
+
+	it("config inválida en las keys nuevas → warning visible en el status (spec 008 R8/GWT8)", async () => {
+		const { cmd, ctx, notifies, configPath } = setup();
+		injectRaw(configPath, { contextFiles: "si", appendSystemPrompt: "" });
+		await cmd.handler("", ctx);
+		const msg = notifies[0]!.msg;
+		expect(msg).toContain("⚠ config");
+		expect(msg).toContain("contextFiles");
+		expect(msg).toContain("appendSystemPrompt");
+	});
 });
 
 describe("/herdr config <key> <valor>", () => {

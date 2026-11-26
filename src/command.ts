@@ -79,7 +79,7 @@ const VALUE_SPECS: Record<ConfigKey, ValueSpec> = {
 	// libre (options vacías: ni wizard-select ni autocompletado tienen lista)
 	contextFiles: { parse: parseBool, options: () => ["true", "false"] },
 	appendSystemPrompt: { parse: (raw) => (raw.trim() ? raw : undefined), options: () => [] },
-};;
+};
 
 /** Key de config válido, o notify de error (reset y config comparten). */
 function asConfigKey(raw: string, ctx: CommandCtxLike): ConfigKey | undefined {

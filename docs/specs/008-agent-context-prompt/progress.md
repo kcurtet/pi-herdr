@@ -1,5 +1,9 @@
 # Ledger — plan: docs/specs/008-agent-context-prompt/plan.md
 
+Revisión (doble eje, contexto fresco): Estándares MERGE con minors + Spec MERGE con minors. Rulings del implementador auditados y validados (gate por key-presente, flag ortogonal a extensions, whitespace pre-assertHerdrEnv, BUILTIN undefined explícito, ui.input existe en la API real de pi). Fixes aplicados: typo `};;` en VALUE_SPECS, test R9 (línea de herdr_agents pinta los flags — la spec D6 lo exigía y no tenía cobertura ni preexistente), test R8 (warning ⚠ config visible en /herdr bare). 475/475 + tsc limpio.
+
+Minors diferidos a issues: (1) Shotgun Surgery — las keys "recursos pi" viajan por 5 ficheros (index/command/config/dispatch/piargs); refactor PI_RESOURCE_KEYS compartido, mejor dentro de la spec 009 que reescribe el área; (2) padEnd(19) mágico, derivable de CONFIG_KEYS; (3) gaps de cobertura menores: R6 a nivel dispatch (config contextFiles:true sin param — cubierto por unidades), GWT5 composición a nivel dispatch, GWT7 config-level con espacios (argv lo hace bajo riesgo); (4) centinela options:[] = texto libre, campo explícito freeText si se añaden más keys de texto.
+
 Task 4: complete (commit d7c8e7a, tests: npx vitest run → 473 passed / 19 files, tsc --noEmit limpio). Plan 008 cerrado (T1–T4): 4 commits de tarea + 4 chore(ledger). Sin residuales ni minors diferidos. R9 ya cubierto: piArgs persisten en DispatchRecord y herdr_agents los pinta (tests de record de T1/T2).
 
 Task 3: complete (commit f2cf092, tests: npx vitest run → 473 passed / 19 files, tsc --noEmit limpio)

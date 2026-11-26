@@ -304,6 +304,20 @@ describe("herdr_agents", () => {
 		expect(lines.some((l) => l.includes("dos") && l.includes("--no-skills") && l.includes("--skill"))).toBe(true);
 		expect(lines.some((l) => l.includes("dos") && l.includes("closed") && l.includes("workspace") && l.includes("hd/dos"))).toBe(true);
 	});
+
+	it("pinta los flags de context files/prompt en la línea del agente (spec 008 R9/D6)", () => {
+		const registry = new Registry();
+		registry.add({
+			...baseRecord,
+			agent: "tres",
+			piArgs: ["--no-skills", "--no-extensions", "-e", "/x/state.ts", "--no-context-files", "--append-system-prompt", "Eres un revisor meticuloso"],
+		});
+		const out = listDispatches({ ...makeDeps({ registry }).deps, registry });
+		const line = out.split("\n").find((l) => l.includes("tres"))!;
+		expect(line).toContain("--no-context-files");
+		expect(line).toContain("--append-system-prompt");
+		expect(line).toContain("Eres un revisor meticuloso");
+	});
 });
 
 describe("dispatch — skills/extensions", () => {
