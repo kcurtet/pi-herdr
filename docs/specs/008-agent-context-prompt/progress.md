@@ -1,5 +1,11 @@
 # Ledger — plan: docs/specs/008-agent-context-prompt/plan.md
 
+Task 3: complete (commit f2cf092, tests: npx vitest run → 473 passed / 19 files, tsc --noEmit limpio)
+
+Ruling: el notify del wizard sin ui.input lleva level "info" (no error) — el plan no fija el nivel; es un hint de alternativa (usa config <key> <valor>), no un fallo de input del usuario; coste si me equivoco: cosmético (un toast info donde iría un warning).
+
+Ruling: el wizard free-text y el hint de "falta el valor" son GENÉRICOS por opts.length === 0 (no hardcodean appendSystemPrompt) — VALUE_SPECS ya decide qué key es texto libre; el plan lo describía solo para appendSystemPrompt pero la implementación por tabla es la del estilo del repo; coste: otra key texto-libre futura sale gratis.
+
 Task 2: complete (commit 686abd6, tests: npx vitest run → 464 passed / 19 files, tsc --noEmit limpio)
 
 Ruling: la validación temprana de appendSystemPrompt whitespace-only va JUNTO a la de task (antes de assertHerdrEnv) — el plan lo dice ("junto a la de task") y garantiza cero llamadas herdr, no solo cero creates; coste si me equivoco: ninguno, el orden task→appendSystemPrompt→env es consistente con "valida inputs antes de tocar el mundo".
