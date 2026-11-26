@@ -5,7 +5,7 @@
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { BUILTIN as DEFAULTS, TOPOLOGIES, loadRawDefaults, type DispatchDefaults, type DagrFlags } from "./config.ts";
 
-export const CONFIG_KEYS = ["skills", "extensions", "topology", "kind", "keepOpen", "worktree", "board"] as const;
+export const CONFIG_KEYS = ["skills", "extensions", "topology", "kind", "keepOpen", "worktree", "board", "contextFiles", "appendSystemPrompt"] as const;
 export type ConfigKey = (typeof CONFIG_KEYS)[number];
 
 /** Display del builtin por key, DERIVADO de config.ts (única fuente de verdad). */
@@ -30,10 +30,15 @@ export interface CommandCtxLike {
 	ui: {
 		notify(msg: string, level: "info" | "error" | "warning"): void;
 		select(title: string, items: string[]): Promise<string | undefined>;
+		/** Texto libre (spec 008 D5): el wizard de appendSystemPrompt lo usa;
+		 * ausente en seams sin UI → notify de usage. */
+		input?: (title: string) => Promise<string | undefined>;
 	};
 }
 
 function fmt(v: unknown): string {
+	// spec 008 D2: builtin ausente (undefined) se pinta, no "undefined"
+	if (v === undefined) return "(ausente)";
 	return Array.isArray(v) ? `[${v.join(", ")}]` : String(v);
 }
 
@@ -70,7 +75,11 @@ const VALUE_SPECS: Record<ConfigKey, ValueSpec> = {
 	keepOpen: { parse: parseBool, options: () => ["true", "false"] },
 	worktree: { parse: parseBool, options: () => ["true", "false"] },
 	board: { parse: parseOnOff, options: () => ["on", "off"] },
-};
+	// spec 008 D5: contextFiles es un bool más; appendSystemPrompt es texto
+	// libre (options vacías: ni wizard-select ni autocompletado tienen lista)
+	contextFiles: { parse: parseBool, options: () => ["true", "false"] },
+	appendSystemPrompt: { parse: (raw) => (raw.trim() ? raw : undefined), options: () => [] },
+};;
 
 /** Key de config válido, o notify de error (reset y config comparten). */
 function asConfigKey(raw: string, ctx: CommandCtxLike): ConfigKey | undefined {
@@ -101,8 +110,8 @@ function saveValue(
 }
 
 /**
- * M3: kind≠pi + skills/extensions en config no despacha (gate D4 de dispatch:
- * cualquier valor de skills/extensions — incluso false — dispara el error). Avisa
+ * M3: kind≠pi + skills/extensions/contextFiles/appendSystemPrompt en config no
+ * despacha (gate D4 de dispatch: key PRESENTE aunque iguale el builtin). Avisa
  * al setear una de las partes de la combinación; no rechaza (kind≠pi + sin
  * recursos en config sí despacha). kind sin setear cuenta el builtin "pi".
  */
@@ -111,12 +120,13 @@ function warnIfUndispatchable(
 	next: Record<string, unknown>,
 	ctx: CommandCtxLike,
 ): void {
-	const touchesCombo = key === "skills" || key === "extensions" || key === "kind";
+	const touchesCombo = key === "skills" || key === "extensions" || key === "contextFiles" || key === "appendSystemPrompt" || key === "kind";
 	const kind = typeof next.kind === "string" && next.kind.length > 0 ? next.kind : DEFAULTS.kind;
-	const hasResources = next.skills !== undefined || next.extensions !== undefined;
+	const hasResources =
+		next.skills !== undefined || next.extensions !== undefined || next.contextFiles !== undefined || next.appendSystemPrompt !== undefined;
 	if (touchesCombo && kind !== DEFAULTS.kind && hasResources) {
 		ctx.ui.notify(
-			`pi-herdr: ⚠ combinación no despachable: kind "${kind}" + skills/extensions en config — todo herdr_dispatch fallará el gate "skills/extensions solo aplican a kind pi". Quita skills/extensions (reset skills/reset extensions) o usa kind pi.`,
+			`pi-herdr: ⚠ combinación no despachable: kind "${kind}" + skills/extensions/contextFiles/appendSystemPrompt en config — todo herdr_dispatch fallará el gate "solo aplican a kind pi". Quita los recursos (reset skills / extensions / contextFiles / appendSystemPrompt) o usa kind pi.`,
 			"warning",
 		);
 	}
@@ -127,7 +137,7 @@ function statusText(deps: CommandDeps): string {
 	const lines = CONFIG_KEYS.map((key) => {
 		const v = defaults[key];
 		const shown = v === undefined ? `${BUILTIN[key]} (builtin)` : `${fmt(v)} (config)`;
-		return `  ${key.padEnd(11)} ${shown}`;
+		return `  ${key.padEnd(19)} ${shown}`;
 	});
 	return [
 		"pi-herdr defaults (param de la tool > config > builtin):",
@@ -150,6 +160,16 @@ async function wizard(deps: CommandDeps, ctx: CommandCtxLike): Promise<void> {
 		if (key === undefined || key === "Done") return;
 		const k = key as ConfigKey;
 		const opts = VALUE_SPECS[k].options(deps);
+		// spec 008 D5: valor libre (sin opciones) — input de texto si la UI lo trae
+		if (opts.length === 0) {
+			if (ctx.ui.input === undefined) {
+				ctx.ui.notify(`pi-herdr: ${k} requiere texto libre: usa /herdr config ${k} <texto o path>`, "info");
+				continue;
+			}
+			const raw = await ctx.ui.input(`pi-herdr — ${k} (texto o path; vacío = cancelar)`);
+			if (raw !== undefined && raw.trim().length > 0) saveValue(deps, k, raw, ctx);
+			continue;
+		}
 		const hint = k === "skills" || k === "extensions" ? " (listas: /herdr config <key> a,b)" : "";
 		const value = await ctx.ui.select(`pi-herdr — ${k}${hint}`, [...opts, "Back"]);
 		if (value === undefined || value === "Back") continue;
@@ -199,7 +219,10 @@ function makeHandler(deps: CommandDeps) {
 			if (!key) return;
 			const raw = parts.slice(2).join(" ");
 			if (!raw) {
-				ctx.ui.notify(`pi-herdr: falta el valor. Opciones: ${VALUE_SPECS[key].options(deps).join(" | ")}`, "error");
+				// sin lista de opciones (valor libre) → hint de qué acepta (spec 008 D5)
+				const opts = VALUE_SPECS[key].options(deps);
+				const list = opts.length > 0 ? opts.join(" | ") : "(texto o path a un fichero)";
+				ctx.ui.notify(`pi-herdr: falta el valor. Opciones: ${list}`, "error");
 				return;
 			}
 			const parsed = VALUE_SPECS[key].parse(raw);
