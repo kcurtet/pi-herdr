@@ -1,5 +1,17 @@
 # Ledger — plan: docs/specs/009-rename-deteccion/plan.md
 
+Task 3: complete (commit 0a49330, tests: npx vitest run → 498 passed / 19 files, tsc --noEmit limpio). Barrido mecánico total: tools dispatch_* (+labels/$ids Dispatch*Params), /dispatch, prefijo pi-dispatch: en ~40 mensajes, PI_DISPATCH_SCOPE con legacy, exención dagr "pi-dispatch", package.json name, README título/install/tabla, strings de tests.
+
+Ruling (customTypes de mensaje no-persistentes): herdr-config-warning / herdr-reconcile-warning / herdr-watch-event se renombran a dispatch-* en ESTA tarea — son surface propia, no se persisten como entries (sendMessage) y el grep de readers solo encuentra tests; el plan solo reserva para T4 los entries persistentes (record/close/event); coste si me equivoco: un filtro externo que leyera esos customTypes dejaría de verlos — no existe reader conocido.
+
+Ruling (NO renombrado, fuera de superficie): módulo src/herdr.ts y wrappers internos (incl. herdrWaitSpawn/waitArgs/localRun/HerdrEnvelope — restricción del plan), state ext herdr-agent-state.ts, keys de config herdr_dagr/herdr_dagr_children (la spec las cita por su nombre actual en el caso límite de migración), env PI_HERDR_DAGR_STATE_DIR y state dir ~/.local/state/herdr-dagr (sistema dagr de herdr), WIDGET_ID "herdr-board" y prefijos "herdr:" de toasts/avisos del board y Watches (nombran al sistema herdr, no a la extensión — el plan cuenta "~40 prefijos pi-herdr:"), URL del repo github:kcurtet/pi-herdr en package.json/repository y en el install del README (el repo fuente no cambia; el DIR de install sí, documentado). Coste: cosmético/nombres internos; ningún surface de tool/comando/mensaje queda con nombre viejo.
+
+Ruling (makeHerdrCommand → makeDispatchCommand, herdrExtension → dispatchExtension): renombres internos de API de módulos propios (command.ts no es seam del CLI herdr); el plan lista command.ts en el barrido y "rename total"; coste: ninguno, son exports internos usados solo por index y tests.
+
+Ruling (scopeFrom): la nueva PI_DISPATCH_SCOPE manda SOLO si está presente (aunque su valor sea inválido) — "ambas → gana el nuevo" interpretado como precedencia de la variable, no del valor; coste: PI_DISPATCH_SCOPE="basura" + legacy global no activa global (coherente con "la nueva manda").
+
+Incidente del barrido (corregido in situ): el sed `/herdr → /dispatch` dañó rutas reales (state dir herdr-dagr, glob del binario dagr, imports ./herdr.ts y regexes de tests cuyo delimitador empezaba por /herdr) — revertidos línea a línea contra HEAD; la suite verde y el grep de restos confirman el estado final.
+
 Task 2: complete (commit 8476704, tests: npx vitest run → 496 passed / 19 files, tsc --noEmit limpio). resolveBackend pura en herdr.ts (auto|herdr|local), gate de dispatch backend-aware con el mismo contrato de cero side effects, guard informativo herdrOnly para la rama global de herdr_agents y herdr_watch. assertHerdrEnv borrada (export + tests).
 
 Ruling (local siempre lanza): resolveBackend lanza el error 010 SIEMPRE que el modo resuelto sea local (auto-sin-env o "local" explícito, con o sin HERDR_ENV) — el tipo de retorno {mode:"herdr"|"local"} es la forma contractual para 010, pero hoy la función jamás devuelve local; así el dispatch (test: /spec 010|local/) no duplica el mensaje y el guard global la envuelve en try/catch; coste si me equivoco: la spec 010 convierte ese throw en return en UN punto de la función.
