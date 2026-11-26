@@ -140,6 +140,29 @@ describe("loadDefaults — contextFiles (spec 008 D1)", () => {
 	});
 });
 
+describe("loadDefaults — appendSystemPrompt (spec 008 D2)", () => {
+	it("string no vacío pasa; vacío/whitespace → warning y descarte", () => {
+		const p = tmpPath();
+		writeFileSync(p, JSON.stringify({ defaults: { appendSystemPrompt: "texto" } }));
+		expect(loadDefaults(p).defaults).toEqual({ appendSystemPrompt: "texto" });
+		for (const v of ["", "   "]) {
+			const p2 = tmpPath();
+			writeFileSync(p2, JSON.stringify({ defaults: { appendSystemPrompt: v } }));
+			const r = loadDefaults(p2);
+			expect(r.defaults).toEqual({});
+			expect(r.warnings.join(" ")).toMatch(/appendSystemPrompt/);
+		}
+	});
+
+	it("mergeInput appendSystemPrompt: param ausente + config set → config; param gana; builtin ausente", () => {
+		// BUILTIN lleva la key explícita undefined (mergeInput itera Object.keys):
+		// sin ella la config JAMÁS aplicaría
+		expect(mergeInput({}, { appendSystemPrompt: "cfg" }).appendSystemPrompt).toBe("cfg");
+		expect(mergeInput({ appendSystemPrompt: "param" }, { appendSystemPrompt: "cfg" }).appendSystemPrompt).toBe("param");
+		expect(mergeInput({}, {}).appendSystemPrompt).toBeUndefined();
+	});
+});
+
 describe("loadDefaults — flags dagr (spec 005 D5)", () => {
 	it("sin claves → enabled/children true (on por defecto)", () => {
 		const p = tmpPath();

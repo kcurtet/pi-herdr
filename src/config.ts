@@ -14,6 +14,8 @@ export interface DispatchDefaults {
 	worktree?: boolean;
 	/** Spec 008 D1: context files (AGENTS.md) del agente — false = --no-context-files. */
 	contextFiles?: boolean;
+	/** Spec 008 D2: append al system prompt del agente (texto o path, passthrough). */
+	appendSystemPrompt?: string;
 	/** Spec 007 D6: widget de subagentes on|off — viaja por el pipeline de
 	 * defaults aunque dispatch no lo consuma (letra de la spec). */
 	board?: "on" | "off";
@@ -28,6 +30,8 @@ export interface ResolvedDefaults {
 	keepOpen: boolean;
 	worktree: boolean;
 	contextFiles: boolean;
+	/** Ausente por builtin (key EXPLÍCITA abajo: mergeInput itera Object.keys). */
+	appendSystemPrompt?: string;
 	board: "on" | "off";
 }
 
@@ -39,6 +43,9 @@ export const BUILTIN: ResolvedDefaults = {
 	keepOpen: false,
 	worktree: false,
 	contextFiles: false, // spec 008 D1: limpio por defecto — la task lleva el contexto
+	// spec 008 D2: key EXPLÍCITA aunque valga undefined — sin ella mergeInput no
+	// iteraría este key y la config persistida jamás aplicaría
+	appendSystemPrompt: undefined,
 	board: "on",
 };
 
@@ -69,6 +76,12 @@ function validate(raw: unknown): { defaults: DispatchDefaults; warnings: string[
 		if (v === undefined) continue;
 		if (typeof v === "boolean") out[key] = v;
 		else warnings.push(`${key}: valor no válido (${JSON.stringify(v)}) — se ignora`);
+	}
+	// spec 008 D2: string no vacío; vacío/whitespace en config → warning y descarte
+	// (en PARAM es error temprano en dispatch; aquí el fichero no puede romper el arranque)
+	if (d.appendSystemPrompt !== undefined) {
+		if (typeof d.appendSystemPrompt === "string" && d.appendSystemPrompt.trim().length > 0) out.appendSystemPrompt = d.appendSystemPrompt;
+		else warnings.push(`appendSystemPrompt: valor no válido (${JSON.stringify(d.appendSystemPrompt)}) — se ignora`);
 	}
 	// spec 007 D6: board on|off (mismo patrón que worktree, parse on/off)
 	if (d.board === "on" || d.board === "off") out.board = d.board;

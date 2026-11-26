@@ -42,6 +42,7 @@ function r(over: Partial<ResolvedDefaults>): ResolvedDefaults {
 		worktree: false,
 		board: "on", // spec 007 D6: board viaja por el pipeline de defaults
 		contextFiles: false, // spec 008 D1: default limpio
+		appendSystemPrompt: undefined, // spec 008 D2: builtin ausente (key explícita para mergeInput)
 		...over,
 	};
 }
@@ -152,5 +153,24 @@ describe("buildPiArgs — contextFiles (spec 008 D1)", () => {
 	it("contextFiles true → sin flag (discovery nativo)", () => {
 		const d = dirs(true);
 		expect(buildPiArgs(r({ contextFiles: true }), d)).toEqual(["--no-skills", "--no-extensions", "-e", d.stateExt]);
+	});
+});
+
+describe("buildPiArgs — appendSystemPrompt (spec 008 D2)", () => {
+	it("appendSystemPrompt → --append-system-prompt <valor> al final", () => {
+		const d = dirs(true);
+		expect(buildPiArgs(r({ appendSystemPrompt: "Eres un revisor meticuloso" }), d)).toEqual(
+			["--no-skills", "--no-extensions", "-e", d.stateExt, "--no-context-files", "--append-system-prompt", "Eres un revisor meticuloso"]);
+	});
+	it("appendSystemPrompt ausente → sin flag", () => {
+		const d = dirs(true);
+		const args = buildPiArgs(r({}), d);
+		expect(args).not.toContain("--append-system-prompt");
+	});
+	it("composición: contextFiles true + append → ambos flags", () => {
+		const d = dirs(true);
+		const args = buildPiArgs(r({ contextFiles: true, appendSystemPrompt: "x" }), d);
+		expect(args).not.toContain("--no-context-files");
+		expect(args.slice(-2)).toEqual(["--append-system-prompt", "x"]);
 	});
 });

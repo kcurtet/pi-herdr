@@ -48,6 +48,7 @@ export interface DispatchInput {
 	skills?: boolean | string[];
 	extensions?: boolean | string[];
 	contextFiles?: boolean;
+	appendSystemPrompt?: string;
 }
 
 export interface DispatchResult {
@@ -217,6 +218,10 @@ export async function dispatch(
 ): Promise<DispatchResult> {
 	const task = input.task.trim();
 	if (!task) throw new Error("pi-herdr: `task` es obligatoria (texto completo de la tarea)");
+	// spec 008 D2: vacío/whitespace muere aquí — cero llamadas de creación
+	if (input.appendSystemPrompt !== undefined && !input.appendSystemPrompt.trim()) {
+		throw new Error("pi-herdr: appendSystemPrompt no puede estar vacío (texto o path a un fichero)");
+	}
 	assertHerdrEnv(env);
 
 	// spec 002: param > config > builtin, gate kind!=pi, piArgs tempranos (D4/D7)
@@ -224,11 +229,11 @@ export async function dispatch(
 	const effective = mergeInput(input, config);
 	// gate por key PRESENTE (spec 008 D4): config explícita aunque iguale el builtin cuenta
 	const resourcesSpecified =
-		input.skills !== undefined || input.extensions !== undefined || input.contextFiles !== undefined ||
-		config.skills !== undefined || config.extensions !== undefined || config.contextFiles !== undefined;
+		input.skills !== undefined || input.extensions !== undefined || input.contextFiles !== undefined || input.appendSystemPrompt !== undefined ||
+		config.skills !== undefined || config.extensions !== undefined || config.contextFiles !== undefined || config.appendSystemPrompt !== undefined;
 	if (effective.kind !== "pi" && resourcesSpecified) {
 		throw new Error(
-			`pi-herdr: skills/extensions/contextFiles solo aplican a kind "pi" (pedido: "${effective.kind}"). Quita esos params o usa kind pi.`,
+			`pi-herdr: skills/extensions/contextFiles/appendSystemPrompt solo aplican a kind "pi" (pedido: "${effective.kind}"). Quita esos params o usa kind pi.`,
 		);
 	}
 	// los flags son de la CLI de pi: jamás fluyen a otros kinds (D4).

@@ -417,6 +417,41 @@ describe("dispatch — skills/extensions", () => {
 		await expect(dispatch(deps, { task: "x", kind: "claude" }, { HERDR_ENV: "1" })).rejects.toThrow(/contextFiles/);
 		expect(calls.filter((c) => c.args[1] === "create")).toHaveLength(0);
 	});
+
+	it("param appendSystemPrompt texto con espacios → valor entero en el passthrough y el record", async () => {
+		const { run, calls } = fakeRun(routes);
+		const registry = new Registry();
+		const { deps } = makeDeps({ run, registry, resourceDirs: resDirsFixture() });
+		const r = await dispatch(deps, { task: "revisa el login", appendSystemPrompt: "Eres un revisor meticuloso" }, { HERDR_ENV: "1" });
+		const startCall = calls.find((c) => c.args[1] === "start")!;
+		const dash = startCall.args.indexOf("--");
+		expect(startCall.args.slice(dash + 1)).toEqual(
+			["--no-skills", "--no-extensions", "-e", deps.resourceDirs.stateExt, "--no-context-files", "--append-system-prompt", "Eres un revisor meticuloso"]);
+		expect(registry.get(r.agent)!.piArgs).toContain("Eres un revisor meticuloso");
+	});
+
+	it("param appendSystemPrompt whitespace-only → error ANTES de crear tab", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run, resourceDirs: resDirsFixture() });
+		await expect(dispatch(deps, { task: "x", appendSystemPrompt: "   " }, { HERDR_ENV: "1" })).rejects.toThrow(/appendSystemPrompt/);
+		expect(calls.filter((c) => c.args[1] === "create")).toHaveLength(0);
+	});
+
+	it("config appendSystemPrompt → flag presente sin param, path intacto (R6-style)", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run, resourceDirs: resDirsFixture(), config: { appendSystemPrompt: "/p/prompt.md" } });
+		await dispatch(deps, { task: "revisa el login" }, { HERDR_ENV: "1" });
+		const startCall = calls.find((c) => c.args[1] === "start")!;
+		expect(startCall.args).toContain("--append-system-prompt");
+		expect(startCall.args).toContain("/p/prompt.md"); // passthrough literal: sin resolver el path
+	});
+
+	it("kind!=pi con appendSystemPrompt param → error temprano", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run, resourceDirs: resDirsFixture() });
+		await expect(dispatch(deps, { task: "x", kind: "claude", appendSystemPrompt: "y" }, { HERDR_ENV: "1" })).rejects.toThrow(/appendSystemPrompt/);
+		expect(calls.filter((c) => c.args[1] === "create")).toHaveLength(0);
+	});
 });
 
 describe("dispatch — gates", () => {

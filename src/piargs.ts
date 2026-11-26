@@ -31,7 +31,7 @@ export interface PiArgsOpts {
 }
 
 export function buildPiArgs(
-	resolved: Pick<ResolvedDefaults, "skills" | "extensions" | "contextFiles">,
+	resolved: Pick<ResolvedDefaults, "skills" | "extensions" | "contextFiles" | "appendSystemPrompt">,
 	d: ResourceDirs,
 	opts: PiArgsOpts = {},
 ): string[] {
@@ -73,6 +73,8 @@ export function buildPiArgs(
 
 	// spec 008 D1: fuera del if de extensions — true (herencia) también lo emite
 	if (resolved.contextFiles === false) args.push("--no-context-files");
+	// spec 008 D2: passthrough literal — pi resuelve path-existente vs texto, no herdr
+	if (resolved.appendSystemPrompt !== undefined) args.push("--append-system-prompt", resolved.appendSystemPrompt);
 
 	return args;
 }
