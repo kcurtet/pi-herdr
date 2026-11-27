@@ -140,6 +140,6 @@ npm run typecheck
 
 Carga local: `pi --extension .`
 
-## Spec
+## Tracker
 
-`docs/specs/001-dispatch-tool/` — spec y plan de implementación (SDD).
+Specs, tickets y minors viven en [GitHub Issues](https://github.com/kcurtet/pi-herdr/issues).
