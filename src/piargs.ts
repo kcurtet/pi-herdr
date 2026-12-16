@@ -1,12 +1,12 @@
-/**
- * Builder de piArgs (spec 002 D3): flags de skills/extensiones para el
- * passthrough de `herdr agent start ... --`. Exención automática de la
- * integración de estado de herdr cuando se restringen extensiones.
+/** Flags de skills/extensiones para el passthrough de `herdr agent start ... --`,
+ * más el modelo y thinking del agente (tier o explícitos). Exención automática
+ * de la integración de estado de herdr cuando se restringen extensiones.
  */
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { ResolvedDefaults } from "./config.ts";
 import { packageEntry, resolveExtensions, resolveSkills, type ResourceDirs } from "./resources.ts";
+import { tierArgs, type TierSpec } from "./tiers.ts";
 
 /** La resolución por nombre puede dar un DIRECTORIO (p.ej. extensions/pi-dispatch):
  * -e espera un fichero → package.json pi.extensions[0] o index.ts. */
@@ -30,8 +30,11 @@ export interface PiArgsOpts {
 	exemptExtensions?: string[];
 }
 
+/** Lo que buildPiArgs consume: defaults resueltos que afectan a los flags + spec de modelo/thinking. */
+export type PiArgsResolved = Pick<ResolvedDefaults, "skills" | "extensions" | "contextFiles" | "appendSystemPrompt"> & TierSpec;
+
 export function buildPiArgs(
-	resolved: Pick<ResolvedDefaults, "skills" | "extensions" | "contextFiles" | "appendSystemPrompt">,
+	resolved: PiArgsResolved,
 	d: ResourceDirs,
 	opts: PiArgsOpts = {},
 ): string[] {
@@ -75,6 +78,8 @@ export function buildPiArgs(
 	if (resolved.contextFiles === false) args.push("--no-context-files");
 	// spec 008 D2: passthrough literal — pi resuelve path-existente vs texto, no herdr
 	if (resolved.appendSystemPrompt !== undefined) args.push("--append-system-prompt", resolved.appendSystemPrompt);
+	// tier/model/thinking: ausente = default de pi en el agente (args idénticos a hoy)
+	args.push(...tierArgs(resolved));
 
 	return args;
 }

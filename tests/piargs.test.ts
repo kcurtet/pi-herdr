@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { buildPiArgs } from "../src/piargs.ts";
 import type { ResourceDirs } from "../src/resources.ts";
 import type { ResolvedDefaults } from "../src/config.ts";
+import type { TierSpec } from "../src/tiers.ts";
 
 const tmpDirs: string[] = [];
 afterEach(() => {
@@ -32,7 +33,8 @@ function dirs(withState: boolean): ResourceDirs {
 	return d;
 }
 
-function r(over: Partial<ResolvedDefaults>): ResolvedDefaults {
+/** Defaults resueltos + spec de modelo/thinking (lo que buildPiArgs consume). */
+function r(over: Partial<ResolvedDefaults> & TierSpec): ResolvedDefaults & TierSpec {
 	return {
 		skills: false,
 		extensions: false,
@@ -154,6 +156,43 @@ describe("buildPiArgs — contextFiles (spec 008 D1)", () => {
 	it("contextFiles true → sin flag (discovery nativo)", () => {
 		const d = dirs(true);
 		expect(buildPiArgs(r({ contextFiles: true }), d)).toEqual(["--no-skills", "--no-extensions", "-e", d.stateExt]);
+	});
+});
+
+describe("buildPiArgs — modelo y thinking (tier / explícitos)", () => {
+	const base = (d: ResourceDirs) => ["--no-skills", "--no-extensions", "-e", d.stateExt, "--no-context-files"];
+
+	it("model + thinking → --model X --thinking Y al final, tras los flags existentes", () => {
+		const d = dirs(true);
+		expect(buildPiArgs(r({ model: "zai/glm-5.4", thinking: "high" }), d)).toEqual([...base(d), "--model", "zai/glm-5.4", "--thinking", "high"]);
+	});
+	it("solo thinking (tier frontier/fast sin modelo en config) → sin --model", () => {
+		const d = dirs(true);
+		expect(buildPiArgs(r({ thinking: "low" }), d)).toEqual([...base(d), "--thinking", "low"]);
+		expect(buildPiArgs(r({ thinking: "high" }), d)).not.toContain("--model");
+	});
+	it("solo model explícito → sin --thinking (pi usa su default)", () => {
+		const d = dirs(true);
+		expect(buildPiArgs(r({ model: "openai/gpt-6-sol" }), d)).toEqual([...base(d), "--model", "openai/gpt-6-sol"]);
+	});
+	it("spec vacía → cero flags nuevos (regresión: args idénticos a hoy)", () => {
+		const d = dirs(true);
+		const args = buildPiArgs(r({}), d);
+		expect(args).toEqual(base(d));
+		expect(args).not.toContain("--model");
+		expect(args).not.toContain("--thinking");
+	});
+	it("composición: appendSystemPrompt + model + thinking → append primero, modelo al final", () => {
+		const d = dirs(true);
+		expect(buildPiArgs(r({ appendSystemPrompt: "x", model: "zai/glm-5.4", thinking: "high" }), d)).toEqual([
+			...base(d),
+			"--append-system-prompt",
+			"x",
+			"--model",
+			"zai/glm-5.4",
+			"--thinking",
+			"high",
+		]);
 	});
 });
 

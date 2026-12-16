@@ -242,6 +242,22 @@ describe("/dispatch bare — flags dagr readonly (spec 005 D5)", () => {
 	});
 });
 
+describe("/dispatch bare — tiers readonly (niveles de agente)", () => {
+	it("muestra cada tier con model/thinking y origen builtin/config; ausente se pinta", async () => {
+		const s = setup({ tiers: { fast: { model: "zai/glm-5.3-flash" } } });
+		await s.cmd.handler("", s.ctx);
+		const msg = s.notifies[0]!.msg;
+		expect(msg).toMatch(/tiers\.frontier\s+model \(ausente\) · thinking high \(builtin\)/);
+		expect(msg).toMatch(/tiers\.standard\s+model \(ausente\) · thinking \(ausente\)/);
+		expect(msg).toMatch(/tiers\.fast\s+model zai\/glm-5\.3-flash \(config\) · thinking low \(builtin\)/);
+	});
+	it("sin config de tiers → el bloque igual (builtin visible: frontier/fast sin modelo)", async () => {
+		const s = setup();
+		await s.cmd.handler("", s.ctx);
+		expect(s.notifies[0]!.msg).toMatch(/tiers\.frontier\s+model \(ausente\) · thinking high \(builtin\)/);
+	});
+});
+
 describe("/dispatch config board (spec 007 D6)", () => {
 	it("config board off → persiste y llama onBoardChange(off)", async () => {
 		const { cmd, ctx, configPath, boardChanges } = setup();

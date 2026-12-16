@@ -8,7 +8,7 @@ Backend herdr (visible): requiere correr dentro de herdr (`HERDR_ENV=1`), o forz
 
 | Tool | Propósito |
 |---|---|
-| `dispatch` | Despacha un agente visible (default: tab en la workspace actual, kind pi) y devuelve `{agent, paneId, taskId}` al instante. Params: `task` (requerida), `name`, `cwd`, `topology` (tab\|pane\|workspace), `kind`, `worktree`, `keepOpen`, `skills`, `extensions`, `contextFiles`, `appendSystemPrompt`. |
+| `dispatch` | Despacha un agente visible (default: tab en la workspace actual, kind pi) y devuelve `{agent, paneId, taskId}` al instante. Params: `task` (requerida), `name`, `cwd`, `topology` (tab\|pane\|workspace), `kind`, `worktree`, `keepOpen`, `skills`, `extensions`, `contextFiles`, `appendSystemPrompt`, `tier` (frontier\|standard\|fast), `model`, `thinking`. |
 | `dispatch_prompt` | Segunda ronda a un agente vivo de esta sesión. `interrupt: true`: encara además el tool call colgado — esc al pane si el agente está `working` (abort; pi: `app.interrupt`) para que el steering encolado arranque ya. |
 | `dispatch_read` | Salida del agente (recent-unwrapped, default 200 líneas), limpia de chrome del TUI de pi: reglas full-width, statusline y padding no llegan al consumidor. |
 | `dispatch_stop` | Abandona ya: cierra su tab/pane/workspace y limpia su worktree. |
@@ -85,6 +85,27 @@ Por defecto el agente también nace sin context files: `--no-context-files` — 
 - `appendSystemPrompt: "<texto o path>"` — añade una sección al system prompt del agente (`--append-system-prompt`); pi lee el path si existe y si no lo trata como texto literal (herdr NO resuelve ni valida: passthrough intacto). Con valor CLI, el discovery de `APPEND_SYSTEM.md` se ignora (la fuente CLI gana). Composición libre: `contextFiles: true` + append custom conviven.
 - Persistido como default: `/dispatch config appendSystemPrompt /path/worker-prompt.md` (o `config contextFiles true`); `reset appendSystemPrompt` lo borra (vuelve a ausente).
 - Los piArgs resultantes viajan en el `DispatchRecord` y `dispatch_agents` los pinta (`pi: …`) — el default efectivo siempre es visible.
+
+## Niveles de agente: `tier`, `model`, `thinking`
+
+No todos los encargos necesitan el mismo modelo. `tier` elige un nivel y `model`/`thinking` afinan (solo kind pi; con otro kind, error temprano):
+
+| Tier | Para | Builtin (sin config) |
+|---|---|---|
+| `frontier` | arquitectura, autopsia, research complejo | `--thinking high` |
+| `standard` | ejecución con judgment (default; sin tier) | sin flags — idéntico a hoy |
+| `fast` | tareas mecánicas: parsear, extraer, correr scripts conocidos | `--thinking low` |
+
+- **Sin ids de modelo en el código**: el builtin solo fija thinking y usa el modelo por defecto de pi. El catálogo de pi (`ctx.modelRegistry`) trae cost/contextWindow/rank pero ningún orden de capacidad, así que «el más capaz» lo decide quien configura: `tiers` en `pi-dispatch.json`, override **campo a campo** sobre el builtin:
+
+```json
+{ "defaults": { "tiers": { "frontier": { "model": "zai/glm-5.4" }, "fast": { "model": "zai/glm-5.3-flash", "thinking": "off" } } } }
+```
+
+- `model` (patrón `provider/id` tal cual `pi --model`) y `thinking` (`off…max`, como `pi --thinking`) son params de escape: **ganan campo a campo al tier**. Sin tier, van solos.
+- `high` (no `xhigh`/`max`) como tope del builtin: pi solo ofrece los superiores si el modelo los declara, y recorta cualquier nivel a lo que el modelo soporte.
+- Un `model` que no esté en `pi --list-models` con credenciales no falla al arrancar: pi lo trata como id custom y falla en la primera petición — revisa el id antes.
+- `/dispatch` pinta el mapa efectivo (`tiers.<tier>  model … · thinking …` con origen builtin/config); se edita en el JSON. Los flags viajan en el record y `dispatch_agents` los muestra.
 
 ## Defaults configurables: `/dispatch`
 

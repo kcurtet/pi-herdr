@@ -36,6 +36,9 @@ import { composeFrom, findRoot, fsComposeIO } from "./src/dagrcompose.ts";
 import { Board, isEventKind, type BoardUi } from "./src/board.ts";
 import { basename, join } from "node:path";
 
+/** Niveles de `pi --thinking` (tiers.ts es la única fuente; aquí solo para el schema). */
+const THINKING_LITERALS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
 const DispatchParams = Type.Object(
 	{
 		task: Type.String({ description: "Texto completo de la tarea para el agente, con contexto y formato de salida esperado." }),
@@ -50,6 +53,24 @@ const DispatchParams = Type.Object(
 		extensions: Type.Optional(Type.Union([Type.Boolean(), Type.Array(Type.String())], { description: "Extensiones del agente despachado: false (default) = ninguna (--no-extensions, salvo la integración de estado de herdr); true = herencia nativa; [lista] = solo esas (nombres instalados, paths o builtin:<name>)." })),
 		contextFiles: Type.Optional(Type.Boolean({ description: "Context files (AGENTS.md/CLAUDE.md) del agente: false (default) = --no-context-files (system prompt base de pi, sin AGENTS.md global ni del repo — la task debe llevar el contexto); true = discovery nativo de pi (hereda también el AGENTS.md global). Solo kind pi." })),
 		appendSystemPrompt: Type.Optional(Type.String({ description: "Añade al system prompt del agente un texto o el contenido de un fichero (--append-system-prompt; pi lee el path si existe, el resto es literal). Reemplaza el discovery de APPEND_SYSTEM.md. Solo kind pi." })),
+		tier: Type.Optional(
+			Type.Union([Type.Literal("frontier"), Type.Literal("standard"), Type.Literal("fast")], {
+				description:
+					"Nivel del agente (solo kind pi). frontier = arquitectura, autopsia, research complejo: el modelo más capaz con thinking alto. standard = ejecución con judgment: el modelo por defecto de pi y su thinking por defecto (≈ sin tier). fast = tareas mecánicas (parsear, extraer, correr scripts conocidos): modelo barato/rápido con thinking bajo. Cada tier resuelve model+thinking desde config (`tiers` en pi-dispatch.json, p.ej. tiers.fast.model); sin modelo configurado, frontier/fast usan el modelo por defecto y solo cambian el thinking (high/low). Si pasas también `model` o `thinking`, los explícitos ganan campo a campo.",
+			}),
+		),
+		model: Type.Optional(
+			Type.String({
+				description:
+					"Modelo explícito del agente (solo kind pi): patrón provider/id tal cual lo acepta `pi --model` (p.ej. zai/glm-5.4, openai/gpt-6-sol). Gana al modelo del `tier`. Debe salir en `pi --list-models` con credenciales: si no existe, pi arranca igual y falla en la primera petición.",
+			}),
+		),
+		thinking: Type.Optional(
+			Type.Union(THINKING_LITERALS.map((l) => Type.Literal(l)), {
+				description:
+					"Nivel de razonamiento (solo kind pi), igual que `pi --thinking`. Gana al thinking del `tier`; pi lo recorta a lo que soporte el modelo (xhigh/max solo si el modelo los ofrece).",
+			}),
+		),
 	},
 	{ $id: "DispatchParams" },
 );
@@ -250,10 +271,12 @@ export default function dispatchExtension(pi: ExtensionAPI, inject?: Partial<Dis
 			"Despacha un agente VISIBLE en herdr (default: tab nueva en la workspace actual) y devuelve al instante {agent, paneId, taskId}. " +
 			"El resultado llega solo: eventos blocked/settled/gone llegan como mensajes que disparan turno en idle — no hagas polling ni duermas. " +
 			"Al settle el tab se auto-cierra (salvo keepOpen); blocked NUNCA cierra (decisión humana en el pane). " +
-			"Requiere correr dentro de herdr (HERDR_ENV=1).",
+			"Requiere correr dentro de herdr (HERDR_ENV=1). " +
+			"Niveles de agente (solo kind pi): tier frontier = arquitectura/autopsia/research (el más capaz, thinking alto) · standard = ejecución con judgment (default) · fast = tareas mecánicas (parsear, extraer, correr scripts conocidos); `model`/`thinking` afinan un tier campo a campo.",
 		promptSnippet: "despachar un agente visible en herdr y ser notificado del resultado",
 		promptGuidelines: [
 			"Una llamada basta: task con todo el contexto; el resto tiene defaults.",
+			"Elige `tier` por la tarea: frontier para decidir/diseñar/investigar, standard para ejecutar, fast para lo mecánico. Sin tier = standard.",
 			"No vigiles con monitor ni duermas: los eventos de settle llegan solos como mensajes.",
 			"Tras settle, el resultado ya viene en el evento; usa dispatch_read solo si necesitas más salida.",
 			"Para otra ronda con el mismo agente usa dispatch_prompt (requiere keepOpen o agente aún vivo).",

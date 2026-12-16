@@ -25,6 +25,7 @@ import { detectSetupCommand, LOCKFILE_COMMANDS, parseSetupMode, runSetup } from 
 import { type ResourceDirs } from "./resources.ts";
 import { buildPiArgs } from "./piargs.ts";
 import { mergeInput, type DispatchDefaults } from "./config.ts";
+import { BUILTIN_TIERS, mergeTiers, resolveTierSpec, type ThinkingLevel, type Tier } from "./tiers.ts";
 import type { DagrHook } from "./dagr.ts";
 import type { BoardEvents } from "./board.ts";
 
@@ -49,6 +50,12 @@ export interface DispatchInput {
 	extensions?: boolean | string[];
 	contextFiles?: boolean;
 	appendSystemPrompt?: string;
+	/** Nivel de agente: resuelve model/thinking desde config (tiers) + builtin. */
+	tier?: Tier;
+	/** Patrón `provider/id` para `pi --model`; gana al modelo del tier. */
+	model?: string;
+	/** Nivel para `pi --thinking`; gana al thinking del tier. */
+	thinking?: ThinkingLevel;
 }
 
 export interface DispatchResult {
@@ -222,27 +229,34 @@ export async function dispatch(
 	if (input.appendSystemPrompt !== undefined && !input.appendSystemPrompt.trim()) {
 		throw new Error("pi-dispatch: appendSystemPrompt no puede estar vacío (texto o path a un fichero)");
 	}
+	if (input.model !== undefined && !input.model.trim()) {
+		throw new Error("pi-dispatch: model no puede estar vacío (patrón provider/id que acepta `pi --model`)");
+	}
 
 	// spec 002: param > config > builtin, gate kind!=pi, piArgs tempranos (D4/D7)
 	const config = deps.getConfig();
 	const effective = mergeInput(input, config);
+	// tier → model/thinking: el mapa es config (tiers) sobre builtin; los params
+	// explícitos ganan campo a campo. Sin tier ni explícitos → spec vacía (hoy)
+	const modelSpec = resolveTierSpec(input, mergeTiers(BUILTIN_TIERS, config.tiers));
 	// spec 009 D2: gate backend-aware — sustituye a assertHerdrEnv con el mismo
 	// contrato de cero side effects previos (auto→local y forzados fallan aquí)
 	resolveBackend(env, effective.backend);
 	// gate por key PRESENTE (spec 008 D4): config explícita aunque iguale el builtin cuenta
 	const resourcesSpecified =
 		input.skills !== undefined || input.extensions !== undefined || input.contextFiles !== undefined || input.appendSystemPrompt !== undefined ||
+		input.tier !== undefined || input.model !== undefined || input.thinking !== undefined ||
 		config.skills !== undefined || config.extensions !== undefined || config.contextFiles !== undefined || config.appendSystemPrompt !== undefined;
 	if (effective.kind !== "pi" && resourcesSpecified) {
 		throw new Error(
-			`pi-dispatch: skills/extensions/contextFiles/appendSystemPrompt solo aplican a kind "pi" (pedido: "${effective.kind}"). Quita esos params o usa kind pi.`,
+			`pi-dispatch: skills/extensions/contextFiles/appendSystemPrompt/tier/model/thinking solo aplican a kind "pi" (pedido: "${effective.kind}"). Quita esos params o usa kind pi.`,
 		);
 	}
 	// los flags son de la CLI de pi: jamás fluyen a otros kinds (D4).
 	// spec 005 D2b: con dagr activo, los hijos heredan pi-dispatch auto-exento.
 	const piArgs =
 		effective.kind === "pi"
-			? buildPiArgs(effective, deps.resourceDirs, deps.dagr?.childrenExempt ? { exemptExtensions: ["pi-dispatch"] } : {})
+			? buildPiArgs({ ...effective, ...modelSpec }, deps.resourceDirs, deps.dagr?.childrenExempt ? { exemptExtensions: ["pi-dispatch"] } : {})
 			: [];
 
 	const cwd = input.cwd ?? deps.cwd;

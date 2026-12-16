@@ -6,6 +6,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { TIERS, isThinkingLevel, type Tier, type TierOverrides, type TierSpec } from "./tiers.ts";
 
 export interface DispatchDefaults {
 	skills?: boolean | string[];
@@ -23,6 +24,9 @@ export interface DispatchDefaults {
 	board?: "on" | "off";
 	/** Spec 009 D2: backend de despacho — auto|herdr|local; builtin "auto". */
 	backend?: "auto" | "herdr" | "local";
+	/** Niveles de agente (tier → model/thinking): override PARCIAL del usuario,
+	 * campo a campo sobre el builtin de tiers.ts. */
+	tiers?: TierOverrides;
 }
 
 /** Resultado del merge: TODOS los keys resueltos (builtin incluido). */
@@ -63,6 +67,38 @@ function validSkillValue(v: unknown): boolean {
 	return v === true || v === false || (Array.isArray(v) && v.every((x) => typeof x === "string" && x.length > 0));
 }
 
+/** tiers: {frontier|standard|fast: {model?, thinking?}} — cada campo inválido se descarta
+ * con warning sin tumbar el resto (patrón de los demás keys). */
+function validateTiers(raw: unknown, warnings: string[]): TierOverrides | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+		warnings.push(`tiers: valor no válido (se espera {${TIERS.join("|")}: {model?, thinking?}}) — se ignora`);
+		return undefined;
+	}
+	const out: TierOverrides = {};
+	for (const [tier, spec] of Object.entries(raw as Record<string, unknown>)) {
+		if (!(TIERS as readonly string[]).includes(tier)) {
+			warnings.push(`tiers: tier desconocido "${tier}" (${TIERS.join("|")}) — se ignora`);
+			continue;
+		}
+		if (!spec || typeof spec !== "object" || Array.isArray(spec)) {
+			warnings.push(`tiers.${tier}: valor no válido (se espera {model?, thinking?}) — se ignora`);
+			continue;
+		}
+		const s = spec as Record<string, unknown>;
+		const v: Partial<TierSpec> = {};
+		if (s.model !== undefined) {
+			if (typeof s.model === "string" && s.model.trim().length > 0) v.model = s.model;
+			else warnings.push(`tiers.${tier}.model: valor no válido (${JSON.stringify(s.model)}) — se ignora`);
+		}
+		if (s.thinking !== undefined) {
+			if (isThinkingLevel(s.thinking)) v.thinking = s.thinking;
+			else warnings.push(`tiers.${tier}.thinking: valor no válido (${JSON.stringify(s.thinking)}) — se ignora`);
+		}
+		out[tier as Tier] = v;
+	}
+	return out;
+}
+
 function validate(raw: unknown): { defaults: DispatchDefaults; warnings: string[] } {
 	const warnings: string[] = [];
 	const out: DispatchDefaults = {};
@@ -99,6 +135,10 @@ function validate(raw: unknown): { defaults: DispatchDefaults; warnings: string[
 		out.backend = d.backend as "auto" | "herdr" | "local";
 	} else if (d.backend !== undefined) {
 		warnings.push(`backend: valor no válido (${JSON.stringify(d.backend)}) — se ignora`);
+	}
+	if (d.tiers !== undefined) {
+		const tiers = validateTiers(d.tiers, warnings);
+		if (tiers && Object.keys(tiers).length > 0) out.tiers = tiers;
 	}
 	return { defaults: out, warnings };
 }
