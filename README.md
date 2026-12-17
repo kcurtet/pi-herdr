@@ -8,7 +8,7 @@ Backend herdr (visible): requiere correr dentro de herdr (`HERDR_ENV=1`), o forz
 
 | Tool | Propósito |
 |---|---|
-| `dispatch` | Despacha un agente visible (default: tab en la workspace actual, kind pi) y devuelve `{agent, paneId, taskId}` al instante. Params: `task` (requerida), `name`, `cwd`, `topology` (tab\|pane\|workspace), `kind`, `worktree`, `keepOpen`, `skills`, `extensions`, `contextFiles`, `appendSystemPrompt`, `tier` (frontier\|standard\|fast), `model`, `thinking`. |
+| `dispatch` | Despacha un agente visible (default: tab en la workspace actual, kind pi) y devuelve `{agent, paneId, taskId}` al instante. Params: `task` (o `taskRef`), `name`, `cwd`, `topology` (tab\|pane\|workspace), `kind`, `worktree`, `keepOpen`, `skills`, `extensions`, `contextFiles`, `appendSystemPrompt`, `tier` (frontier\|standard\|fast), `model`, `thinking`. |
 | `dispatch_prompt` | Segunda ronda a un agente vivo de esta sesión. `interrupt: true`: encara además el tool call colgado — esc al pane si el agente está `working` (abort; pi: `app.interrupt`) para que el steering encolado arranque ya. |
 | `dispatch_read` | Salida del agente (recent-unwrapped, default 200 líneas), limpia de chrome del TUI de pi: reglas full-width, statusline y padding no llegan al consumidor. |
 | `dispatch_stop` | Abandona ya: cierra su tab/pane/workspace y limpia su worktree. |
@@ -70,6 +70,9 @@ El settle sin `keepOpen` y `gone` no pintan estado: el despacho se cierra y la l
 ## Encargos: `task` y `taskRef`
 
 El `task` es lo único que el agente ve. [docs/TASK-TEMPLATE.md](docs/TASK-TEMPLATE.md) es la plantilla canónica (objetivo · fuente de verdad con path · inspección previa · muestra antes del lote · criterio de éxito verificable · formato de salida · time-box · reglas duras · qué hacer ante una decisión no prevista), anclada en las fallas reales de una autopsia. Guía, no gate: nada bloquea un `task` corto.
+
+- **`taskRef: <path>`** — encargo desde fichero, para encargos reutilizables (p.ej. `dispatch/fabrica-clips.md`) en vez de pegar 2KB cada vez. El contenido del fichero ES el encargo; si además viene `task`, va después como bloque «Notas de esta vez». Path relativo al cwd de la sesión orquestadora. Se valida antes de crear nada: inexistente/ilegible/vacío → error claro con el path, cero side effects. `task` pasa a opcional: hace falta una de las dos (error de validación si ninguna).
+- El encargo efectivo viaja en el `DispatchRecord` (`task`), así el board y el grafo dagr titulan con la primera línea del fichero y el nombre del agente sale de ahí.
 
 ## Skills y extensiones del agente despachado
 

@@ -177,6 +177,7 @@ describe("factory de la extensión", () => {
 	type ToolReg = {
 		name: string;
 		description: string;
+		promptGuidelines?: string[];
 		parameters: Record<string, unknown>;
 		execute?: (id: string, params: Record<string, unknown>) => Promise<{
 			content: { type: string; text: string }[];
@@ -310,6 +311,9 @@ describe("factory de la extensión", () => {
 		// la descripción que el orquestador lee explica cuándo usar cada tier
 		expect(t.description).toMatch(/frontier/);
 		expect(t.description).toMatch(/fast/);
+		// guía suave (no gate) sobre la calidad del encargo, apuntando a la plantilla
+		expect(t.description).toMatch(/criterio de éxito.*time-box.*TASK-TEMPLATE/);
+		expect(t.promptGuidelines?.join(" ")).toMatch(/decisión no prevista.*para y reporta/);
 	});
 
 	it("schema de dispatch_prompt: interrupt opcional boolean (spec 006 D2)", () => {

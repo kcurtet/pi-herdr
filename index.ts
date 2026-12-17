@@ -283,10 +283,12 @@ export default function dispatchExtension(pi: ExtensionAPI, inject?: Partial<Dis
 			"El resultado llega solo: eventos blocked/settled/gone llegan como mensajes que disparan turno en idle — no hagas polling ni duermas. " +
 			"Al settle el tab se auto-cierra (salvo keepOpen); blocked NUNCA cierra (decisión humana en el pane). " +
 			"Requiere correr dentro de herdr (HERDR_ENV=1). " +
+			"Antes de despachar, revisa que el encargo tenga criterio de éxito verificable y time-box (docs/TASK-TEMPLATE.md); si faltan, complétalos tú — no es un gate, es lo que evita rondas extra. " +
 			"Niveles de agente (solo kind pi): tier frontier = arquitectura/autopsia/research (el más capaz, thinking alto) · standard = ejecución con judgment (default) · fast = tareas mecánicas (parsear, extraer, correr scripts conocidos); `model`/`thinking` afinan un tier campo a campo.",
 		promptSnippet: "despachar un agente visible en herdr y ser notificado del resultado",
 		promptGuidelines: [
 			"Una llamada basta: task con todo el contexto; el resto tiene defaults.",
+			"Todo encargo no trivial lleva: objetivo, fuente de verdad con path, criterio de éxito verificable (comando + salida esperada), formato de salida y time-box; si aparece una decisión no prevista, el agente para y reporta. Encargos reutilizables → fichero + taskRef.",
 			"Elige `tier` por la tarea: frontier para decidir/diseñar/investigar, standard para ejecutar, fast para lo mecánico. Sin tier = standard.",
 			"No vigiles con monitor ni duermas: los eventos de settle llegan solos como mensajes.",
 			"Tras settle, el resultado ya viene en el evento; usa dispatch_read solo si necesitas más salida.",
