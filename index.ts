@@ -35,9 +35,7 @@ import { DagrRecorder, NO_DAGR, stateDirOf, type DagrHook } from "./src/dagr.ts"
 import { composeFrom, findRoot, fsComposeIO } from "./src/dagrcompose.ts";
 import { Board, isEventKind, type BoardUi } from "./src/board.ts";
 import { basename, join } from "node:path";
-
-/** Niveles de `pi --thinking` (tiers.ts es la única fuente; aquí solo para el schema). */
-const THINKING_LITERALS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+import { THINKING_LEVELS, TIERS } from "./src/tiers.ts";
 
 const DispatchParams = Type.Object(
 	{
@@ -65,7 +63,7 @@ const DispatchParams = Type.Object(
 		contextFiles: Type.Optional(Type.Boolean({ description: "Context files (AGENTS.md/CLAUDE.md) del agente: false (default) = --no-context-files (system prompt base de pi, sin AGENTS.md global ni del repo — la task debe llevar el contexto); true = discovery nativo de pi (hereda también el AGENTS.md global). Solo kind pi." })),
 		appendSystemPrompt: Type.Optional(Type.String({ description: "Añade al system prompt del agente un texto o el contenido de un fichero (--append-system-prompt; pi lee el path si existe, el resto es literal). Reemplaza el discovery de APPEND_SYSTEM.md. Solo kind pi." })),
 		tier: Type.Optional(
-			Type.Union([Type.Literal("frontier"), Type.Literal("standard"), Type.Literal("fast")], {
+			Type.Union(TIERS.map((t) => Type.Literal(t)), {
 				description:
 					"Nivel del agente (solo kind pi). frontier = arquitectura, autopsia, research complejo: el modelo más capaz con thinking alto. standard = ejecución con judgment: el modelo por defecto de pi y su thinking por defecto (≈ sin tier). fast = tareas mecánicas (parsear, extraer, correr scripts conocidos): modelo barato/rápido con thinking bajo. Cada tier resuelve model+thinking desde config (`tiers` en pi-dispatch.json, p.ej. tiers.fast.model); sin modelo configurado, frontier/fast usan el modelo por defecto y solo cambian el thinking (high/low). Si pasas también `model` o `thinking`, los explícitos ganan campo a campo.",
 			}),
@@ -77,7 +75,7 @@ const DispatchParams = Type.Object(
 			}),
 		),
 		thinking: Type.Optional(
-			Type.Union(THINKING_LITERALS.map((l) => Type.Literal(l)), {
+			Type.Union(THINKING_LEVELS.map((l) => Type.Literal(l)), {
 				description:
 					"Nivel de razonamiento (solo kind pi), igual que `pi --thinking`. Gana al thinking del `tier`; pi lo recorta a lo que soporte el modelo (xhigh/max solo si el modelo los ofrece).",
 			}),

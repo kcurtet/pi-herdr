@@ -126,7 +126,7 @@ Estilo turnkit: wizard + autocompletado + persistencia en `$PI_HOME/extensions-c
 /dispatch reset [key]
 ```
 
-Los defaults: `skills`, `extensions`, `topology`, `kind`, `keepOpen`, `worktree`, `board`, `contextFiles`, `appendSystemPrompt`, `backend` (`auto` | `herdr` | `local`; builtin `auto` = herdr dentro de herdr, local fuera — aún pendiente 010). Jerarquía: **param de la tool > config > builtin**.
+Los defaults: `skills`, `extensions`, `topology`, `kind`, `keepOpen`, `worktree`, `board`, `contextFiles`, `appendSystemPrompt`, `backend` (`auto` | `herdr` | `local`; builtin `auto` = herdr dentro de herdr, local fuera — aún pendiente 010). Jerarquía: **param de la tool > config > builtin**. El estado pinta además, readonly, el mapa de `tiers` (`model`/`thinking` por tier con origen) y los flags dagr; los tiers se editan en el JSON.
 
 ## Auto-dagr (spec 005)
 
