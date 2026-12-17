@@ -277,12 +277,13 @@ describe("factory de la extensión", () => {
 		});
 	});
 
-	it("schema de dispatch: task requerida, topology enum tab|pane|workspace, skills/extensions unión bool|array", () => {
+	it("schema de dispatch: task opcional (taskRef la sustituye; runtime exige una de las dos), topology enum tab|pane|workspace, skills/extensions unión bool|array", () => {
 		const { api, tools } = fakeApi();
 		extension(api as never);
 		const t = tools.find((x) => x.name === "dispatch")!;
 		const props = (t.parameters as { properties: Record<string, { type?: string; anyOf?: { const?: string; type?: string }[]; optional?: boolean }> }).properties;
 		expect(props.task?.type).toBe("string");
+		expect(props.taskRef?.type).toBe("string");
 		expect(props.topology?.anyOf?.map((a) => a.const)).toEqual(["tab", "pane", "workspace"]);
 		const boolOrArray = (p: unknown): boolean => {
 			const anyOf = (p as { anyOf?: { type?: string }[] }).anyOf;
@@ -291,8 +292,9 @@ describe("factory de la extensión", () => {
 		};
 		expect(boolOrArray(props.skills)).toBe(true);
 		expect(boolOrArray(props.extensions)).toBe(true);
-		const required = (t.parameters as { required?: string[] }).required;
-		expect(required).toContain("task");
+		// taskRef: encargo desde fichero (reutilizable) — task pasa a opcional, la
+		// obligatoriedad de "task o taskRef" la valida dispatch() con error claro
+		expect((t.parameters as { required?: string[] }).required ?? []).not.toContain("task");
 	});
 
 	it("schema de dispatch: tier frontier|standard|fast, thinking = los 7 niveles de pi, model string; ninguno requerido", () => {
@@ -304,7 +306,7 @@ describe("factory de la extensión", () => {
 		expect(props.thinking?.anyOf?.map((a) => a.const)).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 		expect(props.model?.type).toBe("string");
 		const required = (t.parameters as { required?: string[] }).required;
-		for (const k of ["tier", "model", "thinking"]) expect(required).not.toContain(k);
+		for (const k of ["tier", "model", "thinking"]) expect(required ?? []).not.toContain(k);
 		// la descripción que el orquestador lee explica cuándo usar cada tier
 		expect(t.description).toMatch(/frontier/);
 		expect(t.description).toMatch(/fast/);

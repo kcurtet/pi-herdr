@@ -41,7 +41,18 @@ const THINKING_LITERALS = ["off", "minimal", "low", "medium", "high", "xhigh", "
 
 const DispatchParams = Type.Object(
 	{
-		task: Type.String({ description: "Texto completo de la tarea para el agente, con contexto y formato de salida esperado." }),
+		task: Type.Optional(
+			Type.String({
+				description:
+					"Encargo para el agente (obligatorio salvo que pases taskRef). Sigue docs/TASK-TEMPLATE.md: objetivo en una frase · fuente de verdad a leer ANTES de improvisar (spec/precedente con path) · inspección previa del material · muestra antes del lote (GO/no-GO) · criterio de éxito verificable (comando + salida esperada) · formato de salida · time-box · reglas duras · ante una decisión no prevista: parar y reportar.",
+			}),
+		),
+		taskRef: Type.Optional(
+			Type.String({
+				description:
+					"Path a un fichero con el encargo reutilizable (p.ej. ~/dev/clipping/dispatch/fabrica-clips.md): su contenido ES el encargo. Si también pasas task, va después como «notas de esta vez». Relativo al cwd de esta sesión. Error claro si no existe o está vacío.",
+			}),
+		),
 		name: Type.Optional(Type.String({ description: "Nombre del agente herdr (^[a-z][a-z0-9_-]{0,31}$). Default: slug de la task." })),
 		cwd: Type.Optional(Type.String({ description: "Directorio donde arranca el agente. Default: cwd de esta sesión." })),
 		topology: Type.Optional(Type.Union([Type.Literal("tab"), Type.Literal("pane"), Type.Literal("workspace")], { description: "Default tab (misma workspace). pane = split a la derecha; workspace = nueva con label = name." })),

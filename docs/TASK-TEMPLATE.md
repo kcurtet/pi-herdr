@@ -1,6 +1,6 @@
 # Plantilla de encargo (`task` de `dispatch`)
 
-El `task` es lo **único** que el agente ve. Todo encargo que tarde >30 min o toque artefactos publicados sigue esta estructura. Cada sección existe por una falla real ([autopsia pipeline 17-dic](../../clipping/reports/autopsia-pipeline-2026-12-17.md)): 3 rondas de re-render por un encargo que no fijaba el formato y citaba un precedente sin mirarlo.
+El `task` es lo **único** que el agente ve. Todo encargo que tarde >30 min o toque artefactos publicados sigue esta estructura. Cada sección existe por una falla real (autopsia del pipeline de clips, 17-dic-2026, repo `clipping`): 3 rondas de re-render por un encargo que no fijaba el formato y citaba un precedente sin mirarlo.
 
 **Cómo usarla:** rellena el fichero (p.ej. `dispatch/<encargo>.md`) y despáchalo con `taskRef: <path>`; lo específico de esta tirada va en `task` como «notas de esta vez». Las secciones marcadas ★ son las que, si faltan, producen rondas extra.
 

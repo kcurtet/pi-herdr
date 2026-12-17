@@ -67,6 +67,10 @@ El settle sin `keepOpen` y `gone` no pintan estado: el despacho se cierra y la l
 - **Solo TUI**: el guard es `ctx.mode === "tui"` en el arranque — en `-p`, JSON o RPC no hay widget, ni timer, ni toasts (comportamiento idéntico a sin board). El board es cosmético y no-throw: ningún fallo suyo puede romper dispatch/watch/settle.
 - **Config**: `/dispatch config board off` lo apaga en caliente (widget limpio + tick parado en la sesión viva); `on` (builtin) lo re-enciende. Sin despachos vivos el widget desaparece; `session_shutdown` para el tick y limpia.
 
+## Encargos: `task` y `taskRef`
+
+El `task` es lo único que el agente ve. [docs/TASK-TEMPLATE.md](docs/TASK-TEMPLATE.md) es la plantilla canónica (objetivo · fuente de verdad con path · inspección previa · muestra antes del lote · criterio de éxito verificable · formato de salida · time-box · reglas duras · qué hacer ante una decisión no prevista), anclada en las fallas reales de una autopsia. Guía, no gate: nada bloquea un `task` corto.
+
 ## Skills y extensiones del agente despachado
 
 Por defecto el agente despachado arranca **limpio**: `--no-skills --no-extensions` (más `-e` automático para la integración de estado de herdr, que el watcher necesita). Control por dispatch:

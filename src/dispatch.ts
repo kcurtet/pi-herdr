@@ -26,6 +26,7 @@ import { type ResourceDirs } from "./resources.ts";
 import { buildPiArgs } from "./piargs.ts";
 import { mergeInput, type DispatchDefaults } from "./config.ts";
 import { BUILTIN_TIERS, mergeTiers, resolveTierSpec, type ThinkingLevel, type Tier } from "./tiers.ts";
+import { effectiveTask } from "./taskref.ts";
 import type { DagrHook } from "./dagr.ts";
 import type { BoardEvents } from "./board.ts";
 
@@ -38,7 +39,11 @@ import type { SettleHandler } from "./settle.ts";
 export type { SettleHandler };
 
 export interface DispatchInput {
-	task: string;
+	/** Texto del encargo; obligatorio salvo que venga `taskRef`. */
+	task?: string;
+	/** Path a un fichero de encargo reutilizable: su contenido ES el encargo;
+	 * `task` (si viene) se añade después como «notas de esta vez». */
+	taskRef?: string;
 	name?: string;
 	cwd?: string;
 	topology?: "tab" | "pane" | "workspace";
@@ -223,8 +228,8 @@ export async function dispatch(
 	input: DispatchInput,
 	env: Record<string, string | undefined>,
 ): Promise<DispatchResult> {
-	const task = input.task.trim();
-	if (!task) throw new Error("pi-dispatch: `task` es obligatoria (texto completo de la tarea)");
+	// encargo efectivo (task / taskRef) validado ANTES de cualquier side effect
+	const task = effectiveTask(input, deps.cwd);
 	// spec 008 D2: vacío/whitespace muere aquí — cero llamadas de creación
 	if (input.appendSystemPrompt !== undefined && !input.appendSystemPrompt.trim()) {
 		throw new Error("pi-dispatch: appendSystemPrompt no puede estar vacío (texto o path a un fichero)");
@@ -276,10 +281,11 @@ export async function dispatch(
 	}
 }
 
-/** Fase post-reserva: todo fallo aquí libera la reserva vía el catch de dispatch(). */
+/** Fase post-reserva: todo fallo aquí libera la reserva vía el catch de dispatch().
+ * `input.task` aquí es ya el encargo EFECTIVO (task/taskRef compuestos y validados). */
 async function dispatchArmed(
 	deps: DispatchDeps,
-	input: DispatchInput,
+	input: DispatchInput & { task: string },
 	effective: ReturnType<typeof mergeInput>,
 	piArgs: string[],
 	env: Record<string, string | undefined>,
