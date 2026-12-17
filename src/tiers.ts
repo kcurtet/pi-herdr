@@ -50,6 +50,9 @@ export function mergeTiers(builtin: TierMap, overrides?: TierOverrides): TierMap
 
 /** Explícito (param) > tier > nada. Sin tier seleccionado los explícitos van solos. */
 export function resolveTierSpec(input: { tier?: Tier; model?: string; thinking?: ThinkingLevel }, tiers: TierMap): TierSpec {
+	if (input.tier !== undefined && !tiers[input.tier]) {
+		throw new Error(`pi-dispatch: tier desconocido "${input.tier}" — válidos: ${TIERS.join(", ")}`);
+	}
 	const fromTier = input.tier === undefined ? {} : tiers[input.tier];
 	return {
 		model: input.model ?? fromTier.model,

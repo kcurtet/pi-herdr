@@ -38,6 +38,10 @@ describe("mergeTiers — config del usuario sobre builtin, campo a campo", () =>
 });
 
 describe("resolveTierSpec — explícito > tier > nada", () => {
+	it("tier desconocido (runtime, fuera del schema) → error claro que lo nombra y lista los válidos", () => {
+		expect(() => resolveTierSpec({ tier: "bogus" as never }, BUILTIN_TIERS)).toThrow(/tier desconocido "bogus".*frontier.*standard.*fast/);
+	});
+
 	const tiers: TierMap = mergeTiers(BUILTIN_TIERS, { fast: { model: "zai/glm-5.3-flash" }, frontier: { model: "zai/glm-5.4" } });
 
 	it("sin tier ni explícitos → spec vacía (args idénticos a hoy)", () => {

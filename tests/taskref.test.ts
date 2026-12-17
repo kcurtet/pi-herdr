@@ -60,6 +60,29 @@ describe("effectiveTask — task / taskRef", () => {
 		expect(() => effectiveTask({ taskRef: join(cwd, "dir") }, cwd)).toThrow(/taskRef/);
 	});
 
+	it("`~/...` se expande al home (el LLM copia el ejemplo de la descripción tal cual)", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pd-taskref-"));
+		try {
+			const home = join(dir, "home");
+			mkdirSync(home);
+			writeFileSync(join(home, "encargo.md"), "## Encargo\npor home\n");
+			const old = process.env.HOME;
+			process.env.HOME = home;
+			try {
+				expect(effectiveTask({ taskRef: "~/encargo.md" }, join(dir, "cwd"))).toBe("## Encargo\npor home");
+			} finally {
+				process.env.HOME = old;
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("taskRef vacío (\"\") con task válida → es la task, no un EISDIR confuso", () => {
+		expect(effectiveTask({ task: "hazlo", taskRef: ""   }, tmpdir())).toBe("hazlo");
+		expect(effectiveTask({ task: "hazlo", taskRef: "  " }, tmpdir())).toBe("hazlo");
+	});
+
 	it("fichero vacío o solo whitespace → error (no se despacha un encargo vacío en silencio)", () => {
 		for (const content of ["", "  \n\n"]) {
 			const { cwd, path } = cwdWithFile(content);
