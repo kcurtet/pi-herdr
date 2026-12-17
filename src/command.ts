@@ -4,6 +4,7 @@
  */
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { BUILTIN as DEFAULTS, BACKENDS, TOPOLOGIES, loadRawDefaults, type DispatchDefaults, type DagrFlags } from "./config.ts";
+import { BUILTIN_TIERS, TIERS, type Tier, type TierSpec } from "./tiers.ts";
 
 export const CONFIG_KEYS = ["skills", "extensions", "topology", "kind", "keepOpen", "worktree", "board", "contextFiles", "appendSystemPrompt", "backend"] as const;
 export type ConfigKey = (typeof CONFIG_KEYS)[number];
@@ -137,6 +138,18 @@ function warnIfUndispatchable(
 	}
 }
 
+/** Niveles de agente, readonly (se editan en el JSON): cada campo con su origen. */
+function tiersText(defaults: DispatchDefaults): string[] {
+	const field = (tier: Tier, key: keyof TierSpec): string => {
+		const fromConfig = defaults.tiers?.[tier]?.[key];
+		const fromBuiltin = BUILTIN_TIERS[tier][key];
+		if (fromConfig !== undefined) return `${key} ${fromConfig} (config)`;
+		if (fromBuiltin !== undefined) return `${key} ${fromBuiltin} (builtin)`;
+		return `${key} (ausente)`;
+	};
+	return TIERS.map((tier) => `  tiers.${tier.padEnd(12)} ${field(tier, "model")} · ${field(tier, "thinking")}`);
+}
+
 function statusText(deps: CommandDeps): string {
 	const { defaults, warnings, dagr } = deps.load();
 	const lines = CONFIG_KEYS.map((key) => {
@@ -150,6 +163,8 @@ function statusText(deps: CommandDeps): string {
 		"",
 		`  herdr_dagr          ${dagr.enabled} (${dagr.origin.enabled}) — graba el grafo dagr de la sesión`,
 		`  herdr_dagr_children ${dagr.children} (${dagr.origin.children}) — auto-exime pi-dispatch en hijos`,
+		"",
+		...tiersText(defaults),
 		...(warnings.length > 0 ? ["", `⚠ config: ${warnings.join(" · ")}`] : []),
 		"",
 		"Comandos:",

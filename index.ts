@@ -35,10 +35,22 @@ import { DagrRecorder, NO_DAGR, stateDirOf, type DagrHook } from "./src/dagr.ts"
 import { composeFrom, findRoot, fsComposeIO } from "./src/dagrcompose.ts";
 import { Board, isEventKind, type BoardUi } from "./src/board.ts";
 import { basename, join } from "node:path";
+import { THINKING_LEVELS, TIERS } from "./src/tiers.ts";
 
 const DispatchParams = Type.Object(
 	{
-		task: Type.String({ description: "Texto completo de la tarea para el agente, con contexto y formato de salida esperado." }),
+		task: Type.Optional(
+			Type.String({
+				description:
+					"Encargo para el agente (obligatorio salvo que pases taskRef). Sigue docs/TASK-TEMPLATE.md: objetivo en una frase · fuente de verdad a leer ANTES de improvisar (spec/precedente con path) · inspección previa del material · muestra antes del lote (GO/no-GO) · criterio de éxito verificable (comando + salida esperada) · formato de salida · time-box · reglas duras · ante una decisión no prevista: parar y reportar.",
+			}),
+		),
+		taskRef: Type.Optional(
+			Type.String({
+				description:
+					"Path a un fichero con el encargo reutilizable (p.ej. ~/dev/clipping/dispatch/fabrica-clips.md): su contenido ES el encargo. Si también pasas task, va después como «notas de esta vez». Relativo al cwd de esta sesión. Error claro si no existe o está vacío.",
+			}),
+		),
 		name: Type.Optional(Type.String({ description: "Nombre del agente herdr (^[a-z][a-z0-9_-]{0,31}$). Default: slug de la task." })),
 		cwd: Type.Optional(Type.String({ description: "Directorio donde arranca el agente. Default: cwd de esta sesión." })),
 		topology: Type.Optional(Type.Union([Type.Literal("tab"), Type.Literal("pane"), Type.Literal("workspace")], { description: "Default tab (misma workspace). pane = split a la derecha; workspace = nueva con label = name." })),
@@ -50,6 +62,24 @@ const DispatchParams = Type.Object(
 		extensions: Type.Optional(Type.Union([Type.Boolean(), Type.Array(Type.String())], { description: "Extensiones del agente despachado: false (default) = ninguna (--no-extensions, salvo la integración de estado de herdr); true = herencia nativa; [lista] = solo esas (nombres instalados, paths o builtin:<name>)." })),
 		contextFiles: Type.Optional(Type.Boolean({ description: "Context files (AGENTS.md/CLAUDE.md) del agente: false (default) = --no-context-files (system prompt base de pi, sin AGENTS.md global ni del repo — la task debe llevar el contexto); true = discovery nativo de pi (hereda también el AGENTS.md global). Solo kind pi." })),
 		appendSystemPrompt: Type.Optional(Type.String({ description: "Añade al system prompt del agente un texto o el contenido de un fichero (--append-system-prompt; pi lee el path si existe, el resto es literal). Reemplaza el discovery de APPEND_SYSTEM.md. Solo kind pi." })),
+		tier: Type.Optional(
+			Type.Union(TIERS.map((t) => Type.Literal(t)), {
+				description:
+					"Nivel del agente (solo kind pi). frontier = arquitectura, autopsia, research complejo: el modelo más capaz con thinking alto. standard = ejecución con judgment: el modelo por defecto de pi y su thinking por defecto (≈ sin tier). fast = tareas mecánicas (parsear, extraer, correr scripts conocidos): modelo barato/rápido con thinking bajo. Cada tier resuelve model+thinking desde config (`tiers` en pi-dispatch.json, p.ej. tiers.fast.model); sin modelo configurado, frontier/fast usan el modelo por defecto y solo cambian el thinking (high/low). Si pasas también `model` o `thinking`, los explícitos ganan campo a campo.",
+			}),
+		),
+		model: Type.Optional(
+			Type.String({
+				description:
+					"Modelo explícito del agente (solo kind pi): patrón provider/id tal cual lo acepta `pi --model` (p.ej. zai/glm-5.4, openai/gpt-6-sol). Gana al modelo del `tier`. Debe salir en `pi --list-models` con credenciales: si no existe, pi arranca igual y falla en la primera petición.",
+			}),
+		),
+		thinking: Type.Optional(
+			Type.Union(THINKING_LEVELS.map((l) => Type.Literal(l)), {
+				description:
+					"Nivel de razonamiento (solo kind pi), igual que `pi --thinking`. Gana al thinking del `tier`; pi lo recorta a lo que soporte el modelo (xhigh/max solo si el modelo los ofrece).",
+			}),
+		),
 	},
 	{ $id: "DispatchParams" },
 );
@@ -250,10 +280,14 @@ export default function dispatchExtension(pi: ExtensionAPI, inject?: Partial<Dis
 			"Despacha un agente VISIBLE en herdr (default: tab nueva en la workspace actual) y devuelve al instante {agent, paneId, taskId}. " +
 			"El resultado llega solo: eventos blocked/settled/gone llegan como mensajes que disparan turno en idle — no hagas polling ni duermas. " +
 			"Al settle el tab se auto-cierra (salvo keepOpen); blocked NUNCA cierra (decisión humana en el pane). " +
-			"Requiere correr dentro de herdr (HERDR_ENV=1).",
+			"Requiere correr dentro de herdr (HERDR_ENV=1). " +
+			"Antes de despachar, revisa que el encargo tenga criterio de éxito verificable y time-box (docs/TASK-TEMPLATE.md); si faltan, complétalos tú — no es un gate, es lo que evita rondas extra. " +
+			"Niveles de agente (solo kind pi): tier frontier = arquitectura/autopsia/research (el más capaz, thinking alto) · standard = ejecución con judgment (default) · fast = tareas mecánicas (parsear, extraer, correr scripts conocidos); `model`/`thinking` afinan un tier campo a campo.",
 		promptSnippet: "despachar un agente visible en herdr y ser notificado del resultado",
 		promptGuidelines: [
 			"Una llamada basta: task con todo el contexto; el resto tiene defaults.",
+			"Todo encargo no trivial lleva: objetivo, fuente de verdad con path, criterio de éxito verificable (comando + salida esperada), formato de salida y time-box; si aparece una decisión no prevista, el agente para y reporta. Encargos reutilizables → fichero + taskRef.",
+			"Elige `tier` por la tarea: frontier para decidir/diseñar/investigar, standard para ejecutar, fast para lo mecánico. Sin tier = standard.",
 			"No vigiles con monitor ni duermas: los eventos de settle llegan solos como mensajes.",
 			"Tras settle, el resultado ya viene en el evento; usa dispatch_read solo si necesitas más salida.",
 			"Para otra ronda con el mismo agente usa dispatch_prompt (requiere keepOpen o agente aún vivo).",

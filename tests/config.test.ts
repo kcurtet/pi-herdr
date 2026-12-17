@@ -191,6 +191,43 @@ describe("loadDefaults — backend (spec 009 D2)", () => {
 	});
 });
 
+describe("loadDefaults — tiers (niveles de agente)", () => {
+	it("mapa parcial pasa validado tal cual, sin warnings (el merge con builtin va en mergeTiers)", () => {
+		const p = tmpPath();
+		writeFileSync(p, JSON.stringify({ defaults: { tiers: { fast: { model: "zai/glm-5.3-flash", thinking: "off" } } } }));
+		const r = loadDefaults(p);
+		expect(r.defaults).toEqual({ tiers: { fast: { model: "zai/glm-5.3-flash", thinking: "off" } } });
+		expect(r.warnings).toEqual([]);
+	});
+	it("tier desconocido / thinking inválido / model vacío → warning por campo y descarte; lo válido pasa", () => {
+		const p = tmpPath();
+		writeFileSync(
+			p,
+			JSON.stringify({
+				defaults: { tiers: { bogus: { model: "x" }, fast: { thinking: "turbo", model: "   " }, frontier: { model: "zai/glm-5.4" } } },
+			}),
+		);
+		const r = loadDefaults(p);
+		expect(r.defaults).toEqual({ tiers: { fast: {}, frontier: { model: "zai/glm-5.4" } } });
+		const w = r.warnings.join("\n");
+		expect(w).toMatch(/tiers: tier desconocido "bogus"/);
+		expect(w).toMatch(/tiers\.fast\.thinking/);
+		expect(w).toMatch(/tiers\.fast\.model/);
+	});
+	it("tiers que no es objeto, o un tier que no es objeto → warning y descarte", () => {
+		const p = tmpPath();
+		writeFileSync(p, JSON.stringify({ defaults: { tiers: "fast" } }));
+		const r = loadDefaults(p);
+		expect(r.defaults).toEqual({});
+		expect(r.warnings.join("\n")).toMatch(/tiers/);
+		const p2 = tmpPath();
+		writeFileSync(p2, JSON.stringify({ defaults: { tiers: { fast: "zai/x" } } }));
+		const r2 = loadDefaults(p2);
+		expect(r2.defaults).toEqual({});
+		expect(r2.warnings.join("\n")).toMatch(/tiers\.fast/);
+	});
+});
+
 describe("loadConfigWithFallback — migración legacy (spec 009 D3)", () => {
 	it("solo legacy → hereda defaults y flags dagr; CERO escritura (legacy intacto, nuevo no se crea)", () => {
 		const { newPath, legacyPath } = tmpPair();

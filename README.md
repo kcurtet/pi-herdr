@@ -8,7 +8,7 @@ Backend herdr (visible): requiere correr dentro de herdr (`HERDR_ENV=1`), o forz
 
 | Tool | Propósito |
 |---|---|
-| `dispatch` | Despacha un agente visible (default: tab en la workspace actual, kind pi) y devuelve `{agent, paneId, taskId}` al instante. Params: `task` (requerida), `name`, `cwd`, `topology` (tab\|pane\|workspace), `kind`, `worktree`, `keepOpen`, `skills`, `extensions`, `contextFiles`, `appendSystemPrompt`. |
+| `dispatch` | Despacha un agente visible (default: tab en la workspace actual, kind pi) y devuelve `{agent, paneId, taskId}` al instante. Params: `task` (o `taskRef`), `name`, `cwd`, `topology` (tab\|pane\|workspace), `kind`, `worktree`, `keepOpen`, `skills`, `extensions`, `contextFiles`, `appendSystemPrompt`, `tier` (frontier\|standard\|fast), `model`, `thinking`. |
 | `dispatch_prompt` | Segunda ronda a un agente vivo de esta sesión. `interrupt: true`: encara además el tool call colgado — esc al pane si el agente está `working` (abort; pi: `app.interrupt`) para que el steering encolado arranque ya. |
 | `dispatch_read` | Salida del agente (recent-unwrapped, default 200 líneas), limpia de chrome del TUI de pi: reglas full-width, statusline y padding no llegan al consumidor. |
 | `dispatch_stop` | Abandona ya: cierra su tab/pane/workspace y limpia su worktree. |
@@ -67,6 +67,13 @@ El settle sin `keepOpen` y `gone` no pintan estado: el despacho se cierra y la l
 - **Solo TUI**: el guard es `ctx.mode === "tui"` en el arranque — en `-p`, JSON o RPC no hay widget, ni timer, ni toasts (comportamiento idéntico a sin board). El board es cosmético y no-throw: ningún fallo suyo puede romper dispatch/watch/settle.
 - **Config**: `/dispatch config board off` lo apaga en caliente (widget limpio + tick parado en la sesión viva); `on` (builtin) lo re-enciende. Sin despachos vivos el widget desaparece; `session_shutdown` para el tick y limpia.
 
+## Encargos: `task` y `taskRef`
+
+El `task` es lo único que el agente ve. [docs/TASK-TEMPLATE.md](docs/TASK-TEMPLATE.md) es la plantilla canónica (objetivo · fuente de verdad con path · inspección previa · muestra antes del lote · criterio de éxito verificable · formato de salida · time-box · reglas duras · qué hacer ante una decisión no prevista), anclada en las fallas reales de una autopsia. Guía, no gate: nada bloquea un `task` corto.
+
+- **`taskRef: <path>`** — encargo desde fichero, para encargos reutilizables (p.ej. `dispatch/fabrica-clips.md`) en vez de pegar 2KB cada vez. El contenido del fichero ES el encargo; si además viene `task`, va después como bloque «Notas de esta vez». Path relativo al cwd de la sesión orquestadora. Se valida antes de crear nada: inexistente/ilegible/vacío → error claro con el path, cero side effects. `task` pasa a opcional: hace falta una de las dos (error de validación si ninguna).
+- El encargo efectivo viaja en el `DispatchRecord` (`task`), así el board y el grafo dagr titulan con la primera línea del fichero y el nombre del agente sale de ahí.
+
 ## Skills y extensiones del agente despachado
 
 Por defecto el agente despachado arranca **limpio**: `--no-skills --no-extensions` (más `-e` automático para la integración de estado de herdr, que el watcher necesita). Control por dispatch:
@@ -86,6 +93,27 @@ Por defecto el agente también nace sin context files: `--no-context-files` — 
 - Persistido como default: `/dispatch config appendSystemPrompt /path/worker-prompt.md` (o `config contextFiles true`); `reset appendSystemPrompt` lo borra (vuelve a ausente).
 - Los piArgs resultantes viajan en el `DispatchRecord` y `dispatch_agents` los pinta (`pi: …`) — el default efectivo siempre es visible.
 
+## Niveles de agente: `tier`, `model`, `thinking`
+
+No todos los encargos necesitan el mismo modelo. `tier` elige un nivel y `model`/`thinking` afinan (solo kind pi; con otro kind, error temprano):
+
+| Tier | Para | Builtin (sin config) |
+|---|---|---|
+| `frontier` | arquitectura, autopsia, research complejo | `--thinking high` |
+| `standard` | ejecución con judgment (default; sin tier) | sin flags — idéntico a hoy |
+| `fast` | tareas mecánicas: parsear, extraer, correr scripts conocidos | `--thinking low` |
+
+- **Sin ids de modelo en el código**: el builtin solo fija thinking y usa el modelo por defecto de pi. El catálogo de pi (`ctx.modelRegistry`) trae cost/contextWindow/rank pero ningún orden de capacidad, así que «el más capaz» lo decide quien configura: `tiers` en `pi-dispatch.json`, override **campo a campo** sobre el builtin:
+
+```json
+{ "defaults": { "tiers": { "frontier": { "model": "zai/glm-5.4" }, "fast": { "model": "zai/glm-5.3-flash", "thinking": "off" } } } }
+```
+
+- `model` (patrón `provider/id` tal cual `pi --model`) y `thinking` (`off…max`, como `pi --thinking`) son params de escape: **ganan campo a campo al tier**. Sin tier, van solos.
+- `high` (no `xhigh`/`max`) como tope del builtin: pi solo ofrece los superiores si el modelo los declara, y recorta cualquier nivel a lo que el modelo soporte.
+- Un `model` que no esté en `pi --list-models` con credenciales no falla al arrancar: pi lo trata como id custom y falla en la primera petición — revisa el id antes.
+- `/dispatch` pinta el mapa efectivo (`tiers.<tier>  model … · thinking …` con origen builtin/config); se edita en el JSON. Los flags viajan en el record y `dispatch_agents` los muestra.
+
 ## Defaults configurables: `/dispatch`
 
 Estilo turnkit: wizard + autocompletado + persistencia en `$PI_HOME/extensions-config/pi-dispatch.json`.
@@ -98,7 +126,7 @@ Estilo turnkit: wizard + autocompletado + persistencia en `$PI_HOME/extensions-c
 /dispatch reset [key]
 ```
 
-Los defaults: `skills`, `extensions`, `topology`, `kind`, `keepOpen`, `worktree`, `board`, `contextFiles`, `appendSystemPrompt`, `backend` (`auto` | `herdr` | `local`; builtin `auto` = herdr dentro de herdr, local fuera — aún pendiente 010). Jerarquía: **param de la tool > config > builtin**.
+Los defaults: `skills`, `extensions`, `topology`, `kind`, `keepOpen`, `worktree`, `board`, `contextFiles`, `appendSystemPrompt`, `backend` (`auto` | `herdr` | `local`; builtin `auto` = herdr dentro de herdr, local fuera — aún pendiente 010). Jerarquía: **param de la tool > config > builtin**. El estado pinta además, readonly, el mapa de `tiers` (`model`/`thinking` por tier con origen) y los flags dagr; los tiers se editan en el JSON.
 
 ## Auto-dagr (spec 005)
 

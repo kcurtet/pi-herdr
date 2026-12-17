@@ -321,25 +321,27 @@ describe("dispatch_agents", () => {
 	});
 });
 
+/** ResourceDirs con un skill "a", una extensión local y la de estado (spec 002). */
+function resDirsFixture() {
+	const base = mkdtempSync(join(tmpdir(), "pi-herdr-dsp-"));
+	const d = {
+		piSkills: join(base, "skills"),
+		agentsSkills: join(base, "agents"),
+		extensions: join(base, "ext"),
+		settingsJson: join(base, "settings.json"),
+		stateExt: join(base, "ext", "herdr-agent-state.ts"),
+		npmNodeModules: join(base, "npm"),
+		gitRoot: join(base, "git"),
+	};
+	mkdirSync(join(d.piSkills, "a"), { recursive: true });
+	writeFileSync(join(d.piSkills, "a", "SKILL.md"), "a");
+	mkdirSync(d.extensions, { recursive: true });
+	writeFileSync(d.settingsJson, "{}");
+	writeFileSync(d.stateExt, "// state");
+	return d;
+}
+
 describe("dispatch — skills/extensions", () => {
-	function resDirsFixture() {
-		const base = mkdtempSync(join(tmpdir(), "pi-herdr-dsp-"));
-		const d = {
-			piSkills: join(base, "skills"),
-			agentsSkills: join(base, "agents"),
-			extensions: join(base, "ext"),
-			settingsJson: join(base, "settings.json"),
-			stateExt: join(base, "ext", "herdr-agent-state.ts"),
-			npmNodeModules: join(base, "npm"),
-			gitRoot: join(base, "git"),
-		};
-		mkdirSync(join(d.piSkills, "a"), { recursive: true });
-		writeFileSync(join(d.piSkills, "a", "SKILL.md"), "a");
-		mkdirSync(d.extensions, { recursive: true });
-		writeFileSync(d.settingsJson, "{}");
-		writeFileSync(d.stateExt, "// state");
-		return d;
-	}
 
 	it("default: piArgs al agentStart tras -- (--no-skills --no-extensions -e state --no-context-files) y en el record", async () => {
 		const { run, calls } = fakeRun(routes);
@@ -466,6 +468,118 @@ describe("dispatch — skills/extensions", () => {
 		const { deps } = makeDeps({ run, resourceDirs: resDirsFixture() });
 		await expect(dispatch(deps, { task: "x", kind: "claude", appendSystemPrompt: "y" }, { HERDR_ENV: "1" })).rejects.toThrow(/appendSystemPrompt/);
 		expect(calls.filter((c) => c.args[1] === "create")).toHaveLength(0);
+	});
+});
+
+/** Flags tras el `--` del agent start (lo que recibe pi). */
+function piArgsOf(calls: { args: string[] }[]): string[] {
+	const startCall = calls.find((c) => c.args[1] === "start")!;
+	return startCall.args.slice(startCall.args.indexOf("--") + 1);
+}
+
+describe("dispatch — tier / model / thinking", () => {
+	const base = (deps: DispatchDeps) => ["--no-skills", "--no-extensions", "-e", deps.resourceDirs.stateExt, "--no-context-files"];
+
+	it("tier fast → --thinking low (builtin, sin modelo) tras los flags existentes; viaja en el record", async () => {
+		const { run, calls } = fakeRun(routes);
+		const registry = new Registry();
+		const { deps } = makeDeps({ run, registry, resourceDirs: resDirsFixture() });
+		const r = await dispatch(deps, { task: "parsea las fichas", tier: "fast" }, { HERDR_ENV: "1" });
+		expect(piArgsOf(calls)).toEqual([...base(deps), "--thinking", "low"]);
+		expect(registry.get(r.agent)!.piArgs).toEqual([...base(deps), "--thinking", "low"]);
+	});
+	it("tier frontier → --thinking high; tier standard → sin --model ni --thinking (≈ hoy)", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run, resourceDirs: resDirsFixture() });
+		await dispatch(deps, { task: "diseña la arquitectura", tier: "frontier" }, { HERDR_ENV: "1" });
+		expect(piArgsOf(calls)).toEqual([...base(deps), "--thinking", "high"]);
+		const { run: run2, calls: calls2 } = fakeRun(routes);
+		const { deps: deps2 } = makeDeps({ run: run2, resourceDirs: resDirsFixture() });
+		await dispatch(deps2, { task: "revisa el login", tier: "standard" }, { HERDR_ENV: "1" });
+		expect(piArgsOf(calls2)).toEqual(base(deps2));
+	});
+	it("config tiers.fast.model → --model del config + --thinking del builtin conservado", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run, resourceDirs: resDirsFixture(), config: { tiers: { fast: { model: "zai/glm-5.3-flash" } } } });
+		await dispatch(deps, { task: "extrae los enlaces", tier: "fast" }, { HERDR_ENV: "1" });
+		expect(piArgsOf(calls)).toEqual([...base(deps), "--model", "zai/glm-5.3-flash", "--thinking", "low"]);
+	});
+	it("param thinking/model explícitos ganan campo a campo sobre el tier", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run, resourceDirs: resDirsFixture(), config: { tiers: { fast: { model: "zai/glm-5.3-flash" } } } });
+		await dispatch(deps, { task: "x", tier: "fast", thinking: "off" }, { HERDR_ENV: "1" });
+		expect(piArgsOf(calls)).toEqual([...base(deps), "--model", "zai/glm-5.3-flash", "--thinking", "off"]);
+		const { run: run2, calls: calls2 } = fakeRun(routes);
+		const { deps: deps2 } = makeDeps({ run: run2, resourceDirs: resDirsFixture() });
+		await dispatch(deps2, { task: "x", tier: "frontier", model: "openai/gpt-6-sol" }, { HERDR_ENV: "1" });
+		expect(piArgsOf(calls2)).toEqual([...base(deps2), "--model", "openai/gpt-6-sol", "--thinking", "high"]);
+	});
+	it("explícitos sin tier → solo esos flags; config tiers sin tier → nada (el mapa solo aplica al pedir tier)", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run, resourceDirs: resDirsFixture(), config: { tiers: { fast: { model: "zai/x" } } } });
+		await dispatch(deps, { task: "x", model: "zai/glm-5.4" }, { HERDR_ENV: "1" });
+		expect(piArgsOf(calls)).toEqual([...base(deps), "--model", "zai/glm-5.4"]);
+		const { run: run2, calls: calls2 } = fakeRun(routes);
+		const { deps: deps2 } = makeDeps({ run: run2, resourceDirs: resDirsFixture(), config: { tiers: { fast: { model: "zai/x" } } } });
+		await dispatch(deps2, { task: "x" }, { HERDR_ENV: "1" });
+		expect(piArgsOf(calls2)).toEqual(base(deps2));
+	});
+	it("kind!=pi con tier, model o thinking → error temprano, CERO creaciones", async () => {
+		for (const extra of [{ tier: "fast" as const }, { model: "zai/x" }, { thinking: "high" as const }]) {
+			const { run, calls } = fakeRun(routes);
+			const { deps } = makeDeps({ run, resourceDirs: resDirsFixture() });
+			await expect(dispatch(deps, { task: "x", kind: "claude", ...extra }, { HERDR_ENV: "1" })).rejects.toThrow(/tier\/model\/thinking.*kind "pi"/);
+			expect(calls.filter((c) => c.args[1] === "create")).toHaveLength(0);
+		}
+	});
+	it("model vacío/whitespace → error ANTES de crear tab", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run, resourceDirs: resDirsFixture() });
+		await expect(dispatch(deps, { task: "x", model: "   " }, { HERDR_ENV: "1" })).rejects.toThrow(/model/);
+		expect(calls.filter((c) => c.args[1] === "create")).toHaveLength(0);
+	});
+});
+
+describe("dispatch — taskRef (encargo desde fichero)", () => {
+	function encargoFile(content: string): { cwd: string; path: string } {
+		const cwd = mkdtempSync(join(tmpdir(), "pi-dispatch-taskref-dsp-"));
+		const path = join(cwd, "fabrica-clips.md");
+		writeFileSync(path, content);
+		return { cwd, path };
+	}
+
+	it("taskRef solo → el prompt al agente es el contenido del fichero; el record guarda ese encargo", async () => {
+		const { run, calls } = fakeRun(routes);
+		const registry = new Registry();
+		const { cwd, path } = encargoFile("## Encargo: clips SEGA\n\nObjetivo: producir los clips.\n");
+		const { deps } = makeDeps({ run, registry, cwd, resourceDirs: resDirsFixture() });
+		const r = await dispatch(deps, { taskRef: path }, { HERDR_ENV: "1" });
+		const promptCall = calls.find((c) => c.args[1] === "prompt")!;
+		expect(promptCall.args[3]).toBe("## Encargo: clips SEGA\n\nObjetivo: producir los clips.");
+		expect(registry.get(r.agent)!.task).toBe(promptCall.args[3]);
+	});
+	it("taskRef relativo al cwd del orquestador + task → fichero primero, notas de esta vez después; el nombre sale de la primera línea", async () => {
+		const { run, calls } = fakeRun(routes);
+		const registry = new Registry();
+		const { cwd } = encargoFile("## Encargo: fabrica clips\n\nPasos…");
+		const { deps } = makeDeps({ run, registry, cwd, resourceDirs: resDirsFixture() });
+		const r = await dispatch(deps, { taskRef: "fabrica-clips.md", task: "Esta vez: SEGA." }, { HERDR_ENV: "1" });
+		const promptCall = calls.find((c) => c.args[1] === "prompt")!;
+		expect(promptCall.args[3]).toBe("## Encargo: fabrica clips\n\nPasos…\n\n## Notas de esta vez\nEsta vez: SEGA.");
+		expect(r.agent).toBe("encargo-fabrica-clips");
+	});
+	it("taskRef inexistente → error claro con el path, CERO llamadas herdr", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { cwd } = encargoFile("x");
+		const { deps } = makeDeps({ run, cwd, resourceDirs: resDirsFixture() });
+		await expect(dispatch(deps, { taskRef: "no-existe.md" }, { HERDR_ENV: "1" })).rejects.toThrow(/taskRef ilegible.*no-existe\.md/);
+		expect(calls).toHaveLength(0);
+	});
+	it("sin task ni taskRef → error de validación, CERO llamadas herdr", async () => {
+		const { run, calls } = fakeRun(routes);
+		const { deps } = makeDeps({ run });
+		await expect(dispatch(deps, {}, { HERDR_ENV: "1" })).rejects.toThrow(/task.*taskRef/);
+		expect(calls).toHaveLength(0);
 	});
 });
 
