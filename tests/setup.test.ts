@@ -67,25 +67,39 @@ describe("detectSetupCommand (pura, prioridad lockfiles)", () => {
 		expect(detectSetupCommand(repo)).toBe("pnpm install --frozen-lockfile");
 	});
 
+	it("uv.lock gana sobre package-lock.json (uv > npm, issue #30)", () => {
+		const repo = tmpRepo(["uv.lock", "package-lock.json"]);
+		expect(detectSetupCommand(repo)).toBe("uv sync --locked");
+	});
+
+	it("uv.lock pierde ante yarn.lock (yarn > uv, issue #30)", () => {
+		const repo = tmpRepo(["uv.lock", "yarn.lock"]);
+		expect(detectSetupCommand(repo)).toBe("yarn install --immutable");
+	});
+
 	it("mapa completo por gestor", () => {
 		expect(detectSetupCommand(tmpRepo(["bun.lock"]))).toBe("bun install");
 		expect(detectSetupCommand(tmpRepo(["bun.lockb"]))).toBe("bun install");
 		expect(detectSetupCommand(tmpRepo(["yarn.lock"]))).toBe("yarn install --immutable");
+		expect(detectSetupCommand(tmpRepo(["uv.lock"]))).toBe("uv sync --locked");
 		expect(detectSetupCommand(tmpRepo(["package-lock.json"]))).toBe("npm ci");
 	});
 
 	it("sin lockfile conocido → undefined", () => {
 		expect(detectSetupCommand(tmpRepo(["Cargo.lock"]))).toBeUndefined();
+		// pyproject.toml sin uv.lock NO cuenta como uv: `uv sync --locked` fallaría sin lockfile
+		expect(detectSetupCommand(tmpRepo(["pyproject.toml"]))).toBeUndefined();
 		expect(detectSetupCommand(tmpRepo([]))).toBeUndefined();
 	});
 
 	describe("LOCKFILE_COMMANDS", () => {
-	it("el orden del array ES la prioridad spec (pnpm>bun>yarn>npm)", () => {
+	it("el orden del array ES la prioridad spec (pnpm>bun>yarn>uv>npm)", () => {
 		expect(LOCKFILE_COMMANDS.map((c) => c.file)).toEqual([
 			"pnpm-lock.yaml",
 			"bun.lock",
 			"bun.lockb",
 			"yarn.lock",
+			"uv.lock",
 			"package-lock.json",
 		]);
 	});

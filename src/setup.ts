@@ -17,14 +17,20 @@ export type SetupMode =
 
 /**
  * Lockfile → comando de instalación. El ORDEN del array es la prioridad
- * (spec 003 D2): pnpm > bun > yarn > npm (`package-lock.json` el último
- * porque suele ser legacy en repos en transición).
+ * (spec 003 D2; issue #30 añade uv): pnpm > bun > yarn > uv > npm
+ * (`package-lock.json` el último porque suele ser legacy en repos en
+ * transición). Cada comando respeta el lockfile sin reescribirlo.
+ *
+ * uv: `--locked` (no `--frozen`) afirma que `uv.lock` no cambiará y falla si
+ * está desfasado respecto a `pyproject.toml` — el equivalente de `npm ci`;
+ * `--frozen` instalaría igual aunque el lock esté obsoleto.
  */
 export const LOCKFILE_COMMANDS: readonly { readonly file: string; readonly command: string }[] = [
 	{ file: "pnpm-lock.yaml", command: "pnpm install --frozen-lockfile" },
 	{ file: "bun.lock", command: "bun install" },
 	{ file: "bun.lockb", command: "bun install" },
 	{ file: "yarn.lock", command: "yarn install --immutable" },
+	{ file: "uv.lock", command: "uv sync --locked" },
 	{ file: "package-lock.json", command: "npm ci" },
 ];
 

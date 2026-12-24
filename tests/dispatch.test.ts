@@ -830,6 +830,17 @@ describe("dispatch — worktree", () => {
 		expect(r.worktreePath).toContain(".hd-worktrees");
 	});
 
+	it("auto: repo con uv.lock → el setup ejecuta uv sync --locked y NO falla con «sin lockfile conocido» (issue #30)", async () => {
+		const repo = tmpRepo(["uv.lock", "pyproject.toml"]);
+		const { deps, calls, registry } = mkSetupDeps({ repoRoot: repo });
+		const r = await dispatch(deps, { task: "revisa el login", worktree: true }, { HERDR_ENV: "1" });
+		expect(r.setupNote).toMatch(/setup OK \(uv sync --locked, \d+s\)/);
+		expect(registry.get(r.agent)!.setupCommand).toBe("uv sync --locked");
+		const bashIdx = calls.findIndex((c) => c.file === "bash");
+		expect(calls[bashIdx].args).toEqual(["-c", "uv sync --locked"]);
+		expect(bashIdx).toBeLessThan(calls.findIndex((c) => c.args[1] === "create")); // setup ANTES de tab
+	});
+
 	it("setup en cola tras otro setup: la nota desglosa la espera (minor 4, issue #18)", async () => {
 		const repo = tmpRepo(["pnpm-lock.yaml"]);
 		const { deps } = mkSetupDeps({ repoRoot: repo });
@@ -888,11 +899,11 @@ describe("dispatch — worktree", () => {
 		expect(calls.find((c) => c.file === "bash")).toBeUndefined();
 	});
 
-	it("auto sin lockfile conocido: error lista los 5 ficheros + hint none, CERO side effects (R4)", async () => {
+	it("auto sin lockfile conocido: error lista los 6 ficheros (uv.lock incluido) + hint none, CERO side effects (R4, issue #30)", async () => {
 		const repo = tmpRepo(["Cargo.lock"]);
 		const { deps, calls, gitCalls } = mkSetupDeps({ repoRoot: repo });
 		await expect(dispatch(deps, { task: "revisa el login", worktree: true }, { HERDR_ENV: "1" })).rejects.toThrow(
-			/pnpm-lock\.yaml[\s\S]*bun\.lock[\s\S]*bun\.lockb[\s\S]*yarn\.lock[\s\S]*package-lock\.json[\s\S]*none/s,
+			/pnpm-lock\.yaml[\s\S]*bun\.lock[\s\S]*bun\.lockb[\s\S]*yarn\.lock[\s\S]*uv\.lock[\s\S]*package-lock\.json[\s\S]*none/s,
 		);
 		expect(gitCalls.find((c) => c.args[2] === "worktree")).toBeUndefined();
 		expect(calls.find((c) => c.args[1] === "create")).toBeUndefined();
