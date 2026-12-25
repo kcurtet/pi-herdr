@@ -1,5 +1,5 @@
 /**
- * Limpieza del chrome del TUI de pi en lecturas de pane (`herdr agent read`).
+ * Limpieza del chrome del TUI de pi en lecturas de pane (`agent.read` / `pane.read` con source `recent_unwrapped`).
  *
  * `recent-unwrapped` devuelve el snapshot crudo del terminal: reglas full-width
  * que al envolverse dejan restos (`──`), bloques statusline (cwd `(branch)`,
