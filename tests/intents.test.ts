@@ -86,6 +86,18 @@ describe("herdr_status — sin scope: full tree", () => {
 		expect(out).toContain("● alpha pi w1:p1 working");
 	});
 
+	it("a working agent (agent.read → agent_not_idle) falls back to pane.read visible so its screen is still shown", async () => {
+		fake = await startFakeHerdr();
+		const notIdle = { error: { code: "agent_not_idle", message: "cannot read 65 lines while w1:p1 is working" } };
+		fake.on("agent.read", (req) => (String(req.params.target) === "w1:p1" ? notIdle : { result: { type: "pane_read", read: { text: "x" } } }));
+		fake.on("pane.read", (req) => ({ result: { type: "pane_read", read: { pane_id: String(req.params.pane_id), text: "── ⠴ Working ──────\n editando src/a.ts   " } } }));
+		const out = await st({ scope: "w1:p1", lines: 3 });
+		expect(out).toContain("editando src/a.ts");
+		expect(out).not.toContain("⠴ Working");
+		const pane = fake.requests.find((r) => r.method === "pane.read");
+		expect(pane?.params).toEqual({ pane_id: "w1:p1", source: "visible", lines: expect.any(Number), strip_ansi: true, format: "text" });
+	});
+
 	it("more than 20 agents → truncated with an explicit note", async () => {
 		const snap = sampleSnapshot();
 		const many = Array.from({ length: 23 }, (_, i) => ({ ...snap.agents[0], name: `a${i}`, pane_id: `w1:p${i + 10}` }));

@@ -12,7 +12,7 @@
  * subscription that will feed a real event log arrives with `src/state/` (#34).
  */
 import type { HerdrClient } from "../client/herdr.ts";
-import { HerdrToolsError, HerdrUnavailableError } from "../errors.ts";
+import { HerdrMethodError, HerdrToolsError, HerdrUnavailableError } from "../errors.ts";
 import type { AgentInfo, PaneInfo, SessionSnapshot } from "../herdr-types.ts";
 import { agentDetailLines, agentLine, barePaneLine, lastCleanLines, parseLines, rawWindowFor, tabLine, workspaceLine } from "./format.ts";
 
@@ -114,10 +114,20 @@ async function readAgentsInView(client: HerdrClient, snapshot: SessionSnapshot, 
 	const rawLines = rawWindowFor(lines);
 	for (const paneId of toRead.slice(0, STATUS_MAX_AGENT_READS)) {
 		try {
-			const read = await client.readAgent(paneId, { rawLines });
-			reads.byPane.set(paneId, lastCleanLines(read.text, lines));
+			reads.byPane.set(paneId, lastCleanLines((await client.readAgent(paneId, { rawLines })).text, lines));
 		} catch (err) {
 			if (err instanceof HerdrUnavailableError) throw err;
+			// Live fact (not in the schema): a `working` agent cannot be read with
+			// recent_unwrapped (`agent_not_idle`); what is on its screen still can.
+			if (err instanceof HerdrMethodError && err.code === "agent_not_idle") {
+				try {
+					reads.byPane.set(paneId, lastCleanLines((await client.readPane(paneId, { rawLines, source: "visible" })).text, lines));
+				} catch (err2) {
+					if (err2 instanceof HerdrUnavailableError) throw err2;
+					reads.byPane.set(paneId, { error: (err2 as Error).message });
+				}
+				continue;
+			}
 			reads.byPane.set(paneId, { error: (err as Error).message });
 		}
 	}
