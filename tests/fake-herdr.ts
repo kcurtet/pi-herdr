@@ -118,6 +118,7 @@ function agent(
 ): AgentInfo {
 	const info: AgentInfo = {
 		terminal_id: `term_${pane_id}`,
+		terminal_title_stripped: `${kind} - ${cwd?.split("/").pop() ?? ""}`,
 		agent: kind,
 		agent_status,
 		workspace_id,
@@ -161,9 +162,10 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 				"agent.read",
 				(req) => {
 					const target = String(req.params.target);
-					const known = s.snapshot.agents.some((a) => a.pane_id === target || a.name === target);
-					if (!known) return { error: { code: "agent_not_found", message: `agent target ${target} not found` } };
-					return { result: readResult(target, s.reads[target] ?? "", req.params) };
+					// Like the real server: the target resolves to the agent and `read.pane_id` is ITS pane.
+					const found = s.snapshot.agents.find((a) => a.pane_id === target || a.name === target);
+					if (!found) return { error: { code: "agent_not_found", message: `agent target ${target} not found` } };
+					return { result: readResult(found.pane_id, s.reads[found.pane_id] ?? s.reads[target] ?? "", req.params) };
 				},
 			],
 			[

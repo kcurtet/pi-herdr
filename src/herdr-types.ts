@@ -14,15 +14,15 @@ export type AgentStatus = "idle" | "working" | "blocked" | "done" | "unknown";
 export type ReadSource = "visible" | "recent" | "recent_unwrapped" | "detection";
 export type ReadFormat = "text" | "ansi";
 
-export interface AgentSessionInfo {
+export type AgentSessionInfo = {
 	source: string;
 	agent: string;
 	kind: string;
 	value: string;
-}
+};
 
 /** Fields shared by `PaneInfo` and `AgentInfo`. */
-interface PaneCore {
+type PaneCore = {
 	terminal_id: string;
 	workspace_id: string;
 	tab_id: string;
@@ -40,23 +40,23 @@ interface PaneCore {
 	agent_session?: AgentSessionInfo | null;
 	state_labels?: Record<string, string>;
 	tokens?: Record<string, string>;
-}
+};
 
-export interface PaneInfo extends PaneCore {
+export type PaneInfo = PaneCore & {
 	label?: string | null;
 	restore_error?: string | null;
-}
+};
 
-export interface AgentInfo extends PaneCore {
+export type AgentInfo = PaneCore & {
 	name?: string | null;
 	interactive_ready?: boolean;
 	launch_pending?: boolean;
 	screen_detection_skipped?: boolean;
 	state_change_seq?: number;
 	completion_seq?: number | null;
-}
+};
 
-export interface TabInfo {
+export type TabInfo = {
 	tab_id: string;
 	workspace_id: string;
 	number: number;
@@ -64,17 +64,17 @@ export interface TabInfo {
 	focused: boolean;
 	pane_count: number;
 	agent_status: AgentStatus;
-}
+};
 
-export interface WorkspaceWorktreeInfo {
+export type WorkspaceWorktreeInfo = {
 	repo_key: string;
 	repo_name: string;
 	repo_root: string;
 	checkout_path: string;
 	is_linked_worktree: boolean;
-}
+};
 
-export interface WorkspaceInfo {
+export type WorkspaceInfo = {
 	workspace_id: string;
 	number: number;
 	label: string;
@@ -85,9 +85,9 @@ export interface WorkspaceInfo {
 	agent_status: AgentStatus;
 	tokens?: Record<string, string>;
 	worktree?: WorkspaceWorktreeInfo | null;
-}
+};
 
-export interface SessionSnapshot {
+export type SessionSnapshot = {
 	version: string;
 	protocol: number;
 	focused_workspace_id: string | null;
@@ -99,9 +99,9 @@ export interface SessionSnapshot {
 	/** Layout snapshots are not used by the extension; kept opaque. */
 	layouts: unknown[];
 	agents: AgentInfo[];
-}
+};
 
-export interface PaneReadResult {
+export type PaneReadResult = {
 	pane_id: string;
 	workspace_id: string;
 	tab_id: string;
@@ -110,58 +110,58 @@ export interface PaneReadResult {
 	text: string;
 	revision: number;
 	truncated: boolean;
-}
+};
 
-export interface ServerCapabilities {
+export type ServerCapabilities = {
 	live_handoff: boolean;
 	detached_server_daemon?: boolean;
 	health_check?: boolean;
 	surface_interest?: boolean;
 	ssh_agent_registration?: boolean;
 	endpoint_protocol_generation?: number | null;
-}
+};
 
-export interface Pong {
+export type Pong = {
 	type: "pong";
 	version: string;
 	protocol: number;
 	capabilities?: ServerCapabilities | null;
-}
+};
 
 /** Wire envelopes: request `{id, method, params}` → `{id, result}` | `{id, error:{code, message}}`. */
-export interface RequestEnvelope<P> {
+export type RequestEnvelope<P> = {
 	id: string;
 	method: string;
 	params: P;
-}
+};
 
-export interface ErrorBody {
+export type ErrorBody = {
 	code: string;
 	message: string;
-}
+};
 
 export type ResponseEnvelope<R> = { id: string; result: R } | { id: string; error: ErrorBody };
 
 /** Result variants used so far (the `type` discriminator is what herdr sends). */
-export interface SessionSnapshotResult {
+export type SessionSnapshotResult = {
 	type: "session_snapshot";
 	snapshot: SessionSnapshot;
-}
+};
 
-export interface PaneReadResultValue {
+export type PaneReadResultValue = {
 	type: "pane_read";
 	read: PaneReadResult;
-}
+};
 
-export interface AgentListResult {
+export type AgentListResult = {
 	type: "agent_list";
 	agents: AgentInfo[];
-}
+};
 
-export interface AgentInfoResult {
+export type AgentInfoResult = {
 	type: "agent_info";
 	agent: AgentInfo;
-}
+};
 
 // ---- Minimal runtime guards (the wire is `unknown` until proven otherwise) ----
 
