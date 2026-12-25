@@ -94,6 +94,12 @@ describe("typed reads against the fake server", () => {
 		expect(read.source).toBe("recent_unwrapped");
 	});
 
+	it("readAgent forwards an explicit source (default recent_unwrapped)", async () => {
+		fake = await startFakeHerdr();
+		await client(fake).readAgent("alpha", { rawLines: 6, source: "visible" });
+		expect(fake.requests[1].params.source).toBe("visible");
+	});
+
 	it("readPane sends pane_id + source (default recent_unwrapped)", async () => {
 		fake = await startFakeHerdr();
 		const read = await client(fake).readPane("w1:p2", { rawLines: 3, source: "visible" });

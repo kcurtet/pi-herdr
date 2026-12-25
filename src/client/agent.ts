@@ -1,22 +1,23 @@
 /**
- * `agent.*` reads. `agent.read` ALWAYS sends `source: "recent_unwrapped"`: the
- * schema requires `source` (the live server rejects the call without it) and the
- * spec fixes it to recent-unwrapped for agents.
+ * `agent.*` reads. `agent.read` must always carry a `source` (the schema requires
+ * it; the live server rejects the call without it); it defaults to recent_unwrapped.
  */
 import { HerdrToolsError } from "../errors.ts";
-import { isRecord, type AgentInfo, type PaneReadResult } from "../herdr-types.ts";
+import { isRecord, type AgentInfo, type PaneReadResult, type ReadSource } from "../herdr-types.ts";
 import type { Transport } from "../transport/socket.ts";
 import { parsePaneRead } from "./pane.ts";
 
 export interface AgentReadOptions {
 	/** Raw terminal lines to ask herdr for (before cleaning). */
 	rawLines: number;
+	/** Defaults to recent_unwrapped (the agent's history); `visible` = its current screen. */
+	source?: ReadSource;
 }
 
 export async function readAgent(transport: Transport, target: string, opts: AgentReadOptions): Promise<PaneReadResult> {
 	const result: unknown = await transport.request("agent.read", {
 		target,
-		source: "recent_unwrapped",
+		source: opts.source ?? "recent_unwrapped",
 		lines: opts.rawLines,
 		strip_ansi: true,
 		format: "text",

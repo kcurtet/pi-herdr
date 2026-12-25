@@ -14,7 +14,18 @@
 import type { HerdrClient } from "../client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError, HerdrUnavailableError } from "../errors.ts";
 import type { AgentInfo, PaneInfo, SessionSnapshot } from "../herdr-types.ts";
-import { agentDetailLines, agentLine, barePaneLine, lastCleanLines, parseLines, rawWindowFor, tabLine, workspaceLine } from "./format.ts";
+import {
+	agentDetailLines,
+	agentLine,
+	barePaneLine,
+	lastCleanLines,
+	parseLines,
+	rawWindowFor,
+	tabLine,
+	withoutPrefix,
+	workspaceLine,
+	WORKING_MARKER,
+} from "./format.ts";
 
 export const STATUS_DEFAULT_LINES = 15;
 export const STATUS_MAX_AGENT_READS = 20;
@@ -120,11 +131,12 @@ async function readAgentsInView(client: HerdrClient, snapshot: SessionSnapshot, 
 			// Live fact (not in the schema): a `working` agent cannot be read with
 			// recent_unwrapped (`agent_not_idle`); what is on its screen still can.
 			if (err instanceof HerdrMethodError && err.code === "agent_not_idle") {
+				// Same marker as herdr_read; our own wording if the screen cannot be read either.
 				try {
-					reads.byPane.set(paneId, lastCleanLines((await client.readPane(paneId, { rawLines, source: "visible" })).text, lines));
+					reads.byPane.set(paneId, [WORKING_MARKER, ...lastCleanLines((await client.readPane(paneId, { rawLines, source: "visible" })).text, lines)]);
 				} catch (err2) {
 					if (err2 instanceof HerdrUnavailableError) throw err2;
-					reads.byPane.set(paneId, { error: (err2 as Error).message });
+					reads.byPane.set(paneId, { error: `agente working y su pantalla no se pudo leer: ${withoutPrefix(err2)}` });
 				}
 				continue;
 			}

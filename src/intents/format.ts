@@ -6,6 +6,16 @@ import { HerdrToolsError } from "../errors.ts";
 import type { AgentInfo, PaneInfo, ReadSource, SessionSnapshot } from "../herdr-types.ts";
 import { cleanAgentRead } from "../readclean.ts";
 
+/** Prepended when an agent is working and what we show is its visible screen
+ * (herdr refuses `agent.read` with `agent_not_idle` beyond the visible area). */
+export const WORKING_MARKER = "(agente working — pantalla visible)";
+
+/** Error text without the `herdr-tools: ` prefix (callers add their own). */
+export function withoutPrefix(err: unknown): string {
+	const msg = (err as Error).message;
+	return msg.startsWith("herdr-tools: ") ? msg.slice("herdr-tools: ".length) : msg;
+}
+
 /** Hard cap on raw lines requested per read (the model never needs more). */
 export const MAX_RAW_LINES = 2000;
 

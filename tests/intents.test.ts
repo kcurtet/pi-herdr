@@ -92,10 +92,19 @@ describe("herdr_status — sin scope: full tree", () => {
 		fake.on("agent.read", (req) => (String(req.params.target) === "w1:p1" ? notIdle : { result: { type: "pane_read", read: { text: "x" } } }));
 		fake.on("pane.read", (req) => ({ result: { type: "pane_read", read: { pane_id: String(req.params.pane_id), text: "── ⠴ Working ──────\n editando src/a.ts   " } } }));
 		const out = await st({ scope: "w1:p1", lines: 3 });
-		expect(out).toContain("editando src/a.ts");
+		expect(out.split("\n").slice(-2)).toEqual(["    (agente working — pantalla visible)", "    editando src/a.ts"]);
 		expect(out).not.toContain("⠴ Working");
 		const pane = fake.requests.find((r) => r.method === "pane.read");
 		expect(pane?.params).toEqual({ pane_id: "w1:p1", source: "visible", lines: expect.any(Number), strip_ansi: true, format: "text" });
+	});
+
+	it("working agent whose screen cannot be read either → annotated without CLI-isms, tree intact", async () => {
+		fake = await startFakeHerdr();
+		fake.on("agent.read", (req) => (String(req.params.target) === "w1:p1" ? { error: { code: "agent_not_idle", message: "cannot read 65 lines … use --source visible" } } : { result: { type: "pane_read", read: { text: "x" } } }));
+		fake.on("pane.read", () => ({ error: { code: "pane_not_found", message: "pane gone" } }));
+		const out = await st({ scope: "w1:p1", lines: 1 });
+		expect(out.split("\n").slice(-1)).toEqual(["    (salida no disponible: agente working y su pantalla no se pudo leer: herdr pane.read: pane_not_found — pane gone)"]);
+		expect(out).not.toContain("--source");
 	});
 
 	it("more than 20 agents → truncated with an explicit note", async () => {
@@ -213,12 +222,52 @@ describe("herdr_read", () => {
 		expect(fake.requests[1].params.source).toBe("visible");
 	});
 
-	it("source with an agent name → error (agent.read is always recent-unwrapped)", async () => {
+	it("source with an agent name → agent.read carries it (default recent_unwrapped)", async () => {
 		fake = await startFakeHerdr();
-		await expect(readAgentOutput(client(), { target: "beta", source: "visible" })).rejects.toThrow(
-			"herdr-tools: herdr_read source — no aplica a un nombre de agente (agent.read siempre es recent_unwrapped)",
+		await readAgentOutput(client(), { target: "beta", source: "visible", lines: 5 });
+		expect(fake.requests[1].method).toBe("agent.read");
+		expect(fake.requests[1].params.source).toBe("visible");
+		expect(fake.requests.some((r) => r.method === "pane.read")).toBe(false);
+	});
+
+	it("working agent by name (agent.read → agent_not_idle) → marker + its visible screen via pane.read", async () => {
+		fake = await startFakeHerdr();
+		fake.on("agent.read", () => ({ error: { code: "agent_not_idle", message: "cannot read 65 lines while w1:p1 is working: … or use --source visible" } }));
+		fake.on("pane.read", (req) => ({ result: { type: "pane_read", read: { pane_id: String(req.params.pane_id), text: "── ⠴ Working ──────\n editando src/a.ts" } } }));
+		const out = await readAgentOutput(client(), { target: "alpha", lines: 3 });
+		expect(out).toBe("(agente working — pantalla visible)\neditando src/a.ts");
+		expect(fake.requests.filter((r) => r.method !== "ping").map((r) => [r.method, r.params.target ?? r.params.pane_id ?? "", r.params.source ?? ""].filter(Boolean).join(" "))).toEqual([
+			"agent.read alpha recent_unwrapped",
+			"session.snapshot",
+			"pane.read w1:p1 visible",
+		]);
+	});
+
+	it("working agent by pane_id → same marker, no agent.read round-trip", async () => {
+		fake = await startFakeHerdr();
+		// pane.read recent_unwrapped on a working pane is refused by herdr with the same code
+		fake.on("pane.read", (req) =>
+			req.params.source === "recent_unwrapped"
+				? { error: { code: "agent_not_idle", message: "cannot read while working: use --source visible" } }
+				: { result: { type: "pane_read", read: { pane_id: String(req.params.pane_id), text: " pantalla" } } },
 		);
-		expect(fake.requests).toHaveLength(0);
+		const out = await readAgentOutput(client(), { target: "w1:p1", lines: 3 });
+		expect(out).toBe("(agente working — pantalla visible)\npantalla");
+		expect(fake.requests.filter((r) => r.method !== "ping").map((r) => `${r.method} ${String(r.params.pane_id)} ${String(r.params.source)}`)).toEqual([
+			"pane.read w1:p1 recent_unwrapped",
+			"pane.read w1:p1 visible",
+		]);
+	});
+
+	it("working agent whose screen cannot be read either → §10 error without CLI-isms, pointing at herdr_read({source: visible})", async () => {
+		fake = await startFakeHerdr();
+		fake.on("agent.read", () => ({ error: { code: "agent_not_idle", message: "cannot read … use --source visible" } }));
+		fake.on("pane.read", () => ({ error: { code: "pane_not_found", message: "pane gone" } }));
+		const err = await readAgentOutput(client(), { target: "alpha", lines: 3 }).catch((e: unknown) => e);
+		expect((err as Error).message).toBe(
+			'herdr-tools: herdr_read target "alpha" — el agente está working y su pantalla no se pudo leer: herdr pane.read: pane_not_found — pane gone. Reintenta cuando esté idle o usa herdr_read({target: "alpha", source: "visible"}).',
+		);
+		expect((err as Error).message).not.toContain("--source");
 	});
 
 	it("unknown target → error listing the available agents (and bare panes)", async () => {
