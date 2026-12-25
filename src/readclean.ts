@@ -34,7 +34,13 @@ const SIGNALS: RegExp[] = [
 	/\$\d+(?:\.\d+)?\b/, // $0.318 / $22.37
 	/━{2,}─{2,}/, // barra de progreso ━━━─────
 	/[•·]\s*(?:high|medium|low|auto|thinking)\b/, // glm-5.3 • high
+	/\d+h:\d+%\s+left\b/, // 5h:61% left (statusline custom: presupuesto de sesión)
+	/\(↺in\s+[^)]+\)/, // (↺in 2h 58m) (statusline custom: cuenta atrás de reset)
+	/\bmonth:\d+\/\d+/, // month:1000/1000 (statusline custom: ventana de uso)
 ];
+
+/** Etiqueta exacta del TUI de pi, siempre chrome (fixtures vivos 0.9.5). */
+const UI_LABEL = /^Thinking blocks: (?:hidden|shown)$/;
 
 /** Radio (líneas) en el que buscar una marca que avale el chrome. */
 const CHROME_RADIUS = 3;
@@ -53,7 +59,7 @@ function isBlankLine(line: string): boolean {
 }
 
 function isRule(line: string): boolean {
-	return RULE.test(line.trim());
+	return RULE.test(line.trim()) || UI_LABEL.test(line.trim());
 }
 
 /** Línea de statusline: ≥2 señales acumuladas (ver cabecera). */
@@ -68,6 +74,7 @@ function isStatusSide(line: string): boolean {
 	const t = line.trim();
 	return (
 		/^~\s*•\s*\S+/.test(t) ||
+		/^~(?:\/\S*)?$/.test(t) || // cwd del statusline sin rama (~/.pi/agent)
 		/^~?\S*\s+\([^\s()]+\)\s*$/.test(t) ||
 		/^↓\s*Jump to latest message/.test(t) ||
 		/^\([a-z0-9][a-z0-9.-]*\)\s*\S+/.test(t) ||

@@ -1,5 +1,13 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { cleanAgentRead } from "../src/readclean.ts";
+
+/** Raw `agent.read` (recent_unwrapped, strip_ansi) captured from the live herdr 0.9.5. */
+function fxF(name: string): string {
+	return readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
+}
+
+const nonBlank = (text: string) => text.split("\n").filter((l) => l.trim() !== "");
 
 /** Regla full-width del ancho típico de pane. */
 const RULE_WIDE = "─".repeat(142);
@@ -175,5 +183,37 @@ describe("cleanAgentRead", () => {
 		expect(cleanAgentRead(raw)).toBe(
 			" strip-alias done cleanly (44f748c pushed, 186 tests).\n skill additions (hard rule + DAG routine) that I promised.\n\n ↳ pregunta pendiente",
 		);
+	});
+});
+
+describe("cleanAgentRead — custom statusline (fixtures captured live from herdr 0.9.5)", () => {
+	it("nyx agent (idle): the custom statusline line goes, every other line stays (136 → 135 non-blank)", () => {
+		const out = cleanAgentRead(fxF("statusline-custom.txt"));
+		expect(out).not.toMatch(/\dh:\d+% left/);
+		expect(out).not.toContain("↺in");
+		expect(nonBlank(out)).toHaveLength(135);
+		// real agent content right above the chrome survives
+		expect(out).toContain(" Te aviso cuando llegue el resultado de #32.");
+		expect(out).toContain("Implementar el ticket kcurtet/n...");
+		expect(out).toContain(" - TDD estricto: rojo observado antes de verde, un criterio cada vez, commit por ciclo.");
+	});
+
+	it("grid agent (idle): 'Thinking blocks: hidden', the bare ~/.pi/agent cwd and the statusline go (157 → 154)", () => {
+		const out = cleanAgentRead(fxF("statusline-custom-grid.txt"));
+		expect(out).not.toContain("Thinking blocks: hidden");
+		expect(out).not.toMatch(/^~\/\.pi\/agent$/m);
+		expect(out).not.toMatch(/\dh:\d+% left/);
+		expect(nonBlank(out)).toHaveLength(154);
+		// pi's own error/warning messages are content here (not statusline) — untouched
+		expect(out).toContain(' Error: 429: {"code":"1302","message":"Rate limit reached for requests"}');
+		expect(out).toContain(" Error: Retry failed after 3 attempts: 429:");
+		expect(out).toContain(" Warning: Memory auto-review failed in both transports.");
+	});
+
+	it("does not over-filter: a lone ~ path or a 'Thinking blocks:' phrase away from a statusline is content", () => {
+		expect(cleanAgentRead("cd ~/.pi/agent\nlanza pi")).toBe("cd ~/.pi/agent\nlanza pi");
+		expect(cleanAgentRead("resumen\n~/.pi/agent\nfin")).toBe("resumen\n~/.pi/agent\nfin");
+		expect(cleanAgentRead("nota: Thinking blocks: hidden por config\nfin")).toBe("nota: Thinking blocks: hidden por config\nfin");
+		expect(cleanAgentRead("quedan 5h:61% left según el plan\nfin")).toBe("quedan 5h:61% left según el plan\nfin");
 	});
 });

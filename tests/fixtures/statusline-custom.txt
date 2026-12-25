@@ -1,0 +1,200 @@
+                                                                                                                                                                       │
+ Reglas duras                                                                                                                                                          │
+                                                                                                                                                                       │
+ - TDD estricto: rojo observado antes de verde, un criterio cada vez, commit por ciclo. Criterio que ya pase de entrada: verifícalo por MUTACIÓN (quita la guarda →    │
+   rojo observado) y dilo en el mensaje de commit. Nada de fingir rojo.                                                                                                │
+ - Tests solo con fakes: nunca cargues modelos, ni ffmpeg, ni micrófono, ni display. Tests de rotación con LOG_MAX_BYTES pequeño vía monkeypatch y LOG_PATH temporal.  │
+   Un hilo que sobreviva a su test no debe escribir en el log real: espera a tus hilos.                                                                                │
+ - NUNCA toques ~/.config/nyx ni ~/.local/state/nyx (son la instalación real del usuario). Todo lo que ejecutes FUERA de pytest (scripts de prueba, python -c, nyx CLI)│
+   debe llevar XDG_CONFIG_HOME y XDG_STATE_HOME apuntando a un directorio temporal.                                                                                    │
+ - Commits con git commit -F <fichero> (mensaje en fichero, sin -m con comillas escapadas), tipos de main: feat, fix, docs, refactor, chore (los tests viajan con el   │
+   feat/fix, no hay test(). Asunto en español, con (#32).                                                                                                              │
+ - No hagas push, no merges, no cierres la issue, no toques main.                                                                                                      │
+ - Al final: uv run pytest -q tests y uvx ruff check . en verde; comentario de evidencia en la issue #32 (gh issue comment 32 -F <fichero>): commits, criterio → test, │
+   conteo, ruff.                                                                                                                                                       │
+ - Ledger: añade al FINAL de /home/kx/dev/nyx/.sdd/spec-31/progress.md (ruta absoluta, está fuera del worktree) una línea Ruling: por cada decisión no prevista que    │
+   tomes (decisión — por qué — coste si me equivoco) y al terminar Ticket #32: implemented (commits <rango> en <rama>, tests: …; ruff: …).                             │
+ - Decisión no prevista que no puedas resolver tú (algo del ticket contradice el código, un criterio imposible): PARA, deja el código en verde y commiteado, y escribe │
+   la pregunta al final de tu último mensaje. El orquestador te responde con otra ronda.                                                                               │
+                                                                                                                                                                       │
+ Salida (tu último mensaje)                                                                                                                                            │
+                                                                                                                                                                       │
+ 1. Rama y rango de commits. 2. Tabla criterio (1-9) → test que lo cubre, y cuáles pasaron de entrada (verificados por mutación). 3. Resultado de uv run pytest -q     │
+    tests (conteo; línea base 504) y uvx ruff check .. 4. Rulings (también en el ledger). 5. Preguntas, si las hay.                                                    │
+ ────────────────────────────────────────────────────────────────────────────────                                                                                      │
+                                                                                                                                                                       │
+ Hmm, about config.log(*parts, level="info") keyword-only: fine.                                                                                                       │
+                                                                                                                                                                       │
+ About "el proceso del servicio (app.run()) marca que rota": The spec says only nyx run rotates. Also the tray/GUI process (nyx-gui / pythonw)? On Windows there's a   │
+ GUI process that logs too. Only run rotates. OK.                                                                                                                      │
+                                                                                                                                                                       │
+ A consideration: LOG_LEVEL filtering: with error only errors are printed. print to stdout is also filtered (ticket says filter both). Fine.                           │
+                                                                                                                                                                       │
+ Also "NIVEL" for lines written before load → INFO. Fine.                                                                                                              │
+                                                                                                                                                                       │
+ One more consideration — the time-box: 120 min with a checkpoint at 100. The machine is loaded; fine.                                                                 │
+                                                                                                                                                                       │
+ Skills for the dispatched agent: ["test-driven-development", "verification-before-completion", "python-clean-code"]. The dispatch tool resolves names installed. Let  │
+ me pass those three.                                                                                                                                                  │
+                                                                                                                                                                       │
+ Let me also think about tier: standard. thinking: default. keepOpen: true. worktree: true, setupCommand: "uv sync" — wait, the skill says "setupCommand «uv sync»"    │
+ (pitfall: auto only detects JS lockfiles). "uv sync" in the worktree creates .venv there (with the cuda extra? uv sync installs the default deps; the pyproject may   │
+ define extras; default sync installs project + default groups). Tests pass with that on CI, so fine. It'll download nothing new (cache).                              │
+                                                                                                                                                                       │
+ Also the name: t32-log-levels (matches ^[a-z][a-z0-9_-]{0,31}$).                                                                                                      │
+                                                                                                                                                                       │
+ Now, write the ledger header + brief file, then dispatch. Ledger first (so the implementer appends to an existing file), then dispatch (depends on nothing but should │
+ come after the ledger exists). I'll do write ledger + write brief in one block, then dispatch.                                                                        │
+                                                                                                                                                                       │
+                                                                                                                                                                       │
+ write ~/dev/nyx/.sdd/spec-31/progress.md                                                                                                                              │
+                                                                                                                                                                       │
+ # Ledger — spec: #31                                                                                                                                                  │
+                                                                                                                                                                       │
+ Spec: kcurtet/nyx#31 «higiene del motor y del log — dictado primero por segmento, log acotado y sin texto por defecto, guardas de CLI y ficheros» (aprobada           │
+ 2026-12-25, D1-D3, M1-M9; builder-check integrado).                                                                                                                   │
+ Tickets: #32 → #33 → #34 → #35 (tras #32) → #36 (tras #32, #33) → #37 (tras #35).                                                                                     │
+ Orden de ejecución: SECUENCIAL, un ticket cada vez de extremo a extremo (implementación → verificación del orquestador → dos revisores → ronda de arreglo → merge →   │
+ cierre), luego el siguiente. Kevin, 2026-12-26: «lanzalos de forma sequencial». #33 y #34 no dependen de #32 pero van detrás por orden de issue.                      │
+ Línea base de main @ 6ff7832: `uv run pytest -q tests` → 504 passed (6.0 s); `uvx ruff check .` → limpio. Config real del runner: sha256 8292849a8d80418e, mtime      │
+ 1798150190, 3629 bytes; nyx.log real 332093 bytes (vivo: el servicio escribe).                                                                                        │
+ Regla de cierre: closed en el tracker solo cuando el orquestador ha mergeado a main con review MERGE y suite verde.                                                   │
+                                                                                                                                                                       │
+ ## Registro                                                                                                                                                           │
+                                                                                                                                                                       │
+                                                                                                                                                                       │
+                                                                                                                                                                       │
+ write ~/dev/nyx/.sdd/spec-31/brief-t32.md                                                                                                                             │
+                                                                                                                                                                       │
+ # Ticket #32 — log: niveles con fecha y rotación a 1 MiB (spec #31)                                                                                                   │
+                                                                                                                                                                       │
+ ## Objetivo                                                                                                                                                           │
+ Implementar el ticket kcurtet/nyx#32 completo en tu rama de worktree, con TDD, sin mergear ni cerrar la issue. Time-box: 120 min; a los 100 min deja el código en     │
+ verde, commitea y reporta lo que falte, sin más análisis.                                                                                                             │
+                                                                                                                                                                       │
+ ## Fuente de verdad (lee ANTES de tocar nada)                                                                                                                         │
+ 1. `gh issue view 32` — el ticket (what-to-build + 9 criterios de aceptación). Es lo que se reviewa.                                                                  │
+ 2. `gh issue view 31` — la spec: solo te tocan M3 (niveles), M4 (rotación) y sus criterios. El resto de la spec NO es tuyo.                                           │
+ 3. `gh issue view 14 --comments` — ticket anterior del mismo tipo (escritor de config): mira el formato del comentario de evidencia final.                            │
+ 4. Código: `nyx/config.py` (`log()` :442-460 con el global `_log_file`, `LOG_PATH` :36, `STATE_DIR`, `DEFAULTS`, `load()`, `ensure_config()`, `_rewrite_key` :405);   │
+ `tests/conftest.py` (fixture autouse `_log_aislado`: LOG_PATH temporal + sumidero que descarta); `nyx/doctor.py` (:145-155 `_ultimo_error_tts` lee LOG_PATH línea a   │
+ línea; :235 imprime la ruta del log); `config.example.toml`; `README.md` :203 (línea del log).                                                                        │
+ ... (23 more lines, 33 total, ctrl+o to expand)                                                                                                                       │
+                                                                                                                                                                       │
+                                                                                                                                                                       │
+                                                                                                                                                                       │
+ dispatch contextFiles=false extensions=false keepOpen=true name="t32-log-levels" setupCommand="uv sync" sk...                                                         │
+ Despachado t32-log-levels en w5J:p9 (task hd-3, worktree /home/kx/dev/.hd-worktrees/t32-log-levels). setup OK (uv sync, 1s). Recibirás el resultado como evento; sigue│
+ con tu trabajo.                                                                                                                                                       │
+                                                                                                                                                                       │
+                                                                                                                                                                       │
+ Dispatched. Now record in the ledger "Ticket #32: in progress (worktree ..., rama hd/t32-log-levels)". Then wait for the settle event — I must not poll. While        │
+ waiting, I could prepare the reviewer briefs for #32 (they don't depend on the implementation details, only on the ticket). Let me write the ledger line and prepare  │
+ the two reviewer briefs (Estándares + Spec) as templates so they're ready at settle.                                                                                  │
+                                                                                                                                                                       │
+ Reviewer brief contents (from pipeline step 5): two fresh reviewers in parallel: Estándares (standard tier) and Spec (frontier tier), with                            │
+ "Críticos/Importantes/Menores" counts and a VEREDICTO line; isolation rules in their briefs. Reviewers are read-only (they shouldn't modify the worktree). They need: │
+ the worktree path, the branch, the base (main @ 6ff7832), the ticket issue, the spec issue, and the house rules for the review. They can run the tests in the worktree│
+ (uv run pytest in the worktree, with the venv there). Mutation checks by reviewers: in a copy under /tmp (per spec-10 lesson: "fuera de pytest, exportar              │
+ XDG_CONFIG_HOME/XDG_STATE_HOME a tmp"; pipeline step 6 says the delta reviewer uses mutations in a copy under /tmp). For the first review, the reviewers may run      │
+ pytest in the worktree (the conftest isolates), and run mutation probes in a /tmp copy with XDG env set.                                                              │
+                                                                                                                                                                       │
+ Estándares reviewer brief:                                                                                                                                            │
+ - What to review: the diff main...hd/t32-log-levels in the worktree (read-only): clean code (names, functions, comments), repo conventions (commit types, Python 3.10 │
+   compat, pathlib, no new deps), tests quality (fakes, no real resources, one concept per test, no flakiness, threads awaited), security/robustness (rotation under   │
+   Windows, OSError handling, no data loss of log lines), docs.                                                                                                        │
+ - Isolation rules: never touch ~/.config/nyx or ~/.local/state/nyx; anything outside pytest with XDG env to tmp; mutation probes only in a copy under /tmp (cp -r of  │
+   the worktree, excluding .venv? The worktree has its own .venv from uv sync; a copy under /tmp would need its own env → uv run in the copy would re-sync (cache,     │
+   fast). Alternative: run the copy with the worktree's venv python: /home/kx/dev/.hd-worktrees/t32-log-levels/.venv/bin/python -m pytest from the /tmp copy dir. That │
+   works since the package is installed in editable mode pointing to the worktree... hmm, editable install points at the worktree's nyx package, so importing nyx from │
+   the /tmp copy would still import the worktree's version unless the cwd takes precedence (pytest rootdir inserts the copy's path first with rootdir/conftest →       │
+   sys.path[0] = rootdir? With python -m pytest, cwd is added to sys.path first, so nyx from the copy wins over the editable install). I'll suggest: cd /tmp/copy &&   │
+   /path/to/worktree/.venv/bin/python -m pytest -q tests and verify with python -c "import nyx; print(nyx.__file__)" that it picks the copy. Good enough guidance; the │
+   reviewer is capable.                                                                                                                                                │
+                                                                                                                                                                       │
+ Spec reviewer brief:                                                                                                                                                  │
+ - Axis: does the implementation do what ticket #32 says (9 criteria) — map each criterion to tests, check tests are non-vacuous (mutation in a /tmp copy for at least │
+   the rotation and the level filter), check it doesn't do more than the ticket (scope creep) nor less, check M3/M4 of spec #31, check the classification of the 69    │
+   call sites is sensible, check README/example docs, check doctor's reader works with the new format, check pre-load lines.                                           │
+                                                                                                                                                                       │
+ Both: output format: «Críticos N · Importantes N · Menores N» + a final line VEREDICTO: MERGE | NO MERGE with file:line for each finding, and a reproduction for      │
+ Críticos/Importantes.                                                                                                                                                 │
+                                                                                                                                                                       │
+ I'll write these two briefs now (files in .sdd/spec-31/), and the ledger line. Then wait for the settle event.                                                        │
+                                                                                                                                                                       │
+ Actually, wait. Let me think about whether to also use the code-review skill (two axes: Standards and Spec) — it exists at                                            │
+ /home/kx/.agents/skills/code-review/SKILL.md: "Use when reviewing a diff against a fixed point on two parallel axes: Standards and Spec. Dispatch both axes to        │
+ fresh-context reviewers and aggregate without re-ranking across axes". That's exactly the pipeline step 5. I could point the reviewer agents to that skill (skills    │
+ param: ["code-review"])... The pipeline's own format (Críticos/Importantes/Menores + VEREDICTO) is the house one; the code-review skill might define its own output   │
+ format. I'll keep the house format and not load the skill for reviewers, to avoid conflicting formats. Keep briefs self-contained.                                    │
+                                                                                                                                                                       │
+ Let me write the ledger line and the two briefs. The briefs need the worktree path and branch: /home/kx/dev/.hd-worktrees/t32-log-levels, branch hd/t32-log-levels    │
+ (per the dispatch convention "rama hd/<name>").                                                                                                                       │
+                                                                                                                                                                       │
+                                                                                                                                                                       │
+ $ cd /home/kx/dev/nyx && printf '%s\n' "Ticket #32: in progress (dispatch t32-log-levels, standard, keepOpen; worktree /home/kx/dev/.hd-worktrees/t32-log-levels, rama│
+ hd/t32-log-levels; base main @ 6ff7832, 504 passed, ruff limpio). Encargo: .sdd/spec-31/brief-t32.md." >> .sdd/spec-31/progress.md && git -C                          │
+ /home/kx/dev/.hd-worktrees/t32-log-levels branch --show-current && git -C /home/kx/dev/.hd-worktrees/t32-log-levels log --oneline -1 (timeout 30s)                    │
+                                                                                                                                                                       │
+ hd/t32-log-levels                                                                                                                                                     │
+ 6ff7832 chore(release): 0.5.0 — modos conmutables (spec #10)                                                                                                          │
+                                                                                                                                                                       │
+ Took 0.0s                                                                                                                                                             │
+                                                                                                                                                                       │
+                                                                                                                                                                       │
+                                                                                                                                                                       │
+ write ~/dev/nyx/.sdd/spec-31/review-estandares.md                                                                                                                     │
+                                                                                                                                                                       │
+ # Review de ticket nyx — eje ESTÁNDARES (agente fresco, solo lectura)                                                                                                 │
+                                                                                                                                                                       │
+ Eres revisor de código con contexto fresco. Eje: **Estándares** — ¿el diff sigue las reglas del repo y del oficio? (El eje Spec —¿hace lo que pide el ticket?— lo     │
+ lleva otro revisor en paralelo; no lo dupliques, pero si ves algo gordo de ese eje, nómbralo como observación.)                                                       │
+                                                                                                                                                                       │
+ ## Qué revisas                                                                                                                                                        │
+ - Repo: /home/kx/dev/nyx (Python ≥ 3.10, uv, pytest, ruff). Diff: `git -C <WORKTREE> diff main...<RAMA>` y `git -C <WORKTREE> log --oneline main..<RAMA>`; lee los    │
+ ficheros tocados enteros, no solo el diff.                                                                                                                            │
+ - Ticket: `gh issue view <N>` (para saber el alcance; no es tu eje juzgar si cumple los criterios).                                                                   │
+                                                                                                                                                                       │
+ ## Cómo valoras (con evidencia file:line y reproducción cuando se pueda)                                                                                              │
+ 1. Código limpio: nombres que dicen la verdad, funciones pequeñas y con una responsabilidad, sin flag arguments, sin duplicación, sin magic numbers, comentarios que  │
+ explican el porqué y no repiten el código, docstrings ciertos.                                                                                                        │
+ ... (15 more lines, 25 total, ctrl+o to expand)                                                                                                                       │
+                                                                                                                                                                       │
+                                                                                                                                                                       │
+                                                                                                                                                                       │
+ write ~/dev/nyx/.sdd/spec-31/review-spec.md                                                                                                                           │
+                                                                                                                                                                       │
+ # Review de ticket nyx — eje SPEC (agente fresco, solo lectura)
+
+ Eres revisor con contexto fresco. Eje: **Spec** — ¿el diff hace exactamente lo que pide el ticket, con tests que lo prueben de verdad? (El eje Estándares —limpieza y
+ convenciones— lo lleva otro revisor en paralelo; no lo dupliques, pero si ves algo gordo de ese eje, nómbralo como observación.)
+
+ ## Qué revisas
+ - Repo: /home/kx/dev/nyx (Python ≥ 3.10, uv, pytest). Diff: `git -C <WORKTREE> diff main...<RAMA>` y `git -C <WORKTREE> log --oneline main..<RAMA>`; lee los ficheros
+ tocados enteros.
+ - Ticket: `gh issue view <N>` — sus criterios de aceptación son TU lista de comprobación, uno a uno.
+ - Spec padre: `gh issue view <SPEC>` — solo las secciones que el ticket dice que toca; el resto de la spec no es de este ticket.
+ - Comentario de evidencia del implementador en el ticket (`gh issue view <N> --comments`): verifica sus afirmaciones, no las des por buenas.
+
+ ... (18 more lines, 28 total, ctrl+o to expand)
+
+
+ Lanzado en secuencia. El primero ya está en marcha:
+
+ - #32 log: niveles con fecha y rotación a 1 MiB → agente t32-log-levels (standard, worktree /home/kx/dev/.hd-worktrees/t32-log-levels, rama hd/t32-log-levels,
+   time-box 120 min), con TDD y las reglas de la casa (tests con fakes, nunca tocar tu instalación real, evidencia en la issue, sin merge ni cierre).
+ - Ledger de la spec en /home/kx/dev/nyx/.sdd/spec-31/progress.md (línea base de main: 504 tests, ruff limpio).
+ - Briefs de los dos revisores frescos (Estándares y Spec) ya preparados en .sdd/spec-31/ para dispararlos en cuanto el implementador termine.
+
+ Orden que seguiré, un ticket cada vez de extremo a extremo (implementación → mi verificación con entorno limpio → dos revisores → ronda de arreglo → merge → cierre de
+ la issue): #32 → #33 → #34 → #35 → #36 → #37.
+
+ Te aviso cuando llegue el resultado de #32.
+
+t32-log-levels · WORKING 11m · pi · hd/t32-log-levels · # Ticket #32 — log: niveles con fecha y rotación a 1 MiB (spec #31)
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+## Objetivo
+Implementar el ticket kcurtet/n...──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+~/dev/nyx (main)
+↑404k ↓92k R2.8M CH95.2% $1.702 7.4%/1.0M (auto)                                                                                                    (zai) glm-5.4 • high
+5h:61% left (↺in 2h 58m) Web / month:1000/1000 (↺in 13d 17h 47m)

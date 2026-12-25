@@ -1,0 +1,200 @@
+ before turning it into work.                                                                                                                                          │
+ + 9 - A dispatch only goes out once it has: a clear objective + a verifiable success criterion + an explicit time-box ("deliver in X min with whatever you have, no   │
+ further analysis").                                                                                                                                                   │
+ +10 - If an unforeseen decision comes up mid-task: the agent stops and asks (via the orchestrator's mailbox); it does not decide on its own.                          │
+ +11 - Assuming = fabricating. If you don't know, ask. If you cannot ask, flag it and do not invent it.                                                                │
+  12                                                                                                                                                                   │
+  13 ## Language                                                                                                                                                       │
+  14                                                                                                                                                                   │
+  15 - Chat with Kevin: Spanish.                                                                                                                                       │
+  16 - Artifacts written to disk or GitHub — code, identifiers, comments, commit messages, docs, specs, issues, PRs, ADRs, skills, tasks handed to other agents:       │
+ English.                                                                                                                                                              │
+  17 - Content whose target language is the deliverable itself (translations, scripts for a given channel) keeps that target language; verbatim quotes of Kevin stay as│
+ spoken.                                                                                                                                                               │
+  18                                                                                                                                                                   │
+ -19 ## Sistema (CachyOS)                                                                                                                                              │
+ +19 ## System (CachyOS)                                                                                                                                               │
+  20                                                                                                                                                                   │
+ -21 - CachyOS (basada en Arch), kernel `cachyos`, KDE Plasma en Wayland, systemd.                                                                                     │
+ -22 - Hardware: Intel i7-13620H (16 hilos), RTX 5060 Laptop, 16 GB RAM — máquina cargada: evitar spawns masivos paralelos, tests con márgenes holgados.               │
+ -23 - Gestor de paquetes: `pacman`; AUR con `paru`. Servicios con `systemctl`.                                                                                        │
+ -24 - Shell: fish por defecto (sin vi-mode); zsh instalado. Teclado español, sin fn-keys ni flechas dedicadas (ver `keybindings.json`).                               │
+ -25 - Escritorio KDE Wayland: apps gráficas vía `kioclient`/`dolphin`; sudo gráfico → regla de abajo.                                                                 │
+ +21 - CachyOS (Arch-based), kernel `cachyos`, KDE Plasma on Wayland, systemd.                                                                                         │
+ +22 - Hardware: Intel i7-13620H (16 threads), RTX 5060 Laptop, 16 GB RAM — a loaded machine: avoid massive parallel spawns, run tests with generous margins.          │
+ +23 - Package manager: `pacman`; AUR via `paru`. Services with `systemctl`.                                                                                           │
+ +24 - Shell: fish by default (no vi-mode); zsh installed. Spanish keyboard, no fn-keys or dedicated arrows (see `keybindings.json`).                                  │
+ +25 - KDE Wayland desktop: GUI apps via `kioclient`/`dolphin`; graphical sudo → rule below.                                                                           │
+  26                                                                                                                                                                   │
+ -27 ## Flujos de trabajo                                                                                                                                              │
+ +27 ## Workflows                                                                                                                                                      │
+  28                                                                                                                                                                   │
+ -29 ### Selección de skills (usar `using-skills` al empezar cualquier tarea)                                                                                          │
+ +29 ### Skill selection (use `using-skills` at the start of every task)                                                                                               │
+  30                                                                                                                                                                   │
+ -31 - Trabajo creativo (feature, componente, cambio de comportamiento) → `to-spec` ANTES de tocar código (la spec se publica como issue de GitHub); luego `to-tickets`│
+ → `executing-tickets`.                                                                                                                                                │
+ -32 - Bug, test rojo o comportamiento inesperado → `systematic-debugging` ANTES de proponer arreglos.                                                                 │
+ -33 - Cualquier feature o bugfix → `test-driven-development` (rojo → verde → refactor).                                                                               │
+ -34 - Antes de afirmar "listo/arreglado/pasa" → `verification-before-completion`: ejecutar el comando y leer su salida; evidencia antes que afirmaciones.             │
+ -35 - Feedback de revisión → `receiving-code-review`: evaluar cada comentario, verificarlo, no aplicar a ciegas.                                                      │
+ -36 - Fin de feature/rama → `requesting-code-review` y al cerrar la rama → `finishing-a-development-branch`.                                                          │
+ -37 - Trabajo pendiente → issues de GitHub con `creating-issues`; gobernar los issues de GitHub → `triage`; cazas proactivas → `issue-hunting`.                       │
+ -38 - Discusión de terminología, GLOSSARY.md o ADRs → `domain-modeling`.                                                                                              │
+ +31 - Creative work (feature, component, behavior change) → `to-spec` BEFORE touching code (the spec is published as a GitHub issue); then `to-tickets` →             │
+ `executing-tickets`.                                                                                                                                                  │
+ +32 - Bug, red test or unexpected behavior → `systematic-debugging` BEFORE proposing fixes.                                                                           │
+ +33 - Any feature or bugfix → `test-driven-development` (red → green → refactor).                                                                                     │
+ +34 - Before claiming "done/fixed/passing" → `verification-before-completion`: run the command and read its output; evidence over assertions.                         │
+ +35 - Review feedback → `receiving-code-review`: evaluate every comment, verify it, never apply blindly.                                                              │
+ +36 - End of feature/branch → `requesting-code-review`, and when closing the branch → `finishing-a-development-branch`.                                               │
+ +37 - Pending work → GitHub issues with `creating-issues`; governing GitHub issues → `triage`; proactive hunts → `issue-hunting`.                                     │
+ +38 - Terminology discussion, GLOSSARY.md or ADRs → `domain-modeling`.                                                                                                │
+  39                                                                                                                                                                   │
+ -40 ### Reglas del flujo SDD                                                                                                                                          │
+ +40 ### SDD workflow rules                                                                                                                                            │
+  41                                                                                                                                                                   │
+ -42 - Nada de código sin spec aprobada (issue de GitHub) ni tickets (issues de GitHub) con slices verticales.                                                         │
+ -43 - Contratos `.allium` en el repo (superficie de comportamiento, `allium check`); las decisiones en los issues de GitHub.                                          │
+ -44 - Ledger de progreso en `.sdd/<feature>/progress.md`; rulings y desviaciones documentadas ahí.                                                                    │
+ -45 - Review con contexto fresco (agente despachado vía `dispatch`), no self-review a ciegas. El orquestador consolida: merge a main solo tras veredicto MERGE, con   │
+ suite completa verde en main tras cada merge.                                                                                                                         │
+ -46 - Al terminar: verificar suite completa, convertir residuales en issues, cerrar rama con la skill correspondiente.                                                │
+ +42 - No code without an approved spec (GitHub issue) and tickets (GitHub issues) with vertical slices.                                                               │
+ +43 - `.allium` contracts in the repo (behavior surface, `allium check`); decisions live in the GitHub issues.                                                        │
+ +44 - Progress ledger in `.sdd/<feature>/progress.md`; rulings and deviations documented there.                                                                       │
+ +45 - Review with fresh context (agent dispatched via `dispatch`), no blind self-review. The orchestrator consolidates: merge to main only after a MERGE verdict, with│
+ the full suite green on main after every merge.                                                                                                                       │
+ +46 - At the end: verify the full suite, turn leftovers into issues, close the branch with the matching skill.                                                        │
+  47                                                                                                                                                                   │
+ -48 #Terminal Interactiva                                                                                                                                             │
+ +48 ## Interactive Terminal                                                                                                                                           │
+  49                                                                                                                                                                   │
+ -50 Cuando la variable de entorno `HERDR_ENV` está presente,                                                                                                          │
+ +50 When the `HERDR_ENV` environment variable is present, you can use the `herdr` command to open the CachyOS interactive terminal. This terminal lets you run        │
+ commands, inspect the system, and perform administrative tasks safely and in a controlled way.                                                                        │
+  51                                                                                                                                                                   │
+ -52 Puedes usar el commando `herdr` para abrir la terminal interactiva de CachyOS. Esta terminal permite ejecutar comandos, inspeccionar el sistema y realizar tareas │
+ administrativas de manera segura y controlada.                                                                                                                        │
+ -53                                                                                                                                                                   │
+                                                                                                                                                                       │
+                                                                                                                                                                       │
+ Thinking...                                                                                                                                                           │
+                                                                                                                                                                       │
+▸ worker Goal: translate Spanish agent documentation to English in place. These are pi skill files that AI coding agents read. Translation only — no rewriting,        │
+summar...                                                                                                                                                              │
+● worker · running in background · del_my3lopip_dbkj                                                                                                                   │
+⎿ notification injected on completion                                                                                                                                  │
+                                                                                                                                                                       │
+▸ worker Goal: translate Spanish agent documentation to English in place. These are pi skill files that AI coding agents read. Translation only — no rewriting,        │
+summar...                                                                                                                                                              │
+● worker · running in background · del_my3lopip_wjd7                                                                                                                   │
+⎿ notification injected on completion                                                                                                                                  │
+                                                                                                                                                                       │
+▸ worker Goal: translate one large Spanish agent document to English and rename it. It is the companion guide of the `viral-clips` pi skill, read by AI coding         │
+agents....                                                                                                                                                             │
+● worker · running in background · del_my3lopip_f5ty                                                                                                                   │
+⎿ notification injected on completion                                                                                                                                  │
+                                                                                                                                                                       │
+▸ worker Goal: translate Spanish agent documentation to English in place. These are pi skill files that AI coding agents read. Translation only — no rewriting,        │
+summar...                                                                                                                                                              │
+● worker · running in background · del_my3lopip_3zqx                                                                                                                   │
+⎿ notification injected on completion                                                                                                                                  │
+                                                                                                                                                                       │
+                                                                                                                                                                       │
+ $ cd ~ && echo "=== AGENTS.md residual Spanish check ==="; grep -nE 'ció|ñ|\b(que|para|con|una|los|las|el|cuando|pero|sobre|hasta|desde)\b' .pi/agent/AGENTS.md ||    │
+ echo "no Spanish indicators"; echo "=== headings ==="; grep -n '^#' .pi/agent/AGENTS.md; echo "=== external refs to guia-viral-clips outside ~/.pi and ~/.agents (md  │
+ files under ~/dev, maxdepth 4) ==="; find ~/dev -maxdepth 4 -name '*.md' -not -path '*/node_modules/*' -not -path '*/.hd-worktrees/*' 2>/dev/null | xargs grep -ln    │
+ 'guia-viral-clips' 2>/dev/null || echo "none" (timeout 60s)                                                                                                           │
+                                                                                                                                                                       │
+ ... (10 earlier lines, ctrl+o to expand)                                                                                                                              │
+ 48:## Interactive Terminal                                                                                                                                            │
+ === external refs to guia-viral-clips outside ~/.pi and ~/.agents (md files under ~/dev, maxdepth 4) ===                                                              │
+ /home/kx/dev/clipping/reports/skill-viral-clips.draft.md                                                                                                              │
+ /home/kx/dev/clipping/reports/referencias-clipping-ia-2026-12-17.md                                                                                                   │
+ /home/kx/dev/clipping/docs/SPEC-CALIDAD.md                                                                                                                            │
+                                                                                                                                                                       │
+ Took 0.6s                                                                                                                                                             │
+                                                                                                                                                                       │
+                                                                                                                                                                       │
+ Thinking...                                                                                                                                                           │
+                                                                                                                                                                       │
+                                                                                                                                                                       │
+ $ cd ~/dev/clipping && grep -n 'guia-viral-clips' reports/skill-viral-clips.draft.md reports/referencias-clipping-ia-2026-12-17.md docs/SPEC-CALIDAD.md | cut -c1-260;│
+ echo "=== git state ==="; git branch --show-current; git status --short | head -10 (timeout 30s)                                                                      │
+                                                                                                                                                                       │
+ ... (6 earlier lines, ctrl+o to expand)                                                                                                                               │
+ ganchos |                                                                                                                                                             │
+ docs/SPEC-CALIDAD.md:30:Fuentes: [ledger del 18-dic](../.sdd/app-v2/progress.md) (olas 11–13, duración 30–90, «Revisar momentos», E1–E5, B1–B5, #51–#54), [render del │
+ worker](render-worker.md), `web/src/lib/qc/`, `web/src/lib/worker/tasks/{render*,qc-run,tag-mo                                                                        │
+ === git state ===                                                                                                                                                     │
+ main                                                                                                                                                                  │
+                                                                                                                                                                       │
+ Took 0.1s                                                                                                                                                             │
+                                                                                                                                                                       │
+                                                                                                                                                                       │
+ Thinking...                                                                                                                                                           │
+                                                                                                                                                                       │
+ AGENTS.md ya está 100 % en inglés (verificado: 0 indicadores de español, 8 headings intactos). Además de traducir, normalicé # Terminal Interactiva (un segundo H1) a │
+ ## y uní la frase partida de esa sección.                                                                                                                             │
+                                                                                                                                                                       │
+ Skills: en vuelo, 4 workers en paralelo traduciendo 10 SKILL.md + la guía de 47 KB de viral-clips. Tres skills más en español de los que te listé (yt-transcript,     │
+ build-pi-extensions, telemetry-strategy) — las he incluido. La guía guia-viral-clips.md pasa a viral-clips-guide.md (la única referencia viva era el propio SKILL.md; │
+ las 3 refs en ~/dev/clipping apuntan a otra copia dentro del repo, no se ven afectadas). Cuando terminen verifico frontmatter, tamaño, estructura y residuos, y te    │
+ reporto.                                                                                                                                                              │
+                                                                                                                                                                       │
+ Dos decisiones que no he tomado por ti:                                                                                                                               │
+                                                                                                                                                                       │
+ 1. Memorias (pi-hermes-memory/MEMORY.md, USER.md, failures.md) están en español y son enormes (≈13k líneas con indicadores). No las toco: ¿quieres que las memorias   │
+    nuevas se escriban en inglés (lo añadiría a la regla Language), y/o migrar las existentes?                                                                         │
+ 2. Nombres de carpeta de skill traducir-mod-zomboid e integrar-allium son identificadores en español. Renombrarlos cambia el id de la skill, así que los dejo — dime  │
+    si quieres renombrarlos.                                                                                                                                           │
+                                                                                                                                                                       │
+                                                                                                                                                                       │
+ [acp_delegate FAILED ⚠️] worker (runId del_my3lopip_f5ty, exit 0) 3 delegates are still running; keep doing other work and their notifications will arrive as they    │
+ finish.                                                                                                                                                               │
+                                                                                                                                                                       │
+ ── Session delegate usage (excluded from main totals) ──                                                                                                              │
+ Tokens: 0 in, 0 out (0 total) This delegate did NOT complete its task — its result is missing from your work. Read the error excerpt (and the result file if present),│
+ then decide whether to re-dispatch the task before wrapping up. This is an automated system notification, NOT a user message.                                         │
+                                                                                                                                                                       │
+ Task: Goal: translate one large Spanish agent document to English and rename it. It is the companion guide of the viral-clips pi skill, read by AI coding agents. T…  │
+                                                                                                                                                                       │
+ Full result: /tmp/acp-delegate/del_my3lopip_f5ty.out                                                                                                                  │
+ (use the read tool to open it if you need the details)                                                                                                                │
+ Activity log: /tmp/acp-delegate/del_my3lopip_f5ty.activity                                                                                                            │
+ (tool calls and their output, newest at the end — read it to see where the run went wrong)                                                                            │
+                                                                                                                                                                       │
+ Output:
+
+ ```
+   child exited 0 but produced NO final reply text — likely a thinking-only stop (thinking budget exhausted) or a no-op termination. Treat the task as NOT delivered:
+ inspect the activity log and session file, then re-dispatch if needed.
+
+   stderr:
+   bili-plugin: legacy id lane bail — sid=01a2af75-5b20-7355-acac-666cb0d32ead — anthropic lane walker bail (unsupported part, drift, or leftover branch entries) — the
+ request rides without host msgids — this request rides without host msgids (content-derived…
+ ```
+
+
+ Error: 429: {"code":"1302","message":"Rate limit reached for requests"}
+
+ Error: 429: {"code":"1302","message":"Rate limit reached for requests"}
+
+ Error: 429: {"code":"1302","message":"Rate limit reached for requests"}
+
+ Error: 429: {"code":"1302","message":"Rate limit reached for requests"}
+
+ Error: Retry failed after 3 attempts: 429: {"code":"1302","message":"Rate limit reached for requests"}
+
+ Warning: Memory auto-review failed in both transports. Direct: provider_error: 429: {"code":"1302","message":"Rate limit reached for requests"}. Subprocess: 429:
+ {"code":"1302","message":"Rate limit reached for requests"}. Check the active model/provider or set llmModelOverride.
+
+ Thinking blocks: hidden
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+~/.pi/agent
+↑70k ↓19k R349k $0.274 6.1%/1.0M (auto)                                                                                                             (zai) glm-5.4 • high
+5h:61% left (↺in 2h 57m) Web / month:1000/1000 (↺in 13d 17h 46m)
