@@ -193,6 +193,7 @@ describe("herdr_watch", () => {
 		const [n] = await h.until(1);
 		expect(n?.content).toBe("[pi nyx] gone — agente ausente. La vigilancia termina.");
 		expect(h.lifecycle.watches()).toEqual([]);
+		expect(closeRequests(fake)).toEqual([]); // gone never closes (its twin "pane cerrado" says the same)
 	});
 
 	it("no target matches an agent → error naming them and the available agents; nothing is watched", async () => {
@@ -569,6 +570,18 @@ describe("extension glue: herdr_watch / herdr_unwatch", () => {
 		const text = (await f.tools.get("herdr_status")!.execute("c2", { lines: 0 })).content[0]?.text ?? "";
 		expect(text).toContain("● beta pi w2:p1 idle ~/dev/nyx\n");
 		expect(text).not.toContain("vigilado");
+	});
+
+
+	it("herdr_unwatch → herdr_status no longer marks the agent (AC: aparecen como no vigilados)", async () => {
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake);
+		await f.emit("session_start");
+		await f.tools.get("herdr_watch")!.execute("c1", { targets: ["beta"] });
+		const status = async () => (await f.tools.get("herdr_status")!.execute("s", { lines: 0 })).content[0]?.text ?? "";
+		expect(await status()).toContain("● beta pi w2:p1 idle ~/dev/nyx (vigilado)\n");
+		expect((await f.tools.get("herdr_unwatch")!.execute("c2", { targets: ["beta"] })).content[0]?.text).toBe("Sin vigilar: pi nyx (beta, w2:p1)");
+		expect(await status()).toContain("● beta pi w2:p1 idle ~/dev/nyx\n");
 	});
 
 describe("extension glue: sin herdr", () => {
