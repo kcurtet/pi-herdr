@@ -12,6 +12,12 @@
  *   - a record is marked closed only once its topology IS closed: a failed close
  *     leaves it live (the settle says so) so `herdr_close` can retry;
  *   - a failure never eats a notification: it travels as a note in the event.
+ *
+ * Resume (#36, spec §6.1): the registry is rebuilt from the session before the
+ * feed starts; `reconcile` then takes ONE snapshot and, for every live record,
+ * either watches the agent again where it is now or — the agent is gone from
+ * herdr — closes the record without a close call (there is nothing left to
+ * close), running its pending worktree cleanup exactly once.
  */
 import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
 import { closeTopology } from "../client/topology.ts";
@@ -27,6 +33,14 @@ export type DispatchNotification =
 	| { kind: "blocked"; agent: string; content: string }
 	| { kind: "gone"; agent: string; content: string };
 
+/** What one `reconcile` did to the live records it found. */
+export interface ReconcileReport {
+	/** Watched again, with the status herdr reports right now (it is the baseline). */
+	rewatched: { agent: string; status: AgentStatus }[];
+	/** Closed here: the agent is gone from herdr. Nothing was closed by call. `notes`: the worktree cleanup's. */
+	absent: { agent: string; notes: string[] }[];
+}
+
 export interface LifecycleDeps {
 	client: HerdrClient;
 	registry: DispatchRegistry;
@@ -38,6 +52,12 @@ export interface LifecycleDeps {
 	settleLines?: number;
 	/** The watched set changed (a dispatch registered, closed or gone): the caller refreshes its subscription. */
 	onWatchedChanged?: () => void | Promise<void>;
+	/**
+	 * Conservative worktree cleanup of a dispatch (spec §5.4, built by #38): resolves with the
+	 * notes (kept because dirty / unmerged, a failure, …). Only the reconcile of a resume calls
+	 * it today, for a record whose agent is gone — exactly once.
+	 */
+	cleanupWorktree?: (record: DispatchRecord) => Promise<string[]>;
 }
 
 export interface RegisterInput {
@@ -55,6 +75,12 @@ export interface DispatchLifecycle {
 	close(name: string): Promise<CloseOutcome>;
 	/** `session_shutdown`: close everything live; one failure never stops the rest, never throws. */
 	closeAll(): Promise<CloseOutcome[]>;
+	/**
+	 * `session_start` with live records restored (spec §6.1): one snapshot, then each live
+	 * record is either watched again where its agent is now, or closed because the agent is
+	 * gone. Rejects when the snapshot cannot be read: nothing was decided, everything stays live.
+	 */
+	reconcile(): Promise<ReconcileReport>;
 	/** Panes with a live dispatch (the per-pane status subscriptions). */
 	watchedPaneIds(): string[];
 }
@@ -72,9 +98,46 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 
 	function register({ record, initial }: RegisterInput): void {
 		registry.add({ ...record, status: "live" });
-		last.set(record.paneId, initial.agent_status);
+		watch(record.paneId, record.agent, initial, { notifyBlocked: true });
+	}
+
+	/** The baseline of a watched pane: what herdr reports now is where transitions are counted from. */
+	function watch(paneId: string, agent: string, initial: AgentInfo, opts: { notifyBlocked: boolean }): void {
+		last.set(paneId, initial.agent_status);
+		if (opts.notifyBlocked && initial.agent_status === "blocked") deps.emit({ kind: "blocked", agent, content: blockedNotice(agent) });
 		void deps.onWatchedChanged?.();
-		if (initial.agent_status === "blocked") deps.emit({ kind: "blocked", agent: record.agent, content: blockedNotice(record.agent) });
+	}
+
+	async function reconcile(): Promise<ReconcileReport> {
+		const snapshot = await client.snapshot();
+		const report: ReconcileReport = { rewatched: [], absent: [] };
+		for (const rec of registry.live()) {
+			// Already watched in this runtime (its pane has a baseline): a second reconcile changes nothing.
+			if (last.has(rec.paneId)) continue;
+			const agent = snapshot.agents.find((a) => a.name === rec.agent);
+			if (!agent) {
+				// Gone from herdr: the pane is not there to close. The record closes in the same pass,
+				// so the cleanup runs once — a failed one is a note, never a reason to stay live.
+				const notes = await cleanupWorktreeOf(rec);
+				registry.markClosed(rec.agent);
+				report.absent.push({ agent: rec.agent, notes });
+				continue;
+			}
+			const where = registry.relocate(rec.agent, { paneId: agent.pane_id, tabId: agent.tab_id, workspaceId: agent.workspace_id }) ?? rec;
+			// A blocked agent is reported in the start's summary, not as a turn-triggering event: nothing is triggered at session start.
+			watch(where.paneId, where.agent, agent, { notifyBlocked: false });
+			report.rewatched.push({ agent: where.agent, status: agent.agent_status });
+		}
+		return report;
+	}
+
+	async function cleanupWorktreeOf(rec: DispatchRecord): Promise<string[]> {
+		if (!rec.worktree || !deps.cleanupWorktree) return [];
+		try {
+			return await deps.cleanupWorktree(rec);
+		} catch (err) {
+			return [`cleanup del worktree ${rec.worktree.dir} falló: ${withoutPrefix(err)}`];
+		}
 	}
 
 	/**
@@ -230,6 +293,7 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		invalidate,
 		close,
 		closeAll,
+		reconcile,
 		watchedPaneIds,
 	};
 }

@@ -4,6 +4,7 @@
  * place and the lifecycle only decides.
  */
 import type { AgentStatus } from "../herdr-types.ts";
+import type { ReconcileReport } from "./lifecycle.ts";
 
 export const NO_OUTPUT = "(sin captura de salida — léelo con herdr_read si sigue vivo)";
 
@@ -27,4 +28,29 @@ export function settledNotice(name: string, state: AgentStatus, opts: { output: 
 /** Read error during a settle: never hides the settle, says what could not be read. */
 export function unreadableOutput(reason: string): string {
 	return `(sin captura de salida — no se pudo leer al agente: ${reason}; usa herdr_read si sigue vivo)`;
+}
+
+/**
+ * The visible, turn-less summary of a session start that found live dispatches (spec §6.1).
+ * Silent material: nothing to say. Says plainly what a resumed orchestrator must know —
+ * which dispatches are watched again and how they are right now, which ones herdr no
+ * longer has — including that an agent that already settled will not settle again.
+ */
+export function resumedNotice(report: ReconcileReport): string | undefined {
+	const parts: string[] = [];
+	if (report.absent.length > 0) {
+		const closed = report.absent.map((r) => (r.notes.length > 0 ? `${r.agent} (${r.notes.join("; ")})` : r.agent));
+		parts.push(`herdr-tools: despachos cerrados al arrancar porque su agente ya no está en herdr: ${closed.join(", ")}.`);
+	}
+	if (report.rewatched.length > 0) {
+		parts.push(`herdr-tools: vigilancia re-armada para: ${report.rewatched.map((r) => `${r.agent} (${r.status})`).join(", ")}.`);
+		const settled = report.rewatched.filter((r) => r.status === "idle" || r.status === "done").map((r) => r.agent);
+		if (settled.length > 0) {
+			const many = settled.length > 1;
+			parts.push(
+				`${settled.join(", ")} ya ${many ? "están" : "está"} idle|done sin que esta sesión lo viera: no recibirás otro settled de ${many ? "ellos" : "él"} hasta que ${many ? "vuelvan" : "vuelva"} a trabajar — lee su salida con herdr_read y ciérra${many ? "los" : "lo"} con herdr_close.`,
+			);
+		}
+	}
+	return parts.length > 0 ? parts.join(" ") : undefined;
 }
