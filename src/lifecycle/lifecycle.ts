@@ -12,6 +12,11 @@
  *   - a record is marked closed only once its topology IS closed: a failed close
  *     leaves it live (the settle says so) so `herdr_close` can retry;
  *   - a failure never eats a notification: it travels as a note in the event.
+ *
+ * Watchers (#35, spec §6.3) ride the same engine: a watch is a pane in `last`
+ * plus an entry in the watch list, so the same diff yields its `blocked`,
+ * `settled` and `gone`. They never close anything: a settle notifies and, unless
+ * `keep`, ends the watch; a pane that vanishes ends it too.
  */
 import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
 import { closeTopology } from "../client/topology.ts";
@@ -19,24 +24,31 @@ import { HerdrUnavailableError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, AgentStatus } from "../herdr-types.ts";
 import { lastCleanLines, rawWindowFor, READ_DEFAULT_LINES } from "../readclean.ts";
 import { type CloseOutcome, type DispatchRecord, DispatchRegistry } from "./registry.ts";
-import { blockedNotice, goneNotice, KEEP_OPEN_NOTE, NO_OUTPUT, settledNotice, unreadableOutput } from "./notify.ts";
+import { blockedNotice, goneNotice, KEEP_OPEN_NOTE, NO_OUTPUT, settledNotice, unreadableOutput, watchBlockedNotice, WATCH_KEEP_NOTE, watchGoneNotice } from "./notify.ts";
 import { diffSnapshot, isSettleCandidate, type LastStatus, type Transition } from "./transitions.ts";
+import { type Watch, watchHeader, WatchList } from "./watch.ts";
 
 export type DispatchNotification =
 	| { kind: "settled"; agent: string; state: AgentStatus; keepOpen: boolean; content: string }
 	| { kind: "blocked"; agent: string; content: string }
 	| { kind: "gone"; agent: string; content: string };
 
+/** A watcher's notification (#35): the same kinds, addressed by its label; nothing of a dispatch's. */
+export type WatchNotification = { kind: "settled"; watch: Watch; state: AgentStatus; content: string } | { kind: "blocked" | "gone"; watch: Watch; content: string };
+
+/** Every notification the lifecycle emits: a dispatch's or a watcher's. */
+export type LifecycleNotification = DispatchNotification | WatchNotification;
+
 export interface LifecycleDeps {
 	client: HerdrClient;
 	registry: DispatchRegistry;
 	/** Every notification is a turn-triggering message in pi (index.ts decides how). */
-	emit: (notification: DispatchNotification) => void;
+	emit: (notification: LifecycleNotification) => void;
 	/** A refresh failed for a reason other than "herdr is gone" — reported, never thrown. */
 	onError?: (err: unknown) => void;
 	/** Settle output: clean lines of the agent's last turn. */
 	settleLines?: number;
-	/** The watched set changed (a dispatch registered, closed or gone): the caller refreshes its subscription. */
+	/** The watched set changed (a dispatch registered, closed or gone; a watch added or ended): the caller refreshes its subscription — one call per change of the whole set. */
 	onWatchedChanged?: () => void | Promise<void>;
 }
 
@@ -55,19 +67,39 @@ export interface DispatchLifecycle {
 	close(name: string): Promise<CloseOutcome>;
 	/** `session_shutdown`: close everything live; one failure never stops the rest, never throws. */
 	closeAll(): Promise<CloseOutcome[]>;
-	/** Panes with a live dispatch (the per-pane status subscriptions). */
+	/** Panes with a live dispatch or a watch (the per-pane status subscriptions). */
 	watchedPaneIds(): string[];
+	/** `herdr_watch` (#35), one target: same baseline as a dispatch — and an agent already blocked notifies at once. */
+	watch(input: WatchInput): Promise<void>;
+	/**
+	 * `herdr_watch` with several targets: every watch is added first — ONE change of the subscription
+	 * set — and then the agents already blocked get their notice.
+	 */
+	watchAll(inputs: WatchInput[]): Promise<void>;
+	/** `herdr_unwatch` (#35): ends the watch on that agent name or pane_id; resolves with the watch that ended. */
+	unwatch(target: string): Watch | undefined;
+	/** `session_shutdown` (#35): watchers are memory only — released, nothing to close. */
+	unwatchAll(): Watch[];
+	/** The watches, in the order they were added (herdr_status marks them). */
+	watches(): Watch[];
+}
+
+export interface WatchInput {
+	watch: Watch;
+	/** The agent's status in the snapshot the watch was decided on: the pane's first `last` status. */
+	initial: AgentStatus;
 }
 
 export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 	const { client, registry } = deps;
 	const last: LastStatus = new Map();
+	const watches = new WatchList();
 	const settleLines = deps.settleLines ?? READ_DEFAULT_LINES;
 	let cycle: Promise<void> | undefined;
 	let dirty = false;
 
 	function watchedPaneIds(): string[] {
-		return registry.live().map((r) => r.paneId);
+		return [...registry.live().map((r) => r.paneId), ...watches.all().map((w) => w.paneId)];
 	}
 
 	function register({ record, initial }: RegisterInput): void {
@@ -75,6 +107,33 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		last.set(record.paneId, initial.agent_status);
 		void deps.onWatchedChanged?.();
 		if (initial.agent_status === "blocked") deps.emit({ kind: "blocked", agent: record.agent, content: blockedNotice(record.agent) });
+	}
+
+	async function watchAll(inputs: WatchInput[]): Promise<void> {
+		for (const { watch, initial } of inputs) {
+			watches.add(watch);
+			last.set(watch.paneId, initial);
+		}
+		// One signal for the whole call: each one is a resubscription (a new connection to herdr).
+		if (inputs.length > 0) void deps.onWatchedChanged?.();
+		// Like a dispatch registered blocked: the notice is the point of watching, so it is not held back.
+		for (const { watch, initial } of inputs) {
+			if (initial === "blocked") await notifyWatchBlocked(watch);
+		}
+	}
+
+	const watch = (input: WatchInput): Promise<void> => watchAll([input]);
+
+	/** Whether `watch` is still the watch on its pane: an `unwatch` (or a re-watch) during an in-flight settle makes it stale. */
+	function isCurrent(watch: Watch): boolean {
+		return watches.get(watch.paneId) === watch;
+	}
+
+	/** Ends a watch: its baseline goes with it, the subscription set shrinks (signalled unless the caller does it once for many). */
+	function removeWatch(watch: Watch, signal = true): void {
+		watches.remove(watch.paneId);
+		last.delete(watch.paneId);
+		if (signal) void deps.onWatchedChanged?.();
 	}
 
 	/**
@@ -122,7 +181,9 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 
 	async function handle(transition: Transition): Promise<void> {
 		const records = registry.byPane(transition.paneId);
-		if (records.length === 0) {
+		// A pane is never both (herdr_watch refuses own dispatches): one of the two is empty.
+		const watch = watches.get(transition.paneId);
+		if (records.length === 0 && !watch) {
 			last.delete(transition.paneId);
 			return;
 		}
@@ -132,38 +193,56 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 				registry.markClosed(rec.agent);
 				deps.emit({ kind: "gone", agent: rec.agent, content: goneNotice(rec.agent, transition.reason) });
 			}
+			if (watch) {
+				deps.emit({ kind: "gone", watch, content: watchGoneNotice(watchHeader(watch), transition.reason) });
+				removeWatch(watch);
+			}
 			void deps.onWatchedChanged?.();
 			return;
 		}
 		const to = transition.to;
-		if (isSettleCandidate(transition) && records.some((r) => !r.keepOpen)) {
-			// Anti-blip (spec §6.3): a settle that will close something is verified first.
-			const verified = await verify(records[0]);
+		// Anti-blip (spec §6.3): a settle that closes something, or that a watch would report, is verified first.
+		// Verified through the pane's agent: a dispatch's name, else the watched agent's (its pane when unnamed).
+		const settling = isSettleCandidate(transition);
+		if (settling && (records.some((r) => !r.keepOpen) || watch)) {
+			const verified = await verify(records[0]?.agent ?? watch?.agent ?? transition.paneId);
 			if (verified === undefined) return; // herdr unreachable: leave `last` as is, the next refresh retries
+			// Unwatched or re-watched while herdr answered: that baseline is no longer this watch's to write
+			// (a stale `last` would make the new watch miss the settle of the turn it was born in).
+			if (watch && !isCurrent(watch)) return;
 			if (verified.working) {
 				last.set(transition.paneId, "working");
 				return;
 			}
 		}
 		last.set(transition.paneId, to);
-		if (isSettleCandidate(transition)) {
+		if (settling) {
 			for (const rec of records) await settle(rec, to);
+			if (watch) await settleWatch(watch, to);
 			return;
 		}
 		if (to === "blocked") {
 			for (const rec of records) deps.emit({ kind: "blocked", agent: rec.agent, content: blockedNotice(rec.agent) });
+			if (watch) await notifyWatchBlocked(watch);
 			return;
 		}
 	}
 
+	/** A watcher's `blocked` (#35): notified with its last lines, never closed, still watched (unless unwatched meanwhile). */
+	async function notifyWatchBlocked(watch: Watch): Promise<void> {
+		const output = await readSettleOutput(watch.agent ?? watch.paneId, watch.paneId);
+		if (!isCurrent(watch)) return;
+		deps.emit({ kind: "blocked", watch, content: watchBlockedNotice(watchHeader(watch), output) });
+	}
+
 	/**
-	 * `agent.get` on the dispatched agent. `undefined` = herdr unreachable (leave
-	 * everything for the next refresh). Any other failure (e.g. the agent just
-	 * vanished) must not swallow the settle, so it reads as "not working".
+	 * `agent.get` on the agent. `undefined` = herdr unreachable (leave everything for
+	 * the next refresh). Any other failure (e.g. the agent just vanished) must not
+	 * swallow the settle, so it reads as "not working".
 	 */
-	async function verify(rec: DispatchRecord): Promise<{ working: boolean } | undefined> {
+	async function verify(target: string): Promise<{ working: boolean } | undefined> {
 		try {
-			return { working: (await client.getAgent(rec.agent)).agent_status === "working" };
+			return { working: (await client.getAgent(target)).agent_status === "working" };
 		} catch (err) {
 			return err instanceof HerdrUnavailableError ? undefined : { working: false };
 		}
@@ -171,7 +250,7 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 
 	async function settle(rec: DispatchRecord, state: AgentStatus): Promise<void> {
 		const notes: string[] = [];
-		const output = await readSettleOutput(rec);
+		const output = await readSettleOutput(rec.agent, rec.paneId);
 		if (!rec.keepOpen) {
 			try {
 				await closeTopology(client, rec);
@@ -186,10 +265,22 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		void deps.onWatchedChanged?.();
 	}
 
-	async function readSettleOutput(rec: DispatchRecord): Promise<string> {
+	/**
+	 * A watcher's settle (#35): the notification, then the watch ends unless `keep`. Nothing is ever closed.
+	 * A watch that was unwatched (or replaced) while its output was being read gets nothing: after
+	 * `herdr_unwatch` not one more notice of that pane, and a stale watch never removes its successor.
+	 */
+	async function settleWatch(watch: Watch, state: AgentStatus): Promise<void> {
+		const output = await readSettleOutput(watch.agent ?? watch.paneId, watch.paneId);
+		if (!isCurrent(watch)) return;
+		deps.emit({ kind: "settled", watch, state, content: settledNotice(watchHeader(watch), state, { output, notes: watch.keep ? [WATCH_KEEP_NOTE] : [] }) });
+		if (!watch.keep) removeWatch(watch);
+	}
+
+	async function readSettleOutput(target: string, paneId: string): Promise<string> {
 		const rawLines = rawWindowFor(settleLines);
 		try {
-			const read = await readWithWorkingFallback(client, { rawLines, paneId: rec.paneId }, () => client.readAgent(rec.agent, { rawLines }));
+			const read = await readWithWorkingFallback(client, { rawLines, paneId }, () => client.readAgent(target, { rawLines }));
 			const kept = lastCleanLines(read.text, settleLines);
 			return kept.length === 0 ? NO_OUTPUT : kept.join("\n");
 		} catch (err) {
@@ -227,9 +318,23 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 
 	return {
 		register,
+		watch,
+		watchAll,
 		invalidate,
 		close,
 		closeAll,
 		watchedPaneIds,
+		unwatch(target: string): Watch | undefined {
+			const watch = watches.find(target);
+			if (watch) removeWatch(watch);
+			return watch;
+		},
+		unwatchAll(): Watch[] {
+			const all = watches.all();
+			for (const watch of all) removeWatch(watch, false);
+			if (all.length > 0) void deps.onWatchedChanged?.(); // one resubscription for the whole call
+			return all;
+		},
+		watches: () => watches.all(),
 	};
 }
