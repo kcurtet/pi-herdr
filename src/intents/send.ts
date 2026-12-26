@@ -13,9 +13,15 @@
  *
  * `interrupt: true` only acts on a receiver VERIFIED working: the prompt first (it
  * stays inside), then `esc` (abort of the tool call in course) and a grace period
- * (lifecycle: `interrupted`). An `esc` to an idle or blocked receiver is never sent:
- * herdr would take it (it answers `ok` to any key) and the receiver's pi would
- * clear its editor with it.
+ * in the lifecycle. With pi 1.12 the abort settles the turn and leaves the
+ * message in the receiver's EDITOR, unsent (verified live); when the grace sees
+ * that settle, the lifecycle sends an `enter` to the receiver — VERIFIED idle|done
+ * — so the message is processed as a NEW turn (ruling D-a; its settle arrives
+ * like any other). A receiver that is blocked, or an `enter` herdr refuses, gets
+ * the honest `interrupted` instead. An `esc` to an idle or blocked receiver is
+ * never sent: herdr would take it (it answers `ok` to any key) and the receiver's
+ * pi would clear its editor with it. Trade-off of the `enter`: text a human had
+ * typed in the receiver's editor goes with the message.
  *
  * A receiver nobody watches gets no event: the answer says so — and its queue is
  * flushed by the next `herdr_send` / `herdr_ask` that finds it free.
@@ -157,7 +163,7 @@ async function interrupt(client: HerdrClient, env: SendEnv, ctx: { paneId: strin
 		return [warnNote(`el esc NO se envió (${withoutPrefix(err)}): el mensaje sí quedó dentro, como steering — no hay gracia armada.`)];
 	}
 	if (ctx.watched && env.lifecycle.armInterrupt(paneId)) {
-		return [note(`esc enviado: aborta la tool call en curso; si en ${INTERRUPT_GRACE_MS / 1000} s no retoma la ronda encolada recibirás \`interrupted\`.`)];
+		return [note(`esc enviado: aborta la tool call en curso; si en ${INTERRUPT_GRACE_MS / 1000} s no retoma la ronda encolada, el mensaje queda en su editor y se le envía un enter para que lo procese como turno nuevo (recibirás su settled); si está blocked, recibirás \`interrupted\`.`)];
 	}
 	return [warnNote(`esc enviado: aborta la tool call en curso, pero ${label} no está vigilado por esta sesión: no recibirás \`interrupted\` — compruébalo con herdr_read.`)];
 }

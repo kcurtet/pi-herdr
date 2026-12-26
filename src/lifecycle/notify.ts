@@ -16,14 +16,27 @@ export const KEEP_OPEN_NOTE = "(keepOpen: el pane queda abierto — para otra ro
  */
 export const INTERRUPTED_NOTE = "Verificado en vivo: el mensaje encolado queda en el editor del receptor, sin enviar — un enter (herdr_keys) lo envía como turno nuevo, o edítalo en su pane.";
 
-/** `[name] interrupted — …` (#40): the abort settled the turn without the queued message; the dispatch stays live. */
-export function interruptedNotice(name: string): string {
-	return `[${name}] interrupted — el abort asentó el turno sin retomar; el despacho sigue vivo. ${INTERRUPTED_NOTE}`;
+/**
+ * `[name] interrupt: …` (#40, ruling D-a): the abort settled the turn and the lifecycle's automatic `enter` submitted
+ * the queued message as a new turn — its settle arrives like any other.
+ */
+export function interruptResumedNotice(name: string): string {
+	return `[${name}] interrupt: el abort asentó el turno y el mensaje encolado se envió como turno nuevo — recibirás su settled.`;
+}
+
+/** A watcher's (#40, ruling D-a): same story, the watch stays. */
+export function watchInterruptResumedNotice(label: string): string {
+	return `[${label}] interrupt: el abort asentó el turno y el mensaje encolado se envió como turno nuevo — recibirás su settled; sigue vigilado.`;
+}
+
+/** `[name] interrupted — …` (#40): the abort settled the turn without the queued message; the dispatch stays live. `why`: what follows "El enter automático no se envió" (ruling D-a: the receiver was not verifiably idle|done, or herdr refused the key). */
+export function interruptedNotice(name: string, why: string): string {
+	return `[${name}] interrupted — el abort asentó el turno sin retomar; el despacho sigue vivo. El enter automático no se envió${why}. ${INTERRUPTED_NOTE}`;
 }
 
 /** A watcher's `interrupted` (#40): same story, the watch stays. */
-export function watchInterruptedNotice(label: string): string {
-	return `[${label}] interrupted — el abort asentó el turno sin retomar; sigue vigilado. ${INTERRUPTED_NOTE}`;
+export function watchInterruptedNotice(label: string, why: string): string {
+	return `[${label}] interrupted — el abort asentó el turno sin retomar; sigue vigilado. El enter automático no se envió${why}. ${INTERRUPTED_NOTE}`;
 }
 
 /** Turn-less (#40): what waited for the receiver was typed into its pane. `reasons`: why each message had to wait. */

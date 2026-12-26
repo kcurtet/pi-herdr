@@ -29,11 +29,14 @@
  *
  * Messaging (#40, spec §7) rides the same transitions. Messages herdr could not
  * type (a blocked or launching receiver) wait in a queue per pane, and the pane
- * is followed like any other: its next `idle|working` types them, in order — or
- * the pane vanishes and they are dropped, which is said. An `interrupt: true`
+ * is followed like any other — by the queue itself, even once nothing else
+ * watches it — until its next `idle|working|done` types them, in order, or the
+ * pane vanishes and they are dropped, which is said. An `interrupt: true`
  * arms a grace: a settle inside it means the abort ended the turn without the
- * queued message (`interrupted`, nothing closes), a new `working` — or a settle
- * that verification finds still working — means the receiver took it.
+ * queued message (ruling D-a: a receiver then VERIFIED idle|done gets an
+ * `enter`, which submits the message as a new turn; otherwise `interrupted`,
+ * nothing closes), a new `working` — or a settle that verification finds
+ * still working — means the receiver took it.
  */
 import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
 import { closeTopology, targetAlreadyGone } from "../client/topology.ts";
@@ -41,7 +44,7 @@ import { HerdrMethodError, HerdrUnavailableError, withoutPrefix } from "../error
 import type { AgentInfo, AgentStatus } from "../herdr-types.ts";
 import { lastCleanLines, rawWindowFor, READ_DEFAULT_LINES } from "../readclean.ts";
 import { type CloseOutcome, type DispatchRecord, DispatchRegistry } from "./registry.ts";
-import { blockedNotice, droppedNotice, goneNotice, interruptedNotice, KEEP_OPEN_NOTE, NO_OUTPUT, queuedDeliveredNotice, settledNotice, unreadableOutput, watchBlockedNotice, WATCH_KEEP_NOTE, watchGoneNotice, watchInterruptedNotice } from "./notify.ts";
+import { blockedNotice, droppedNotice, goneNotice, interruptResumedNotice, interruptedNotice, KEEP_OPEN_NOTE, NO_OUTPUT, queuedDeliveredNotice, settledNotice, unreadableOutput, watchBlockedNotice, WATCH_KEEP_NOTE, watchGoneNotice, watchInterruptedNotice, watchInterruptResumedNotice } from "./notify.ts";
 import { diffSnapshot, isSettleCandidate, type LastStatus, type Transition } from "./transitions.ts";
 import { type Watch, watchHeader, WatchList } from "./watch.ts";
 import { guardedCleanup, type WorktreeCleanup } from "./worktree.ts";
@@ -117,6 +120,8 @@ export interface LifecycleDeps {
 	now?: () => number;
 	/** The interrupt grace (#40); tests shorten it. */
 	interruptGraceMs?: number;
+	/** This session's own pane (#40, ruling D-a): the automatic `enter` of an interrupt never goes to it. */
+	ownPaneId?: string;
 }
 
 export interface RegisterInput {
@@ -191,6 +196,7 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 	const queue = deps.queue ?? new MessageQueue();
 	const now = deps.now ?? Date.now;
 	const graceMs = deps.interruptGraceMs ?? INTERRUPT_GRACE_MS;
+	const ownPaneId = deps.ownPaneId;
 	/** Panes with an interrupt grace armed (#40): when it ends. */
 	const graces = new Map<string, number>();
 	const last: LastStatus = new Map();
@@ -235,21 +241,25 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		if (waiting.length === 0) return { delivered: [], stayed: [] };
 		const delivered: QueuedMessage[] = [];
 		const stayed: QueuedMessage[] = [];
-		/** The refusal that stopped the delivery, if any. */
-		const stopped: { err: unknown }[] = [];
+		/**
+		 * The refusal that stopped the delivery, if any. A wire timeout of the prompt (`HerdrToolsError`, not a method
+		 * error) re-queues a message herdr may have typed after all: the next delivery types it again, and the receiver
+		 * can get it twice — accepted, since dropping a message on a guess is worse.
+		 */
+		let stopped: unknown;
 		for (const message of waiting) {
 			try {
 				await client.promptAgent({ target: message.target, text: message.text });
 				delivered.push(message);
 			} catch (err) {
 				stayed.push(...waiting.slice(delivered.length));
-				stopped.push({ err });
+				stopped = err;
 				break;
 			}
 		}
 		const rest = waiting.length - delivered.length;
-		if (stopped.length > 0) {
-			const err: unknown = stopped[0].err;
+		if (stopped !== undefined) {
+			const err: unknown = stopped;
 			if (err instanceof HerdrMethodError && !NOT_FREE.has(err.code)) {
 				// No receiver behind the target any more (agent gone, pane closed by hand): nothing will ever take them.
 				stayed.length = 0;
@@ -352,10 +362,11 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		return watches.get(watch.paneId) === watch;
 	}
 
-	/** Ends a watch: its baseline goes with it, the subscription set shrinks (signalled unless the caller does it once for many). */
+	/** Ends a watch: its baseline goes with it — unless messages still wait for the pane, which keeps following it through its queue — the subscription set shrinks (signalled unless the caller does it once for many). */
 	function removeWatch(watch: Watch, signal = true): void {
 		watches.remove(watch.paneId);
-		last.delete(watch.paneId);
+		if (queue.pending(watch.paneId).length === 0) last.delete(watch.paneId);
+		graces.delete(watch.paneId);
 		if (signal) void deps.onWatchedChanged?.();
 	}
 
@@ -391,11 +402,13 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 			if (!(err instanceof HerdrUnavailableError)) deps.onError?.(err);
 			return;
 		}
-		// Watched: panes with a status baseline, plus live records without one (a rollback whose
-		// close failed): those are orphans herdr_close must still be able to close, so only a
-		// vanished pane ends them — a bare pane (agent absent) is not "gone" for them.
+		// Watched: panes with a status baseline, live records without one (a rollback whose
+		// close failed: orphans `herdr_close` must still be able to close — only a
+		// vanished pane ends them, a bare pane (agent absent) is not "gone" for them),
+		// and the receivers whose queue keeps them followed (#40: the pane may have
+		// nothing else watching it — its dispatch closed, its watch ended).
 		const orphans = registry.live().map((r) => r.paneId).filter((id) => !last.has(id));
-		const transitions = diffSnapshot(last, snapshot, new Set([...last.keys(), ...orphans]));
+		const transitions = diffSnapshot(last, snapshot, new Set([...last.keys(), ...orphans, ...queue.panes()]));
 		for (const transition of transitions) {
 			if (orphans.includes(transition.paneId) && !(transition.kind === "gone" && transition.reason === "pane cerrado")) continue;
 			await handle(transition);
@@ -404,8 +417,9 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 
 	/**
 	 * One transition of a followed pane. Order of what may apply: a pane that vanished (its queued
-	 * messages are lost), the grace of an interrupt (#40: a settle inside it is `interrupted`, a new
-	 * `working` cancels it), a settle, then the queue (#40: `idle|working` takes what waited) and `blocked`.
+	 * messages are lost), the grace of an interrupt (#40: a settle inside it is `interrupted` — or the
+	 * automatic `enter` of ruling D-a —, a new `working` cancels it), a settle, then the queue (#40:
+	 * `idle|working|done` takes what waited) and `blocked`.
 	 */
 	async function handle(transition: Transition): Promise<void> {
 		const records = registry.byPane(transition.paneId);
@@ -435,18 +449,19 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 			return;
 		}
 		const to = transition.to;
-		// The grace of an `interrupt: true` (#40): a new `working` means the receiver took the queued
-		// message and the turn counts from there; a settle inside the grace means the abort ended the
-		// turn without it.
+		// The grace of an `interrupt: true` (#40): a new `working`, or the grace running out, cancels it — the
+		// receiver took the queued message, or it is too late to say otherwise; a settle inside it means the abort
+		// ended the turn without it.
 		const grace = graces.get(transition.paneId);
-		if (to === "working") graces.delete(transition.paneId);
-		const inGrace = grace !== undefined && now() < grace;
+		if (grace !== undefined && (to === "working" || now() >= grace)) graces.delete(transition.paneId);
+		const inGrace = grace !== undefined && to !== "working" && now() < grace;
 		// Anti-blip (spec §6.3): a settle that closes something, that a watch would report, or that
 		// an interrupt's grace must judge, is verified first. Verified through the pane's agent: a
 		// dispatch's name, else the watched agent's (its pane when unnamed).
 		const settling = isSettleCandidate(transition);
-		if (settling && (records.some((r) => !r.keepOpen) || watch || inGrace)) {
-			const verified = await verify(records[0]?.agent ?? watch?.agent ?? transition.paneId);
+		const target = records[0]?.agent ?? watch?.agent ?? transition.paneId;
+		if (inGrace || (settling && (records.some((r) => !r.keepOpen) || watch))) {
+			const verified = await verify(target);
 			if (verified === undefined) return; // herdr unreachable: leave `last` as is, the next refresh retries
 			// Unwatched or re-watched while herdr answered: that baseline is no longer this watch's to write
 			// (a stale `last` would make the new watch miss the settle of the turn it was born in).
@@ -458,22 +473,25 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 				graces.delete(transition.paneId);
 				return;
 			}
-		}
-		last.set(transition.paneId, to);
-		if (inGrace) {
-			// #40: the abort settled the turn and the queued message was not taken. Nothing closes: the
-			// dispatch stays live for its next turn, the watch stays too.
-			graces.delete(transition.paneId);
-			for (const rec of records) deps.emit({ kind: "interrupted", agent: rec.agent, content: interruptedNotice(rec.agent) });
-			if (watch) deps.emit({ kind: "interrupted", watch, content: watchInterruptedNotice(watchHeader(watch)) });
-			return;
+			last.set(transition.paneId, to);
+			if (inGrace) {
+				// #40: the abort settled the turn and the queued message was not taken. Nothing closes: the
+				// dispatch stays live for its next turn, the watch stays too.
+				const resumed = await resumeInterrupted(transition.paneId, target, verified);
+				for (const rec of records) deps.emit({ kind: "interrupted", agent: rec.agent, content: resumed === true ? interruptResumedNotice(rec.agent) : interruptedNotice(rec.agent, resumed.why) });
+				if (watch) deps.emit({ kind: "interrupted", watch, content: resumed === true ? watchInterruptResumedNotice(watchHeader(watch)) : watchInterruptedNotice(watchHeader(watch), resumed.why) });
+				return;
+			}
+		} else {
+			last.set(transition.paneId, to);
 		}
 		if (settling) {
 			for (const rec of records) await settle(rec, to);
 			if (watch) await settleWatch(watch, to);
-			return;
 		}
-		if (waiting.length > 0 && (to === "idle" || to === "working")) await deliverQueued(transition.paneId);
+		// The queue (#40) goes after the settle: the settled output is the turn that ended. Every state that takes
+		// a prompt delivers (ruling: `done` too — the human refused the receiver's tool and it settled blocked → done).
+		if (to === "idle" || to === "working" || to === "done") await deliverQueued(transition.paneId);
 		if (to === "blocked") {
 			for (const rec of records) deps.emit({ kind: "blocked", agent: rec.agent, content: blockedNotice(rec.agent) });
 			if (watch) await notifyWatchBlocked(watch);
@@ -488,16 +506,44 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		deps.emit({ kind: "blocked", watch, content: watchBlockedNotice(watchHeader(watch), output) });
 	}
 
+	/** What `agent.get` said of the agent when verified: `agent` is absent when herdr refused (it just vanished), which reads as "not working". */
+	interface Verification {
+		working: boolean;
+		agent: AgentInfo | undefined;
+	}
+
 	/**
 	 * `agent.get` on the agent. `undefined` = herdr unreachable (leave everything for
 	 * the next refresh). Any other failure (e.g. the agent just vanished) must not
 	 * swallow the settle, so it reads as "not working".
 	 */
-	async function verify(target: string): Promise<{ working: boolean } | undefined> {
+	async function verify(target: string): Promise<Verification | undefined> {
 		try {
-			return { working: (await client.getAgent(target)).agent_status === "working" };
+			const agent = await client.getAgent(target);
+			return { working: agent.agent_status === "working", agent };
 		} catch (err) {
-			return err instanceof HerdrUnavailableError ? undefined : { working: false };
+			return err instanceof HerdrUnavailableError ? undefined : { working: false, agent: undefined };
+		}
+	}
+
+	/**
+	 * #40, ruling D-a (pi 1.12, verified live): the `esc` aborts the turn and the message typed before it stays in
+	 * the receiver's EDITOR, unsent — an `enter` submits it as a new turn, whose settle arrives like any other.
+	 * Only to a receiver VERIFIED `idle|done` that is not this session's own pane: one that is blocked, still
+	 * launching, unverifiable, or an `enter` herdr refuses keeps the honest `interrupted`, saying why.
+	 */
+	async function resumeInterrupted(paneId: string, target: string, verified: Verification): Promise<true | { why: string }> {
+		const { agent } = verified;
+		if (paneId === ownPaneId) return { why: ": es el panel propio de esta sesión" };
+		if (!agent) return { why: ": no se pudo verificar su estado tras el abort" };
+		if (agent.agent_status === "blocked") return { why: ": el receptor está blocked (espera aprobación o input de un humano)" };
+		if (agent.agent_status !== "idle" && agent.agent_status !== "done") return { why: `: el receptor está ${agent.agent_status}` };
+		if (agent.launch_pending === true || agent.interactive_ready === false) return { why: ": el receptor está arrancando (aún no acepta input)" };
+		try {
+			await client.sendAgentKeys(target, ["enter"]);
+			return true;
+		} catch (err) {
+			return { why: ` (${withoutPrefix(err)})` };
 		}
 	}
 
@@ -590,7 +636,9 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		if (rec.status === "closed") return { name, outcome: "already-closed" };
 		const end = await endDispatch(rec);
 		if (end.closeError) return { name, outcome: "close-failed", error: end.closeError, ...(end.notes.length > 0 ? { notes: end.notes } : {}) };
-		last.delete(rec.paneId);
+		// The pane stops being followed — unless messages still wait for it: the queue keeps it, and its vanishing is said.
+		if (queue.pending(rec.paneId).length === 0) last.delete(rec.paneId);
+		graces.delete(rec.paneId);
 		void deps.onWatchedChanged?.();
 		return { name, outcome: "closed", topology: rec.topology, targetId: rec.targetId, ...(end.notes.length > 0 ? { notes: end.notes } : {}) };
 	}

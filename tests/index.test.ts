@@ -224,28 +224,33 @@ describe("extension glue", () => {
 		expect(f.sent.slice(before).map((s) => [s.message.content, s.options?.triggerTurn])).toEqual([["herdr-tools: [beta] mensaje en cola entregado (esperaba: blocked)", undefined]]);
 	});
 
-	it("an `interrupted` of a dispatched agent is a turn-triggering message with its details; the dispatch stays live", async () => {
+	it("an `interrupted` of a dispatched agent is a turn-triggering message with its details; the dispatch stays live; with pi 1.12 the abort leaves the message in the editor and the lifecycle's `enter` (ruling D-a) submits it as a new turn", async () => {
 		fake = await startFakeHerdr();
 		const f = fakePi();
 		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, ...AGENT });
 		await f.emit("session_start");
 		const dispatched = await f.tools.get("herdr_dispatch")!.execute("d1", { task: "responde solo OK", name: "t-int", keepOpen: true });
 		const paneId = String((dispatched.details as { paneId: string }).paneId);
-		await new Promise((r) => setTimeout(r, 60)); // the lifecycle baselined the new pane (its subscription is up)
+		await until(() => fake!.subscriptions.some((s) => s.some((x) => x.type === "pane.agent_status_changed" && x.pane_id === paneId))); // the lifecycle baselined the new pane (its subscription is up)
+		const reads = () => fake!.requests.filter((r) => r.method === "session.snapshot").length;
+		const before = reads();
 		fake.setStatus(paneId, "working");
-		await new Promise((r) => setTimeout(r, 60));
+		await until(() => reads() > before); // the debounced snapshot read that takes `working` as the baseline
 		const sent = await f.tools.get("herdr_send")!.execute("s1", { to: "t-int", text: "cambio de plan", interrupt: true });
 		expect(sent.details).toMatchObject({ outcome: "delivered", target: "t-int", paneId });
 		expect(sent.content[0]?.text).toMatch(/esc enviado: aborta la tool call en curso/);
-		expect(fake.requests.filter((r) => r.method === "agent.send_keys")).toHaveLength(1);
-		const before = f.sent.length;
+		expect(fake.requests.filter((r) => r.method === "agent.send_keys").map((r) => r.params.keys)).toEqual([["esc"]]);
+		const beforeNote = f.sent.length;
 		fake.setStatus(paneId, "done");
-		await until(() => f.sent.length > before);
-		const { message, options } = f.sent[before]!;
+		await until(() => f.sent.length > beforeNote);
+		const { message, options } = f.sent[beforeNote]!;
 		expect(message.customType).toBe(DISPATCH_NOTE_TYPE);
-		expect(message.content).toMatch(/^\[t-int\] interrupted — el abort asentó el turno sin retomar; el despacho sigue vivo\./);
+		expect(message.content).toMatch(/^\[t-int\] interrupt: el abort asentó el turno y el mensaje encolado se envió como turno nuevo — recibirás su settled\./);
 		expect(options?.triggerTurn).toBe(true);
 		expect(message.details).toMatchObject({ agent: "t-int", kind: "interrupted" });
+		// The `enter` went after the abort's settle, and it submitted the message that stayed in the editor.
+		expect(fake.requests.filter((r) => r.method === "agent.send_keys").map((r) => r.params.keys)).toEqual([["esc"], ["enter"]]);
+		expect(fake.turnsOf(paneId).at(-1)).toBe("[Mensaje de alpha w1:p1] cambio de plan");
 	});
 
 	it("protocol mismatch at startup → one warning naming both protocols, no subscription attempted", async () => {

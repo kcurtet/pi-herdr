@@ -19,9 +19,10 @@ import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
 import type { AgentStatus } from "../herdr-types.ts";
 import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
-import { cleanAgentRead, rawWindowFor } from "../readclean.ts";
+import { lastCleanLines, rawWindowFor } from "../readclean.ts";
 import { WORKING_MARKER } from "./format.ts";
 import { QUESTION_FRAME_PREFIX, questionFrame } from "./identity.ts";
+import { renderCleanRead } from "./read.ts";
 import { describeState, resolveReceiver, type Receiver } from "./receiver.ts";
 import { senderOf } from "./send.ts";
 
@@ -59,6 +60,8 @@ export interface AskResult {
 	text: string;
 	/** The answer alone (answered), else the last lines shown. */
 	answer: string;
+	/** Whether the echo of THIS question was found in the read (answered): false = the answer may be the previous turn, and `text` says so. */
+	echoFound: boolean;
 }
 
 /** Receivers with a question in flight, by pane. Memory only: a restart forgets them, like the queue. */
@@ -106,15 +109,22 @@ export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Prom
 		// The authority after the wait: what herdr says now (a wait answer is never acted upon).
 		const state = await currentState(client, before.agent_status, target);
 		const last = await shown();
-		const base = { target, paneId, state, answer: last };
+		const base = { target, paneId, state, answer: last, echoFound: true };
 		if (state === "blocked") {
 			return { ...base, outcome: "blocked", text: `${describeState(receiver, state)} está blocked — no respondió: espera aprobación o input de un humano en su pane. Sus últimas líneas:\n\n${last}` };
 		}
 		if (noAnswer !== undefined) {
 			return { ...base, outcome: "timeout", text: `${describeState(receiver, state)} no asentó en ${timeoutMs} ms (estado actual: ${state}). Sus últimas líneas:\n\n${last}\n\nLa pregunta sigue en su turno; no queda ninguna pregunta en vuelo.` };
 		}
-		const answer = turnAfter(last, question);
-		return { ...base, outcome: "answered", answer, text: `Respuesta de ${describeState(receiver, state)}:\n\n${answer}` };
+		const { answer, echoFound } = turnAfter(last, question);
+		// The echo missing, or nothing after it (seen live once: the read at `done` did not carry the answer yet): what
+		// follows is not sold as the answer — the previous turn at best, nothing at worst — and the text says so.
+		const head = !echoFound
+			? `⚠ ${describeState(receiver, state)}: sin eco de la pregunta en su lectura — lo que sigue puede ser el turno ANTERIOR, no la respuesta (el turno que la pregunta arrancó puede no haber asentado antes de esta lectura; compruébalo con herdr_read).`
+			: answer.trim() === ""
+				? `⚠ ${describeState(receiver, state)}: la pregunta está en su lectura pero no hay nada tras su eco — su turno puede no haber terminado de pintarse al leerlo: compruébalo con herdr_read o pregunta de nuevo.`
+				: `Respuesta de ${describeState(receiver, state)}:`;
+		return { ...base, outcome: "answered", answer, echoFound, text: answer.trim() === "" ? head : `${head}\n\n${answer}` };
 	} finally {
 		inFlight.delete(paneId);
 	}
@@ -138,46 +148,45 @@ function parseTimeout(raw: unknown): number {
 	return raw;
 }
 
-/** The receiver's state after the wait; herdr refusing (it just vanished) keeps the state the ask started from. */
+/**
+ * The receiver's state after the wait. herdr refusing by code (e.g. the agent just vanished) keeps the state the
+ * ask started from; anything else (a malformed answer, a wire timeout) is a real failure and travels.
+ */
 async function currentState(client: HerdrClient, fallback: AgentStatus, target: string): Promise<AgentStatus> {
 	try {
 		return (await client.getAgent(target)).agent_status;
-	} catch {
-		return fallback;
+	} catch (err) {
+		if (err instanceof HerdrMethodError) return fallback;
+		throw err;
 	}
 }
 
-/** The receiver's last `lines` clean lines: its history, or its visible screen while it works (behind the marker). */
+/** The receiver's last `lines` clean lines, rendered like `herdr_read` (same dedent: a code block keeps its indentation): its history, or its visible screen while it works (behind the marker). */
 async function lastLines(client: HerdrClient, receiver: Receiver, lines: number): Promise<string> {
 	const rawLines = rawWindowFor(lines);
 	const read = await readWithWorkingFallback(client, { rawLines, paneId: receiver.agent.pane_id }, () => client.readAgent(receiver.target, { rawLines }));
-	const kept = cleanAgentRead(read.text)
-		.split("\n")
-		.map((l) => l.trimStart())
-		.slice(-lines);
-	while (kept.length > 0 && kept[0].trim() === "") kept.shift();
-	if (kept.length === 0) return "(sin salida capturada)";
-	return [...(read.kind === "visible" ? [WORKING_MARKER] : []), ...kept].join("\n");
+	return renderCleanRead(lastCleanLines(read.text, lines), read.kind === "visible");
 }
 
 /**
  * The answer: what the receiver printed AFTER the echo of the question. The echo is found by the
  * frame and rebuilt line by line against the question itself, so a frame the pane wrapped is
- * consumed whole. No echo in the window (or one that cannot be rebuilt): the whole read is the
- * best approximation — the contract says "last turn", not "exact turn".
+ * consumed whole. `echoFound` false when no echo of THIS question is in the window (none at all,
+ * or one that cannot be rebuilt): the whole read is the best approximation — the contract says
+ * "last turn", not "exact turn" — and the caller says it may be the previous turn.
  */
-export function turnAfter(shown: string, question: string): string {
+export function turnAfter(shown: string, question: string): { answer: string; echoFound: boolean } {
 	const lines = shown.split("\n");
 	if (lines[0] === WORKING_MARKER) lines.shift();
 	const squash = (s: string): string => s.replace(/\s+/g, " ").trim();
 	const want = squash(question);
 	const at = lines.findLastIndex((l) => l.trimStart().startsWith(QUESTION_FRAME_PREFIX));
-	if (at < 0) return lines.join("\n");
+	if (at < 0) return { answer: lines.join("\n"), echoFound: false };
 	let got = "";
 	for (let i = at; i < lines.length; i++) {
 		got = squash([got, lines[i]].join(" "));
-		if (got === want) return lines.slice(i + 1).join("\n");
+		if (got === want) return { answer: lines.slice(i + 1).join("\n"), echoFound: true };
 		if (!want.startsWith(got)) break;
 	}
-	return lines.slice(at + 1).join("\n");
+	return { answer: lines.slice(at + 1).join("\n"), echoFound: false };
 }
