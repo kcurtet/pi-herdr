@@ -7,7 +7,7 @@ A [pi](https://github.com/earendil-works/pi) extension to **operate [herdr](http
 - **Auto-close**: without `keepOpen`, a dispatched agent's tab/pane/workspace closes by itself when it settles. `blocked` never closes (a human decides in the pane).
 - **Native worktree, conservative cleanup**: `worktree: true` gives the agent its own herdr workspace on branch `hd/<name>`; the dependency install runs before the agent starts (detected by lockfile); on settle the worktree and branch are deleted **only if clean and merged** — otherwise kept and said so.
 - **Messaging between pi agents**: `herdr_send` (no wait) and `herdr_ask` (waits for the answer). The bus is herdr itself (`agent.prompt`); it is not RPC — see [the honest contract](#messaging-between-agents-the-honest-contract).
-- **No polling loops, no CLI, no runtime dependencies**: everything goes over herdr's unix socket; types of the protocol are hand-written; git runs from the process (no shell).
+- **No polling loop for the lifecycle (push events), no CLI, no runtime dependencies**: everything goes over herdr's unix socket; readiness and the setup wait are bounded probes; types of the protocol are hand-written; git runs from the process (no shell).
 
 Everything a tool returns is text for the model, **in Spanish** (it is what pi shows the model); the examples below are literal. The extension's own files (this README, comments, CHANGELOG) are in English.
 
@@ -143,7 +143,7 @@ so it can ask you (a question that needs a decision) or report, without a human 
 
 #### pi flags of the child: `skills`, `extensions`, `contextFiles`, `appendSystemPrompt`, `tier`/`model`/`thinking`
 
-The child pi starts **clean** by default: `--no-skills --no-extensions -e <herdr state integration> -e <this extension> --no-context-files` — the task carries the context, and the child gets the herdr tools. Everything is validated and resolved to paths **before** anything is created.
+The child pi starts **clean** by default: `--no-skills --no-extensions -e <herdr state integration> -e <this extension> --no-context-files` — the task carries the context, and the child gets the herdr tools; each `-e` is injected only when its file exists (when present: `<agentDir>/extensions/herdr-agent-state.ts`, and this extension). Everything is validated and resolved to paths **before** anything is created.
 
 | Param | `false` (default) | `true` | list / value |
 |---|---|---|---|
@@ -264,7 +264,7 @@ A dispatch is watched from the moment it is registered. **No decision is ever ta
 | Transition | Effect for a dispatch | Effect for a watch |
 |---|---|---|
 | `working` | confirms the start; **no settle is accepted before a `working` was seen** (the idle between `agent.start` and the first turn is not a settle) | — |
-| `working → idle\|done` = **settle** | re-checked with `agent.get` first (still working = blip, suppressed with zero effects); reads the agent's clean output; without `keepOpen`: worktree cleanup → close of the tab/pane/workspace → record closed; then emits `[name] settled (idle)` | same verification and output; emits `[label] settled (done)`; the watch ends unless `keep` |
+| `working → idle\|done` = **settle** | re-checked with `agent.get` first when the settle closes something (a dispatch without `keepOpen`), when a watch reports it or inside an `interrupt` grace; a `keepOpen`-only dispatch takes the snapshot's word (still working = blip, suppressed with zero effects); reads the agent's clean output; without `keepOpen`: worktree cleanup → close of the tab/pane/workspace → record closed; then emits `[name] settled (idle)` | same verification and output; emits `[label] settled (done)`; the watch ends unless `keep` |
 | `blocked` | `[name] blocked — el agente espera aprobación o input de un humano. Decídelo en su pane (visible en herdr); no se cerrará solo.` **Never closes.** | `[label] blocked — …` followed by the agent's last lines |
 | pane gone (closed by hand, herdr restarted) or its agent gone (pi exited) | worktree cleanup, record closed **without a close call**, `[name] gone — <pane cerrado \| agente ausente>. El despacho queda cerrado.` | `[label] gone — <reason>. La vigilancia termina.` |
 
@@ -380,7 +380,7 @@ herdr-tools — defaults de herdr_dispatch (param de la tool > config > builtin)
   tiers.standard      model (ausente) (builtin) · thinking (ausente) (builtin)
   tiers.fast          model zai/glm-5.3-flash (config) · thinking low (builtin)
 
-  fichero             /home/kx/.pi/agent/extensions-config/herdr-tools.json
+  fichero             <agentDir>/extensions-config/herdr-tools.json
 …
 ```
 
@@ -395,7 +395,7 @@ Outside a herdr pane (a pi in a plain terminal), or when the socket is unreachab
 ```
 herdr-tools: sin herdr (HERDR_ENV ausente)
 herdr-tools: sin herdr (HERDR_SOCKET_PATH ausente)
-herdr-tools: sin herdr (socket /home/kx/.config/herdr/herdr.sock inaccesible — ECONNREFUSED)
+herdr-tools: sin herdr (socket <socket path> inaccesible — ECONNREFUSED)
 herdr-tools: sin herdr (protocolo 23 ≠ 22)
 ```
 
@@ -417,18 +417,18 @@ npm test            # vitest, 20 files / 483 tests against a fake herdr — no r
 npm run typecheck   # tsc --noEmit against the repo's own (older) pi types
 ```
 
-**Typecheck against the real pi.** The worktree installs an older `@earendil-works/pi-coding-agent`; the extension runs on pi 1.12.0. Before closing a ticket, typecheck against the installed pi with a temporary tsconfig whose `paths` point at the install:
+**Typecheck against the real pi.** The worktree installs an older `@earendil-works/pi-coding-agent`; the extension runs on pi 1.12.0. Before closing a ticket, typecheck against the installed pi with a temporary tsconfig whose `paths` point at the install (`<pi install dir>` = `~/.pi/agent/install/releases/<version>`):
 
 ```json
 {
   "extends": "<repo>/tsconfig.json",
   "compilerOptions": {
-    "typeRoots": ["/home/kx/.pi/agent/install/releases/1.12.0/node_modules/@types"],
+    "typeRoots": ["<pi install dir>/node_modules/@types"],
     "paths": {
-      "@earendil-works/pi-coding-agent": ["/home/kx/.pi/agent/install/releases/1.12.0/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts"],
-      "@earendil-works/pi-tui": ["/home/kx/.pi/agent/install/releases/1.12.0/node_modules/@earendil-works/pi-tui/dist/index.d.ts"],
-      "typebox": ["/home/kx/.pi/agent/install/releases/1.12.0/node_modules/typebox/build/index.d.mts"],
-      "@types/node": ["/home/kx/.pi/agent/install/releases/1.12.0/node_modules/@types/node"]
+      "@earendil-works/pi-coding-agent": ["<pi install dir>/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts"],
+      "@earendil-works/pi-tui": ["<pi install dir>/node_modules/@earendil-works/pi-tui/dist/index.d.ts"],
+      "typebox": ["<pi install dir>/node_modules/typebox/build/index.d.mts"],
+      "@types/node": ["<pi install dir>/node_modules/@types/node"]
     }
   },
   "include": ["<repo>/index.ts", "<repo>/src", "<repo>/tests"]
@@ -528,7 +528,7 @@ Facts the extension depends on, observed against the real server (they differ fr
 - Keys: `keys` must be an array; `ctrl-c` is `invalid_key` (it is `ctrl+c` / `control+c` / `C-c`); `home`, `end`, `insert`, `delete`, `pageup` do not exist; herdr answers `ok` to any valid key, even to an idle agent (which is why the extension never sends `esc` to one).
 - A cwd that does not exist makes herdr fall back to `$HOME` in silence: the extension validates `cwd` first.
 - `worktree.create` always opens a workspace; **on a repository herdr did not know yet it opens two**: an empty one for the repository itself (label = repo name, one bare pane with `cwd` = the repo root) and the worktree's. `worktree.remove` closes only the worktree's, so the repository's workspace stays in the session (verified live, [#51](https://github.com/kcurtet/pi-herdr/issues/51) — undecided whether the extension should close it). `worktree.remove` refuses a dirty checkout with `dirty_worktree_requires_force`, **never deletes the branch**, and does **not** protect unmerged commits (hence the merged check before it and `branch -d` after it); `branch -d` refuses while the worktree is still mounted. `trust_repository` made no observable difference and is not sent.
-- A setup runs in the pane's **interactive shell** (fish here): the sentinel line is a portable `a && b || c`, never `( … )` (a command substitution in fish); `source: "recent"` would match the echo of the typed line, so the typed line only ever carries `__HERDR_SETUP_%s__` and the wait is an anchored regex.
+- A setup runs in the pane's **interactive shell** (the user's interactive shell: fish, bash, zsh…): the sentinel line is a portable `a && b || c`, never `( … )` (a command substitution in fish); `source: "recent"` would match the echo of the typed line, so the typed line only ever carries `__HERDR_SETUP_%s__` and the wait is an anchored regex.
 - **`blocked` is not observable with pi** (ruling D-b): the `pi.toml` manifest only has `working` rules. `blocked` paths are tested against the fake and kept by contract.
 - After every `tab.close` the herdr server logs `WARN herdr::app::actions: PaneDied for unknown pane`: an internal race processing the PTY death of a pane that is already closed. It is benign and not an API error; nothing to do in the extension.
 - Pi 1.12 + `esc`: an abort leaves the typed message in the receiver's editor (ruling D-a, above).
