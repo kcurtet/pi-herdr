@@ -26,6 +26,14 @@
  * either watches the agent again where it is now or — the agent is gone from
  * herdr — closes the record without a close call (there is nothing left to
  * close), running its pending worktree cleanup exactly once.
+ *
+ * Messaging (#40, spec §7) rides the same transitions. Messages herdr could not
+ * type (a blocked or launching receiver) wait in a queue per pane, and the pane
+ * is followed like any other: its next `idle|working` types them, in order — or
+ * the pane vanishes and they are dropped, which is said. An `interrupt: true`
+ * arms a grace: a settle inside it means the abort ended the turn without the
+ * queued message (`interrupted`, nothing closes), a new `working` — or a settle
+ * that verification finds still working — means the receiver took it.
  */
 import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
 import { closeTopology, targetAlreadyGone } from "../client/topology.ts";

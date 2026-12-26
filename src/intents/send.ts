@@ -77,8 +77,6 @@ export async function send(client: HerdrClient, args: SendArgs, env: SendEnv): P
 	const { paneId, target, label } = { paneId: receiver.agent.pane_id, target: receiver.target, label: receiver.label };
 	const base = { target, paneId, sent: text };
 	const watched = () => env.lifecycle.isWatched(paneId);
-	// What waited for this receiver goes first, in order, if it is free now (a receiver nobody watches gets its queue here).
-	await env.lifecycle.deliverQueued(paneId);
 	const state = await client.getAgent(target);
 	const queueIt = (why: string): SendResult => {
 		env.lifecycle.queue({ message: { paneId, target, label, text, reason: why }, status: state.agent_status });
@@ -94,6 +92,8 @@ export async function send(client: HerdrClient, args: SendArgs, env: SendEnv): P
 		};
 	};
 	if (!promptable(state)) return queueIt(state.agent_status === "blocked" ? "blocked" : "arrancando");
+	// What waited for this receiver goes first, in order: it is free now (a receiver nobody watches gets its queue here).
+	await env.lifecycle.deliverQueued(paneId);
 	try {
 		await client.promptAgent({ target, text });
 	} catch (err) {

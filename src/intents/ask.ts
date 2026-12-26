@@ -20,7 +20,7 @@ import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
 import type { AgentStatus } from "../herdr-types.ts";
 import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
 import { cleanAgentRead, rawWindowFor } from "../readclean.ts";
-import { parseLines, WORKING_MARKER } from "./format.ts";
+import { WORKING_MARKER } from "./format.ts";
 import { QUESTION_FRAME_PREFIX, questionFrame } from "./identity.ts";
 import { describeState, resolveReceiver, type Receiver } from "./receiver.ts";
 import { senderOf } from "./send.ts";
@@ -72,7 +72,7 @@ export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Prom
 	if (!to) throw HerdrToolsError.validation("herdr_ask to", "vacío — pasa un nombre de agente o un pane_id (w1:p2)");
 	if (typeof args.text !== "string" || args.text.trim() === "") throw HerdrToolsError.validation("herdr_ask text", "vacío — pasa la pregunta");
 	const timeoutMs = parseTimeout(args.timeoutMs);
-	const lines = parseLines(args.lines, ASK_LINES, "herdr_ask lines");
+	const lines = parseAnswerLines(args.lines);
 	const snapshot = await client.snapshot();
 	const receiver = resolveReceiver(snapshot, { to, tool: "herdr_ask", env: env.env });
 	const question = questionFrame(senderOf(snapshot, env.env, what), args.text.trim());
@@ -80,8 +80,6 @@ export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Prom
 	if (inFlight.has(paneId)) throw HerdrToolsError.validation(what, `ya hay una pregunta en vuelo para ese receptor (${receiver.label}): espera su respuesta`);
 	inFlight.add(paneId);
 	try {
-		// What waited for this receiver goes first, in order, if it is free now.
-		await env.lifecycle.deliverQueued(paneId);
 		const before = await client.getAgent(target);
 		const shown = (): Promise<string> => lastLines(client, receiver, lines);
 		if (before.agent_status === "blocked") {
@@ -90,6 +88,8 @@ export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Prom
 		if (before.launch_pending === true || before.interactive_ready === false) {
 			throw HerdrToolsError.validation(what, "está arrancando (aún no acepta prompts): pregunta en unos segundos");
 		}
+		// What waited for this receiver goes first, in order: it is free now.
+		await env.lifecycle.deliverQueued(paneId);
 		// herdr's word when the wait ended without an answer (the deadline, or a receiver that never started).
 		let noAnswer: string | undefined;
 		try {
@@ -118,6 +118,15 @@ export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Prom
 	} finally {
 		inFlight.delete(paneId);
 	}
+}
+
+/** `lines` of the answer: integer ≥ 1 (0 would ask for no answer at all); omitted = ASK_LINES. */
+function parseAnswerLines(raw: unknown): number {
+	if (raw === undefined || raw === null) return ASK_LINES;
+	if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1) {
+		throw HerdrToolsError.validation("herdr_ask lines", `debe ser un entero ≥ 1 (recibido ${typeof raw === "object" ? JSON.stringify(raw) : String(raw)})`);
+	}
+	return raw;
 }
 
 /** `timeoutMs`: integer 1..ASK_TIMEOUT_MAX_MS; omitted = ASK_TIMEOUT_MS. */

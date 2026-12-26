@@ -221,6 +221,8 @@ describe("herdr_send: cola por receptor", () => {
 		server.setStatus("w2:p1", "blocked");
 		await send(r.client, { to: "beta", text: "uno" }, { env: r.env, lifecycle: r.lifecycle });
 		await send(r.client, { to: "beta", text: "dos" }, { env: r.env, lifecycle: r.lifecycle });
+		// Still blocked: not one refused prompt (each one is an error line in herdr's server log).
+		expect(prompts(server)).toEqual([]);
 		await r.settled();
 		server.removePane("w2:p1");
 		await r.settled();
@@ -486,14 +488,16 @@ describe("herdr_ask", () => {
 		await expect(first).resolves.toMatchObject({ outcome: "answered" });
 	});
 
-	it("timeoutMs fuera de rango o lines negativos → error de validación sin tocar herdr", async () => {
+	it("timeoutMs fuera de rango o lines < 1 → error de validación sin tocar herdr", async () => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);
 		const err = await ask(r.client, { to: "beta", text: "x", timeoutMs: 300_001 }, { env: r.env, lifecycle: r.lifecycle }).catch((e: unknown) => e);
 		expect((err as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_ask timeoutMs — debe ser un entero entre 1 y 300000/);
-		const err2 = await ask(r.client, { to: "beta", text: "x", lines: -1 }, { env: r.env, lifecycle: r.lifecycle }).catch((e: unknown) => e);
-		expect((err2 as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_ask lines — debe ser un entero ≥ 0/);
+		for (const lines of [-1, 0, 1.5]) {
+			const bad = await ask(r.client, { to: "beta", text: "x", lines }, { env: r.env, lifecycle: r.lifecycle }).catch((e: unknown) => e);
+			expect((bad as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_ask lines — debe ser un entero ≥ 1 /);
+		}
 		expect(prompts(server)).toEqual([]);
 	});
 });
