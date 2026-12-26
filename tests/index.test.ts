@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -70,7 +70,7 @@ const AGENT_DIR = mkdtempSync(join(tmpdir(), "herdr-index-"));
 afterAll(() => rmSync(AGENT_DIR, { recursive: true, force: true }));
 
 const IN_HERDR = { HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1", HERDR_WORKSPACE_ID: "w1", HOME: "/home/kx" };
-const AGENT = { agentDir: AGENT_DIR, selfExtension: join(AGENT_DIR, "nowhere", "index.ts") };
+const AGENT: Record<string, string> = { agentDir: AGENT_DIR, selfExtension: join(AGENT_DIR, "nowhere", "index.ts") };
 
 function inHerdr(server: FakeHerdr) {
 	const f = fakePi();
@@ -339,13 +339,27 @@ describe("extension glue: /herdr (config defaults)", () => {
 	const CONFIG_PATH = join(AGENT_DIR, "extensions-config", "herdr-tools.json");
 	afterEach(() => rmSync(join(AGENT_DIR, "extensions-config"), { recursive: true, force: true }));
 
+	/** A temporary `$HOME` with one Agent Skill: the completions never read the real `~/.agents/skills`. */
+	const HOME = mkdtempSync(join(tmpdir(), "herdr-index-home-"));
+	mkdirSync(join(HOME, ".agents", "skills", "triage"), { recursive: true });
+	writeFileSync(join(HOME, ".agents", "skills", "triage", "SKILL.md"), "---\nname: triage\n---\n");
+	afterAll(() => rmSync(HOME, { recursive: true, force: true }));
+	/** One installed extension in the temporary agent dir, for the completions of `extensions`. */
+	mkdirSync(join(AGENT_DIR, "extensions"), { recursive: true });
+	writeFileSync(join(AGENT_DIR, "extensions", "loc.ts"), "// loc\n");
+
 	/** Runs `/herdr <args>` against a fresh extension instance and returns what it notified. */
-	async function herdr(args: string, env: Record<string, string> = {}): Promise<{ notices: [string, string][]; f: ReturnType<typeof fakePi> }> {
+	async function herdr(args: string, env: Record<string, string> = {}, agent: Record<string, string> = AGENT): Promise<{ notices: [string, string][]; f: ReturnType<typeof fakePi> }> {
 		const f = fakePi();
-		extension(f.pi, { env: { HOME: "/home/kx", ...env }, ...AGENT });
+		extension(f.pi, { env: { HOME, ...env }, ...agent });
 		const notices: [string, string][] = [];
 		await f.commands.get("herdr")!.handler(args, { ui: { notify: (message: string, type: string) => notices.push([type, message]) } });
 		return { notices, f };
+	}
+
+	/** `/herdr` against an extension built with extra inject seams (the handler is invoked the way pi does). */
+	async function herdrWith(inject: Record<string, string>, args: string): Promise<[string, string][]> {
+		return (await herdr(args, {}, { ...AGENT, ...inject })).notices;
 	}
 
 	it("/herdr sin args → la config efectiva con su origen, el path del fichero y los comandos (notify info)", async () => {
@@ -360,7 +374,7 @@ describe("extension glue: /herdr (config defaults)", () => {
 			"  topology            tab (builtin)",
 			"  kind                pi (builtin)",
 			"  keepOpen            false (builtin)",
-			"  worktree            false (builtin)",
+			"  worktree            false (builtin) · sin efecto hasta #38",
 			"  contextFiles        false (builtin)",
 			"  appendSystemPrompt  (ausente) (builtin)",
 			"  tiers.frontier      model (ausente) (builtin) · thinking high (builtin)",
@@ -449,15 +463,43 @@ describe("extension glue: /herdr (config defaults)", () => {
 		await f.emit("session_shutdown");
 	});
 
-	it("completions cableadas: subcomando, keys, reset, valores (topology / kind / thinking / nombres instalados)", () => {
+	it("escritura imposible (directorio solo lectura) → error §10 desde el comando en set y en reset, sin excepción cruda; el fichero no cambia", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "herdr-index-ro-"));
+		const configDir = join(dir, "extensions-config");
+		mkdirSync(configDir, { recursive: true });
+		const file = join(configDir, "herdr-tools.json");
+		writeFileSync(file, JSON.stringify({ topology: "workspace" }));
+		chmodSync(configDir, 0o500); // a non-root user (the one running pi) cannot create the tmp file
+		const seams = { agentDir: dir, selfExtension: join(dir, "nowhere", "index.ts") };
+		try {
+			const noWrite = /^herdr-tools: no se pudo escribir .*herdr-tools\.json — EACCES: permission denied, open '.*\.tmp'$/;
+			for (const args of ["config topology pane", "config reset topology", "config reset"]) {
+				const notices = await herdrWith(seams, args);
+				expect(notices, args).toHaveLength(1);
+				expect(notices[0]?.[0], args).toBe("error");
+				expect(notices[0]?.[1], args).toMatch(noWrite);
+			}
+		} finally {
+			chmodSync(configDir, 0o700);
+			expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ topology: "workspace" }); // untouched
+			expect(readdirSync(configDir)).toEqual(["herdr-tools.json"]); // no tmp left behind
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("completions cableadas: subcomando, keys, reset, valores (topology / kind / thinking y los nombres instalados en el agentDir y el HOME del test)", () => {
 		const f = fakePi();
-		extension(f.pi, { env: {}, ...AGENT });
+		extension(f.pi, { env: { HOME }, ...AGENT });
 		const complete = (prefix: string) => f.commands.get("herdr")!.getArgumentCompletions!(prefix)?.map((c) => c.value) ?? null;
 		expect(complete("")).toEqual(["config "]);
 		expect(complete("config ")).toEqual(expect.arrayContaining(["reset ", "topology ", "tiers.fast.model "]));
 		expect(complete("config topology ")).toEqual(["tab", "pane", "workspace"]);
 		expect(complete("config kind ")).toEqual(["pi", "claude", "codex", "gemini", "cursor"]);
 		expect(complete("config tiers.fast.thinking ")).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+		expect(complete("config skills ")).toEqual(["true", "false", "triage"]);
+		expect(complete("config skills t")).toEqual(["true", "triage"]);
+		expect(complete("config skills tri")).toEqual(["triage"]);
+		expect(complete("config extensions ")).toEqual(["true", "false", "loc"]);
 		expect(complete("config reset ")).toEqual(allConfigKeys());
 		expect(complete("config reset topology ")).toBeNull();
 	});

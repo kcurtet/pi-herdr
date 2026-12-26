@@ -22,13 +22,12 @@ import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
 import { type DispatchRecord, type DispatchRegistry } from "../lifecycle/registry.ts";
 import { assertHerdrEnv } from "../transport/resolve.ts";
 import type { InvalidationFeed } from "../state/feed.ts";
-import { loadConfig, mergeInput, type DispatchDefaults } from "../config.ts";
+import { isTopology, loadConfig, mergeInput, TOPOLOGIES, type DispatchDefaults } from "../config.ts";
 import { assertValidName, resolveAgentName } from "./names.ts";
 import { assertDirectory, effectiveTask, taskTitle } from "./task.ts";
 import { buildPiArgs } from "../piargs.ts";
 import { effectiveTiers } from "../tiers.ts";
 
-export const DISPATCH_TOPOLOGIES = ["tab", "pane", "workspace"] as const;
 
 /**
  * `tab.create` / `pane.split` / `workspace.create` answer before the pane's shell
@@ -60,6 +59,8 @@ export const DEFAULT_KIND = "pi";
 export const PI_FLAG_KEYS = ["skills", "extensions", "contextFiles", "appendSystemPrompt", "tier", "model", "thinking"] as const;
 /** Params of the worktree ticket (#38): accepted nowhere yet, so they are refused honestly. */
 export const PENDING_KEYS = ["worktree", "setupCommand"] as const;
+/** Config keys that are pi CLI flags: meaningless for any other kind, hence only reported there. */
+const CONFIG_FLAG_KEYS = ["skills", "extensions", "contextFiles", "appendSystemPrompt"] as const;
 
 export interface DispatchArgs {
 	task?: string;
@@ -77,6 +78,9 @@ export interface DispatchArgs {
 	tier?: string;
 	model?: string;
 	thinking?: string;
+	/** Refused until the worktree ticket (#38) builds them. */
+	worktree?: boolean;
+	setupCommand?: string;
 }
 
 export interface DispatchEnv {
@@ -126,6 +130,8 @@ interface Plan {
 	keepOpen: boolean;
 	/** The child's argv (`agent.start {args}`): the pi flags for kind pi, nothing for any other agent. */
 	piArgs: string[];
+	/** Config keys that would have been pi flags, ignored because the agent is not a pi: reported, never fatal. */
+	ignoredConfigFlags: string[];
 }
 
 export async function dispatch(client: HerdrClient, args: DispatchArgs, env: DispatchEnv): Promise<DispatchResult> {
@@ -180,7 +186,8 @@ export async function dispatch(client: HerdrClient, args: DispatchArgs, env: Dis
 	env.lifecycle.register({ record, initial });
 	const feedNote = await feedNoteAfterDispatch(env.feed);
 	const text = dispatchReport({ agent: name, taskId, topology: plan.topology, target: record.targetId, paneId: created.paneId, keepOpen: plan.keepOpen, initialBlocked, feedNote });
-	return { agent: name, taskId, paneId: created.paneId, tabId: created.tabId, workspaceId: created.workspaceId, keepOpen: plan.keepOpen, initialBlocked, configWarnings: config.warnings, text };
+	const ignored = plan.ignoredConfigFlags.length > 0 ? [`${plan.ignoredConfigFlags.join("/")} del config ignoradas: solo aplican a kind "pi" y el config fija kind "${plan.kind}"`] : [];
+	return { agent: name, taskId, paneId: created.paneId, tabId: created.tabId, workspaceId: created.workspaceId, keepOpen: plan.keepOpen, initialBlocked, configWarnings: [...config.warnings, ...ignored], text };
 }
 
 /**
@@ -195,7 +202,7 @@ export function planDispatch(args: DispatchArgs, env: DispatchEnv, defaults: Dis
 	const kind = parseKind(merged.kind);
 	assertNoPiFlags(args, kind);
 	assertNotPending(args);
-	const topology = parseTopology(merged.topology);
+	const topology = merged.topology === undefined || merged.topology === "" ? "tab" : isTopology(merged.topology) ? merged.topology : invalidTopology(merged.topology);
 	if (topology === "tab" && !env.env.HERDR_WORKSPACE_ID) {
 		throw HerdrToolsError.validation("herdr_dispatch topology tab", "HERDR_WORKSPACE_ID ausente — no se puede anclar la tab a la workspace de esta sesión");
 	}
@@ -226,7 +233,13 @@ export function planDispatch(args: DispatchArgs, env: DispatchEnv, defaults: Dis
 				{ agentDir: env.agentDir, home: env.env.HOME, cwd: env.cwd, selfExtension: env.selfExtension },
 			).args
 			: [];
-	return { task, title: taskTitle(task), name, cwd, topology, kind, keepOpen: merged.keepOpen === true, piArgs };
+	// Pi flags set in the CONFIG with another kind: the file never breaks a dispatch (config.ts), so they are only reported.
+	const ignoredConfigFlags = kind === DEFAULT_KIND ? [] : CONFIG_FLAG_KEYS.filter((key) => defaults[key] !== undefined);
+	return { task, title: taskTitle(task), name, cwd, topology, kind, keepOpen: merged.keepOpen === true, piArgs, ignoredConfigFlags };
+}
+
+function invalidTopology(value: unknown): never {
+	throw HerdrToolsError.validation(`herdr_dispatch topology "${String(value)}"`, `debe ser uno de ${TOPOLOGIES.join("|")}`);
 }
 
 /** Empty or absent = pi; anything but a string is refused by name. */
@@ -237,7 +250,7 @@ function parseKind(value: unknown): string {
 }
 
 function assertNoPiFlags(args: DispatchArgs, kind: string): void {
-	const present = PI_FLAG_KEYS.filter((key) => (args as Record<string, unknown>)[key] !== undefined);
+	const present = PI_FLAG_KEYS.filter((key) => args[key] !== undefined);
 	if (present.length === 0) return;
 	if (kind !== DEFAULT_KIND) {
 		throw HerdrToolsError.validation(
@@ -248,17 +261,12 @@ function assertNoPiFlags(args: DispatchArgs, kind: string): void {
 }
 
 function assertNotPending(args: DispatchArgs): void {
-	const present = PENDING_KEYS.filter((key) => (args as Record<string, unknown>)[key] !== undefined);
+	const present = PENDING_KEYS.filter((key) => args[key] !== undefined);
 	if (present.length === 0) return;
 	throw HerdrToolsError.validation(`herdr_dispatch ${present.join("/")}`, "aún no están disponibles en esta versión de la extensión (llegan con el ticket de worktree); quítalos");
 }
 
-function parseTopology(value: unknown): Topology {
-	if (value === undefined || value === null || value === "") return "tab";
-	const v = String(value);
-	if ((DISPATCH_TOPOLOGIES as readonly string[]).includes(v)) return v as Topology;
-	throw HerdrToolsError.validation(`herdr_dispatch topology "${v}"`, `debe ser uno de ${DISPATCH_TOPOLOGIES.join("|")}`);
-}
+
 
 function liveNames(agents: AgentInfo[], registry: DispatchRegistry): Set<string> {
 	const taken = new Set<string>();

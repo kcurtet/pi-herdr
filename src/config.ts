@@ -9,11 +9,13 @@
  * outside the list are dropped with a warning — the file can never break a
  * dispatch — and the legacy `pi-dispatch.json` (the old extension's file, with
  * its `defaults` wrapper and its dagr flags) is read ONCE and migrated: the new
- * file is written from whatever valid keys the legacy held.
+ * file is written from whatever valid keys the legacy held and the legacy is
+ * renamed to `pi-dispatch.json.migrada` (kept, never read again).
  *
  * Also the pure half of the `/herdr` command: key/value parsing, set/reset on the
- * raw file (unknown keys the user keeps on disk are never wiped), the status
- * text and argument completions. index.ts only wires them to pi.
+ * raw file (set and reset of one key never wipe the unknown keys the user keeps on
+ * disk; a total reset empties the file on purpose), the status text and argument
+ * completions. index.ts only wires them to pi.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -67,6 +69,8 @@ export const BUILTIN: ResolvedDefaults = {
 export const CONFIG_DIR_NAME = "extensions-config";
 export const CONFIG_FILENAME = "herdr-tools.json";
 export const LEGACY_CONFIG_FILENAME = "pi-dispatch.json";
+/** What the legacy is renamed to once migrated: kept for the user, read by nothing. */
+export const MIGRATED_LEGACY_SUFFIX = ".migrada";
 
 /** The same directory the old extension used (spec §8: "mismo fichero y mecanismo que hoy"), new name. */
 export function configPaths(agentDir: string): { path: string; legacyPath: string } {
@@ -195,8 +199,8 @@ function readJsonObject(path: string, warnings: string[]): Record<string, unknow
 
 /**
  * Reads the config afresh (every dispatch, every `/herdr`). With the new file
- * present the legacy is only reported; without it, the legacy is read and
- * migrated at once — written once, so it is never read again.
+ * present the legacy is only reported (a migration that could not finish left
+ * it there); without it, the legacy is read and migrated at once.
  */
 export function loadConfig(opts: { agentDir: string }): LoadedConfig {
 	const { path, legacyPath } = configPaths(opts.agentDir);
@@ -204,18 +208,22 @@ export function loadConfig(opts: { agentDir: string }): LoadedConfig {
 		const warnings: string[] = [];
 		const raw = readJsonObject(path, warnings);
 		const loaded = raw ? validateConfig(raw, (key) => `${key}: clave desconocida — se ignora`) : { defaults: {}, warnings: [] };
-		if (existsSync(legacyPath)) warnings.push(`config legacy ${LEGACY_CONFIG_FILENAME} ignorada (gana ${CONFIG_FILENAME})`);
+		if (existsSync(legacyPath)) warnings.push(`config legacy ${LEGACY_CONFIG_FILENAME} ignorada (gana ${CONFIG_FILENAME}) — bórrala o renómbrala para que deje de avisar`);
 		return { defaults: loaded.defaults, warnings: [...warnings, ...loaded.warnings], path };
 	}
 	if (!existsSync(legacyPath)) return { defaults: {}, warnings: [], path };
 	return migrateLegacy(legacyPath, path);
 }
 
+const why = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
 /**
  * The old extension's file: `{defaults: {...}, herdr_dagr?, ...}` (a flat
  * object is tolerated too). Valid keys move to the new file; `backend`,
- * `board`, the dagr flags and anything else are dropped. A failed write keeps
- * the legacy values for this read and leaves the legacy for the next one.
+ * `board`, the dagr flags and anything else are dropped. Then the legacy is
+ * renamed, not deleted. A failed write keeps the legacy values for this read
+ * and leaves everything for the next one; a failed rename leaves a new file
+ * that works and a legacy that keeps being reported until the user removes it.
  */
 function migrateLegacy(legacyPath: string, path: string): LoadedConfig {
 	const warnings: string[] = [];
@@ -230,10 +238,18 @@ function migrateLegacy(legacyPath: string, path: string): LoadedConfig {
 	}
 	try {
 		saveConfig(path, defaults);
-		warnings.push(`config legacy ${LEGACY_CONFIG_FILENAME} migrada a ${path}`);
 	} catch (err) {
-		warnings.push(`config legacy ${LEGACY_CONFIG_FILENAME} leída, pero NO se pudo escribir ${path} (${err instanceof Error ? err.message : String(err)}) — sus valores se usan igualmente`);
+		warnings.push(`config legacy ${LEGACY_CONFIG_FILENAME} leída, pero NO se pudo escribir ${path} (${why(err)}) — sus valores se usan igualmente`);
+		return { defaults, warnings, path };
 	}
+	const renamed = `${legacyPath}${MIGRATED_LEGACY_SUFFIX}`;
+	try {
+		renameSync(legacyPath, renamed);
+	} catch (err) {
+		warnings.push(`config legacy ${LEGACY_CONFIG_FILENAME} migrada a ${path}, pero NO se pudo renombrar (${why(err)}) — bórrala o renómbrala a mano: seguirá avisando`);
+		return { defaults, warnings, path };
+	}
+	warnings.push(`config legacy ${LEGACY_CONFIG_FILENAME} migrada a ${path} (el legacy queda como ${LEGACY_CONFIG_FILENAME}${MIGRATED_LEGACY_SUFFIX})`);
 	return { defaults, warnings, path };
 }
 
@@ -408,7 +424,8 @@ export function formatConfigStatus(loaded: LoadedConfig): string {
 	const lines: string[] = ["herdr-tools — defaults de herdr_dispatch (param de la tool > config > builtin):"];
 	for (const key of CONFIG_KEYS) {
 		if (key === "tiers") continue;
-		lines.push(`  ${key.padEnd(19)} ${withOrigin(defaults[key], BUILTIN[key])}`);
+		// Honest about the one default nobody reads yet (worktree/setup arrive with #38)
+		lines.push(`  ${key.padEnd(19)} ${withOrigin(defaults[key], BUILTIN[key])}${key === "worktree" ? " · sin efecto hasta #38" : ""}`);
 	}
 	for (const tier of TIERS) {
 		const fields = (["model", "thinking"] as const).map((field) => `${field} ${withOrigin(defaults.tiers?.[tier]?.[field], BUILTIN_TIERS[tier][field])}`);

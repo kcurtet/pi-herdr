@@ -421,6 +421,16 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		getArgumentCompletions: (argumentPrefix) => configCompletions(argumentPrefix, resourceNames()),
 		handler: async (args, ctx: ExtensionCommandContext) => {
 			const notify = (message: string, type: "info" | "error"): void => ctx.ui.notify(message, type);
+			// A user command reports a failed write (§10) instead of throwing a raw EACCES out of the handler.
+			const persist = (contents: object): boolean => {
+				try {
+					saveConfig(configPath, contents);
+					return true;
+				} catch (err) {
+					notify(`herdr-tools: no se pudo escribir ${configPath} — ${err instanceof Error ? err.message : String(err)}`, "error");
+					return false;
+				}
+			};
 			const parts = args.trim().split(/\s+/).filter(Boolean);
 			if (parts.length === 0 || (parts.length === 1 && parts[0] === "config")) {
 				notify(formatConfigStatus(loadConfig({ agentDir })), "info");
@@ -433,8 +443,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			if (parts[1] === "reset") {
 				const key = parts[2];
 				if (key === undefined) {
-					saveConfig(configPath, {});
-					notify("herdr-tools: config vaciada (todo builtin) — afecta al siguiente despacho", "info");
+					// A total reset empties the file on purpose (spec: "reset sin argumentos → vuelve a builtin").
+					if (persist({})) notify("herdr-tools: config vaciada (todo builtin) — afecta al siguiente despacho", "info");
 					return;
 				}
 				const parsed = parseConfigKey(key);
@@ -442,8 +452,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 					notify(`herdr-tools: key desconocida "${key}" (${allConfigKeys().join(", ")})`, "error");
 					return;
 				}
-				saveConfig(configPath, withoutConfigKey(readRawConfig(configPath), parsed));
-				notify(`herdr-tools: ${key} vuelto a builtin — afecta al siguiente despacho`, "info");
+				if (persist(withoutConfigKey(readRawConfig(configPath), parsed))) notify(`herdr-tools: ${key} vuelto a builtin — afecta al siguiente despacho`, "info");
 				return;
 			}
 			const key = parseConfigKey(parts[1] ?? "");
@@ -462,8 +471,9 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 				notify(`herdr-tools: valor "${raw}" no válido para ${key.key} — ${value.why}`, "error");
 				return;
 			}
-			saveConfig(configPath, withConfigValue(readRawConfig(configPath), key, value.value));
-			notify(`herdr-tools: ${key.key} = ${formatValue(value.value)} (config) — afecta al siguiente despacho`, "info");
+			if (persist(withConfigValue(readRawConfig(configPath), key, value.value))) {
+				notify(`herdr-tools: ${key.key} = ${formatValue(value.value)} (config) — afecta al siguiente despacho`, "info");
+			}
 		},
 	});
 }

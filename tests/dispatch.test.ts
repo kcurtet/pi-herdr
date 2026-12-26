@@ -460,7 +460,7 @@ describe("planDispatch (pure) and herdr_close", () => {
 	it("plan: defaults (tab, pi, keepOpen false, cwd = orchestrator)", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		expect(r.plan({ task: "hola mundo" })).toEqual({ task: "hola mundo", title: "hola mundo", name: undefined, cwd: "/tmp", topology: "tab", kind: "pi", keepOpen: false, piArgs: ["--no-skills", "--no-extensions", "--no-context-files"] });
+		expect(r.plan({ task: "hola mundo" })).toEqual({ task: "hola mundo", title: "hola mundo", name: undefined, cwd: "/tmp", topology: "tab", kind: "pi", keepOpen: false, piArgs: ["--no-skills", "--no-extensions", "--no-context-files"], ignoredConfigFlags: [] });
 		expect(r.plan({ task: "hola mundo", name: " ok-name " })?.name).toBe("ok-name");
 	});
 

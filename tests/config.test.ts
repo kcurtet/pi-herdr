@@ -104,7 +104,7 @@ describe("loadConfig: herdr-tools.json", () => {
 });
 
 describe("loadConfig: migración del legacy pi-dispatch.json", () => {
-	it("solo el legacy → se lee UNA vez, se escribe herdr-tools.json con las keys válidas (sin backend/board/flags dagr), el legacy intacto; aviso de migración", () => {
+	it("solo el legacy → se lee UNA vez, se escribe herdr-tools.json con las keys válidas (sin backend/board/flags dagr), el legacy queda renombrado a .migrada; aviso de migración", () => {
 		const dir = agentDir();
 		const { path, legacyPath } = configPaths(dir);
 		writeFileSync(legacyPath, JSON.stringify({ defaults: { topology: "pane", keepOpen: true, backend: "herdr", board: "off", tiers: { fast: { model: "zai/glm-5.3-flash" } } }, herdr_dagr: false, herdr_dagr_children: true }, null, "\t"));
@@ -115,14 +115,16 @@ describe("loadConfig: migración del legacy pi-dispatch.json", () => {
 			"board: clave fuera de la spec — descartada al migrar pi-dispatch.json",
 			"herdr_dagr: clave fuera de la spec — descartada al migrar pi-dispatch.json",
 			"herdr_dagr_children: clave fuera de la spec — descartada al migrar pi-dispatch.json",
-			`config legacy pi-dispatch.json migrada a ${path}`,
+			`config legacy pi-dispatch.json migrada a ${path} (el legacy queda como pi-dispatch.json.migrada)`,
 		]);
 		expect(read(path)).toEqual({ topology: "pane", keepOpen: true, tiers: { fast: { model: "zai/glm-5.3-flash" } } });
-		expect(read(legacyPath)).toEqual({ defaults: { topology: "pane", keepOpen: true, backend: "herdr", board: "off", tiers: { fast: { model: "zai/glm-5.3-flash" } } }, herdr_dagr: false, herdr_dagr_children: true });
-		// The new file exists now: the legacy is never read again, only reported
+		// Renamed, not deleted: the user's file is kept under a name nothing reads
+		expect(existsSync(legacyPath)).toBe(false);
+		expect(read(`${legacyPath}.migrada`)).toEqual({ defaults: { topology: "pane", keepOpen: true, backend: "herdr", board: "off", tiers: { fast: { model: "zai/glm-5.3-flash" } } }, herdr_dagr: false, herdr_dagr_children: true });
+		// The new file exists and the legacy is gone: read again, nothing more to say
 		const second = loadConfig({ agentDir: dir });
 		expect(second.defaults).toEqual(first.defaults);
-		expect(second.warnings).toEqual(["config legacy pi-dispatch.json ignorada (gana herdr-tools.json)"]);
+		expect(second.warnings).toEqual([]);
 	});
 
 	it("legacy plano (sin envoltorio defaults) → migrado igual", () => {
@@ -131,8 +133,25 @@ describe("loadConfig: migración del legacy pi-dispatch.json", () => {
 		writeFileSync(legacyPath, JSON.stringify({ topology: "workspace", backend: "auto" }));
 		const loaded = loadConfig({ agentDir: dir });
 		expect(loaded.defaults).toEqual({ topology: "workspace" });
-		expect(loaded.warnings).toEqual(["backend: clave fuera de la spec — descartada al migrar pi-dispatch.json", `config legacy pi-dispatch.json migrada a ${path}`]);
+		expect(loaded.warnings).toEqual(["backend: clave fuera de la spec — descartada al migrar pi-dispatch.json", `config legacy pi-dispatch.json migrada a ${path} (el legacy queda como pi-dispatch.json.migrada)`]);
 		expect(read(path)).toEqual({ topology: "workspace" });
+		expect(existsSync(`${legacyPath}.migrada`)).toBe(true);
+	});
+
+	it("el rename del legacy falla → el nuevo fichero vale (migrado) y el aviso dice qué hacer; mientras el legacy siga ahí, sigue avisando", () => {
+		const dir = agentDir();
+		const { path, legacyPath } = configPaths(dir);
+		writeFileSync(legacyPath, JSON.stringify({ defaults: { topology: "pane" } }));
+		// A non-empty directory in the way of the rename: the write of the new file succeeds, the rename cannot
+		mkdirSync(`${legacyPath}.migrada`);
+		writeFileSync(join(`${legacyPath}.migrada`, "x"), "");
+		const first = loadConfig({ agentDir: dir });
+		expect(first.defaults).toEqual({ topology: "pane" });
+		expect(read(path)).toEqual({ topology: "pane" });
+		expect(first.warnings).toEqual([`config legacy pi-dispatch.json migrada a ${path}, pero NO se pudo renombrar (EISDIR: illegal operation on a directory, rename '${legacyPath}' -> '${legacyPath}.migrada') — bórrala o renómbrala a mano: seguirá avisando`]);
+		const second = loadConfig({ agentDir: dir });
+		expect(second.defaults).toEqual({ topology: "pane" });
+		expect(second.warnings).toEqual(["config legacy pi-dispatch.json ignorada (gana herdr-tools.json) — bórrala o renómbrala para que deje de avisar"]);
 	});
 
 	it("ambos ficheros → gana el nuevo y el legacy se ignora con aviso (sin reescribir nada)", () => {
@@ -140,7 +159,7 @@ describe("loadConfig: migración del legacy pi-dispatch.json", () => {
 		const { path, legacyPath } = configPaths(dir);
 		writeFileSync(path, JSON.stringify({ topology: "tab" }));
 		writeFileSync(legacyPath, JSON.stringify({ defaults: { topology: "pane" } }));
-		expect(loadConfig({ agentDir: dir })).toEqual({ defaults: { topology: "tab" }, warnings: ["config legacy pi-dispatch.json ignorada (gana herdr-tools.json)"], path });
+		expect(loadConfig({ agentDir: dir })).toEqual({ defaults: { topology: "tab" }, warnings: ["config legacy pi-dispatch.json ignorada (gana herdr-tools.json) — bórrala o renómbrala para que deje de avisar"], path });
 	});
 
 	it("legacy ilegible → aviso, nada migrado (no se crea el nuevo)", () => {
@@ -294,7 +313,7 @@ describe("/herdr: texto de estado y completions", () => {
 				"  topology            pane (config)",
 				"  kind                pi (builtin)",
 				"  keepOpen            false (builtin)",
-				"  worktree            false (builtin)",
+				"  worktree            false (builtin) · sin efecto hasta #38",
 				"  contextFiles        false (builtin)",
 				"  appendSystemPrompt  (ausente) (builtin)",
 				"  tiers.frontier      model (ausente) (builtin) · thinking high (builtin)",

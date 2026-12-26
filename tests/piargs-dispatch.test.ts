@@ -4,7 +4,7 @@
  * validations that must fail BEFORE anything is created.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
@@ -81,7 +81,7 @@ const startArgs = (server: FakeHerdr): string[][] => server.requests.filter((r) 
 
 const effects = (server: FakeHerdr): string[] => server.requests.filter((r) => /create|split|start|prompt/.test(r.method)).map((r) => r.method);
 
-describe("herdr_dispatch: pi flags — muestra antes del lote", () => {
+describe("herdr_dispatch: pi flags — the child's argv", () => {
 	it("tier fast + extensions false → the child starts with --thinking low and --no-extensions + state integration + this very extension injected", async () => {
 		fake = await startFakeHerdr();
 		const agent = agentHome({ stateExt: true, self: true });
@@ -220,6 +220,17 @@ describe("herdr_dispatch: config herdr-tools.json", () => {
 		expect(result.configWarnings).toEqual(["backend: clave desconocida — se ignora"]);
 	});
 
+	it("kind en config ≠ pi CON flags de pi en el config → despacha ese kind sin argv y avisa de las keys ignoradas y la causa (un fichero roto nunca rompe un despacho; no se resuelven)", async () => {
+		fake = await startFakeHerdr();
+		const agent = agentHome();
+		mkdirSync(join(agent.agentDir, "extensions-config"), { recursive: true });
+		writeFileSync(CONFIG_PATH(agent), JSON.stringify({ kind: "claude", skills: ["no-existe"], contextFiles: true, appendSystemPrompt: "x" }));
+		const r = rig(fake, agent);
+		const result = await r.run({ task: "uno dos tres" });
+		expect(fake.requests.find((q) => q.method === "agent.start")?.params).toMatchObject({ kind: "claude", args: [] });
+		expect(result.configWarnings).toEqual(['skills/contextFiles/appendSystemPrompt del config ignoradas: solo aplican a kind "pi" y el config fija kind "claude"']);
+	});
+
 	it("legacy pi-dispatch.json → migrado en el primer despacho: valores aplicados, backend/board/flags dagr descartados, herdr-tools.json escrito, avisos en el resultado", async () => {
 		fake = await startFakeHerdr();
 		const agent = agentHome();
@@ -234,9 +245,11 @@ describe("herdr_dispatch: config herdr-tools.json", () => {
 			"backend: clave fuera de la spec — descartada al migrar pi-dispatch.json",
 			"board: clave fuera de la spec — descartada al migrar pi-dispatch.json",
 			"herdr_dagr: clave fuera de la spec — descartada al migrar pi-dispatch.json",
-			`config legacy pi-dispatch.json migrada a ${CONFIG_PATH(agent)}`,
+			`config legacy pi-dispatch.json migrada a ${CONFIG_PATH(agent)} (el legacy queda como pi-dispatch.json.migrada)`,
 		]);
+		expect(existsSync(join(agent.agentDir, "extensions-config", "pi-dispatch.json"))).toBe(false); // never read again…
+		expect(existsSync(join(agent.agentDir, "extensions-config", "pi-dispatch.json.migrada"))).toBe(true); // …but kept
 		const second = await r.run({ task: "cuatro cinco seis" });
-		expect(second.configWarnings).toEqual(["config legacy pi-dispatch.json ignorada (gana herdr-tools.json)"]);
+		expect(second.configWarnings).toEqual([]); // so no perpetual notice
 	});
 });
