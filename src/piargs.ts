@@ -1,0 +1,344 @@
+/**
+ * pi CLI flags for a dispatched child (spec #32 §4.2): skills, extensions,
+ * context files, appended system prompt and the tier's model/thinking —
+ * validated and resolved to paths BEFORE anything is created, then laid out
+ * in the order the spec fixes: skills → extensions → context → append → model.
+ *
+ * Names are resolved the way pi itself discovers resources (pi 1.12.0):
+ * skills under `<agentDir>/skills` and `~/.agents/skills` (a `SKILL.md`
+ * directory or a bare `<name>.md`); extensions under `<agentDir>/extensions`,
+ * as `owner/repo` packages installed under `<agentDir>/git`, or through the
+ * `extensions` / `packages` lists of settings.json. A path is taken as is.
+ *
+ * Whatever the user asks for, with `extensions: false` or a list two
+ * extensions are always injected when they exist: herdr's state integration
+ * (exact states for the watcher) and THIS extension — the child must be able
+ * to talk herdr (§7) —, never twice.
+ */
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+
+import { HerdrToolsError } from "./errors.ts";
+import { isThinkingLevel, isTier, resolveTierSpec, tierArgs, THINKING_LEVELS, TIERS, type TierMap } from "./tiers.ts";
+
+/** What buildPiArgs needs to know about the orchestrator's pi. The glue (index.ts) fills it from pi's own agent dir. */
+export interface PiArgsContext {
+	/** pi's config dir (`getAgentDir()`): resources, settings.json, the state integration. */
+	agentDir: string;
+	/** The orchestrator's `$HOME`: the Agent Skills location `~/.agents/skills/`, and `~/…` paths. */
+	home?: string;
+	/** The orchestrator's cwd: a relative path in a list is its own, not the agent's. */
+	cwd?: string;
+	/** This extension's entry file as it was loaded: injected into the child so it gets the herdr tools. */
+	selfExtension: string;
+}
+
+export const STATE_EXTENSION_FILE = "herdr-agent-state.ts";
+
+/** herdr's state integration, where the old dispatch already found it. */
+export function stateExtensionPath(agentDir: string): string {
+	return join(agentDir, "extensions", STATE_EXTENSION_FILE);
+}
+
+/** The flags before validation: the merged defaults (untyped until checked here) plus the tier choice. */
+export interface PiFlagsInput {
+	skills: unknown;
+	extensions: unknown;
+	contextFiles: unknown;
+	appendSystemPrompt?: unknown;
+	tier?: unknown;
+	model?: unknown;
+	thinking?: unknown;
+	/** The tiers as resolved from the config (see tiers.ts `effectiveTiers`). */
+	tiers: TierMap;
+}
+
+const invalid = (key: string, why: string): HerdrToolsError => HerdrToolsError.validation(`herdr_dispatch ${key}`, why);
+
+function describe(v: unknown): string {
+	return JSON.stringify(v) ?? String(v);
+}
+
+function isNameList(v: unknown): v is string[] {
+	return Array.isArray(v) && v.every((x) => typeof x === "string" && x.trim().length > 0);
+}
+
+function parseListOrBool(key: "skills" | "extensions", v: unknown): boolean | string[] {
+	if (v === true || v === false) return v;
+	if (isNameList(v)) return v;
+	throw invalid(key, `debe ser true, false o una lista de nombres (recibido ${describe(v)})`);
+}
+
+function parseBool(key: string, v: unknown): boolean {
+	if (typeof v === "boolean") return v;
+	throw invalid(key, `debe ser true o false (recibido ${describe(v)})`);
+}
+
+function parseText(key: string, v: unknown): string {
+	if (typeof v === "string" && v.trim().length > 0) return v;
+	throw invalid(key, "vacío — quítalo o da un valor");
+}
+
+/** `tier` / `model` / `thinking` as the tool receives them: anything outside the lists is refused by name. */
+function parseTierInput(input: PiFlagsInput): { tier?: (typeof TIERS)[number]; model?: string; thinking?: (typeof THINKING_LEVELS)[number] } {
+	if (input.tier !== undefined && !isTier(input.tier)) {
+		throw invalid("tier", `"${String(input.tier)}" desconocido — válidos: ${TIERS.join("|")}`);
+	}
+	if (input.thinking !== undefined && !isThinkingLevel(input.thinking)) {
+		throw invalid("thinking", `"${String(input.thinking)}" fuera de lista — válidos: ${THINKING_LEVELS.join("|")}`);
+	}
+	return {
+		...(isTier(input.tier) ? { tier: input.tier } : {}),
+		...(input.model !== undefined ? { model: parseText("model", input.model) } : {}),
+		...(isThinkingLevel(input.thinking) ? { thinking: input.thinking } : {}),
+	};
+}
+
+// ---- paths ----
+
+function isExplicitPath(p: string): boolean {
+	return p.startsWith("/") || p.startsWith(".");
+}
+
+/** A path item made absolute: `~/…` under `$HOME`, a relative one under the orchestrator's cwd. undefined = it is a name. */
+function expandPath(item: string, ctx: PiArgsContext): string | undefined {
+	if (item === "~" || item.startsWith("~/")) return resolve(ctx.home ?? "", item.slice(2));
+	return isExplicitPath(item) ? resolve(ctx.cwd ?? ".", item) : undefined;
+}
+
+function realPath(p: string): string | undefined {
+	try {
+		return realpathSync.native(p);
+	} catch {
+		return undefined;
+	}
+}
+
+/** The same file on disk (through symlinks), or the same literal text when it is not on disk (`builtin:…`). */
+function samePath(a: string, b: string): boolean {
+	return (realPath(a) ?? a) === (realPath(b) ?? b);
+}
+
+function isDirectory(p: string): boolean {
+	try {
+		return statSync(p).isDirectory();
+	} catch {
+		return false;
+	}
+}
+
+/** An extension directory's entry (pi 1.12.0: `package.json` → `pi.extensions[0]`, else `index.ts` / `index.js`): an existing file, or undefined when there is none. */
+function entryFile(path: string): string | undefined {
+	if (!isDirectory(path)) return existsSync(path) ? path : undefined;
+	const manifest = join(path, "package.json");
+	if (existsSync(manifest)) {
+		try {
+			const pkg = JSON.parse(readFileSync(manifest, "utf8")) as { pi?: { extensions?: unknown } };
+			const entry = Array.isArray(pkg.pi?.extensions) ? pkg.pi?.extensions[0] : undefined;
+			if (typeof entry === "string" && entry.length > 0) {
+				const file = join(path, entry);
+				if (existsSync(file)) return file;
+			}
+		} catch {
+			// unreadable manifest: index.* below
+		}
+	}
+	return [join(path, "index.ts"), join(path, "index.js")].find((p) => existsSync(p));
+}
+
+interface ParsedSource {
+	host: string;
+	owner: string;
+	repo: string;
+}
+
+// Forms accepted: explicit host first; otherwise github.com. git:https://host/o/r[.git] · git:host/o/r[.git] · git:o/r[.git]
+const GIT_HOST_SOURCE = /^git:(?:https?:\/\/)?(?<host>[^/]+)\/(?<owner>[^/]+)\/(?<repo>[^/#?]+?)(?:\.git)?$/;
+const GIT_SOURCE = /^git:(?<owner>[^/]+)\/(?<repo>[^/#?]+?)(?:\.git)?$/;
+
+function parseGitSource(src: string): ParsedSource | undefined {
+	const groups = (GIT_HOST_SOURCE.exec(src) ?? GIT_SOURCE.exec(src))?.groups;
+	if (!groups) return undefined;
+	return { host: groups.host ?? "github.com", owner: groups.owner ?? "", repo: groups.repo ?? "" };
+}
+
+interface Settings {
+	extensions?: string[];
+	packages?: string[];
+}
+
+function readSettings(ctx: PiArgsContext): Settings {
+	try {
+		return JSON.parse(readFileSync(join(ctx.agentDir, "settings.json"), "utf8")) as Settings;
+	} catch {
+		return {};
+	}
+}
+
+function stringList(v: unknown): string[] {
+	return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+}
+
+/** The `pi.extensions[0]` entry of a package installed under `<agentDir>/git/<host>/<owner>/<repo>`, if it is there and readable. */
+function gitInstalled(source: ParsedSource, ctx: PiArgsContext): string | undefined {
+	return entryFile(join(ctx.agentDir, "git", source.host, source.owner, source.repo));
+}
+
+function skillDirs(ctx: PiArgsContext): string[] {
+	return [join(ctx.agentDir, "skills"), join(ctx.home ?? "", ".agents", "skills")];
+}
+
+function resolveSkill(item: string, ctx: PiArgsContext): string {
+	const path = expandPath(item, ctx);
+	if (path !== undefined) {
+		if (existsSync(path)) return path;
+		throw invalid("skills", `path inexistente: ${item} (${path})`);
+	}
+	const dirs = skillDirs(ctx);
+	for (const dir of dirs) {
+		const skill = join(dir, item, "SKILL.md");
+		if (existsSync(skill)) return skill;
+	}
+	for (const dir of dirs) {
+		const file = join(dir, `${item}.md`);
+		if (existsSync(file)) return file;
+	}
+	const available = listSkillNames(ctx);
+	throw invalid("skills", `"${item}" no encontrada (buscada en ${dirs.join(", ")}) — disponibles: ${available.length > 0 ? available.join(", ") : "ninguna"}; o pasa un path`);
+}
+
+function resolveExtension(item: string, ctx: PiArgsContext): string {
+	if (item.startsWith("builtin:")) return item;
+	const extensionsDir = join(ctx.agentDir, "extensions");
+	const asEntry = (path: string): string => entryFile(path) ?? invalidEntry(item, path);
+	const path = expandPath(item, ctx);
+	if (path !== undefined) {
+		if (existsSync(path)) return asEntry(path);
+		throw invalid("extensions", `path inexistente: ${item} (${path})`);
+	}
+	// 1. <agentDir>/extensions/<name> (file, directory, or with .ts/.js)
+	for (const cand of [join(extensionsDir, item), `${join(extensionsDir, item)}.ts`, `${join(extensionsDir, item)}.js`]) {
+		if (existsSync(cand)) return asEntry(cand);
+	}
+	// 2. owner/repo or host/owner/repo: a pi package already installed under <agentDir>/git
+	if (item.includes("/")) {
+		const source = parseGitSource(`git:${item}`);
+		const entry = source ? gitInstalled(source, ctx) : undefined;
+		if (entry) return entry;
+	}
+	const settings = readSettings(ctx);
+	// 3. settings.json extensions[] by file name
+	for (const entry of stringList(settings.extensions)) {
+		const name = basename(entry);
+		if (name === item || name.startsWith(`${item}.`)) return entry;
+	}
+	// 4. settings.json packages[]: npm:<name>[@version] / git:<source>
+	for (const src of stringList(settings.packages)) {
+		if (src.startsWith("npm:")) {
+			const raw = src.slice(4);
+			const at = raw.lastIndexOf("@");
+			const name = at > 0 ? raw.slice(0, at) : raw;
+			if (name === item || basename(name) === item) {
+				const dir = join(ctx.agentDir, "npm", "node_modules", name);
+				if (existsSync(dir)) return asEntry(dir);
+			}
+			continue;
+		}
+		const source = parseGitSource(src);
+		if (source?.repo === item) {
+			const entry = gitInstalled(source, ctx);
+			if (entry) return entry;
+		}
+	}
+	const available = listExtensionNames(ctx);
+	throw invalid("extensions", `"${item}" no encontrada (buscada en ${extensionsDir}, settings.json y ${join(ctx.agentDir, "git")}) — disponibles: ${available.length > 0 ? available.join(", ") : "ninguna"}; o pasa un path`);
+}
+
+function invalidEntry(item: string, dir: string): never {
+	throw invalid("extensions", `"${item}" (${dir}) no tiene entrada: se esperaba package.json con pi.extensions o index.ts`);
+}
+
+/** Skill names available to a list / to the completions: pi's dir first, no duplicates. */
+export function listSkillNames(ctx: PiArgsContext): string[] {
+	const names: string[] = [];
+	for (const dir of skillDirs(ctx)) {
+		let entries: string[] = [];
+		try {
+			entries = readdirSync(dir);
+		} catch {
+			continue;
+		}
+		for (const e of entries) {
+			const name = e.endsWith(".md") ? e.slice(0, -3) : existsSync(join(dir, e, "SKILL.md")) ? e : undefined;
+			if (name && !names.includes(name)) names.push(name);
+		}
+	}
+	return names.sort();
+}
+
+/** Installed extensions by the names a list accepts: the extensions dir, settings' extensions[] and packages[]. */
+export function listExtensionNames(ctx: PiArgsContext): string[] {
+	const names: string[] = [];
+	const push = (n: string): void => {
+		if (!names.includes(n)) names.push(n);
+	};
+	try {
+		for (const e of readdirSync(join(ctx.agentDir, "extensions"))) {
+			if (e === STATE_EXTENSION_FILE) continue;
+			push(e.replace(/\.(ts|js)$/, ""));
+		}
+	} catch {
+		// no extensions dir
+	}
+	const settings = readSettings(ctx);
+	for (const entry of stringList(settings.extensions)) push(basename(entry).replace(/\.(ts|js)$/, ""));
+	for (const src of stringList(settings.packages)) {
+		if (src.startsWith("npm:")) {
+			const raw = src.slice(4);
+			const at = raw.lastIndexOf("@");
+			push(basename(at > 0 ? raw.slice(0, at) : raw));
+		} else {
+			const source = parseGitSource(src);
+			if (source) push(source.repo);
+		}
+	}
+	return names.sort();
+}
+
+/**
+ * The child's argv. Everything is validated and resolved first (a bad value
+ * or an unknown name throws before the caller has created anything); with
+ * `extensions: true` nothing is injected: pi's native discovery is the user's.
+ */
+export function buildPiArgs(input: PiFlagsInput, ctx: PiArgsContext): { args: string[] } {
+	const skills = parseListOrBool("skills", input.skills);
+	const extensions = parseListOrBool("extensions", input.extensions);
+	const contextFiles = parseBool("contextFiles", input.contextFiles);
+	const appendSystemPrompt = input.appendSystemPrompt === undefined ? undefined : parseText("appendSystemPrompt", input.appendSystemPrompt);
+	const spec = resolveTierSpec(parseTierInput(input), input.tiers);
+	const skillPaths = Array.isArray(skills) ? skills.map((item) => resolveSkill(item, ctx)) : undefined;
+	const extensionPaths = Array.isArray(extensions) ? extensions.map((item) => resolveExtension(item, ctx)) : undefined;
+
+	const args: string[] = [];
+	if (skills !== true) {
+		args.push("--no-skills");
+		for (const p of skillPaths ?? []) args.push("--skill", p);
+	}
+	if (extensions !== true) {
+		args.push("--no-extensions");
+		const loaded: string[] = [];
+		const add = (p: string): void => {
+			if (!loaded.some((q) => samePath(q, p))) loaded.push(p);
+		};
+		for (const p of extensionPaths ?? []) add(p);
+		const stateExt = stateExtensionPath(ctx.agentDir);
+		if (existsSync(stateExt)) add(stateExt);
+		if (ctx.selfExtension && existsSync(ctx.selfExtension)) add(ctx.selfExtension);
+		for (const p of loaded) args.push("-e", p);
+	}
+	if (contextFiles === false) args.push("--no-context-files");
+	// pi decides whether it is a file on disk (its contents) or literal text
+	if (appendSystemPrompt !== undefined) args.push("--append-system-prompt", appendSystemPrompt);
+	args.push(...tierArgs(spec));
+	return { args };
+}
