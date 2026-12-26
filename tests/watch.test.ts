@@ -409,6 +409,29 @@ describe("herdr_watch", () => {
 		expect(h.notes).toHaveLength(1);
 		expect(n?.content).toMatch(/^\[new\] settled \(idle\)\n\nlisto\nsin warnings$/);
 	});
+
+	it("unwatch while its blocked notice is being read (agent.read held by herdr): no notice arrives", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		await watch(h.client, { targets: ["beta"] }, watchDeps(h));
+		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
+		await h.settled();
+		fake.setStatus("w2:p1", "working");
+		await h.settled();
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => (release = resolve));
+		fake.on("agent.read", async () => {
+			await gate; // the blocked notice is being read: herdr takes its time
+			return { result: { type: "pane_read", read: { pane_id: "w2:p1", text: " listo", source: "recent_unwrapped" } } };
+		});
+		fake.setStatus("w2:p1", "blocked");
+		await waitUntil(() => fake!.requests.some((r) => r.method === "agent.read"), "the held read");
+		await unwatch(h.client, { targets: ["beta"] }, { lifecycle: h.lifecycle });
+		release();
+		await h.settled();
+		expect(h.notes).toEqual([]);
+	});
 });
 
 describe("herdr_unwatch", () => {
