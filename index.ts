@@ -147,7 +147,7 @@ const DispatchParams = Type.Object(
 		setupCommand: Type.Optional(
 			Type.String({
 				description:
-					'Solo con worktree. Comando de preparación que corre en el panel del worktree ANTES de arrancar el agente. Omitido o "auto": se detecta por lockfile en la raíz del repo (pnpm-lock.yaml → pnpm install --frozen-lockfile, bun.lock/bun.lockb → bun install, yarn.lock → yarn install --immutable, uv.lock → uv sync --locked, package-lock.json → npm ci); sin lockfile conocido, error. "none": sin setup. Cualquier otro texto: comando literal, una sola línea, tal cual, en el shell interactivo del usuario (p. ej. fish: `npm ci && echo listo`). Máximo 10 min; los setups de despachos concurrentes van uno tras otro.',
+					'Solo con worktree. Comando de preparación que corre en el panel del worktree ANTES de arrancar el agente. Omitido o "auto": se detecta por lockfile en la raíz del repo (pnpm-lock.yaml → pnpm install --frozen-lockfile, bun.lock/bun.lockb → bun install, yarn.lock → yarn install --immutable, uv.lock → uv sync --locked, package-lock.json → npm ci); sin lockfile conocido, error. "none": sin setup. Cualquier otro texto: comando literal, UNA línea que se teclea tal cual en el shell interactivo del usuario de ese panel (fish, bash, zsh…) y solo su FINAL certifica el fin (p. ej. `npm ci && npm run build`): sin `;` (un comando anterior podría fallar y dar OK igual), sin empezar por `#` (comentario) y sin comillas sin cerrar. Máximo 10 min; los setups de despachos concurrentes van uno tras otro.',
 			}),
 		),
 		skills: Type.Optional(

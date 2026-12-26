@@ -55,8 +55,11 @@ const LOCKFILE_NAMES = LOCKFILE_COMMANDS.map((entry) => entry.file).filter((file
  * text → literal, run by the pane's shell (surrounding whitespace and a trailing `;`
  * dropped: `cmd ; && printf …` is a syntax error in every shell). Empty → error; a
  * literal without worktree → error (running it in the real directory is an effect
- * nobody asked for); one with line breaks or ending in a connector (`&`, `|`, `\`) →
- * error too: the pane types ONE complete line, and only its end can be certified.
+ * nobody asked for); one with line breaks, ending in a connector (`&`, `|`, `\`), with
+ * a `;` inside or starting with `#` → error too: the pane types ONE complete line in
+ * the user's interactive shell, and only its END can be certified — a `;` would let an
+ * earlier simple command fail unseen (`npm ci; echo ok` is always OK) and a `#` makes
+ * the whole line a comment (nothing runs: a 10-minute timeout).
  */
 export function parseSetupMode(input: { setupCommand: string | undefined; worktree: boolean }): SetupMode {
 	const { setupCommand, worktree } = input;
@@ -71,12 +74,19 @@ export function parseSetupMode(input: { setupCommand: string | undefined; worktr
 	}
 	if (command === SETUP_AUTO) return { kind: "auto" };
 	if (/[\r\n]/.test(command)) {
-		throw HerdrToolsError.validation("herdr_dispatch setupCommand", "una sola línea, por favor (recibido con saltos): encadena con && o ;");
+		throw HerdrToolsError.validation("herdr_dispatch setupCommand", "una sola línea, por favor (recibido con saltos): encadena con &&");
 	}
 	const literal = command.replace(/(?:\s*;)+$/, "");
+	const quoted = JSON.stringify(setupCommand);
+	if (literal.startsWith("#")) {
+		throw HerdrToolsError.validation(`herdr_dispatch setupCommand ${quoted}`, 'empieza por "#": en el shell es un comentario y nada correría (moriría en el timeout de 10 min)');
+	}
+	if (literal.includes(";")) {
+		throw HerdrToolsError.validation(`herdr_dispatch setupCommand ${quoted}`, 'lleva ";": el sentinel solo certifica el último comando simple (npm ci; echo ok daría OK aunque npm ci fallara) — encadena con &&');
+	}
 	const open = literal.match(/(&&|\|\||[&|\\])$/)?.[1];
 	if (open !== undefined) {
-		throw HerdrToolsError.validation(`herdr_dispatch setupCommand ${JSON.stringify(setupCommand)}`, `termina en "${open}": el comando queda incompleto y no se puede certificar su fin`);
+		throw HerdrToolsError.validation(`herdr_dispatch setupCommand ${quoted}`, `termina en "${open}": el comando queda incompleto y no se puede certificar su fin`);
 	}
 	return { kind: "literal", command: literal };
 }

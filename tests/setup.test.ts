@@ -65,7 +65,7 @@ describe("parseSetupMode (pura)", () => {
 
 	it("varias líneas → error temprano (el panel teclea una sola línea: las primeras correrían sin certificar su fin)", () => {
 		for (const multi of ["npm ci\nnpm run build", "npm ci\rmore"]) {
-			expect(() => parseSetupMode({ setupCommand: multi, worktree: true })).toThrow(/^herdr-tools: herdr_dispatch setupCommand — una sola línea, por favor \(recibido con saltos\): encadena con && o ;$/);
+			expect(() => parseSetupMode({ setupCommand: multi, worktree: true })).toThrow(/^herdr-tools: herdr_dispatch setupCommand — una sola línea, por favor \(recibido con saltos\): encadena con &&$/);
 		}
 	});
 
@@ -73,6 +73,22 @@ describe("parseSetupMode (pura)", () => {
 		for (const [literal, tail] of [["npm ci &&", "&&"], ["npm ci |", "|"], ["npm ci &", "&"], ["npm ci \\", "\\"]]) {
 			expect(() => parseSetupMode({ setupCommand: literal, worktree: true })).toThrow(`herdr-tools: herdr_dispatch setupCommand ${JSON.stringify(literal)} — termina en "${tail}": el comando queda incompleto y no se puede certificar su fin`);
 		}
+	});
+
+	it("con `;` dentro → error temprano (el sentinel solo certifica el ÚLTIMO comando simple: `npm ci; echo ok` da OK aunque npm ci falle)", () => {
+		for (const literal of ["npm ci; echo ok", "npm ci ; echo ok", "npm ci; echo ok ;", "a;b;c"]) {
+			expect(() => parseSetupMode({ setupCommand: literal, worktree: true })).toThrow(
+				`herdr-tools: herdr_dispatch setupCommand ${JSON.stringify(literal)} — lleva ";": el sentinel solo certifica el último comando simple (npm ci; echo ok daría OK aunque npm ci fallara) — encadena con &&`,
+			);
+		}
+	});
+
+	it("empieza por # → error temprano (comentario: nada correría y el setup moriría en el timeout de 10 min)", () => {
+		for (const literal of ["# npm ci", "   #npm ci"]) {
+			expect(() => parseSetupMode({ setupCommand: literal, worktree: true })).toThrow(`herdr-tools: herdr_dispatch setupCommand ${JSON.stringify(literal)} — empieza por "#": en el shell es un comentario y nada correría (moriría en el timeout de 10 min)`);
+		}
+		// a `#` that is not a comment start (inside a word) is the user's business
+		expect(parseSetupMode({ setupCommand: "npm ci --tag v1#2", worktree: true })).toEqual({ kind: "literal", command: "npm ci --tag v1#2" });
 	});
 
 	it("sin worktree y omitido → none (cero regresión: nada que ejecutar)", () => {
