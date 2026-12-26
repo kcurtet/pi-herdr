@@ -423,9 +423,17 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		try {
 			return { code: 0, stdout: execFileSync("git", args, { encoding: "utf8" }), stderr: "" };
 		} catch (err) {
-			const failed = err as { status?: number; stdout?: string; stderr?: string };
-			return { code: failed.status ?? 1, stdout: failed.stdout ?? "", stderr: failed.stderr ?? "" };
+			return gitFailure(err);
 		}
+	}
+
+	/** What `execFileSync` throws when git exits non-zero, read through a guard (never a cast): exit status, output, error output — or "1" and nothing. */
+	function gitFailure(err: unknown): { code: number; stdout: string; stderr: string } {
+		const thrown: object = typeof err === "object" && err !== null ? err : {};
+		const code = "status" in thrown && typeof thrown.status === "number" ? thrown.status : 1;
+		const stdout = "stdout" in thrown && typeof thrown.stdout === "string" ? thrown.stdout : "";
+		const stderr = "stderr" in thrown && typeof thrown.stderr === "string" ? thrown.stderr : "";
+		return { code, stdout, stderr };
 	}
 
 	function createWorktree(params: Record<string, unknown>): FakeReply {
@@ -679,9 +687,15 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		const paneId = String(req.params.pane_id);
 		if (!paneExists(paneId)) return paneNotFound(paneId);
 		if (heldWaits.has(paneId)) {
-			// Parked: matched when released, against the output the pane shows THEN
-			return new Promise<FakeReply>((resolve) => heldWaits.set(paneId, () => resolve(waitForOutput(req) as FakeReply)));
+			// Parked: matched when released (no longer held by then), against the output the pane shows THEN
+			return new Promise<FakeReply>((resolve) => heldWaits.set(paneId, () => resolve(matchOutput(req))));
 		}
+		return matchOutput(req);
+	}
+
+	/** The synchronous answer to `pane.wait_for_output`: the pane's window against the asked substring or regex. */
+	function matchOutput(req: FakeRequest): FakeReply {
+		const paneId = String(req.params.pane_id);
 		const match = req.params.match;
 		if (!isRecord(match) || typeof match.value !== "string") {
 			return { error: { code: "invalid_request", message: "invalid request: missing field `match`" } };
