@@ -117,10 +117,14 @@ export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Prom
 			return { ...base, outcome: "timeout", text: `${describeState(receiver, state)} no asentó en ${timeoutMs} ms (estado actual: ${state}). Sus últimas líneas:\n\n${last}\n\nLa pregunta sigue en su turno; no queda ninguna pregunta en vuelo.` };
 		}
 		const { answer, echoFound } = turnAfter(last, question);
-		// No echo of the question in the read (the turn before ended between `agent.get` and the wait: the question
-		// started a turn nobody waited for, or its echo fell out of the window): what follows may be the PREVIOUS turn.
-		const head = echoFound ? `Respuesta de ${describeState(receiver, state)}:` : `⚠ ${describeState(receiver, state)}: sin eco de la pregunta en su lectura — lo que sigue puede ser el turno ANTERIOR, no la respuesta (el turno que la pregunta arrancó puede no haber asentado antes de esta lectura; compruébalo con herdr_read).`;
-		return { ...base, outcome: "answered", answer, echoFound, text: `${head}\n\n${answer}` };
+		// The echo missing, or nothing after it (seen live once: the read at `done` did not carry the answer yet): what
+		// follows is not sold as the answer — the previous turn at best, nothing at worst — and the text says so.
+		const head = !echoFound
+			? `⚠ ${describeState(receiver, state)}: sin eco de la pregunta en su lectura — lo que sigue puede ser el turno ANTERIOR, no la respuesta (el turno que la pregunta arrancó puede no haber asentado antes de esta lectura; compruébalo con herdr_read).`
+			: answer.trim() === ""
+				? `⚠ ${describeState(receiver, state)}: la pregunta está en su lectura pero no hay nada tras su eco — su turno puede no haber terminado de pintarse al leerlo: compruébalo con herdr_read o pregunta de nuevo.`
+				: `Respuesta de ${describeState(receiver, state)}:`;
+		return { ...base, outcome: "answered", answer, echoFound, text: answer.trim() === "" ? head : `${head}\n\n${answer}` };
 	} finally {
 		inFlight.delete(paneId);
 	}

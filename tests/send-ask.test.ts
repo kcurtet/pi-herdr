@@ -600,6 +600,21 @@ describe("herdr_ask", () => {
 		expect(out.text).toMatch(/^⚠ beta \(w2:p1, done\): sin eco de la pregunta en su lectura — /);
 	});
 
+	it("el eco está pero no hay NADA tras él (visto en vivo una vez: la lectura a done no traía aún la respuesta) → ⚠ y no un `Respuesta de` vacío", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		server.setReads({ ...server.reads(), "w2:p1": paneAfterQuestion(QUESTION, "") });
+		const r = rig(server);
+		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?" }, { env: r.env, lifecycle: r.lifecycle });
+		await requested(server, "agent.prompt");
+		server.setStatus("w2:p1", "done");
+		const out = await pending;
+		expect(out).toMatchObject({ outcome: "answered", echoFound: true, answer: "" });
+		expect(out.text).toBe(
+			"⚠ beta (w2:p1, done): la pregunta está en su lectura pero no hay nada tras su eco — su turno puede no haber terminado de pintarse al leerlo: compruébalo con herdr_read o pregunta de nuevo.",
+		);
+	});
+
 	it("receptor working: la pregunta entra como steering (agent.prompt sin wait) y agent.wait {until, timeout} hasta su asentamiento", async () => {
 		const server = await startFakeHerdr();
 		fake = server;
