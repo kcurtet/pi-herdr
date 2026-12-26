@@ -75,13 +75,20 @@ export interface WaitAgentOptions {
 	timeoutMs: number;
 }
 
-/** `agent.wait {target, until, timeout_ms}` → `{type:"wait_matched", event}`; a timeout is a herdr error. */
+/**
+ * `agent.wait {target, until, timeout_ms}`. The schema promises `{type:"wait_matched", event}`;
+ * the live 0.9.5 server answered `{type:"agent_info", agent}` with the agent at the matched
+ * state (verified). Both are accepted and normalized to the status-change event.
+ */
 export async function waitAgent(transport: Transport, opts: WaitAgentOptions): Promise<EventEnvelope> {
 	const result: unknown = await transport.request("agent.wait", { target: opts.target, until: opts.until, timeout_ms: opts.timeoutMs });
-	if (!isRecord(result) || result.type !== "wait_matched" || !isRecord(result.event)) {
-		throw HerdrToolsError.validation("herdr agent.wait", `respuesta malformada (esperado wait_matched.event): ${peek(result)}`);
+	if (isRecord(result) && result.type === "wait_matched" && isRecord(result.event) && typeof result.event.event === "string") {
+		return { event: result.event.event, data: result.event.data };
 	}
-	return { event: String(result.event.event), data: result.event.data };
+	if (isRecord(result) && result.type === "agent_info") {
+		return { event: "pane_agent_status_changed", data: parseAgentInfo(result, "agent.wait", "agent_info") };
+	}
+	throw HerdrToolsError.validation("herdr agent.wait", `respuesta malformada (esperado wait_matched.event o agent_info.agent): ${peek(result)}`);
 }
 
 export interface PromptAgentOptions {

@@ -131,6 +131,20 @@ describe("agent.start / agent.prompt against the fake server", () => {
 		expect((err as HerdrMethodError).message).toMatch(/^herdr-tools: herdr agent\.prompt: agent_blocked — /);
 	});
 
+	it("waitAgent sends {target, until, timeout_ms}; accepts the live agent_info shape and the schema's wait_matched", async () => {
+		fake = await startFakeHerdr();
+		const c = client(fake);
+		const { paneId } = await c.createTab({ cwd: "/tmp", label: "x", workspaceId: "w1" });
+		await c.startAgent({ name: "t-uno", kind: "pi", paneId, args: [], timeoutMs: 60_000 });
+		const event = await c.waitAgent({ target: "t-uno", until: ["idle", "done", "blocked"], timeoutMs: 5_000 });
+		expect(fake.requests[3]?.params).toEqual({ target: "t-uno", until: ["idle", "done", "blocked"], timeout_ms: 5_000 });
+		expect(event).toMatchObject({ event: "pane_agent_status_changed", data: { pane_id: paneId, agent_status: "idle" } });
+		fake.on("agent.wait", () => ({ result: { type: "wait_matched", event: { event: "pane_agent_status_changed", data: { pane_id: paneId, agent_status: "idle" } } } }));
+		expect(await c.waitAgent({ target: "t-uno", until: ["idle"], timeoutMs: 5_000 })).toEqual({ event: "pane_agent_status_changed", data: { pane_id: paneId, agent_status: "idle" } });
+		fake.on("agent.wait", () => ({ result: { type: "something_else" } }));
+		await expect(c.waitAgent({ target: "t-uno", until: ["idle"], timeoutMs: 5_000 })).rejects.toThrow(/^herdr-tools: herdr agent\.wait — respuesta malformada/);
+	});
+
 	it("duplicate name → herdr error with its code", async () => {
 		fake = await startFakeHerdr();
 		const c = client(fake);
