@@ -149,7 +149,9 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 	await client.sendText(paneId, plan.command);
 	await client.sendKeys(paneId, ["enter"]);
 
-	const base = { paneId, own, matchedLine: null as string | null, waitedMs: 0, output: [] as string[] };
+	const matchedLine: string | null = null;
+	const output: string[] = [];
+	const base = { paneId, own, matchedLine, waitedMs: 0, output };
 	if (!plan.wait) {
 		const text = `Ejecutado en ${paneId}: ${plan.command} (fire-and-forget; usa waitOutput si necesitas su salida).${own ? ` Pane propio ${paneId}: queda abierto — ciérralo con herdr_close.` : ""}`;
 		return { ...base, closed: false, timedOut: false, text };
@@ -170,7 +172,7 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 	}
 	const waitedMs = Math.max(0, now() - started);
 	const rawLines = rawWindowFor(plan.wait.lines);
-	const output = lastCleanLines(timedOut ? (await client.readPane(paneId, { rawLines, source: "recent" })).text : matched?.read.text ?? "", plan.wait.lines);
+	const lines = lastCleanLines(timedOut ? (await client.readPane(paneId, { rawLines, source: "recent" })).text : matched?.read.text ?? "", plan.wait.lines);
 	const notes: string[] = [];
 	if (own) {
 		if (plan.keep) notes.push(`pane propio ${paneId} conservado: ciérralo con herdr_close`);
@@ -186,8 +188,8 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 		timedOut,
 		waitedMs,
 		matchedLine: timedOut ? null : (matched?.matched_line ?? null),
-		output,
-		text: [head, "", ...(output.length > 0 ? output : ["(sin salida capturada)"]), ...(notes.length > 0 ? ["", ...notes.map((n) => `(${n})`)] : [])].join("\n"),
+		output: lines,
+		text: [head, "", ...(lines.length > 0 ? lines : ["(sin salida capturada)"]), ...(notes.length > 0 ? ["", ...notes.map((n) => `(${n})`)] : [])].join("\n"),
 	};
 }
 
