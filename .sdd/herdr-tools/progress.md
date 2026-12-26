@@ -46,3 +46,11 @@ Spec: #32 (kcurtet/pi-herdr) · Rama de integración: `feat/herdr-api` (main int
 ## Verificación por ticket
 
 `npm test` (vitest + fake herdr sobre socket unix) · `npm run typecheck` · typecheck contra el pi real 1.12.0 (tsconfig temporal con `paths` al install; los worktrees instalan pi 1.4.0) · greps: sin `as any`/`console.` en src, sin import de pi en src, sin CLI/child_process — excepción #38: `src/lifecycle/git.ts` corre `git` con `execFile` sin shell (spec §5.4: git real desde el proceso), única puerta a git.
+
+## Cierre del ciclo (2026-12-26)
+
+- **Estado al cierre**: `feat/herdr-api` @ `0d9ac73` con #33–#41 integrados (cada uno con review de contexto fresco y MERGE, o MERGE_TRAS_PULIR cerrado en una ronda de pulido). Suite 483/483, `npm run typecheck` 0, typecheck contra pi 1.12.0 0, greps limpios. `main` intacto (`d9e72b8`) hasta la decisión de integración de Kevin; la instalación de pi carga hoy el paquete desde `main` (`git:github.com/kcurtet/pi-herdr`), por eso la extensión nueva no está activa todavía.
+- **Rulings del orquestador que debe conocer quien lea este ledger** (detalle en «Rulings y desviaciones»): `interrupt: true` envía un `enter` automático tras el abort (D-a, opción a); `blocked` no es observable con pi en herdr 0.9.5 y se cubre solo con el fake (D-b); la cola de un receptor entrega también en `done`; `||` en el literal del setup no se rechaza y `;`/`#` sí (también entre comillas); el trailer del encargo solo va cuando el hijo lleva la extensión y hay `HERDR_PANE_ID`.
+- **Pendiente del paso a `main`** (criterio 2 de #41): parchear `~/.pi/agent/AGENTS.md` (hunk de `docs/migration-agents-md.md`) y `~/.pi/agent/pi-hermes-memory/USER.md:369` en el mismo paso en que `main` pasa a `herdr_*`; después `pi update --extensions`.
+- **Decisiones abiertas para Kevin**: #51 (workspace «<repo>» que deja `worktree.create`), #52 (avisos del shutdown invisibles en el TUI de pi 1.12.0), reportar upstream el `WARN PaneDied for unknown pane` (herdrdev/herdr).
+- **Minors diferidos → issues**: #42 (refactor firmas/constantes), #43 (reloj real, `typecheck:pi`), #44, #45, #46, #47, #48, #49, #50 (residuales por ticket), #53 (descripción de `taskRef`). Los issues previos a la spec (#22–#29) quedan como estaban.
