@@ -7,8 +7,9 @@ Spec: #32 (kcurtet/pi-herdr) · Rama de integración: `feat/herdr-api` (main int
 | Ticket | Estado | Rama / commit | Notas |
 |---|---|---|---|
 | #33 status / read | integrado | `867e691` | residual de refactor → #42 |
-| #34 dispatch / lifecycle | en pulido (ronda 3) | `hd/herdr-34-dispatch` (base 867e691) | 2 reviews frescos: MERGE-tras-pulido |
-| #35 send / ask · #36 persistencia · #37 close genérico · #38 worktree · #39 flags · #40 trailer · #41 main | pendientes | | aristas: 34→{35,36,37,39}; 38←37; 40←34+39; 41←todos |
+| #34 dispatch / lifecycle | integrado | `6725501` (merge de `hd/herdr-34-dispatch`, 30 commits) | 4 rondas de review; en vivo 4/4 topologías; residuales → #43, #44 |
+| #35 watch/unwatch · #36 persistencia | en marcha (en paralelo, worktrees `herdr-35-watch` / `herdr-36-registry`) | base `6725501` | briefs: `/tmp/herdr-briefs/` |
+| #37 open/run/keys + close genérico · #38 worktree · #39 flags · #40 send/ask + trailer · #41 cierre | pendientes | | aristas: 34→{35,36,37,39}; 38←37; 40←34+39; 41←todos |
 
 ## Rulings y desviaciones
 
@@ -19,7 +20,9 @@ Spec: #32 (kcurtet/pi-herdr) · Rama de integración: `feat/herdr-api` (main int
 - 2026-12-26 (#34): `events_lost` no existe en schema ni binario → modelado según la doc (error con el id de la suscripción + cierre → resubscribe + snapshot).
 - 2026-12-26 (#34): `pane.agent_status_changed` exige `pane_id` (no hay global) → suscripción global (kinds genéricos) + una por pane vivo; el evento solo invalida, la autoridad es el snapshot.
 - 2026-12-26 (#34): el atasco de `launch_pending` de la ronda 1 (3/3) no fue reproducible (10/10 sondas OK, incluida la secuencia exacta) → ambiental. Ante recurrencia: `agent.explain` + `agent.get` + timestamp UTC para correlacionar con `~/.config/herdr/herdr-server.log` (log en UTC; local = UTC+1).
-- Pendiente de decisión de Kevin: (a) un pi que arranca `blocked` cuenta como listo-para-prompt (evita rollback a los 60 s); (b) la salida del settle incluye el eco del encargo (contrato "últimas N líneas"; #40 trailer lo revisa).
+- 2026-12-26 (#34, Kevin): (a) readiness = `interactive_ready === true` **o** `agent_status === "blocked"` (un pi que arranca blocked cuenta como listo-para-prompt); (c) el settle conserva el eco del encargo (contrato "últimas N líneas"; #40 lo revisa con el trailer).
+- 2026-12-26 (#34): `SLOW_REQUEST_TIMEOUT_MS = 300_000` (máximo de `agent.wait {timeout_ms}`) como constante propia del transporte lento; `AGENT_READY_WAIT_MS` solo para readiness. Registros vivos dejados por un rollback fallido se vigilan solo para `gone`. Historia sin reescribir: el mensaje de `dc7dd69` ("verificado en vivo") era falso, lo subsanó `c7a8d56`.
+- 2026-12-26 (#34, proceso): tras un 429 de un builder, "continua" de Kevin = cuota restablecida (misma cuota que el orquestador) → reutilizar el agente vivo con `dispatch_prompt`; reviews y verificaciones por agentes visibles (`dispatch`), no por delegates invisibles.
 
 ## Verificación por ticket
 
