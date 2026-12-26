@@ -1,6 +1,6 @@
 # pi-herdr — `herdr-tools`
 
-A [pi](https://github.com/earendil-works/pi) extension to **operate [herdr](https://github.com/kcurtet/herdr) from an agent**: see how every agent and pane is doing, launch agents with a task in one call, read their output, let two agents talk to each other, close what is done. One tool call per intention, answers already digested for the model.
+A [pi](https://github.com/earendil-works/pi) extension to **operate [herdr](https://github.com/herdrdev/herdr) from an agent**: see how every agent and pane is doing, launch agents with a task in one call, read their output, let two agents talk to each other, close what is done. One tool call per intention, answers already digested for the model.
 
 - **11 tools, one family**: `herdr_status`, `herdr_read`, `herdr_dispatch`, `herdr_open`, `herdr_run`, `herdr_keys`, `herdr_close`, `herdr_send`, `herdr_ask`, `herdr_watch`, `herdr_unwatch` — plus the `/herdr` command for the dispatch defaults.
 - **Events, not polling**: one `events.subscribe` connection per pi session; every pushed line is a signal to re-read the snapshot. A dispatched agent's `settled` / `blocked` / `gone` arrives as a message that starts a turn of an idle orchestrator.
@@ -23,7 +23,7 @@ Everything a tool returns is text for the model, **in Spanish** (it is what pi s
 ## Load it
 
 ```bash
-pi install git:github.com/kcurtet/pi-herdr   # once (already in ~/.pi/agent/settings.json on Kevin's machine)
+pi install git:github.com/kcurtet/pi-herdr   # once (it is a package of ~/.pi/agent/settings.json on this machine)
 pi update --extensions                        # reconcile the installed checkout after main moves
 pi -e /path/to/checkout/index.ts              # try a branch for one invocation, no settings change
 ```
