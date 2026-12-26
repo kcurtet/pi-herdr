@@ -475,6 +475,7 @@ describe("planDispatch (pure) and herdr_close", () => {
 			setup: { kind: "none" },
 			piArgs: ["--no-skills", "--no-extensions", "--no-context-files"],
 			ignoredConfigFlags: [],
+			carriesSelf: false, // this rig's entry file points nowhere: nothing is injected
 		});
 		expect(r.plan({ task: "hola mundo", name: " ok-name " })?.name).toBe("ok-name");
 	});

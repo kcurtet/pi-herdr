@@ -1,0 +1,38 @@
+/**
+ * The receiver of a message or a question (`to` of `herdr_send` / `herdr_ask`, spec
+ * §4): an agent name or a pane_id, "tal como salen en herdr_status". Decided on the
+ * snapshot before anything is sent; a target that is not an agent is an error that
+ * lists what IS there, so the model can retry.
+ */
+import { HerdrToolsError } from "../errors.ts";
+import type { AgentInfo, AgentStatus, SessionSnapshot } from "../herdr-types.ts";
+import { describeAgents } from "./format.ts";
+
+export interface Receiver {
+	agent: AgentInfo;
+	/** What the `agent.*` calls take: the name, else the pane_id. */
+	target: string;
+	/** How the answers name it: the name when it has one, else its pane. */
+	label: string;
+}
+
+/** The agent `to` names. Errors: this pi's own pane; a pane without an agent (a shell: nobody would read it); no such agent. */
+export function resolveReceiver(snapshot: SessionSnapshot, to: string, tool: string, env: Record<string, string | undefined>): Receiver {
+	const what = `${tool} to "${to}"`;
+	const byName = snapshot.agents.find((a) => a.name === to);
+	const agent = byName ?? snapshot.agents.find((a) => a.pane_id === to);
+	if (agent && agent.pane_id === env.HERDR_PANE_ID) {
+		throw HerdrToolsError.validation(what, `es tu propio panel (${agent.pane_id}${byName ? `, agente "${byName.name}"` : ""}): no te envías mensajes a ti mismo`);
+	}
+	if (!agent) {
+		const bare = snapshot.panes.some((p) => p.pane_id === to);
+		throw HerdrToolsError.validation(what, `${bare ? `${to} es un panel sin agente (un shell: no hay quien lo lea)` : "no existe"}; agentes: ${describeAgents(snapshot.agents)}`);
+	}
+	return { agent, target: agent.name ?? agent.pane_id, label: agent.name ?? agent.pane_id };
+}
+
+/** `<name> (<pane>, <estado>)`, or `<pane> (<estado>)` when it has no name. */
+export function describeState(receiver: Receiver, state: AgentStatus): string {
+	const { name, pane_id } = receiver.agent;
+	return name ? `${name} (${pane_id}, ${state})` : `${pane_id} (${state})`;
+}

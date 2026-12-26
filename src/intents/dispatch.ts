@@ -39,6 +39,7 @@ import type { InvalidationFeed } from "../state/feed.ts";
 import { isTopology, loadConfig, mergeInput, TOPOLOGIES, type DispatchDefaults } from "../config.ts";
 import { assertValidName, resolveAgentName } from "./names.ts";
 import { assertDirectory, effectiveTask, taskTitle } from "./task.ts";
+import { orchestratorIdentity, taskTrailer } from "./identity.ts";
 import { buildPiArgs } from "../piargs.ts";
 import { effectiveTiers } from "../tiers.ts";
 import { existsSync } from "node:fs";
@@ -163,6 +164,8 @@ interface Plan {
 	piArgs: string[];
 	/** Config keys that would have been pi flags, ignored because the agent is not a pi: reported, never fatal. */
 	ignoredConfigFlags: string[];
+	/** Whether the child gets THIS extension (kind pi, extensions ≠ true, the entry file on disk): then the task carries the trailer (§5.5). */
+	carriesSelf: boolean;
 }
 
 /** What a worktree dispatch resolved before anything was created (#38): the repository and the command its root pane will run. */
@@ -183,6 +186,9 @@ export async function dispatch(client: HerdrClient, args: DispatchArgs, env: Dis
 	const taskId = env.registry.reserveTaskId();
 	const snapshot = await client.snapshot();
 	const name = resolveAgentName({ task: plan.task, explicit: plan.name, taken: liveNames(snapshot.agents, env.registry), taskId });
+	// The trailer (§5.5) names the orchestrator as herdr sees it now: only a child that carries this extension can use it.
+	const self = orchestratorIdentity(snapshot, env.env);
+	const task = plan.carriesSelf && self.paneId ? `${plan.task}\n\n${taskTrailer(self)}` : plan.task;
 	// Reserved in the SAME synchronous block: a concurrent dispatch now sees it as taken.
 	// A directory left behind by an earlier dispatch of that name is never reused (said before the name is taken).
 	if (worktree) assertWorktreePathAbsent(worktreePathFor(worktree.repoRoot, name));
@@ -224,7 +230,7 @@ export async function dispatch(client: HerdrClient, args: DispatchArgs, env: Dis
 	try {
 		started = await startWhenPaneReady(client, { name, kind: plan.kind, paneId: created.paneId, args: piArgs, timeoutMs: AGENT_READY_WAIT_MS, retryMs: env.paneReadyRetryMs ?? PANE_READY_RETRY_MS }, env.paneReadyWaitMs ?? PANE_READY_WAIT_MS);
 		await waitInteractive(client, { name, waitMs: env.readyWaitMs ?? AGENT_READY_WAIT_MS, pollMs: env.readyPollMs ?? READY_POLL_MS });
-		initial = await promptWhenReady(client, { target: name, text: plan.task, retryMs: env.promptRetryMs ?? PROMPT_RETRY_MS }, env.promptWaitMs ?? PROMPT_WAIT_MS);
+		initial = await promptWhenReady(client, { target: name, text: task, retryMs: env.promptRetryMs ?? PROMPT_RETRY_MS }, env.promptWaitMs ?? PROMPT_WAIT_MS);
 	} catch (err) {
 		if (err instanceof HerdrMethodError && err.code === AGENT_BLOCKED && started) {
 			initialBlocked = true;
@@ -331,7 +337,9 @@ export function planDispatch(args: DispatchArgs, env: DispatchEnv, defaults: Dis
 			: [];
 	// Pi flags set in the CONFIG with another kind: the file never breaks a dispatch (config.ts), so they are only reported.
 	const ignoredConfigFlags = kind === DEFAULT_KIND ? [] : CONFIG_FLAG_KEYS.filter((key) => defaults[key] !== undefined);
-	return { task, title: taskTitle(task), name, cwd, topology, topologyGiven, kind, keepOpen: merged.keepOpen === true, worktree, setup, piArgs, ignoredConfigFlags };
+	// With `extensions: true` nothing is injected (piargs.ts): the child may not have the herdr tools, so no trailer.
+	const carriesSelf = kind === DEFAULT_KIND && merged.extensions !== true && !!env.selfExtension && existsSync(env.selfExtension);
+	return { task, title: taskTitle(task), name, cwd, topology, topologyGiven, kind, keepOpen: merged.keepOpen === true, worktree, setup, piArgs, ignoredConfigFlags, carriesSelf };
 }
 
 /** Empty or absent = the builtin (false); anything but a boolean is refused by name. */
