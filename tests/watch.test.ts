@@ -6,7 +6,7 @@ import { unwatch, watch } from "../src/intents/watch.ts";
 import { createLifecycle, type DispatchLifecycle, type LifecycleNotification } from "../src/lifecycle/lifecycle.ts";
 import { DispatchRegistry } from "../src/lifecycle/registry.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription, type InvalidationFeed } from "../src/state/feed.ts";
-import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 
 let fake: FakeHerdr | undefined;
 /** Every feed a harness created: stopped after the test so no socket outlives it. */
@@ -431,6 +431,35 @@ describe("herdr_watch", () => {
 		release();
 		await h.settled();
 		expect(h.notes).toEqual([]);
+	});
+
+	it("an explicit label that would name more than one agent is an error BEFORE anything is watched (a label is for one agent)", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await expect(watch(h.client, { targets: ["beta", "w2:p2"], label: "ajeno" }, watchDeps(h))).rejects.toThrow(
+			/^herdr-tools: herdr_watch label — "ajeno" nombraría a 2 agentes: beta \(w2:p1\), w2:p2; un label es para un agente: pasa un solo target u omite label$/,
+		);
+		expect(h.lifecycle.watches()).toEqual([]);
+	});
+
+	it("two targets of ONE call whose default label is the same: their notices say who is who in the header, nothing else changes", async () => {
+		fake = await startFakeHerdr();
+		const snap = sampleSnapshot();
+		snap.agents = snap.agents.map((a) => (a.pane_id === "w2:p2" ? { ...a, agent: "pi" } : a)); // same kind + cwd basename as beta → both `pi nyx`
+		fake.setSnapshot(snap);
+		const h = harness(fake);
+		await h.feed.start();
+		const result = await watch(h.client, { targets: ["beta", "w2:p2"] }, watchDeps(h));
+		expect(result.text).toBe("Vigilando pi nyx (beta, w2:p1)\nVigilando pi nyx (w2:p2)"); // the answer already names both
+		await waitUntil(() => fake!.subscriptions.flat().filter((s) => s.pane_id).length === 2, "both status subscriptions");
+		await h.settled();
+		fake.setStatus("w2:p1", "working");
+		fake.setStatus("w2:p2", "working");
+		await h.settled();
+		fake.setStatus("w2:p1", "idle");
+		fake.setStatus("w2:p2", "idle");
+		const notes = await h.until(2);
+		expect(notes.map((n) => n.content.split("\n")[0])).toEqual(["[pi nyx (beta)] settled (idle)", "[pi nyx (w2:p2)] settled (idle)"]);
 	});
 });
 

@@ -78,8 +78,8 @@ export async function watch(client: HerdrClient, args: WatchArgs, env: WatchEnv)
 	// Decided on the snapshot BEFORE a watch is added (spec §6.3): the only effect of this call is
 	// the watches themselves, so a refused target refuses the whole call — even mixed with foreign ones.
 	const snapshot = await client.snapshot();
-	// A foreign agent to watch, with the label its notifications will use.
-	const resolved: { agent: AgentInfo; label: string; keep: boolean }[] = [];
+	// A foreign agent to watch, with the label (and notice header) its notifications will use.
+	const resolved: { agent: AgentInfo; label: string; keep: boolean; header?: string }[] = [];
 	const panes = new Set<string>();
 	const notFound: string[] = [];
 	const refused: string[] = [];
@@ -100,9 +100,21 @@ export async function watch(client: HerdrClient, args: WatchArgs, env: WatchEnv)
 		else resolved.push({ agent, label: givenLabel || defaultWatchLabel(agent), keep });
 	}
 	if (refused.length > 0) throw HerdrToolsError.validation("herdr_watch targets", `${refused.join("; ")}; vigila solo agentes ajenos`);
+	// One label is for one agent. An explicit one naming several is refused before anything is watched;
+	// with the default, two targets of this call may share a label (same kind, same directory name): only
+	// then the notices' header says who is who.
+	const named = (agent: AgentInfo) => (agent.name ? `${agent.name} (${agent.pane_id})` : agent.pane_id);
+	if (givenLabel && resolved.length > 1) {
+		throw HerdrToolsError.validation("herdr_watch label", `"${givenLabel}" nombraría a ${resolved.length} agentes: ${resolved.map((r) => named(r.agent)).join(", ")}; un label es para un agente: pasa un solo target u omite label`);
+	}
+	if (!givenLabel) {
+		const sharing = new Map<string, number>();
+		for (const r of resolved) sharing.set(r.label, (sharing.get(r.label) ?? 0) + 1);
+		for (const r of resolved) if ((sharing.get(r.label) ?? 0) > 1) r.header = `${r.label} (${r.agent.name ?? r.agent.pane_id})`;
+	}
 	const watching: Watched[] = [];
-	for (const { agent, label, keep } of resolved) {
-		await env.lifecycle.watch({ watch: { paneId: agent.pane_id, agent: agent.name ?? undefined, label, keep }, initial: agent.agent_status });
+	for (const { agent, label, keep, header } of resolved) {
+		await env.lifecycle.watch({ watch: { paneId: agent.pane_id, agent: agent.name ?? undefined, label, keep, header }, initial: agent.agent_status });
 		watching.push({ label, agent: agent.name ?? null, paneId: agent.pane_id, keep });
 	}
 	const available = `Disponibles: ${describeAgents(snapshot.agents)}`;

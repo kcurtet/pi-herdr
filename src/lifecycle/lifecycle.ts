@@ -26,7 +26,7 @@ import { lastCleanLines, rawWindowFor, READ_DEFAULT_LINES } from "../readclean.t
 import { type CloseOutcome, type DispatchRecord, DispatchRegistry } from "./registry.ts";
 import { blockedNotice, goneNotice, KEEP_OPEN_NOTE, NO_OUTPUT, settledNotice, unreadableOutput, watchBlockedNotice, WATCH_KEEP_NOTE, watchGoneNotice } from "./notify.ts";
 import { diffSnapshot, isSettleCandidate, type LastStatus, type Transition } from "./transitions.ts";
-import { type Watch, WatchList } from "./watch.ts";
+import { type Watch, watchHeader, WatchList } from "./watch.ts";
 
 export type DispatchNotification =
 	| { kind: "settled"; agent: string; state: AgentStatus; keepOpen: boolean; content: string }
@@ -184,7 +184,7 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 				deps.emit({ kind: "gone", agent: rec.agent, content: goneNotice(rec.agent, transition.reason) });
 			}
 			if (watch) {
-				deps.emit({ kind: "gone", watch, content: watchGoneNotice(watch.label, transition.reason) });
+				deps.emit({ kind: "gone", watch, content: watchGoneNotice(watchHeader(watch), transition.reason) });
 				removeWatch(watch);
 			}
 			void deps.onWatchedChanged?.();
@@ -222,7 +222,7 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 	async function notifyWatchBlocked(watch: Watch): Promise<void> {
 		const output = await readSettleOutput(watch.agent ?? watch.paneId, watch.paneId);
 		if (!isCurrent(watch)) return;
-		deps.emit({ kind: "blocked", watch, content: watchBlockedNotice(watch.label, output) });
+		deps.emit({ kind: "blocked", watch, content: watchBlockedNotice(watchHeader(watch), output) });
 	}
 
 	/**
@@ -263,7 +263,7 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 	async function settleWatch(watch: Watch, state: AgentStatus): Promise<void> {
 		const output = await readSettleOutput(watch.agent ?? watch.paneId, watch.paneId);
 		if (!isCurrent(watch)) return;
-		deps.emit({ kind: "settled", watch, state, content: settledNotice(watch.label, state, { output, notes: watch.keep ? [WATCH_KEEP_NOTE] : [] }) });
+		deps.emit({ kind: "settled", watch, state, content: settledNotice(watchHeader(watch), state, { output, notes: watch.keep ? [WATCH_KEEP_NOTE] : [] }) });
 		if (!watch.keep) removeWatch(watch);
 	}
 

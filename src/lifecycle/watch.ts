@@ -13,6 +13,16 @@ export interface Watch {
 	label: string;
 	/** false (default): the watch ends with the first settle; true: every settle notifies. */
 	keep: boolean;
+	/**
+	 * What the notices put in brackets when the label alone would be ambiguous (two watches of one
+	 * call with the same default label): `<label> (<agent>|<pane>)`. Otherwise the label is used as is.
+	 */
+	header?: string;
+}
+
+/** The subject of a watch's notices: `[<header>]`, or `[<label>]` when the label says enough. */
+export function watchHeader(watch: Watch): string {
+	return watch.header ?? watch.label;
 }
 
 /** Watches keyed by pane; addressed by agent name or pane_id like every `target`. */
