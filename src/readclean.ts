@@ -13,8 +13,9 @@
  * parece statusline (`142/150 (94.7%)`, `$12.34 sin IVA`, `↑2 ↓1`) solo tiene
  * una. Por eso una MARCA exige ≥2 señales en la misma línea, y las líneas
  * débiles solo cuentan como chrome con una marca (no una regla: las reglas
- * pueden ser contenido) a ≤3 líneas. Sin testigos incondicionales por posición:
- * el mensaje final del agente vive justo al final del snapshot.
+ * pueden ser contenido) a ≤3 líneas. Los únicos testigos incondicionales son por
+ * patrón (`UI_LABEL`: etiquetas exactas del TUI), nunca por posición: el mensaje
+ * final del agente vive justo al final del snapshot.
  *
  * Además windowing: `rawWindowFor` (cuántas líneas crudas pedir para que queden N
  * limpias) y `lastCleanLines` (las últimas N líneas limpias, dedentadas) — lo que
@@ -26,6 +27,9 @@
  * ni los hard breaks de markdown (dos espacios finales): en un snapshot de
  * terminal ese whitespace es padding en el 99% de los casos.
  */
+
+/** Default de `lines` de herdr_read / herdr_status y de la salida de un settle. */
+export const READ_DEFAULT_LINES = 200;
 
 /** Línea-regla: separadores de caja repetidos, con borde derecho opcional. */
 const RULE = /^(?:[─━═]+)\s*│?$/;

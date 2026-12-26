@@ -9,12 +9,15 @@
  *   - a settle is `working → idle|done` only (no settle without a seen working);
  *   - before acting on a settle the agent is re-checked (`agent.get`): still
  *     working = blip, suppressed with zero effects;
+ *   - a record is marked closed only once its topology IS closed: a failed close
+ *     leaves it live (the settle says so) so `herdr_close` can retry;
  *   - a failure never eats a notification: it travels as a note in the event.
  */
 import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
+import { closeTopology } from "../client/topology.ts";
 import { HerdrUnavailableError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, AgentStatus } from "../herdr-types.ts";
-import { READ_DEFAULT_LINES } from "../intents/read.ts";
+import { READ_DEFAULT_LINES } from "../readclean.ts";
 import { lastCleanLines, rawWindowFor } from "../readclean.ts";
 import type { InvalidationFeed } from "../state/feed.ts";
 import { type CloseOutcome, type DispatchRecord, DispatchRegistry } from "./registry.ts";
@@ -159,11 +162,11 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		const output = await readSettleOutput(rec);
 		if (!rec.keepOpen) {
 			try {
-				await closeTarget(rec);
+				await closeTopology(client, rec);
+				registry.markClosed(rec.agent);
 			} catch (err) {
-				notes.push(`⚠ close de ${rec.topology} ${rec.targetId} falló: ${withoutPrefix(err)} — revisa el pane a mano`);
+				notes.push(`⚠ close de ${rec.topology} ${rec.targetId} falló: ${withoutPrefix(err)} — el despacho sigue vivo: ciérralo con herdr_close`);
 			}
-			registry.markClosed(rec.agent);
 		} else {
 			notes.push(KEEP_OPEN_NOTE);
 		}
@@ -183,18 +186,12 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		}
 	}
 
-	async function closeTarget(rec: DispatchRecord): Promise<void> {
-		if (rec.topology === "tab") await client.closeTab(rec.targetId);
-		else if (rec.topology === "pane") await client.closePane(rec.targetId);
-		else await client.closeWorkspace(rec.targetId);
-	}
-
 	async function close(name: string): Promise<CloseOutcome> {
 		const rec = registry.get(name);
 		if (!rec) return { name, outcome: "unknown", live: registry.live().map((r) => r.agent) };
 		if (rec.status === "closed") return { name, outcome: "already-closed" };
 		try {
-			await closeTarget(rec);
+			await closeTopology(client, rec);
 		} catch (err) {
 			return { name, outcome: "close-failed", error: withoutPrefix(err) };
 		}

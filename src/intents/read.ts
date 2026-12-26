@@ -14,9 +14,7 @@ import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
 import { HerdrMethodError, HerdrScreenUnreadableError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { looksLikePaneId } from "../herdr-types.ts";
 import { barePaneIds, describeAgents, parseLines, parseSource, WORKING_MARKER } from "./format.ts";
-import { lastCleanLines, rawWindowFor } from "../readclean.ts";
-
-export const READ_DEFAULT_LINES = 200;
+import { READ_DEFAULT_LINES, lastCleanLines, rawWindowFor } from "../readclean.ts";
 
 export interface ReadArgs {
 	target?: string;

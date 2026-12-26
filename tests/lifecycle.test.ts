@@ -162,6 +162,24 @@ describe("lifecycle: working → settle", () => {
 		expect(h.notes[1]).toMatchObject({ kind: "settled", state: "done" });
 	});
 
+	it("a settle whose close fails: the record stays LIVE (herdr_close can retry), the notification says so, and a later close works", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		const d = await dispatchedTab(h);
+		await h.settled();
+		fake.failOnce("tab.close", { code: "internal_error", message: "boom" });
+		fake.setStatus(d.paneId, "working");
+		await h.settled();
+		fake.setStatus(d.paneId, "done");
+		const [n] = await h.until(1);
+		expect(n?.kind).toBe("settled");
+		expect(n?.content).toMatch(/\n\n⚠ close de tab w1:t2 falló: herdr tab\.close: internal_error — boom — el despacho sigue vivo: ciérralo con herdr_close$/);
+		expect(h.registry.get(d.name)?.status).toBe("live");
+		expect(await h.lifecycle.close(d.name)).toEqual({ name: d.name, outcome: "closed", topology: "tab", targetId: d.tabId });
+		expect(h.registry.get(d.name)?.status).toBe("closed");
+	});
+
 	it("a settle whose read fails still notifies, saying why there is no output", async () => {
 		fake = await startFakeHerdr();
 		const h = harness(fake);
