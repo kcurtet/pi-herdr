@@ -98,6 +98,10 @@ function validList(v: unknown): v is string[] {
 	return Array.isArray(v) && v.every((x) => nonEmptyString(x));
 }
 
+export function isTopology(v: unknown): v is Topology {
+	return (TOPOLOGIES as readonly string[]).includes(v as string);
+}
+
 /** Tiers as the user may write them: each invalid field is dropped with a warning, the rest stands. */
 function validateTiers(raw: unknown, warnings: string[]): TierOverrides | undefined {
 	if (!isRecord(raw)) {
@@ -148,7 +152,7 @@ export function validateConfig(raw: unknown, unknown: (key: string) => string): 
 		else warnings.push(`${key}: valor no válido (${JSON.stringify(v)}; true | false | lista de nombres) — se ignora`);
 	}
 	if (raw.topology !== undefined) {
-		if ((TOPOLOGIES as readonly string[]).includes(raw.topology as string)) out.topology = raw.topology as Topology;
+		if (isTopology(raw.topology)) out.topology = raw.topology;
 		else warnings.push(`topology: "${String(raw.topology)}" no válido (${TOPOLOGIES.join("|")}) — se ignora`);
 	}
 	if (raw.kind !== undefined) {
@@ -339,7 +343,7 @@ export function parseConfigValue(key: ConfigKeyPath, raw: string): ParsedConfigV
 		return { ok: true, value: raw.split(/[,\s]+/).filter(Boolean) };
 	}
 	if (root === "topology") {
-		return (TOPOLOGIES as readonly string[]).includes(raw) ? { ok: true, value: raw } : { ok: false, why: `debe ser uno de ${TOPOLOGIES.join("|")}` };
+		return isTopology(raw) ? { ok: true, value: raw } : { ok: false, why: `debe ser uno de ${TOPOLOGIES.join("|")}` };
 	}
 	if (root === "keepOpen" || root === "worktree" || root === "contextFiles") {
 		const b = parseBool(raw);
@@ -357,10 +361,11 @@ export function withConfigValue(raw: Record<string, unknown>, key: ConfigKeyPath
 	const next: Record<string, unknown> = structuredClone(raw);
 	let node = next;
 	for (const step of key.path.slice(0, -1)) {
-		if (!isRecord(node[step])) node[step] = {};
-		node = node[step] as Record<string, unknown>;
+		const child: Record<string, unknown> = isRecord(node[step]) ? node[step] : {};
+		node[step] = child;
+		node = child;
 	}
-	node[key.path.at(-1) as string] = value;
+	node[key.path[key.path.length - 1]] = value;
 	return next;
 }
 
@@ -378,7 +383,7 @@ export function withoutConfigKey(raw: Record<string, unknown>, key: ConfigKeyPat
 		if (!isRecord(child)) return next;
 		node = child;
 	}
-	delete node[key.path.at(-1) as string];
+	delete node[key.path[key.path.length - 1]];
 	for (const [parent, step] of ancestors.reverse()) {
 		const child = parent[step];
 		if (!isRecord(child) || Object.keys(child).length > 0) break;

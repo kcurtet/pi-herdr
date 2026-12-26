@@ -59,9 +59,13 @@ function describe(v: unknown): string {
 	return JSON.stringify(v) ?? String(v);
 }
 
+function isNameList(v: unknown): v is string[] {
+	return Array.isArray(v) && v.every((x) => typeof x === "string" && x.trim().length > 0);
+}
+
 function parseListOrBool(key: "skills" | "extensions", v: unknown): boolean | string[] {
 	if (v === true || v === false) return v;
-	if (Array.isArray(v) && v.every((x) => typeof x === "string" && x.trim().length > 0)) return v as string[];
+	if (isNameList(v)) return v;
 	throw invalid(key, `debe ser true, false o una lista de nombres (recibido ${describe(v)})`);
 }
 
@@ -156,7 +160,7 @@ const GIT_SOURCE = /^git:(?<owner>[^/]+)\/(?<repo>[^/#?]+?)(?:\.git)?$/;
 function parseGitSource(src: string): ParsedSource | undefined {
 	const groups = (GIT_HOST_SOURCE.exec(src) ?? GIT_SOURCE.exec(src))?.groups;
 	if (!groups) return undefined;
-	return { host: groups.host ?? "github.com", owner: groups.owner as string, repo: groups.repo as string };
+	return { host: groups.host ?? "github.com", owner: groups.owner ?? "", repo: groups.repo ?? "" };
 }
 
 interface Settings {
