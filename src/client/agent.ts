@@ -92,7 +92,7 @@ export interface WaitAgentOptions {
  * `agent.wait {target, until, timeout_ms}`. The schema promises `{type:"wait_matched", event}`;
  * the live 0.9.5 server answered `{type:"agent_info", agent}` with the agent at the matched
  * state (verified). Both are accepted and normalized to the status-change event.
- * Nothing in #34 calls it: #35 (herdr_wait) does.
+ * Nothing in #34 calls it: #40 (herdr_ask) does.
  */
 export async function waitAgent(transport: Transport, opts: WaitAgentOptions): Promise<EventEnvelope> {
 	const result: unknown = await transport.request("agent.wait", { target: opts.target, until: opts.until, timeout_ms: opts.timeoutMs });

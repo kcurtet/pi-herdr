@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { HerdrMethodError } from "../src/errors.ts";
+import { PEEK_CHARS } from "../src/herdr-types.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 import { socketEventTransport, type EventConnection } from "../src/transport/events.ts";
 
@@ -250,7 +251,7 @@ describe("subscription connection (events.subscribe on a long-lived connection)"
 			while (events.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
 			conn.close();
 			expect(events).toEqual(["tab_closed"]);
-			expect(notices).toEqual([`línea no es JSON: ${"garbage".slice(0, 80)}`, 'línea no reconocida: {"type":"something_else","data":{"a":1}}']);
+			expect(notices).toEqual([`línea no es JSON: ${"garbage".slice(0, PEEK_CHARS)}`, 'línea no reconocida: {"type":"something_else","data":{"a":1}}']);
 			expect(closed).toEqual([]);
 		} finally {
 			await new Promise<void>((resolve) => server.close(() => resolve()));

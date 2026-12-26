@@ -335,7 +335,7 @@ async function feedNoteAfterDispatch(feed: InvalidationFeed): Promise<string | u
 		await feed.ensureRunning();
 		return undefined;
 	} catch (err) {
-		return `suscripción de eventos caída (${withoutPrefix(err)}): los eventos pueden no llegar hasta que se reconecte; se reintenta en la próxima tool call`;
+		return `suscripción de eventos caída (${withoutPrefix(err)}): los eventos pueden no llegar; el feed se re-arma en la próxima tool call exitosa`;
 	}
 }
 
