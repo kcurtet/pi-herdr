@@ -59,7 +59,7 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, op
 		env: herdrEnv,
 		run: (args) => dispatch(client, args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed, paneReadyWaitMs, promptWaitMs, readyWaitMs, paneReadyRetryMs, promptRetryMs, readyPollMs }),
 		plan: (args) => planDispatch(args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed }),
-		close: (args) => closeDispatches(client, lifecycle, registry, args),
+		close: (args) => closeDispatches({ client, lifecycle, registry }, args),
 		async until(count) {
 			const deadline = Date.now() + 2000;
 			while (notes.length < count) {

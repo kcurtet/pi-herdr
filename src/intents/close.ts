@@ -13,6 +13,13 @@ export interface CloseArgs {
 	targets?: string[];
 }
 
+/** What a close needs from the session: the herdr client, the lifecycle that owns the records, the registry. */
+export interface CloseDeps {
+	client: HerdrClient;
+	lifecycle: DispatchLifecycle;
+	registry: DispatchRegistry;
+}
+
 export function renderClose(outcome: CloseOutcome): string {
 	switch (outcome.outcome) {
 		case "closed":
@@ -31,7 +38,8 @@ export function resolveTargets(registry: DispatchRegistry, raw: string[]): strin
 	return raw.map((target) => registry.findByPane(target)?.agent ?? target);
 }
 
-export async function closeDispatches(client: HerdrClient, lifecycle: DispatchLifecycle, registry: DispatchRegistry, args: CloseArgs): Promise<string> {
+export async function closeDispatches(deps: CloseDeps, args: CloseArgs): Promise<string> {
+	const { client, lifecycle, registry } = deps;
 	const raw = (args.targets ?? []).map((t) => t.trim()).filter((t) => t !== "");
 	if (raw.length === 0) {
 		throw HerdrToolsError.validation("herdr_close targets", "vacío — pasa el nombre de un agente despachado por esta sesión (o su pane_id)");

@@ -280,7 +280,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
 		parameters: CloseParams,
 		async execute(_id, params) {
-			const text = await closeDispatches(client, lifecycle, registry, params);
+			const text = await closeDispatches({ client, lifecycle, registry }, params);
 			await rearmFeed();
 			return { content: [{ type: "text", text }], details: { targets: params.targets } };
 		},
