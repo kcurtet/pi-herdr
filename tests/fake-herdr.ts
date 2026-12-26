@@ -609,12 +609,27 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 
 	// ---- keys and output wait (#37; grammar and codes verified live against herdr 0.9.5) ----
 
-	/** A scripted setup (#38): the line typed into the pane makes it print its sentinel afterwards. */
+	/** Text typed into a pane (`pane.send_text`) and not yet submitted with Enter: the line a `pane.send_keys` submits. */
+	const typedLines = new Map<string, string>();
+
+	/**
+	 * A scripted setup (#38): the line typed into the pane (send_text + send_keys enter, or send_input) makes it
+	 * "print" its output and its sentinel line afterwards. Reads the pane as a terminal would show it: the line
+	 * after a `❯ ` prompt, then what the command printed, then the prompt again.
+	 */
 	function typedIntoPane(req: FakeRequest): void {
-		const paneId = String(req.params.pane_id);
+		const paneId = String(req.params.pane_id ?? "");
+		if (req.method === "pane.send_text") {
+			typedLines.set(paneId, `${typedLines.get(paneId) ?? ""}${String(req.params.text ?? "")}`);
+			return;
+		}
+		const keys = Array.isArray(req.params.keys) ? req.params.keys.map(String) : [];
+		const submitted = keys.includes("enter") || keys.includes("return");
+		if (!submitted) return;
+		const typed = String(req.params.text ?? typedLines.get(paneId) ?? "").trim();
+		typedLines.delete(paneId);
 		const scripted = scriptedSetups.get(paneId);
-		if (!scripted || req.method !== "pane.send_input") return;
-		const typed = String(req.params.text ?? "").trim();
+		if (!scripted) return;
 		const shown = (state.reads[paneId] ?? "").replace(/\n$/, "");
 		const output = [...scripted.output.split("\n"), ...(scripted.sentinel ? [scripted.sentinel] : [])].filter((line) => line !== "");
 		state.reads[paneId] = `${shown}\n❯ ${typed}\n${output.join("\n")}\n❯`;
