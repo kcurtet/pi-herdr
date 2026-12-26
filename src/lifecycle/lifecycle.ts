@@ -69,8 +69,13 @@ export interface DispatchLifecycle {
 	closeAll(): Promise<CloseOutcome[]>;
 	/** Panes with a live dispatch (the per-pane status subscriptions). */
 	watchedPaneIds(): string[];
-	/** `herdr_watch` (#35): starts watching a pane this session did not dispatch; same baseline as a dispatch — and an agent already blocked notifies at once. */
+	/** `herdr_watch` (#35), one target: same baseline as a dispatch — and an agent already blocked notifies at once. */
 	watch(input: WatchInput): Promise<void>;
+	/**
+	 * `herdr_watch` with several targets: every watch is added first — ONE change of the subscription
+	 * set — and then the agents already blocked get their notice.
+	 */
+	watchAll(inputs: WatchInput[]): Promise<void>;
 	/** `herdr_unwatch` (#35): ends the watch on that agent name or pane_id; resolves with the watch that ended. */
 	unwatch(target: string): Watch | undefined;
 	/** `session_shutdown` (#35): watchers are memory only — released, nothing to close. */
@@ -104,26 +109,31 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		if (initial.agent_status === "blocked") deps.emit({ kind: "blocked", agent: record.agent, content: blockedNotice(record.agent) });
 	}
 
-	async function watch(input: WatchInput): Promise<void> {
-		const entry = input.watch;
-		const initial = input.initial;
-		watches.add(entry);
-		last.set(entry.paneId, initial);
-		void deps.onWatchedChanged?.();
+	async function watchAll(inputs: WatchInput[]): Promise<void> {
+		for (const { watch, initial } of inputs) {
+			watches.add(watch);
+			last.set(watch.paneId, initial);
+		}
+		// One signal for the whole call: each one is a resubscription (a new connection to herdr).
+		if (inputs.length > 0) void deps.onWatchedChanged?.();
 		// Like a dispatch registered blocked: the notice is the point of watching, so it is not held back.
-		if (initial === "blocked") await notifyWatchBlocked(entry);
+		for (const { watch, initial } of inputs) {
+			if (initial === "blocked") await notifyWatchBlocked(watch);
+		}
 	}
+
+	const watch = (input: WatchInput): Promise<void> => watchAll([input]);
 
 	/** Whether `watch` is still the watch on its pane: an `unwatch` (or a re-watch) during an in-flight settle makes it stale. */
 	function isCurrent(watch: Watch): boolean {
 		return watches.get(watch.paneId) === watch;
 	}
 
-	/** Ends a watch: its baseline goes with it, the subscription set shrinks. */
-	function removeWatch(watch: Watch): void {
+	/** Ends a watch: its baseline goes with it, the subscription set shrinks (signalled unless the caller does it once for many). */
+	function removeWatch(watch: Watch, signal = true): void {
 		watches.remove(watch.paneId);
 		last.delete(watch.paneId);
-		void deps.onWatchedChanged?.();
+		if (signal) void deps.onWatchedChanged?.();
 	}
 
 	/**
@@ -309,6 +319,7 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 	return {
 		register,
 		watch,
+		watchAll,
 		invalidate,
 		close,
 		closeAll,
@@ -320,7 +331,8 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		},
 		unwatchAll(): Watch[] {
 			const all = watches.all();
-			for (const watch of all) removeWatch(watch);
+			for (const watch of all) removeWatch(watch, false);
+			if (all.length > 0) void deps.onWatchedChanged?.(); // one resubscription for the whole call
 			return all;
 		},
 		watches: () => watches.all(),

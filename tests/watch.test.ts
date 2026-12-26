@@ -7,6 +7,7 @@ import { createLifecycle, type DispatchLifecycle, type LifecycleNotification } f
 import { DispatchRegistry } from "../src/lifecycle/registry.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription, type InvalidationFeed } from "../src/state/feed.ts";
 import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+import type { AgentStatus } from "../src/herdr-types.ts";
 
 let fake: FakeHerdr | undefined;
 /** Every feed a harness created: stopped after the test so no socket outlives it. */
@@ -461,6 +462,35 @@ describe("herdr_watch", () => {
 		const notes = await h.until(2);
 		expect(notes.map((n) => n.content.split("\n")[0])).toEqual(["[pi nyx (beta)] settled (idle)", "[pi nyx (w2:p2)] settled (idle)"]);
 	});
+
+	/** Three foreign agents: gamma (a pi on the bare pane w1:p2), beta and the unnamed claude. */
+	function threeForeign(gammaStatus: AgentStatus) {
+		const snap = sampleSnapshot();
+		snap.agents.push({ ...snap.agents[1]!, name: "gamma", pane_id: "w1:p2", workspace_id: "w1", tab_id: "w1:t1", cwd: "/home/kx/dev/gamma", agent_status: gammaStatus, title: null });
+		snap.panes.find((p) => p.pane_id === "w1:p2")!.agent = "pi";
+		return snap;
+	}
+
+	it("ONE resubscription per call, not one per target — even with a herdr round trip between targets (herdr_watch with 3, then herdr_unwatch of all)", async () => {
+		// gamma is already blocked: its notice reads the agent (a round trip) before the next target is applied.
+		fake = await startFakeHerdr({ snapshot: threeForeign("blocked") });
+		const h = harness(fake);
+		await h.feed.start();
+		const subscribes = () => fake!.requests.filter((r) => r.method === "events.subscribe").length;
+		const carries = (n: number) => fake!.subscriptions.some((subs) => subs.filter((s) => s.pane_id !== undefined).length === n);
+		await h.settled();
+		const base = subscribes();
+		await watch(h.client, { targets: ["gamma", "beta", "w2:p2"] }, watchDeps(h));
+		expect(h.notes.map((n) => n.kind)).toEqual(["blocked"]);
+		await waitUntil(() => carries(3), "the subscription carrying the 3 watched panes");
+		await h.settled();
+		expect(subscribes()).toBe(base + 1);
+		await unwatch(h.client, {}, { lifecycle: h.lifecycle });
+		await waitUntil(() => carries(0), "the subscription without watched panes");
+		await h.settled();
+		expect(subscribes()).toBe(base + 2);
+	});
+
 });
 
 describe("herdr_unwatch", () => {

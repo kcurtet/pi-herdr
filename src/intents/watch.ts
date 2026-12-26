@@ -112,11 +112,11 @@ export async function watch(client: HerdrClient, args: WatchArgs, env: WatchEnv)
 		for (const r of resolved) sharing.set(r.label, (sharing.get(r.label) ?? 0) + 1);
 		for (const r of resolved) if ((sharing.get(r.label) ?? 0) > 1) r.header = `${r.label} (${r.agent.name ?? r.agent.pane_id})`;
 	}
-	const watching: Watched[] = [];
-	for (const { agent, label, keep, header } of resolved) {
-		await env.lifecycle.watch({ watch: { paneId: agent.pane_id, agent: agent.name ?? undefined, label, keep, header }, initial: agent.agent_status });
-		watching.push({ label, agent: agent.name ?? null, paneId: agent.pane_id, keep });
-	}
+	// Applied in ONE call: one change of the subscription set whatever the number of targets.
+	await env.lifecycle.watchAll(
+		resolved.map(({ agent, label, keep, header }) => ({ watch: { paneId: agent.pane_id, agent: agent.name ?? undefined, label, keep, header }, initial: agent.agent_status })),
+	);
+	const watching: Watched[] = resolved.map(({ agent, label, keep }) => ({ label, agent: agent.name ?? null, paneId: agent.pane_id, keep }));
 	const available = `Disponibles: ${describeAgents(snapshot.agents)}`;
 	if (watching.length === 0) throw HerdrToolsError.validation("herdr_watch targets", `no encontrados: ${notFound.join(", ")}. ${available}`);
 	const lines = watching.map(watchingLine);
