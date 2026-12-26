@@ -19,7 +19,7 @@ import { type CreatedTopology, closeTopology } from "../client/topology.ts";
 import { HerdrMethodError, HerdrToolsError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
 import { peek, type AgentInfo, type Topology } from "../herdr-types.ts";
 import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
-import { type DispatchRecord, type DispatchRegistry } from "../lifecycle/registry.ts";
+import { type DispatchRecord, type DispatchRegistry, targetFor } from "../lifecycle/registry.ts";
 import { assertHerdrEnv } from "../transport/resolve.ts";
 import type { InvalidationFeed } from "../state/feed.ts";
 import { isTopology, loadConfig, mergeInput, TOPOLOGIES, type DispatchDefaults } from "../config.ts";
@@ -156,7 +156,7 @@ export async function dispatch(client: HerdrClient, args: DispatchArgs, env: Dis
 		agent: name,
 		taskId,
 		topology: plan.topology,
-		targetId: targetOf(plan.topology, created),
+		targetId: targetFor(plan.topology, created),
 		paneId: created.paneId,
 		tabId: created.tabId,
 		workspaceId: created.workspaceId,
@@ -284,10 +284,6 @@ async function createTopology(
 	if (plan.topology === "pane") return client.splitPane({ cwd: plan.cwd, targetPaneId: opts.env.HERDR_PANE_ID ?? "" });
 	if (plan.topology === "workspace") return client.createWorkspace({ cwd: plan.cwd, label: opts.name });
 	return client.createTab({ cwd: plan.cwd, label: opts.name, workspaceId: opts.env.HERDR_WORKSPACE_ID ?? "" });
-}
-
-function targetOf(topology: Topology, created: CreatedTopology): string {
-	return topology === "tab" ? created.tabId : topology === "pane" ? created.paneId : created.workspaceId;
 }
 
 async function startWhenPaneReady(client: HerdrClient, opts: Parameters<HerdrClient["startAgent"]>[0] & { retryMs: number }, waitMs: number): Promise<AgentInfo> {

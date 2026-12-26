@@ -17,6 +17,12 @@
  * plus an entry in the watch list, so the same diff yields its `blocked`,
  * `settled` and `gone`. They never close anything: a settle notifies and, unless
  * `keep`, ends the watch; a pane that vanishes ends it too.
+ *
+ * Resume (#36, spec §6.1): the registry is rebuilt from the session before the
+ * feed starts; `reconcile` then takes ONE snapshot and, for every live record,
+ * either watches the agent again where it is now or — the agent is gone from
+ * herdr — closes the record without a close call (there is nothing left to
+ * close), running its pending worktree cleanup exactly once.
  */
 import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
 import { closeTopology } from "../client/topology.ts";
@@ -39,6 +45,16 @@ export type WatchNotification = { kind: "settled"; watch: Watch; state: AgentSta
 /** Every notification the lifecycle emits: a dispatch's or a watcher's. */
 export type LifecycleNotification = DispatchNotification | WatchNotification;
 
+/** What one `reconcile` did to the live records it found. */
+export interface ReconcileReport {
+	/** Still watched when the reconcile is over, with the status herdr reports right now (it is the baseline). */
+	rewatched: { agent: string; status: AgentStatus }[];
+	/** Found `done` — it settled while this session was not running — and settled now, like any settle. */
+	settled: { agent: string; state: AgentStatus }[];
+	/** Closed here: the agent is gone from herdr. Nothing was closed by call. `notes`: the worktree cleanup's. */
+	absent: { agent: string; notes: string[] }[];
+}
+
 export interface LifecycleDeps {
 	client: HerdrClient;
 	registry: DispatchRegistry;
@@ -50,6 +66,12 @@ export interface LifecycleDeps {
 	settleLines?: number;
 	/** The watched set changed (a dispatch registered, closed or gone; a watch added or ended): the caller refreshes its subscription — one call per change of the whole set. */
 	onWatchedChanged?: () => void | Promise<void>;
+	/**
+	 * Conservative worktree cleanup of a dispatch (spec §5.4, built by #38): resolves with the
+	 * notes (kept because dirty / unmerged, a failure, …). Only the reconcile of a resume calls
+	 * it today, for a record whose agent is gone — exactly once.
+	 */
+	cleanupWorktree?: (record: DispatchRecord) => Promise<string[]>;
 }
 
 export interface RegisterInput {
@@ -65,8 +87,18 @@ export interface DispatchLifecycle {
 	invalidate(): Promise<void>;
 	/** `herdr_close`: closes a live dispatch of this session. Idempotent per record. */
 	close(name: string): Promise<CloseOutcome>;
-	/** `session_shutdown`: close everything live; one failure never stops the rest, never throws. */
+	/**
+	 * Closes everything live; one failure never stops the rest, never throws. WHEN is the caller's
+	 * call: `session_shutdown` uses it for `quit` and `new` only — on `reload` / `resume` / `fork`
+	 * the dispatches stay live for the next start to reconcile (index.ts, ruling D3).
+	 */
 	closeAll(): Promise<CloseOutcome[]>;
+	/**
+	 * `session_start` with live records restored (spec §6.1): one snapshot, then each live
+	 * record is settled (it is already `done`), watched again where its agent is now, or closed
+	 * because the agent is gone. Rejects when the snapshot cannot be read: nothing was decided.
+	 */
+	reconcile(): Promise<ReconcileReport>;
 	/** Panes with a live dispatch or a watch (the per-pane status subscriptions). */
 	watchedPaneIds(): string[];
 	/** `herdr_watch` (#35), one target: same baseline as a dispatch — and an agent already blocked notifies at once. */
@@ -104,9 +136,73 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 
 	function register({ record, initial }: RegisterInput): void {
 		registry.add({ ...record, status: "live" });
-		last.set(record.paneId, initial.agent_status);
+		takeBaseline(record.paneId, record.agent, initial, { notifyBlocked: true });
+	}
+
+	/** The baseline of a watched pane: what herdr reports now is where transitions are counted from. */
+	function takeBaseline(paneId: string, agent: string, initial: AgentInfo, opts: { notifyBlocked: boolean }): void {
+		last.set(paneId, initial.agent_status);
+		if (opts.notifyBlocked && initial.agent_status === "blocked") deps.emit({ kind: "blocked", agent, content: blockedNotice(agent) });
 		void deps.onWatchedChanged?.();
-		if (initial.agent_status === "blocked") deps.emit({ kind: "blocked", agent: record.agent, content: blockedNotice(record.agent) });
+	}
+
+	async function reconcile(): Promise<ReconcileReport> {
+		const snapshot = await client.snapshot();
+		const report: ReconcileReport = { rewatched: [], settled: [], absent: [] };
+		for (const rec of registry.live()) {
+			// Already watched in this runtime (its pane has a baseline): a second reconcile changes nothing.
+			if (last.has(rec.paneId)) continue;
+			const agent = snapshot.agents.find((a) => a.name === rec.agent);
+			if (!agent) {
+				// Gone from herdr: the pane is not there to close. The record closes in the same pass,
+				// so the cleanup runs once — a failed one is a note, never a reason to stay live.
+				const notes = await cleanupWorktreeOf(rec);
+				registry.markClosed(rec.agent);
+				report.absent.push({ agent: rec.agent, notes });
+				continue;
+			}
+			const where = registry.relocate(rec.agent, { paneId: agent.pane_id, tabId: agent.tab_id, workspaceId: agent.workspace_id }) ?? rec;
+			if (agent.agent_status === "done") {
+				// `done` = settled now; `working` = not settled (unverifiable, or working after all): the feed settles it on its next read.
+				const baselined = await settleOnReturn(where);
+				if (baselined === "done") report.settled.push({ agent: where.agent, state: "done" });
+				// Still live afterwards (kept open, a failed close, working after all): watched, on that baseline.
+				if (registry.get(where.agent)?.status === "live") report.rewatched.push({ agent: where.agent, status: baselined });
+				continue;
+			}
+			// `blocked` gets the blocked notice of the normal flow; `working` and `idle` are just the baseline.
+			takeBaseline(where.paneId, where.agent, agent, { notifyBlocked: true });
+			report.rewatched.push({ agent: where.agent, status: agent.agent_status });
+		}
+		return report;
+	}
+
+	/**
+	 * Found `done` when the session comes back (ruling on #36): the settle this session never
+	 * saw, delivered now by the rules of `handle` — verified first when it will close something.
+	 * Not settled, and re-armed on `working` (the feed's next read settles it), when herdr cannot
+	 * verify it or the agent is working after all. Resolves with the baseline taken.
+	 */
+	async function settleOnReturn(rec: DispatchRecord): Promise<"done" | "working"> {
+		if (!rec.keepOpen) {
+			const verified = await verify(rec.agent);
+			if (verified?.working !== false) {
+				last.set(rec.paneId, "working");
+				return "working";
+			}
+		}
+		last.set(rec.paneId, "done");
+		await settle(rec, "done");
+		return "done";
+	}
+
+	async function cleanupWorktreeOf(rec: DispatchRecord): Promise<string[]> {
+		if (!rec.worktree || !deps.cleanupWorktree) return [];
+		try {
+			return await deps.cleanupWorktree(rec);
+		} catch (err) {
+			return [`cleanup del worktree ${rec.worktree.dir} falló: ${withoutPrefix(err)}`];
+		}
 	}
 
 	async function watchAll(inputs: WatchInput[]): Promise<void> {
@@ -323,6 +419,7 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		invalidate,
 		close,
 		closeAll,
+		reconcile,
 		watchedPaneIds,
 		unwatch(target: string): Watch | undefined {
 			const watch = watches.find(target);

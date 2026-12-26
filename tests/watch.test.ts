@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import extension, { NOTIFICATION_TYPE } from "../index.ts";
+import extension, { DISPATCH_NOTE_TYPE } from "../index.ts";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { defaultWatchLabel, unwatch, watch } from "../src/intents/watch.ts";
 import { createLifecycle, type DispatchLifecycle, type LifecycleNotification } from "../src/lifecycle/lifecycle.ts";
@@ -572,20 +572,23 @@ interface Sent {
 /** Structural stand-in for the pi API surface the extension uses (same as tests/index.test.ts). */
 function fakePi() {
 	const tools = new Map<string, Registered>();
-	const handlers = new Map<string, () => Promise<void>>();
+	const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
 	const sent: Sent[] = [];
 	const pi = {
 		registerTool: (tool: Registered) => void tools.set(tool.name, tool),
 		// `/herdr` (#39): registered and ignored here, these tests only exercise the watch tools
 		registerCommand: () => {},
-		on: (event: string, handler: () => Promise<void>) => void handlers.set(event, handler),
+		on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<void>) => void handlers.set(event, handler),
 		sendMessage: (message: Sent["message"], options?: { triggerTurn?: boolean }) => void sent.push({ message, options }),
+		// The registry store (#36): nothing is dispatched in these tests, so nothing is ever appended.
+		appendEntry: () => {},
 	};
 	return {
 		pi: pi as unknown as ExtensionAPI,
 		tools,
 		sent,
-		emit: (event: string) => handlers.get(event)!(),
+		// `session_start` reads the session branch (#36): an empty session here.
+		emit: (event: string) => handlers.get(event)!({}, { sessionManager: { getBranch: () => [] } }),
 	};
 }
 
@@ -649,7 +652,7 @@ describe("extension glue: herdr_watch / herdr_unwatch", () => {
 		fake.setStatus("w2:p1", "idle");
 		await until(() => f.sent.length === 1, "the settle message");
 		expect(f.sent[0]?.message).toEqual({
-			customType: NOTIFICATION_TYPE,
+			customType: DISPATCH_NOTE_TYPE,
 			content: "[pi nyx] settled (idle)\n\nlisto\nsin warnings",
 			display: true,
 			details: { watch: true, label: "pi nyx", agent: "beta", paneId: "w2:p1", kind: "settled", state: "idle", keep: false },

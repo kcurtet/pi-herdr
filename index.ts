@@ -17,6 +17,11 @@
  * Lifecycle notifications (#34) are the ONLY messages with `triggerTurn: true`:
  * a dispatched agent's settle/blocked/gone must start a turn of an idle
  * orchestrator. Warnings never do.
+ *
+ * The dispatch registry travels inside the session (#36, spec §6.1): every
+ * record is an `appendEntry` (`herdr-dispatch` / `herdr-dispatch-close`), never
+ * sent to the LLM; `session_start` rebuilds it from the branch and reconciles
+ * it with herdr before subscribing (`startSession`, src/lifecycle/start.ts).
  */
 import { type ExtensionAPI, type ExtensionCommandContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -38,7 +43,7 @@ import {
 } from "./src/config.ts";
 import type { EventTransport } from "./src/transport/events.ts";
 import type { Transport } from "./src/transport/socket.ts";
-import { HerdrUnavailableError, withoutPrefix } from "./src/errors.ts";
+import { withoutPrefix } from "./src/errors.ts";
 import { closeDispatches, renderClose } from "./src/intents/close.ts";
 import { dispatch, type DispatchResult } from "./src/intents/dispatch.ts";
 import { readAgentOutput } from "./src/intents/read.ts";
@@ -46,7 +51,9 @@ import { READ_DEFAULT_LINES } from "./src/readclean.ts";
 import { unwatch, watch } from "./src/intents/watch.ts";
 import { STATUS_DEFAULT_LINES, STATUS_MAX_AGENT_READS, status } from "./src/intents/status.ts";
 import { createLifecycle, type LifecycleNotification } from "./src/lifecycle/lifecycle.ts";
+import { DISPATCH_CLOSE_TYPE, DISPATCH_RECORD_TYPE } from "./src/lifecycle/persist.ts";
 import { DispatchRegistry } from "./src/lifecycle/registry.ts";
+import { startSession } from "./src/lifecycle/start.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription } from "./src/state/feed.ts";
 import { listExtensionNames, listSkillNames } from "./src/piargs.ts";
 
@@ -200,7 +207,12 @@ export interface HerdrToolsDeps {
 /** Seam for tests: pi calls the default export with one argument. */
 export type HerdrToolsInject = Partial<HerdrToolsDeps>;
 
-export const NOTIFICATION_TYPE = "herdr-dispatch";
+/**
+ * `customType` of a dispatch's notifications (settled / blocked / gone): a pi custom MESSAGE,
+ * it reaches the LLM and triggers turns. Not to be confused with the session ENTRY of the same
+ * name, `DISPATCH_RECORD_TYPE` (persist.ts): that one holds the record and never reaches the LLM.
+ */
+export const DISPATCH_NOTE_TYPE = "herdr-dispatch";
 
 export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrToolsInject = {}) {
 	const env = inject.env ?? process.env;
@@ -214,12 +226,24 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	const selfExtension = inject.selfExtension ?? import.meta.filename;
 	const piResources = { agentDir, home, cwd, selfExtension };
 	const client: HerdrClient = createClient({ env, transport: inject.transport, events: inject.events });
-	const registry = new DispatchRegistry();
+	// Durable through the session (spec §6.1): custom entries never reach the LLM. A store
+	// failure must not fail the dispatch or the close it describes — reported, that is all.
+	const registry = new DispatchRegistry({
+		appendOpened: (record) => persist(DISPATCH_RECORD_TYPE, record),
+		appendClosed: (agent) => persist(DISPATCH_CLOSE_TYPE, { agent }),
+	});
+	function persist(customType: string, data: unknown): void {
+		try {
+			pi.appendEntry(customType, data);
+		} catch (err) {
+			warn(`herdr-tools: el registro de despachos no se pudo guardar en la sesión — ${withoutPrefix(err)}; un resume no recordará este cambio`);
+		}
+	}
 	const lifecycle = createLifecycle({
 		client,
 		registry,
 		emit: (n: LifecycleNotification) => {
-			pi.sendMessage({ customType: NOTIFICATION_TYPE, content: n.content, display: true, details: notificationDetails(n) }, { triggerTurn: true });
+			pi.sendMessage({ customType: DISPATCH_NOTE_TYPE, content: n.content, display: true, details: notificationDetails(n) }, { triggerTurn: true });
 		},
 		onError: (err) => warn(`herdr-tools: vigilancia de despachos con problemas — ${withoutPrefix(err)}`),
 		// The feed is created next and this closure only runs on a later tool call or event.
@@ -261,37 +285,35 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		}
 	}
 
-	pi.on("session_start", async () => {
+	pi.on("session_start", async (_event, ctx) => {
+		// Config warnings (#39): once per session, whatever herdr is up or not.
 		warnConfig(loadConfig({ agentDir }).warnings);
-		try {
-			await client.ensureAvailable();
-		} catch (err) {
-			const unavailable = err instanceof HerdrUnavailableError;
-			pi.sendMessage({
-				customType: unavailable ? "herdr-tools-unavailable" : "herdr-tools-error",
-				content: unavailable
-					? `${err.message} — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch y herdr_unwatch devolverán este error.`
-					: `herdr-tools: extensión con problemas al contactar herdr — ${withoutPrefix(err)}`,
-				display: true,
-			});
-			return;
-		}
-		// The global subscription (§6.2): every event re-reads the snapshot. A herdr that
-		// refuses it is reported once; every successful tool call re-arms the feed (rearmFeed).
-		try {
-			await feed.start();
-		} catch (err) {
-			warn(`herdr-tools: suscripción de eventos no disponible — ${withoutPrefix(err)}; los eventos de los despachos pueden no llegar (se reintenta en cada tool call)`);
-		}
+		// Registry → ping → snapshot/reconcile → global subscription (spec §6.1). The notices are
+		// visible without a turn; a dispatch found done/blocked by the reconcile gets its event
+		// (with turn) like any lifecycle event. The start never throws.
+		await startSession({
+			client,
+			registry,
+			lifecycle,
+			feed,
+			branch: ctx.sessionManager.getBranch(),
+			notice: (kind, content) => pi.sendMessage({ customType: `herdr-tools-${kind}`, content, display: true }),
+		});
 	});
 
-	pi.on("session_shutdown", async () => {
+	pi.on("session_shutdown", async (event) => {
 		feed.stop();
 		// Watchers (#35) are memory only: released here, nothing to close for them.
 		lifecycle.unwatchAll();
+		// Dispatches close on `quit` and `new` only. `reload` / `resume` / `fork` leave them live: the next start of
+		// this session reconciles them (re-arms them, or closes what herdr no longer has). Towards ANOTHER session they
+		// stay orphaned on purpose: visible in herdr_status, not closable from there (`herdr_close` only closes this
+		// session's — the generic close arrives with #37); the session that dispatched them re-arms them if resumed.
+		if (event.reason !== "quit" && event.reason !== "new") return;
 		// Close everything live, idempotently; one failure never stops the rest and nothing is thrown
 		// (pi tears the runtime down right after this handler). Whatever could not be closed is
-		// reported: those panes stay open in herdr and nobody is watching them any more.
+		// reported: those panes stay open in herdr and nobody is watching them any more — and each
+		// close is a session entry, so the next start of this session finds exactly the live ones.
 		try {
 			const failed = (await lifecycle.closeAll()).filter((outcome) => outcome.outcome === "close-failed");
 			if (failed.length > 0) warn(`herdr-tools: despachos que NO se cerraron en el shutdown — ciérralos a mano: ${failed.map(renderClose).join("; ")}`);
