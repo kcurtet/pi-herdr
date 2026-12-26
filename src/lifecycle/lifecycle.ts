@@ -87,7 +87,11 @@ export interface DispatchLifecycle {
 	invalidate(): Promise<void>;
 	/** `herdr_close`: closes a live dispatch of this session. Idempotent per record. */
 	close(name: string): Promise<CloseOutcome>;
-	/** `session_shutdown`: close everything live; one failure never stops the rest, never throws. */
+	/**
+	 * Closes everything live; one failure never stops the rest, never throws. WHEN is the caller's
+	 * call: `session_shutdown` uses it for `quit` and `new` only — on `reload` / `resume` / `fork`
+	 * the dispatches stay live for the next start to reconcile (index.ts, ruling D3).
+	 */
 	closeAll(): Promise<CloseOutcome[]>;
 	/**
 	 * `session_start` with live records restored (spec §6.1): one snapshot, then each live
