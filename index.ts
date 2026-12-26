@@ -66,7 +66,7 @@ import { cleanupWorktree } from "./src/lifecycle/worktree.ts";
 import { gitRunner } from "./src/lifecycle/git.ts";
 import { DISPATCH_CLOSE_TYPE, DISPATCH_RECORD_TYPE } from "./src/lifecycle/persist.ts";
 import { OwnedRegistry } from "./src/lifecycle/owned.ts";
-import { type DispatchRecord, DispatchRegistry } from "./src/lifecycle/registry.ts";
+import { type CloseOutcome, type DispatchRecord, DispatchRegistry } from "./src/lifecycle/registry.ts";
 import { startSession } from "./src/lifecycle/start.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription } from "./src/state/feed.ts";
 import { listExtensionNames, listSkillNames } from "./src/piargs.ts";
@@ -405,9 +405,14 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		// (pi tears the runtime down right after this handler). Whatever could not be closed is
 		// reported: those panes stay open in herdr and nobody is watching them any more — and each
 		// close is a session entry, so the next start of this session finds exactly the live ones.
+		// A worktree that stayed (dirty, unmerged, unreadable…) goes with the outcome as notes (#38, spec §5.4): the
+		// record is closed and no reconcile will ever mention it again, so this is the one place it is said.
 		try {
-			const failed = (await lifecycle.closeAll()).filter((outcome) => outcome.outcome === "close-failed");
+			const outcomes = await lifecycle.closeAll();
+			const failed = outcomes.filter((outcome) => outcome.outcome === "close-failed");
 			if (failed.length > 0) warn(`herdr-tools: despachos que NO se cerraron en el shutdown — ciérralos a mano: ${failed.map(renderClose).join("; ")}`);
+			const kept = outcomes.filter((outcome): outcome is Extract<CloseOutcome, { outcome: "closed" }> & { notes: string[] } => outcome.outcome === "closed" && outcome.notes !== undefined);
+			if (kept.length > 0) warn(`herdr-tools: worktrees conservados al cerrar — ${kept.map((outcome) => `${outcome.name}: ${outcome.notes.join("; ")}`).join(" | ")}`);
 		} catch (err) {
 			warn(`herdr-tools: cierre de despachos en shutdown incompleto — ${withoutPrefix(err)}`);
 		}

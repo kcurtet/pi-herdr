@@ -1,4 +1,5 @@
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -340,6 +341,38 @@ describe("extension glue: dispatch lifecycle end to end", () => {
 		expect(f.sent).toHaveLength(1);
 		expect(f.sent[0]?.message.content).toBe("herdr-tools: despachos que NO se cerraron en el shutdown — ciérralos a mano: keep-uno NO cerrado — herdr tab.close: internal_error — boom");
 		expect(f.sent[0]?.options?.triggerTurn).not.toBe(true);
+	});
+
+	it("session_shutdown (#38): a worktree dispatch whose worktree is KEPT (dirty) is closed and its notes are not lost — one visible warning names the kept worktrees and why", async () => {
+		const base = mkdtempSync(join(tmpdir(), "herdr-idx-wt-"));
+		const repo = join(base, "repo");
+		mkdirSync(repo);
+		writeFileSync(join(repo, "README.md"), "repo de prueba\n");
+		execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+		execFileSync("git", ["add", "-A"], { cwd: repo });
+		execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"], { cwd: repo });
+		try {
+			fake = await startFakeHerdr({ worktreesOnDisk: true });
+			const f = inHerdr(fake);
+			await f.emit("session_start");
+			const res = await f.tools.get("herdr_dispatch")!.execute("c1", { task: "trabajo sucio", name: "wt-sucio", cwd: repo, worktree: true, setupCommand: "none" });
+			const dir = join(base, ".hd-worktrees", "wt-sucio");
+			expect(existsSync(dir)).toBe(true);
+			writeFileSync(join(dir, "wip.txt"), "a medias\n");
+			await f.emit("session_shutdown");
+			// closed (its workspace is gone, the record is closed) — and what became of the worktree is said, not swallowed
+			expect(fake.requests.filter((r) => r.method === "workspace.close").map((r) => r.params)).toEqual([{ workspace_id: (res.details as { workspaceId: string }).workspaceId }]);
+			expect(fake.requests.some((r) => r.method === "worktree.remove")).toBe(false);
+			expect(existsSync(join(dir, "wip.txt"))).toBe(true);
+			expect(f.sent).toHaveLength(1);
+			expect(f.sent[0]?.message.content).toBe(`herdr-tools: worktrees conservados al cerrar — wt-sucio: worktree ${dir} conservado: tiene cambios sin commitear (dirty) — revisalos a mano`);
+			expect(f.sent[0]?.options?.triggerTurn).not.toBe(true);
+			// a second shutdown finds nothing live: nothing more to say
+			await f.emit("session_shutdown");
+			expect(f.sent).toHaveLength(1);
+		} finally {
+			rmSync(base, { recursive: true, force: true });
+		}
 	});
 
 	it("a dispatch failure (agent.start) rolls back and the tool throws the §10 error; nothing is registered", async () => {
