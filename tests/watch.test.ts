@@ -213,6 +213,48 @@ describe("herdr_watch", () => {
 		expect(result.notFound).toEqual(["ghost"]);
 		expect(h.lifecycle.watches().map((w) => w.paneId)).toEqual(["w2:p1"]);
 	});
+
+	/** A dispatch of this session on a new tab, registered like herdr_dispatch does. */
+	async function ownDispatch(h: Harness, opts: { name: string; register: boolean }): Promise<string> {
+		const created = await h.client.createTab({ cwd: "/tmp", label: opts.name, workspaceId: "w1" });
+		const initial = await h.client.startAgent({ name: opts.name, kind: "pi", paneId: created.paneId, args: [], timeoutMs: 60_000 });
+		if (opts.register) {
+			h.lifecycle.register({
+				record: { agent: opts.name, taskId: "hd-1", topology: "tab", targetId: created.tabId, paneId: created.paneId, tabId: created.tabId, workspaceId: "w1", cwd: "/tmp", keepOpen: true, createdAt: 0, kind: "pi", title: "x" },
+				initial,
+			});
+		} else {
+			h.registry.reserveName(opts.name); // a dispatch in flight: started, not yet registered
+		}
+		return created.paneId;
+	}
+
+	it("a dispatch of this session is refused, by name and by pane_id: it already notifies; refused before any watch is added", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		const paneId = await ownDispatch(h, { name: "t-uno", register: true });
+		const error = `herdr-tools: herdr_watch targets — t-uno (${paneId}) es un despacho de esta sesión: ya recibes sus eventos (settled/blocked/gone); vigila solo agentes ajenos`;
+		await expect(watch(h.client, { targets: ["t-uno"] }, watchDeps(h))).rejects.toThrow(error);
+		await expect(watch(h.client, { targets: [paneId] }, watchDeps(h))).rejects.toThrow(error);
+		await expect(watch(h.client, { targets: ["beta", "t-uno"] }, watchDeps(h))).rejects.toThrow(error); // even mixed: nothing is watched
+		expect(h.lifecycle.watches()).toEqual([]);
+	});
+
+	it("a name reserved by a dispatch in flight is refused like a live one (it will notify)", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		const paneId = await ownDispatch(h, { name: "t-dos", register: false });
+		await expect(watch(h.client, { targets: ["t-dos"] }, watchDeps(h))).rejects.toThrow(`herdr-tools: herdr_watch targets — t-dos (${paneId}) es un despacho de esta sesión`);
+	});
+
+	it("this session's own pane is refused, by name and by pane_id: watching itself would hand it its own settles as events", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		const error = "herdr-tools: herdr_watch targets — alpha (w1:p1) es tu propio panel: vigilarte a ti mismo te haría recibir tus propios settles como eventos; vigila solo agentes ajenos";
+		await expect(watch(h.client, { targets: ["alpha"] }, watchDeps(h))).rejects.toThrow(error);
+		await expect(watch(h.client, { targets: ["w1:p1"] }, watchDeps(h))).rejects.toThrow(error);
+		expect(h.lifecycle.watches()).toEqual([]);
+	});
 });
 
 describe("herdr_unwatch", () => {
@@ -228,8 +270,8 @@ describe("herdr_unwatch", () => {
 	it("without targets: every watch ends; with nothing watched it says so", async () => {
 		fake = await startFakeHerdr();
 		const h = harness(fake);
-		await watch(h.client, { targets: ["beta", "alpha"] }, watchDeps(h));
-		expect(await unwatch(h.client, {}, { lifecycle: h.lifecycle })).toBe("Sin vigilar: pi nyx (beta, w2:p1)\nSin vigilar: pi pi-herdr (alpha, w1:p1)");
+		await watch(h.client, { targets: ["beta", "w2:p2"] }, watchDeps(h)); // a named agent and an unnamed one
+		expect(await unwatch(h.client, {}, { lifecycle: h.lifecycle })).toBe("Sin vigilar: pi nyx (beta, w2:p1)\nSin vigilar: claude nyx (w2:p2)");
 		expect(await unwatch(h.client, {}, { lifecycle: h.lifecycle })).toBe("No hay vigilados.");
 	});
 

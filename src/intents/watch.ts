@@ -26,10 +26,11 @@ export interface UnwatchArgs {
 	targets?: string[];
 }
 
-/** What the watch intents need: the lifecycle that owns the watches and the registry of own dispatches. */
+/** What `herdr_watch` needs: the lifecycle that owns the watches, the registry (own dispatches are refused) and this pi's env (`HERDR_PANE_ID`). */
 export interface WatchEnv {
 	lifecycle: DispatchLifecycle;
 	registry: DispatchRegistry;
+	env: Record<string, string | undefined>;
 }
 
 export interface Watched {
@@ -65,20 +66,31 @@ export function watchName(watch: Watch): string {
 export async function watch(client: HerdrClient, args: WatchArgs, env: WatchEnv): Promise<WatchResult> {
 	const targets = (args.targets ?? []).map((t) => t.trim()).filter((t) => t !== "");
 	const keep = args.keep === true;
-	// Decided on the snapshot BEFORE a watch is added (spec §6.3): the effect is only ever the watches themselves.
+	// Decided on the snapshot BEFORE a watch is added (spec §6.3): the only effect of this call is
+	// the watches themselves, so a refused target refuses the whole call — even mixed with foreign ones.
 	const snapshot = await client.snapshot();
-	const watching: Watched[] = [];
+	/** A foreign agent to watch, with the label its notifications will use. */
+	const resolved: { agent: AgentInfo; label: string; keep: boolean }[] = [];
 	const notFound: string[] = [];
+	const refused: string[] = [];
 	for (const target of targets) {
 		const agent = snapshot.agents.find((a) => a.name === target) ?? snapshot.agents.find((a) => a.pane_id === target);
 		if (!agent) {
 			notFound.push(target);
 			continue;
 		}
-		const label = args.label?.trim() || defaultWatchLabel(agent);
-		env.lifecycle.watch({ watch: { paneId: agent.pane_id, agent: agent.name ?? undefined, label, keep }, initial: agent.agent_status });
-		watching.push({ label, agent: agent.name ?? null, paneId: agent.pane_id, keep });
+		const named = agent.name ? `${agent.name} (${agent.pane_id})` : agent.pane_id;
+		// Own = a live dispatch on that pane, or a name taken by one (a dispatch in flight reserves it before registering).
+		const own = (!!agent.name && env.registry.liveNames().has(agent.name)) || env.registry.byPane(agent.pane_id).length > 0;
+		if (own) refused.push(`${named} es un despacho de esta sesión: ya recibes sus eventos (settled/blocked/gone)`);
+		else if (agent.pane_id === env.env.HERDR_PANE_ID) refused.push(`${named} es tu propio panel: vigilarte a ti mismo te haría recibir tus propios settles como eventos`);
+		else resolved.push({ agent, label: args.label?.trim() || defaultWatchLabel(agent), keep });
 	}
+	if (refused.length > 0) throw HerdrToolsError.validation("herdr_watch targets", `${refused.join("; ")}; vigila solo agentes ajenos`);
+	const watching: Watched[] = resolved.map(({ agent, label, keep }) => {
+		env.lifecycle.watch({ watch: { paneId: agent.pane_id, agent: agent.name ?? undefined, label, keep }, initial: agent.agent_status });
+		return { label, agent: agent.name ?? null, paneId: agent.pane_id, keep };
+	});
 	const available = `Disponibles: ${describeAgents(snapshot.agents)}`;
 	if (watching.length === 0) throw HerdrToolsError.validation("herdr_watch targets", `no encontrados: ${notFound.join(", ")}. ${available}`);
 	const lines = watching.map((w) => watchingLine({ name: w.agent }, w.paneId, w.label, w.keep));
