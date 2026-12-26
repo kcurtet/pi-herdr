@@ -592,10 +592,12 @@ function fakePi() {
 /** A temporary pi agent dir per test file run: the real user's config is never read by a test (#39). */
 const AGENT_DIR = mkdtempSync(join(tmpdir(), "herdr-watch-"));
 afterAll(() => rmSync(AGENT_DIR, { recursive: true, force: true }));
+/** Same seams as tests/dispatch.test.ts: this extension's entry points nowhere, so nothing of the real one is injected. */
+const AGENT = { agentDir: AGENT_DIR, selfExtension: join(AGENT_DIR, "nowhere", "index.ts") };
 
 function inHerdr(server: FakeHerdr) {
 	const f = fakePi();
-	extension(f.pi, { env: { ...IN_HERDR, HOME: "/home/kx", HERDR_SOCKET_PATH: server.socketPath }, cwd: "/tmp", agentDir: AGENT_DIR });
+	extension(f.pi, { env: { ...IN_HERDR, HOME: "/home/kx", HERDR_SOCKET_PATH: server.socketPath }, cwd: "/tmp", ...AGENT });
 	return f;
 }
 
@@ -622,7 +624,7 @@ async function afterRefresh(f: ReturnType<typeof fakePi>, server: FakeHerdr): Pr
 describe("extension glue: herdr_watch / herdr_unwatch", () => {
 	it("registers both tools with their schemas and model-facing descriptions", () => {
 		const f = fakePi();
-		extension(f.pi, { env: {}, agentDir: AGENT_DIR });
+		extension(f.pi, { env: {}, ...AGENT });
 		const w = f.tools.get("herdr_watch")!;
 		expect(w.parameters).toMatchObject({ $id: "HerdrWatchParams", required: ["targets"] });
 		expect(Object.keys(w.parameters.properties).sort()).toEqual(["keep", "label", "targets"]);
@@ -696,7 +698,7 @@ describe("extension glue: herdr_watch / herdr_unwatch", () => {
 describe("extension glue: sin herdr", () => {
 	it("herdr_watch and herdr_unwatch fail with the clear `sin herdr` error like every tool (spec §4)", async () => {
 		const f = fakePi();
-		extension(f.pi, { env: { HOME: "/home/kx" }, agentDir: AGENT_DIR });
+		extension(f.pi, { env: { HOME: "/home/kx" }, ...AGENT });
 		await expect(f.tools.get("herdr_watch")!.execute("c1", { targets: ["alpha"] })).rejects.toThrow(/^herdr-tools: sin herdr \(HERDR_ENV ausente\)$/);
 		await expect(f.tools.get("herdr_unwatch")!.execute("c2", {})).rejects.toThrow(/^herdr-tools: sin herdr \(HERDR_ENV ausente\)$/);
 	});

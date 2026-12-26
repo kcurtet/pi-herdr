@@ -127,9 +127,9 @@ function isDirectory(p: string): boolean {
 	}
 }
 
-/** An extension directory's entry (pi 1.12.0: `package.json` → `pi.extensions[0]`, else `index.ts` / `index.js`); undefined when there is none. */
-export function entryFile(path: string): string | undefined {
-	if (!isDirectory(path)) return path;
+/** An extension directory's entry (pi 1.12.0: `package.json` → `pi.extensions[0]`, else `index.ts` / `index.js`): an existing file, or undefined when there is none. */
+function entryFile(path: string): string | undefined {
+	if (!isDirectory(path)) return existsSync(path) ? path : undefined;
 	const manifest = join(path, "package.json");
 	if (existsSync(manifest)) {
 		try {
@@ -143,8 +143,7 @@ export function entryFile(path: string): string | undefined {
 			// unreadable manifest: index.* below
 		}
 	}
-	const index = [join(path, "index.ts"), join(path, "index.js")].find((p) => existsSync(p));
-	return index ?? join(path, "index.ts");
+	return [join(path, "index.ts"), join(path, "index.js")].find((p) => existsSync(p));
 }
 
 interface ParsedSource {
@@ -182,8 +181,7 @@ function stringList(v: unknown): string[] {
 
 /** The `pi.extensions[0]` entry of a package installed under `<agentDir>/git/<host>/<owner>/<repo>`, if it is there and readable. */
 function gitInstalled(source: ParsedSource, ctx: PiArgsContext): string | undefined {
-	const dir = join(ctx.agentDir, "git", source.host, source.owner, source.repo);
-	return existsSync(dir) ? entryFile(dir) : undefined;
+	return entryFile(join(ctx.agentDir, "git", source.host, source.owner, source.repo));
 }
 
 function skillDirs(ctx: PiArgsContext): string[] {
@@ -212,10 +210,7 @@ function resolveSkill(item: string, ctx: PiArgsContext): string {
 function resolveExtension(item: string, ctx: PiArgsContext): string {
 	if (item.startsWith("builtin:")) return item;
 	const extensionsDir = join(ctx.agentDir, "extensions");
-	const asEntry = (path: string): string => {
-		const entry = entryFile(path);
-		return entry !== undefined && existsSync(entry) ? entry : invalidEntry(item, path);
-	};
+	const asEntry = (path: string): string => entryFile(path) ?? invalidEntry(item, path);
 	const path = expandPath(item, ctx);
 	if (path !== undefined) {
 		if (existsSync(path)) return asEntry(path);
@@ -229,7 +224,7 @@ function resolveExtension(item: string, ctx: PiArgsContext): string {
 	if (item.includes("/")) {
 		const source = parseGitSource(`git:${item}`);
 		const entry = source ? gitInstalled(source, ctx) : undefined;
-		if (entry && existsSync(entry)) return entry;
+		if (entry) return entry;
 	}
 	const settings = readSettings(ctx);
 	// 3. settings.json extensions[] by file name
@@ -252,7 +247,7 @@ function resolveExtension(item: string, ctx: PiArgsContext): string {
 		const source = parseGitSource(src);
 		if (source?.repo === item) {
 			const entry = gitInstalled(source, ctx);
-			if (entry && existsSync(entry)) return entry;
+			if (entry) return entry;
 		}
 	}
 	const available = listExtensionNames(ctx);
