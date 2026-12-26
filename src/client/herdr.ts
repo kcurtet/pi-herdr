@@ -1,18 +1,33 @@
 /**
- * The read-only client the intents talk to. Owns availability and the transport:
+ * The client the intents talk to. Owns availability and the transport:
  * the first call of a session pings (protocol check); a herdr that dies
  * mid-session makes the next call probe again instead of trusting the cache.
- * This object is where `src/state/` (snapshot cache + subscription) and
- * `src/lifecycle/` plug in next.
+ *
+ * Two wire shapes below it: `Transport` (one connection per request) and
+ * `EventTransport` (one long-lived connection per subscription set, #34).
  */
 import { ping } from "../transport/ping.ts";
 import { assertHerdrEnv } from "../transport/resolve.ts";
 import { socketTransport, type Transport } from "../transport/socket.ts";
-import { getAgent, listAgents, readAgent, type AgentReadOptions } from "./agent.ts";
+import { socketEventTransport, type EventConnection, type EventStreamHandlers, type EventTransport } from "../transport/events.ts";
+import {
+	explainAgent,
+	getAgent,
+	listAgents,
+	promptAgent,
+	readAgent,
+	startAgent,
+	waitAgent,
+	type AgentReadOptions,
+	type PromptAgentOptions,
+	type StartAgentOptions,
+	type WaitAgentOptions,
+} from "./agent.ts";
 import { readPane, type PaneReadOptions } from "./pane.ts";
 import { fetchSnapshot } from "./session.ts";
+import { closeTarget, createTab, createWorkspace, splitPane, type CreateTabOptions, type CreateWorkspaceOptions, type CreatedTopology, type SplitPaneOptions } from "./topology.ts";
 import { HerdrMethodError, HerdrScreenUnreadableError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
-import type { AgentInfo, PaneReadResult, Pong, SessionSnapshot } from "../herdr-types.ts";
+import type { AgentInfo, EventEnvelope, PaneReadResult, Pong, SessionSnapshot, Subscription } from "../herdr-types.ts";
 
 export interface HerdrClient {
 	/** Resolves with the pong, or throws `HerdrUnavailableError` (HERDR_ENV ausente · socket inaccesible · protocolo ≠ 22). */
@@ -22,8 +37,28 @@ export interface HerdrClient {
 	listAgents(): Promise<AgentInfo[]>;
 	/** Spec §6.3 anti-blip: re-check an agent's status before acting on a settle. */
 	getAgent(target: string): Promise<AgentInfo>;
+	/** Detection/readiness state of an agent (diagnostics only). */
+	explainAgent(target: string): Promise<Record<string, unknown>>;
 	readAgent(target: string, opts: AgentReadOptions): Promise<PaneReadResult>;
 	readPane(paneId: string, opts: PaneReadOptions): Promise<PaneReadResult>;
+	createTab(opts: CreateTabOptions): Promise<CreatedTopology>;
+	splitPane(opts: SplitPaneOptions): Promise<CreatedTopology>;
+	createWorkspace(opts: CreateWorkspaceOptions): Promise<CreatedTopology>;
+	closeTab(tabId: string): Promise<void>;
+	closePane(paneId: string): Promise<void>;
+	closeWorkspace(workspaceId: string): Promise<void>;
+	/**
+	 * Launches the agent. `timeoutMs` travels as `timeout_ms` for compatibility only: the live
+	 * server (0.9.5) answers at once with `launch_pending: true` and never waits; readiness is
+	 * `getAgent(...).interactive_ready`, polled by the caller.
+	 */
+	startAgent(opts: StartAgentOptions): Promise<AgentInfo>;
+	/** Rejects with `HerdrMethodError` code `agent_blocked` when the agent is blocked (nothing was sent). */
+	promptAgent(opts: PromptAgentOptions): Promise<AgentInfo>;
+	/** Waits (≤ `timeoutMs`) for one of `until`; resolves with the matching event. */
+	waitAgent(opts: WaitAgentOptions): Promise<EventEnvelope>;
+	/** Opens the subscription connection; see `src/transport/events.ts` for the handshake. */
+	subscribe(subscriptions: Subscription[], handlers: EventStreamHandlers): EventConnection;
 }
 
 export interface HerdrClientDeps {
@@ -31,11 +66,24 @@ export interface HerdrClientDeps {
 	env: Record<string, string | undefined>;
 	/** Defaults to the unix socket at `env.HERDR_SOCKET_PATH`. */
 	transport?: Transport;
+	/** Defaults to the same unix socket, long-lived connections. */
+	events?: EventTransport;
 }
+
+/** Startup budget of a dispatched agent: how long readiness is polled after `agent.start` (and the `timeout_ms` sent with it, compatibility only). */
+export const AGENT_READY_WAIT_MS = 60_000;
+/**
+ * Wire deadline of the slow transport (`agent.start`, `agent.wait`): the longest `agent.wait`
+ * a caller may ask for is the schema's `timeout_ms` maximum, and the wire must outlive it.
+ */
+export const SLOW_REQUEST_TIMEOUT_MS = 300_000;
 
 export function createClient(deps: HerdrClientDeps): HerdrClient {
 	const { env } = deps;
 	const transport = deps.transport ?? socketTransport({ socketPath: env.HERDR_SOCKET_PATH });
+	// Same socket, longer deadline: the agent launch calls (`agent.start`, `agent.wait`) go through it.
+	const slowTransport = deps.transport ?? socketTransport({ socketPath: env.HERDR_SOCKET_PATH, timeoutMs: SLOW_REQUEST_TIMEOUT_MS });
+	const events = deps.events ?? socketEventTransport({ socketPath: env.HERDR_SOCKET_PATH });
 	let pong: Pong | undefined;
 
 	async function ensureAvailable(): Promise<Pong> {
@@ -61,13 +109,27 @@ export function createClient(deps: HerdrClientDeps): HerdrClient {
 		snapshot: () => guarded(() => fetchSnapshot(transport)),
 		listAgents: () => guarded(() => listAgents(transport)),
 		getAgent: (target) => guarded(() => getAgent(transport, target)),
+		explainAgent: (target) => guarded(() => explainAgent(transport, target)),
 		readAgent: (target, opts) => guarded(() => readAgent(transport, target, opts)),
 		readPane: (paneId, opts) => guarded(() => readPane(transport, paneId, opts)),
+		createTab: (opts) => guarded(() => createTab(transport, opts)),
+		splitPane: (opts) => guarded(() => splitPane(transport, opts)),
+		createWorkspace: (opts) => guarded(() => createWorkspace(transport, opts)),
+		closeTab: (tabId) => guarded(() => closeTarget(transport, { topology: "tab", id: tabId })),
+		closePane: (paneId) => guarded(() => closeTarget(transport, { topology: "pane", id: paneId })),
+		closeWorkspace: (workspaceId) => guarded(() => closeTarget(transport, { topology: "workspace", id: workspaceId })),
+		startAgent: (opts) => guarded(() => startAgent(slowTransport, opts)),
+		promptAgent: (opts) => guarded(() => promptAgent(transport, opts)),
+		waitAgent: (opts) => guarded(() => waitAgent(slowTransport, opts)),
+		subscribe: (subscriptions, handlers) => events.open({ subscriptions, handlers }),
 	};
 }
 
 /** herdr's error code when an agent is working and its history beyond the visible area is refused. */
 export const AGENT_NOT_IDLE = "agent_not_idle";
+
+/** herdr's error code when `agent.prompt` targets a blocked agent (nothing was sent). */
+export const AGENT_BLOCKED = "agent_blocked";
 
 export type AgentOutput = { kind: "history" | "visible"; text: string };
 

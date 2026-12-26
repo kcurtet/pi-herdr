@@ -2,20 +2,36 @@
  * herdr-tools — pi extension to operate herdr over its unix socket (spec #32).
  *
  * This file is the ONLY place that imports pi. Everything it uses lives below
- * in `src/` (transport ← client ← intents) and is tested without pi.
+ * in `src/` (transport ← client ← state ← lifecycle/intents) and is tested
+ * without pi.
  *
  * Tool contract for the model (§4): every tool returns text meant to be read
  * by the model and fails by throwing `Error` with the `herdr-tools:` prefix.
  * Outside herdr the tools are registered all the same and fail with a clear
  * `sin herdr (…)` error; `session_start` warns about it once.
+ *
+ * Spec §6.2: every successful tool call re-arms the event feed (`rearmFeed`),
+ * so a feed that could not subscribe — or died — starts over with the next
+ * tool that works.
+ *
+ * Lifecycle notifications (#34) are the ONLY messages with `triggerTurn: true`:
+ * a dispatched agent's settle/blocked/gone must start a turn of an idle
+ * orchestrator. Warnings never do.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { createClient, type HerdrClient } from "./src/client/herdr.ts";
+import type { EventTransport } from "./src/transport/events.ts";
+import type { Transport } from "./src/transport/socket.ts";
 import { HerdrUnavailableError, withoutPrefix } from "./src/errors.ts";
-import { READ_DEFAULT_LINES } from "./src/intents/read.ts";
+import { closeDispatches, renderClose } from "./src/intents/close.ts";
+import { dispatch, type DispatchResult } from "./src/intents/dispatch.ts";
 import { readAgentOutput } from "./src/intents/read.ts";
+import { READ_DEFAULT_LINES } from "./src/readclean.ts";
 import { STATUS_DEFAULT_LINES, STATUS_MAX_AGENT_READS, status } from "./src/intents/status.ts";
+import { createLifecycle, type DispatchNotification } from "./src/lifecycle/lifecycle.ts";
+import { DispatchRegistry } from "./src/lifecycle/registry.ts";
+import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription } from "./src/state/feed.ts";
 
 const StatusParams = Type.Object(
 	{
@@ -50,23 +66,115 @@ const ReadParams = Type.Object(
 	{ $id: "HerdrReadParams" },
 );
 
+const DispatchParams = Type.Object(
+	{
+		task: Type.Optional(
+			Type.String({
+				description:
+					"Texto del encargo. Excluyente con taskRef salvo que quieras ambas: entonces taskRef es el encargo y task son las «notas de esta vez» que se añaden al final.",
+			}),
+		),
+		taskRef: Type.Optional(
+			Type.String({
+				description:
+					"Path a un fichero de encargo reutilizable (~/… se expande; relativo a TU cwd). Su contenido ES el encargo; opcionalmente task añade notas. Excluyente con task.",
+			}),
+		),
+		name: Type.Optional(
+			Type.String({
+				description:
+					"Nombre del agente (^[a-z][a-z0-9_-]{0,31}$). Por defecto un slug de la task con sufijo anti-colisión (-2…-99). Si un nombre explícito colisiona con un agente vivo, error (te sugiere -2).",
+			}),
+		),
+		cwd: Type.Optional(Type.String({ description: "Directorio de trabajo del agente (default: tu cwd)." })),
+		topology: Type.Optional(
+			Type.Union([Type.Literal("tab"), Type.Literal("pane"), Type.Literal("workspace")], {
+				description:
+					"Dónde vive: tab (default; tab nueva en la workspace de esta sesión) | pane (split a la derecha del panel de esta sesión) | workspace (workspace nueva con label = name).",
+			}),
+		),
+		kind: Type.Optional(Type.String({ description: "Tipo de agente (default pi). Con kind ≠ pi, los flags de la CLI de pi son error." })),
+		keepOpen: Type.Optional(
+			Type.Boolean({
+				description:
+					"false (default): al asentar el agente se cierra su tab/pane/workspace y el despacho queda cerrado. true: el pane queda abierto para más rondas y se te notifica cada settle; ciérralo con herdr_close.",
+			}),
+		),
+	},
+	{ $id: "HerdrDispatchParams" },
+);
+
+const CloseParams = Type.Object(
+	{
+		targets: Type.Array(Type.String(), { description: "Nombres de agentes despachados por esta sesión (o sus pane_ids)." }),
+	},
+	{ $id: "HerdrCloseParams" },
+);
+
 export interface HerdrToolsDeps {
 	env: Record<string, string | undefined>;
+	/** The orchestrator's cwd (default cwd of dispatched agents, base of relative taskRef paths). */
+	cwd?: string;
+	/** Wire seams (live demos, tests): default to the unix socket at `env.HERDR_SOCKET_PATH`. */
+	transport?: Transport;
+	events?: EventTransport;
 }
 
 /** Seam for tests: pi calls the default export with one argument. */
 export type HerdrToolsInject = Partial<HerdrToolsDeps>;
 
+export const NOTIFICATION_TYPE = "herdr-dispatch";
+
 export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrToolsInject = {}) {
 	const env = inject.env ?? process.env;
 	const home = env.HOME;
-	const client: HerdrClient = createClient({ env });
+	const cwd = inject.cwd ?? process.cwd();
+	const client: HerdrClient = createClient({ env, transport: inject.transport, events: inject.events });
+	const registry = new DispatchRegistry();
+	const lifecycle = createLifecycle({
+		client,
+		registry,
+		emit: (n: DispatchNotification) => {
+			pi.sendMessage(
+				{
+					customType: NOTIFICATION_TYPE,
+					content: n.content,
+					display: true,
+					details: { agent: n.agent, kind: n.kind, ...(n.kind === "settled" ? { state: n.state, keepOpen: n.keepOpen } : {}) },
+				},
+				{ triggerTurn: true },
+			);
+		},
+		onError: (err) => warn(`herdr-tools: vigilancia de despachos con problemas — ${withoutPrefix(err)}`),
+		// The feed is created next and this closure only runs on a later tool call or event.
+		onWatchedChanged: () => feed.refresh(),
+	});
+	const feed = createInvalidationFeed({
+		client,
+		subscriptions: () => [...GLOBAL_SUBSCRIPTIONS, ...lifecycle.watchedPaneIds().map(statusSubscription)],
+		// Returns the promise: the feed awaits it when recovering from a rejected handshake.
+		onInvalidate: () => lifecycle.invalidate().catch((err: unknown) => warn(`herdr-tools: vigilancia de despachos con problemas — ${withoutPrefix(err)}`)),
+		// A line the protocol does not promise: the stream stays up, the line is only reported.
+		onNotice: (reason) => warn(`herdr-tools: línea inesperada en la suscripción de eventos (ignorada) — ${reason}`),
+	});
 
-	// Outside herdr (or with a mismatched protocol): visible warning, no turn.
-	// Any other failure is surfaced the same way: in pi 1.12.0 `runner.emit` captures a
-	// throw from a handler and forwards it to `emitError` — not lost, but it never reaches
-	// the user as a visible message.
-	// Registered in an event handler — sendMessage is a stub until pi binds the core.
+	// Visible warning without a turn. In pi 1.12.0 `runner.emit` captures a throw from
+	// a handler and forwards it to `emitError` — it never reaches the user as a message —
+	// so everything that fails inside a handler is reported through sendMessage, not thrown.
+	// sendMessage is a stub until pi binds the core; handlers run after that.
+	function warn(content: string): void {
+		pi.sendMessage({ customType: "herdr-tools-error", content, display: true });
+	}
+
+	/** After a successful tool call: the tool's result always stands; a refused subscription is a warning. */
+	async function rearmFeed(): Promise<void> {
+		try {
+			await feed.ensureRunning();
+		} catch (err) {
+			warn(`herdr-tools: suscripción de eventos no disponible — ${withoutPrefix(err)}; los eventos de los despachos pueden no llegar (se reintenta en cada tool call)`);
+		}
+	}
+
 	pi.on("session_start", async () => {
 		try {
 			await client.ensureAvailable();
@@ -75,10 +183,31 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			pi.sendMessage({
 				customType: unavailable ? "herdr-tools-unavailable" : "herdr-tools-error",
 				content: unavailable
-					? `${err.message} — herdr_status y herdr_read devolverán este error.`
+					? `${err.message} — herdr_status, herdr_read, herdr_dispatch y herdr_close devolverán este error.`
 					: `herdr-tools: extensión con problemas al contactar herdr — ${withoutPrefix(err)}`,
 				display: true,
 			});
+			return;
+		}
+		// The global subscription (§6.2): every event re-reads the snapshot. A herdr that
+		// refuses it is reported once; every successful tool call re-arms the feed (rearmFeed).
+		try {
+			await feed.start();
+		} catch (err) {
+			warn(`herdr-tools: suscripción de eventos no disponible — ${withoutPrefix(err)}; los eventos de los despachos pueden no llegar (se reintenta en cada tool call)`);
+		}
+	});
+
+	pi.on("session_shutdown", async () => {
+		feed.stop();
+		// Close everything live, idempotently; one failure never stops the rest and nothing is thrown
+		// (pi tears the runtime down right after this handler). Whatever could not be closed is
+		// reported: those panes stay open in herdr and nobody is watching them any more.
+		try {
+			const failed = (await lifecycle.closeAll()).filter((outcome) => outcome.outcome === "close-failed");
+			if (failed.length > 0) warn(`herdr-tools: despachos que NO se cerraron en el shutdown — ciérralos a mano: ${failed.map(renderClose).join("; ")}`);
+		} catch (err) {
+			warn(`herdr-tools: cierre de despachos en shutdown incompleto — ${withoutPrefix(err)}`);
 		}
 	});
 
@@ -97,6 +226,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		parameters: StatusParams,
 		async execute(_id, params) {
 			const text = await status(client, params, { home });
+			await rearmFeed();
 			return { content: [{ type: "text", text }], details: { scope: params.scope ?? null, lines: params.lines ?? STATUS_DEFAULT_LINES } };
 		},
 	});
@@ -114,7 +244,49 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		parameters: ReadParams,
 		async execute(_id, params) {
 			const text = await readAgentOutput(client, params);
+			await rearmFeed();
 			return { content: [{ type: "text", text }], details: { target: params.target, lines: params.lines ?? READ_DEFAULT_LINES } };
 		},
 	});
+
+	pi.registerTool({
+		name: "herdr_dispatch",
+		label: "Herdr Dispatch",
+		description:
+			"Lanza un agente pi en herdr con un encargo, en UNA llamada, sin bloquearte: abre tab (default), pane (split a la derecha del panel de esta sesión) o workspace nueva, arranca el agente y le envía el encargo. " +
+			"Encargo: `task` (texto) o `taskRef` (fichero de encargo reutilizable; `task` se añade entonces como «notas de esta vez»); sin ninguno, error. " +
+			"`name` opcional (por defecto slug de la task; colisión con un vivo → sufijo -2…-99; nombre explícito colisionado → error). " +
+			"Devuelve ids (agente, pane, task) y vuelve enseguida: el RESULTADO NO está en la respuesta — llega como mensaje que dispara tu turno: `settled (idle|done)` con su salida limpia, `blocked` (espera a un humano; nunca se cierra solo) o `gone` (su pane desapareció). " +
+			"Sin keepOpen, al asentar se cierra solo su tab/pane/workspace; con keepOpen:true queda abierto y se te notifica cada settle (ciérralo con herdr_close). " +
+			"Valida todo antes de crear nada; si agent.start o el prompt inicial fallan, deshace la topología creada. " +
+			"Flags de la CLI de pi (skills/extensions/tier/model/…) y worktree aún no están disponibles: con kind ≠ pi son error.",
+		promptSnippet: "despachar un agente pi en herdr con un encargo (el resultado llega como evento)",
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+		parameters: DispatchParams,
+		async execute(_id, params) {
+			const result = await dispatch(client, params, { env, cwd, registry, lifecycle, feed });
+			return { content: [{ type: "text", text: result.text }], details: dispatchDetails(result) };
+		},
+	});
+
+	pi.registerTool({
+		name: "herdr_close",
+		label: "Herdr Close",
+		description:
+			"Cierra despachos de esta sesión (agentes lanzados con herdr_dispatch) por nombre o pane_id: cierra su tab/pane/workspace y marca el despacho como cerrado. " +
+			"Idempotente y una línea por objetivo (cerrado / ya estaba cerrado / NO cerrado con el motivo / no es un despacho de esta sesión). " +
+			"Un despacho bloqueado (blocked) se puede cerrar así. Cerrar paneles que esta sesión no despachó llega en otro ticket.",
+		promptSnippet: "cerrar agentes despachados por esta sesión",
+		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+		parameters: CloseParams,
+		async execute(_id, params) {
+			const text = await closeDispatches({ client, lifecycle, registry }, params);
+			await rearmFeed();
+			return { content: [{ type: "text", text }], details: { targets: params.targets } };
+		},
+	});
+}
+
+function dispatchDetails(r: DispatchResult): Record<string, unknown> {
+	return { agent: r.agent, taskId: r.taskId, paneId: r.paneId, tabId: r.tabId, workspaceId: r.workspaceId, keepOpen: r.keepOpen, initialBlocked: r.initialBlocked };
 }

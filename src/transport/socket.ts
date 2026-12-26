@@ -60,13 +60,14 @@ function exchange(socketPath: string, method: string, payload: string, timeoutMs
 			fn();
 		};
 		const sock: Socket = createConnection(socketPath);
+		sock.setEncoding("utf8"); // whole characters across chunk borders
 		const timer = setTimeout(() => {
 			sock.destroy();
 			finish(() => reject(HerdrToolsError.validation(`herdr ${method}`, `timeout tras ${timeoutMs} ms sin respuesta (${socketPath})`)));
 		}, timeoutMs);
 		sock.on("connect", () => sock.write(payload));
-		sock.on("data", (chunk: Buffer) => {
-			buffer += chunk.toString("utf8");
+		sock.on("data", (chunk: string) => {
+			buffer += chunk;
 			const nl = buffer.indexOf("\n");
 			if (nl < 0) return;
 			const line = buffer.slice(0, nl);

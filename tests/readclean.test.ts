@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { cleanAgentRead } from "../src/readclean.ts";
+import { cleanAgentRead, lastCleanLines } from "../src/readclean.ts";
 
 /** Raw `agent.read` (recent_unwrapped, strip_ansi) captured from the live herdr 0.9.5. */
 function fxF(name: string): string {
@@ -208,6 +208,15 @@ describe("cleanAgentRead — custom statusline (fixtures captured live from herd
 		expect(out).toContain(' Error: 429: {"code":"1302","message":"Rate limit reached for requests"}');
 		expect(out).toContain(" Error: Retry failed after 3 attempts: 429:");
 		expect(out).toContain(" Warning: Memory auto-review failed in both transports.");
+	});
+
+	it("settle output of a dispatched pi (live 0.9.5): the 'Thinking…' placeholder line is chrome, the answer stays", () => {
+		const raw = [" Responde únicamente la palabra OK. No uses herramientas.", "", " Thinking...", " OK", ` ${"─".repeat(80)}`, " ↑44k ↓19k R655k CH98.3% $0.318 4.8%/1.0M (auto)   (zai) glm-5.4 •"].join("\n");
+		// cleanAgentRead keeps the box margin and one blank between blocks; lastCleanLines dedents
+		expect(cleanAgentRead(raw)).toBe(" Responde únicamente la palabra OK. No uses herramientas.\n\n OK");
+		expect(lastCleanLines(" Thinking…\n OK", 10)).toEqual(["OK"]);
+		// prose that merely starts with the word is content
+		expect(cleanAgentRead("Thinking about it, the answer is 4")).toBe("Thinking about it, the answer is 4");
 	});
 
 	it("does not over-filter: a lone ~ path or a 'Thinking blocks:' phrase away from a statusline is content", () => {

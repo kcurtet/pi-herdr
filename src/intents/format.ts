@@ -1,17 +1,15 @@
 /**
  * Shared rendering helpers for the intents: everything the model reads is built
- * here (tree lines, agent descriptions, clean last-lines window).
+ * here (tree lines, agent descriptions). The clean last-lines window lives in
+ * `readclean.ts` (`lastCleanLines`), shared with the settle output of #34.
  */
 import { HerdrToolsError } from "../errors.ts";
 import { isReadSource, READ_SOURCES, type AgentInfo, type PaneInfo, type ReadSource, type SessionSnapshot } from "../herdr-types.ts";
-import { cleanAgentRead } from "../readclean.ts";
 
 /** Prepended when an agent is working and what we show is its visible screen
  * (herdr refuses `agent.read` with `agent_not_idle` beyond the visible area). */
 export const WORKING_MARKER = "(agente working — pantalla visible)";
 
-/** Hard cap on raw lines requested per read (the model never needs more). */
-export const MAX_RAW_LINES = 2000;
 
 /** `lines` argument: integer ≥ 0 (default when undefined). */
 export function parseLines(value: unknown, fallback: number, what: string): number {
@@ -30,32 +28,6 @@ export function parseSource(value: unknown, what: string): ReadSource | undefine
 	return value;
 }
 
-/** Raw lines asked per clean line (TUI chrome is dropped by cleaning) plus a fixed margin of statusline/blank lines. */
-const RAW_WINDOW_FACTOR = 3;
-const RAW_WINDOW_MARGIN = 20;
-
-/** Raw window to ask herdr for so that cleaning still leaves `lines` clean lines. */
-export function rawWindowFor(lines: number): number {
-	return Math.min(MAX_RAW_LINES, lines * RAW_WINDOW_FACTOR + RAW_WINDOW_MARGIN);
-}
-
-/** Last `lines` clean lines of a raw read: leading blanks of the window dropped and
- * the common leading-space prefix (pi's box margin) removed. */
-export function lastCleanLines(raw: string, lines: number): string[] {
-	if (lines <= 0) return [];
-	const cleaned = cleanAgentRead(raw);
-	if (cleaned === "") return [];
-	const kept = cleaned.split("\n").slice(-lines);
-	while (kept.length > 0 && kept[0].trim() === "") kept.shift();
-	return dedent(kept);
-}
-
-/** Strips the longest run of leading spaces shared by every non-blank line. */
-function dedent(lines: string[]): string[] {
-	const indents = lines.filter((l) => l.trim() !== "").map((l) => l.match(/^ */)![0].length);
-	const common = indents.length > 0 ? Math.min(...indents) : 0;
-	return common === 0 ? lines : lines.map((l) => l.slice(common));
-}
 
 export function tilde(path: string | null | undefined, home: string | undefined): string {
 	if (!path) return "";

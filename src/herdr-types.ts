@@ -10,6 +10,9 @@
 /** Protocol this extension speaks; checked on every `ping`. */
 export const EXPECTED_PROTOCOL = 22;
 
+/** Where a dispatched agent lives (spec §4.2 `topology`). */
+export type Topology = "tab" | "pane" | "workspace";
+
 export type AgentStatus = "idle" | "working" | "blocked" | "done" | "unknown";
 export type ReadSource = "visible" | "recent" | "recent_unwrapped" | "detection";
 export type ReadFormat = "text" | "ansi";
@@ -128,6 +131,23 @@ export type Pong = {
 	capabilities?: ServerCapabilities | null;
 };
 
+/**
+ * Subscription entry of `events.subscribe`. Verified live (herdr 0.9.5): the three
+ * per-pane kinds (`pane.agent_status_changed`, `pane.output_matched`,
+ * `pane.scroll_changed`) REQUIRE `pane_id`; every other kind is global. There is
+ * no global "agent status changed" subscription — a watcher subscribes per pane.
+ */
+export type Subscription = { type: string; pane_id?: string };
+
+/**
+ * What herdr pushes on a subscription connection: one JSON line per event.
+ * Verified live: `event` is the underscored `EventKind` (`tab_closed`, …) and
+ * `data` carries the event's own `type` field. The extension treats every line as
+ * an invalidation signal only (spec §6.2) — `data` is never acted upon.
+ * `events_lost` is not in the 0.9.5 schema; accepted defensively as a signal.
+ */
+export type EventEnvelope = { event: string; data: unknown };
+
 /** Request envelope `{id, method, params}`; the answer is `{id, result}` or `{id, error:{code, message}}`. */
 export type RequestEnvelope<P> = {
 	id: string;
@@ -155,6 +175,10 @@ export const PEEK_CHARS = 120;
 export function peek(value: unknown, max = PEEK_CHARS): string {
 	return JSON.stringify(value)?.slice(0, max) ?? String(value);
 }
+
+/** Agent name rule of herdr: `^[a-z][a-z0-9_-]{0,31}$`, unique among live agents. */
+export const AGENT_NAME_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+export const AGENT_NAME_MAX_LEN = 32;
 
 /** Pane ids look like `w5Q:p2`; agent names never contain `:` (`^[a-z][a-z0-9_-]{0,31}$`). */
 export function looksLikePaneId(target: string): boolean {
