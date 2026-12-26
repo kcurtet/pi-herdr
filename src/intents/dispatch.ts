@@ -9,7 +9,10 @@
  * than a long message.
  */
 import { AGENT_BLOCKED, AGENT_START_TIMEOUT_MS, type HerdrClient } from "../client/herdr.ts";
-import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+
+import { HerdrMethodError, HerdrToolsError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, Topology } from "../herdr-types.ts";
 import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
 import type { DispatchRegistry } from "../lifecycle/registry.ts";
@@ -35,6 +38,20 @@ export const PANE_READY_WAIT_MS = 15_000;
  * agent herdr answers `agent_not_ready` and sends nothing (verified live). The
  * prompt is retried until it is accepted.
  */
+/**
+ * pi argv for a dispatched child until the flags are parameters (#39): the
+ * spec §4.2 builtins — no skills, no extensions, no context files — plus the
+ * herdr state integration when it is installed (exact states for the watcher).
+ */
+export function piDefaultArgs(env: Record<string, string | undefined>): string[] {
+	const piHome = env.PI_HOME ?? (env.HOME ? join(env.HOME, ".pi", "agent") : undefined);
+	const stateExt = piHome ? join(piHome, "extensions", "herdr-agent-state.ts") : undefined;
+	const args = ["--no-skills", "--no-extensions"];
+	if (stateExt && existsSync(stateExt)) args.push("-e", stateExt);
+	args.push("--no-context-files");
+	return args;
+}
+
 export const AGENT_NOT_READY_CODE = "agent_not_ready";
 export const PROMPT_RETRY_MS = 300;
 export const PROMPT_WAIT_MS = 60_000;
@@ -97,11 +114,13 @@ export async function dispatch(client: HerdrClient, args: DispatchArgs, env: Dis
 	const name = resolveAgentName({ task: plan.task, explicit: plan.name, taken: liveNames(snapshot.agents, env.registry), taskId });
 	// 3. Topology, then the agent; a failure after the topology exists is rolled back.
 	const created = await createTopology(client, plan, { name, env: env.env });
+	const piArgs = plan.kind === DEFAULT_KIND ? piDefaultArgs(env.env) : [];
 	let started: AgentInfo | undefined;
 	let initial: AgentInfo;
 	let initialBlocked = false;
 	try {
-		started = await startWhenPaneReady(client, { name, kind: plan.kind, paneId: created.paneId, args: [], timeoutMs: AGENT_START_TIMEOUT_MS }, env.paneReadyWaitMs ?? PANE_READY_WAIT_MS);
+		started = await startWhenPaneReady(client, { name, kind: plan.kind, paneId: created.paneId, args: piArgs, timeoutMs: AGENT_START_TIMEOUT_MS }, env.paneReadyWaitMs ?? PANE_READY_WAIT_MS);
+		await untilInteractive(client, started, name);
 		initial = await promptWhenReady(client, { target: name, text: plan.task }, env.promptWaitMs ?? PROMPT_WAIT_MS);
 	} catch (err) {
 		if (err instanceof HerdrMethodError && err.code === AGENT_BLOCKED && started) {
@@ -206,6 +225,20 @@ async function startWhenPaneReady(client: HerdrClient, opts: Parameters<HerdrCli
 			if (!(err instanceof HerdrMethodError) || err.code !== PANE_BUSY_CODE || Date.now() + PANE_READY_RETRY_MS > deadline) throw err;
 			await new Promise((resolve) => setTimeout(resolve, PANE_READY_RETRY_MS));
 		}
+	}
+}
+
+/**
+ * The socket `agent.start` answers at once (`launch_pending: true`) where the CLI
+ * waits for interactive readiness; `agent.wait` on the fresh name is that wait
+ * (until idle|done|blocked). Its failure never aborts: the prompt retry follows.
+ */
+async function untilInteractive(client: HerdrClient, started: AgentInfo, name: string): Promise<void> {
+	if (started.interactive_ready === true) return;
+	try {
+		await client.waitAgent({ target: name, until: ["idle", "done", "blocked"], timeoutMs: AGENT_START_TIMEOUT_MS });
+	} catch (err) {
+		if (err instanceof HerdrUnavailableError) throw err;
 	}
 }
 

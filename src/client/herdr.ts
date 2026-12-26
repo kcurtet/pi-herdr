@@ -10,12 +10,23 @@ import { ping } from "../transport/ping.ts";
 import { assertHerdrEnv } from "../transport/resolve.ts";
 import { socketTransport, type Transport } from "../transport/socket.ts";
 import { socketEventTransport, type EventConnection, type EventStreamHandlers, type EventTransport } from "../transport/events.ts";
-import { getAgent, listAgents, promptAgent, readAgent, startAgent, type AgentReadOptions, type PromptAgentOptions, type StartAgentOptions } from "./agent.ts";
+import {
+	getAgent,
+	listAgents,
+	promptAgent,
+	readAgent,
+	startAgent,
+	waitAgent,
+	type AgentReadOptions,
+	type PromptAgentOptions,
+	type StartAgentOptions,
+	type WaitAgentOptions,
+} from "./agent.ts";
 import { readPane, type PaneReadOptions } from "./pane.ts";
 import { fetchSnapshot } from "./session.ts";
 import { closeTarget, createTab, createWorkspace, splitPane, type CreateTabOptions, type CreateWorkspaceOptions, type CreatedTopology, type SplitPaneOptions } from "./topology.ts";
 import { HerdrMethodError, HerdrScreenUnreadableError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
-import type { AgentInfo, PaneReadResult, Pong, SessionSnapshot, Subscription } from "../herdr-types.ts";
+import type { AgentInfo, EventEnvelope, PaneReadResult, Pong, SessionSnapshot, Subscription } from "../herdr-types.ts";
 
 export interface HerdrClient {
 	/** Resolves with the pong, or throws `HerdrUnavailableError` (HERDR_ENV ausente · socket inaccesible · protocolo ≠ 22). */
@@ -37,6 +48,8 @@ export interface HerdrClient {
 	startAgent(opts: StartAgentOptions): Promise<AgentInfo>;
 	/** Rejects with `HerdrMethodError` code `agent_blocked` when the agent is blocked (nothing was sent). */
 	promptAgent(opts: PromptAgentOptions): Promise<AgentInfo>;
+	/** Waits (≤ `timeoutMs`) for one of `until`; resolves with the matching event. */
+	waitAgent(opts: WaitAgentOptions): Promise<EventEnvelope>;
 	/** Opens the subscription connection; see `src/transport/events.ts` for the handshake. */
 	subscribe(subscriptions: Subscription[], handlers: EventStreamHandlers): EventConnection;
 }
@@ -95,6 +108,7 @@ export function createClient(deps: HerdrClientDeps): HerdrClient {
 		closeWorkspace: (workspaceId) => guarded(() => closeTarget(transport, { topology: "workspace", id: workspaceId })),
 		startAgent: (opts) => guarded(() => startAgent(slowTransport, opts)),
 		promptAgent: (opts) => guarded(() => promptAgent(transport, opts)),
+		waitAgent: (opts) => guarded(() => waitAgent(slowTransport, opts)),
 		subscribe: (subscriptions, handlers) => events.open({ subscriptions, handlers }),
 	};
 }

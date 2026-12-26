@@ -91,6 +91,8 @@ export interface FakeHerdr {
 	emitEvent(event: string, data: Record<string, unknown>, opts?: { to: "subscribers" | "all" }): void;
 	/** Kills every open subscription connection (herdr restarted, socket dropped). */
 	dropSubscriptions(): void;
+	/** Like the live socket: `agent.start` answers at once with the launch pending (unknown, not promptable) until `setStatus`. */
+	holdLaunch(): void;
 	close(): Promise<void>;
 }
 
@@ -209,6 +211,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 	const protocol = opts.protocol ?? EXPECTED_PROTOCOL;
 	const version = opts.version ?? "0.9.5";
 	const state = {
+		holdLaunch: false,
 		snapshot: opts.snapshot ?? sampleSnapshot(),
 		reads: opts.reads ?? defaultReads(),
 		readFailures: new Map<string, FakeFailure>(),
@@ -266,6 +269,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			["workspace.close", (req) => closeWorkspace(String(req.params.workspace_id))],
 			["agent.start", (req) => startAgent(req.params)],
 			["agent.prompt", (req) => promptAgent(req.params)],
+			["agent.wait", (req) => waitAgent(req)],
 		];
 	}
 
@@ -395,9 +399,10 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		}
 		const args = Array.isArray(params.args) ? params.args.map(String) : [];
 		const info = agent(name, kind, paneId, target.workspace_id, target.tab_id, target.cwd ?? null, "idle", null);
-		// Like the live server: only a request with `timeout_ms` waits for interactive readiness.
-		info.interactive_ready = typeof params.timeout_ms === "number";
-		info.launch_pending = !info.interactive_ready;
+		// Default: ready at once. `holdLaunch()` models the live socket answer (launch pending until the agent reports).
+		info.interactive_ready = !state.holdLaunch;
+		info.launch_pending = state.holdLaunch;
+		if (state.holdLaunch) info.agent_status = "unknown";
 		info.state_change_seq = 0;
 		info.completion_seq = null;
 		target.agent = kind;
@@ -422,7 +427,26 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		return { result: { type: "agent_prompted", agent: found } };
 	}
 
+	/** Like the live server: resolves when the agent is in `until`, otherwise holds the request until it is. */
+	const waiters: { req: FakeRequest; until: AgentStatus[]; resolve: (reply: FakeReply) => void }[] = [];
+	function waitAgent(req: FakeRequest): Promise<FakeReply> {
+		const until = (Array.isArray(req.params.until) ? req.params.until : ["idle", "done", "blocked"]) as AgentStatus[];
+		const found = state.snapshot.agents.find((a) => a.pane_id === req.params.target || a.name === req.params.target);
+		if (!found) return Promise.resolve({ error: { code: "agent_not_found", message: `agent target ${String(req.params.target)} not found` } });
+		if (until.includes(found.agent_status)) return Promise.resolve(matched(found));
+		return new Promise((resolve) => waiters.push({ req, until, resolve }));
+	}
+	function matched(info: AgentInfo): FakeReply {
+		return {
+			result: {
+				type: "wait_matched",
+				event: { event: "pane_agent_status_changed", data: { type: "pane_agent_status_changed", pane_id: info.pane_id, workspace_id: info.workspace_id, agent_status: info.agent_status } },
+			},
+		};
+	}
+
 	function pushStatus(info: AgentInfo): void {
+		for (const w of waiters.filter((w) => w.until.includes(info.agent_status))) w.resolve(matched(info));
 		push("pane_agent_status_changed", {
 			type: "pane_agent_status_changed",
 			pane_id: info.pane_id,
@@ -441,6 +465,8 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		if (!info || !target) throw new Error(`fake-herdr: no agent in ${paneId} to set status`);
 		info.agent_status = status;
 		target.agent_status = status;
+		info.launch_pending = false;
+		info.interactive_ready = true;
 		info.state_change_seq = (info.state_change_seq ?? 0) + 1;
 		if ((status === "idle" || status === "done") && info.completion_seq == null) info.completion_seq = info.state_change_seq;
 		pushStatus(info);
@@ -589,6 +615,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			for (const s of subscribers) s.sock.destroy();
 			subscribers.clear();
 		},
+		holdLaunch: () => void (state.holdLaunch = true),
 		close: () =>
 			new Promise<void>((resolve) => {
 				for (const s of subscribers) s.sock.destroy();

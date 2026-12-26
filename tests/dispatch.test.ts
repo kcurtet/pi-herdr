@@ -86,8 +86,8 @@ describe("herdr_dispatch: tracer bullet (tab)", () => {
 			"events.subscribe", // the feed re-arms after a successful tool call, now with this pane's status
 		]);
 		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "responde-solo", workspace_id: "w1", focus: false });
-		expect(fake.requests[3]?.params).toEqual({ name: "responde-solo", kind: "pi", pane_id: result.paneId, args: [], timeout_ms: 60_000 });
-		expect(fake.requests[4]?.params).toEqual({ target: "responde-solo", text: "responde solo OK" });
+		expect(fake.requests[3]?.params).toEqual({ name: "responde-solo", kind: "pi", pane_id: result.paneId, args: ["--no-skills", "--no-extensions", "--no-context-files"], timeout_ms: 60_000 });
+		expect(fake.requests[4]?.params).toEqual({ target: "responde-solo", text: "responde solo OK" }); // interactive_ready: true → no wait
 		expect(r.registry.get("responde-solo")).toMatchObject({ status: "live", topology: "tab", targetId: result.tabId, paneId: result.paneId, title: "responde solo OK" });
 		await r.settled();
 		expect(fake.subscriptions[0]).toEqual(expect.arrayContaining([{ type: "pane.agent_status_changed", pane_id: result.paneId }]));
@@ -275,6 +275,22 @@ describe("herdr_dispatch: rollback", () => {
 		await expect(again.run({ task: "a b c" })).rejects.toThrow(/herdr agent\.start: agent_pane_busy — busy; tab w1:t3 cerrado$/);
 		expect(Date.now() - started).toBeGreaterThanOrEqual(300 - PANE_READY_RETRY_MS);
 		expect(fake.requests.filter((q) => q.method === "tab.close")).toHaveLength(1);
+	});
+
+	it("agent.start launch_pending (live socket) → agent.wait until idle|done|blocked (the CLI's readiness wait) → then one prompt", async () => {
+		fake = await startFakeHerdr();
+		fake.holdLaunch();
+		const r = rig(fake);
+		const pending = r.run({ task: "uno dos tres" });
+		await r.settled(100);
+		const wait = fake.requests.find((q) => q.method === "agent.wait");
+		expect(wait?.params).toEqual({ target: "uno-dos-tres", until: ["idle", "done", "blocked"], timeout_ms: 60_000 });
+		expect(fake.requests.some((q) => q.method === "agent.prompt")).toBe(false);
+		fake.setStatus("w1:p3", "idle");
+		const result = await pending;
+		expect(result.initialBlocked).toBe(false);
+		expect(fake.requests.filter((q) => q.method === "agent.prompt")).toHaveLength(1);
+		expect(r.registry.get("uno-dos-tres")?.status).toBe("live");
 	});
 
 	it("agent.prompt → agent_not_ready (pi aún arrancando) → reintenta hasta que el agente está listo; agotado → rollback", async () => {

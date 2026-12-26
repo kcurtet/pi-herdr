@@ -4,7 +4,7 @@
  * without it); it defaults to recent_unwrapped.
  */
 import { HerdrToolsError } from "../errors.ts";
-import { isRecord, peek, type AgentInfo, type PaneReadResult, type ReadSource } from "../herdr-types.ts";
+import { isRecord, peek, type AgentInfo, type AgentStatus, type EventEnvelope, type PaneReadResult, type ReadSource } from "../herdr-types.ts";
 import type { Transport } from "../transport/socket.ts";
 import { parsePaneRead } from "./pane.ts";
 
@@ -67,6 +67,21 @@ export async function startAgent(transport: Transport, opts: StartAgentOptions):
 		throw HerdrToolsError.validation("herdr agent.start", `respuesta malformada (esperado agent_started.agent): ${peek(result)}`);
 	}
 	return parseAgentInfo(result, "agent.start", "agent_started");
+}
+
+export interface WaitAgentOptions {
+	target: string;
+	until: AgentStatus[];
+	timeoutMs: number;
+}
+
+/** `agent.wait {target, until, timeout_ms}` → `{type:"wait_matched", event}`; a timeout is a herdr error. */
+export async function waitAgent(transport: Transport, opts: WaitAgentOptions): Promise<EventEnvelope> {
+	const result: unknown = await transport.request("agent.wait", { target: opts.target, until: opts.until, timeout_ms: opts.timeoutMs });
+	if (!isRecord(result) || result.type !== "wait_matched" || !isRecord(result.event)) {
+		throw HerdrToolsError.validation("herdr agent.wait", `respuesta malformada (esperado wait_matched.event): ${peek(result)}`);
+	}
+	return { event: String(result.event.event), data: result.event.data };
 }
 
 export interface PromptAgentOptions {
