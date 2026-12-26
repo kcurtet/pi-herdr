@@ -7,7 +7,7 @@ import type { AgentStatus } from "../herdr-types.ts";
 
 export const NO_OUTPUT = "(sin captura de salida — léelo con herdr_read si sigue vivo)";
 
-export const KEEP_OPEN_NOTE = "(keepOpen: el pane queda abierto — usa herdr_send para otra ronda o herdr_close para cerrarlo)";
+export const KEEP_OPEN_NOTE = "(keepOpen: el pane queda abierto — ciérralo con herdr_close; herdr_send llega en #40)";
 
 export function blockedNotice(name: string): string {
 	return `[${name}] blocked — el agente espera aprobación o input de un humano. Decídelo en su pane (visible en herdr); no se cerrará solo.`;

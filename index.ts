@@ -24,7 +24,7 @@ import { createClient, type HerdrClient } from "./src/client/herdr.ts";
 import type { EventTransport } from "./src/transport/events.ts";
 import type { Transport } from "./src/transport/socket.ts";
 import { HerdrUnavailableError, withoutPrefix } from "./src/errors.ts";
-import { closeDispatches } from "./src/intents/close.ts";
+import { closeDispatches, renderClose } from "./src/intents/close.ts";
 import { dispatch, type DispatchResult } from "./src/intents/dispatch.ts";
 import { readAgentOutput } from "./src/intents/read.ts";
 import { READ_DEFAULT_LINES } from "./src/readclean.ts";
@@ -200,9 +200,11 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	pi.on("session_shutdown", async () => {
 		feed.stop();
 		// Close everything live, idempotently; one failure never stops the rest and nothing is thrown
-		// (pi tears the runtime down right after this handler).
+		// (pi tears the runtime down right after this handler). Whatever could not be closed is
+		// reported: those panes stay open in herdr and nobody is watching them any more.
 		try {
-			await lifecycle.closeAll();
+			const failed = (await lifecycle.closeAll()).filter((outcome) => outcome.outcome === "close-failed");
+			if (failed.length > 0) warn(`herdr-tools: despachos que NO se cerraron en el shutdown — ciérralos a mano: ${failed.map(renderClose).join("; ")}`);
 		} catch (err) {
 			warn(`herdr-tools: cierre de despachos en shutdown incompleto — ${withoutPrefix(err)}`);
 		}

@@ -258,7 +258,7 @@ describe("extension glue: dispatch lifecycle end to end", () => {
 		await new Promise((r) => setTimeout(r, 120));
 		fake.setStatus(aDetails.paneId, "done");
 		await until(() => f.sent.length === 1);
-		expect(f.sent[0]?.message.content).toBe("[keep-uno] settled (done)\n\nOK\n\n(keepOpen: el pane queda abierto — usa herdr_send para otra ronda o herdr_close para cerrarlo)");
+		expect(f.sent[0]?.message.content).toBe("[keep-uno] settled (done)\n\nOK\n\n(keepOpen: el pane queda abierto — ciérralo con herdr_close; herdr_send llega en #40)");
 		expect(fake.requests.some((r) => r.method === "tab.close")).toBe(false);
 
 		const closed = await f.tools.get("herdr_close")!.execute("c3", { targets: ["keep-uno"] });
@@ -270,6 +270,22 @@ describe("extension glue: dispatch lifecycle end to end", () => {
 		expect(fake.subscriptions).toEqual([]);
 		await f.emit("session_shutdown"); // idempotent
 		expect(fake.requests.filter((r) => r.method === "tab.close")).toHaveLength(2);
+	});
+
+	it("session_shutdown: a dispatch whose close fails is reported in one visible warning (no turn) naming what to close by hand; the others still close", async () => {
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake);
+		await f.emit("session_start");
+		const a = await f.tools.get("herdr_dispatch")!.execute("c1", { task: "keep uno", keepOpen: true });
+		const b = await f.tools.get("herdr_dispatch")!.execute("c2", { task: "otro dos", keepOpen: true });
+		const tabs = [a, b].map((r) => (r.details as { tabId: string }).tabId);
+		await until(() => fake!.subscriptions.length >= 1); // registered and watched
+		fake.failOnce("tab.close", { code: "internal_error", message: "boom" });
+		await f.emit("session_shutdown");
+		expect(fake.requests.filter((r) => r.method === "tab.close").map((r) => r.params.tab_id)).toEqual(tabs);
+		expect(f.sent).toHaveLength(1);
+		expect(f.sent[0]?.message.content).toBe("herdr-tools: despachos que NO se cerraron en el shutdown — ciérralos a mano: keep-uno NO cerrado — herdr tab.close: internal_error — boom");
+		expect(f.sent[0]?.options?.triggerTurn).not.toBe(true);
 	});
 
 	it("a dispatch failure (agent.start) rolls back and the tool throws the §10 error; nothing is registered", async () => {

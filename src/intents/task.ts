@@ -42,7 +42,7 @@ export function effectiveTask(input: TaskInput, env: TaskEnv): string {
 	try {
 		base = readFileSync(path, "utf8").trim();
 	} catch (err) {
-		throw HerdrToolsError.validation("herdr_dispatch taskRef", `ilegible (${path}): ${(err as Error).message}`);
+		throw HerdrToolsError.validation("herdr_dispatch taskRef", `ilegible (${path}): ${err instanceof Error ? err.message : String(err)}`);
 	}
 	if (!base) throw HerdrToolsError.validation("herdr_dispatch taskRef", `vacío (${path}) — el encargo no puede quedar vacío`);
 	return notes ? `${base}${NOTES_HEADER}${notes}` : base;
