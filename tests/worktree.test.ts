@@ -180,7 +180,7 @@ describe("cleanupWorktree: conservador, con git real y el fake en disco", () => 
 		expect(result).toEqual({
 			removed: false,
 			kept: undefined,
-			notes: [`worktree ${dir} NO se pudo limpiar: su workspace ya no existe en herdr (herdr worktree.remove: workspace_not_found — no such workspace 'w3') — bórralo a mano: git worktree remove ${dir} && git branch -d ${branch}`],
+			notes: [`worktree ${dir} NO se pudo limpiar: su workspace ya no existe en herdr (herdr worktree.remove: workspace_not_found — no such workspace 'w3') — bórralo a mano: git worktree remove '${dir}' && git branch -d '${branch}'`],
 		});
 		expect(existsSync(dir)).toBe(true);
 		expect(hasBranch(repo, branch)).toBe(true);

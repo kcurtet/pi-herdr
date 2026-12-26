@@ -116,7 +116,7 @@ export async function cleanupWorktree(deps: { client: WorktreeClient; git: GitRu
 		const code = err instanceof HerdrMethodError ? err.code : undefined;
 		if (code === WORKSPACE_NOT_FOUND_CODE) {
 			// Nothing can go through herdr any more: left as is, said as such, with the way out.
-			return kept(undefined, `${what} NO se pudo limpiar: su workspace ya no existe en herdr (${withoutPrefix(err)}) — bórralo a mano: git worktree remove ${wt.dir} && git branch -d ${wt.branch}`);
+			return kept(undefined, `${what} NO se pudo limpiar: su workspace ya no existe en herdr (${withoutPrefix(err)}) — bórralo a mano: git worktree remove ${shellQuote(wt.dir)} && git branch -d ${shellQuote(wt.branch)}`);
 		}
 		// A dirty checkout herdr saw and the status did not (a race): dirty all the same. Anything else: kept, said.
 		const dirty = code === DIRTY_WORKTREE_CODE;
@@ -150,6 +150,11 @@ function mergedBranches(stdout: string): Set<string> {
 			.map((line) => line.replace(/^[*+]\s*/, "").trim())
 			.filter((line) => line !== ""),
 	);
+}
+
+/** A word for the user's shell (POSIX and fish alike): single-quoted, a quote inside escaped the POSIX way. */
+function shellQuote(word: string): string {
+	return `'${word.replace(/'/g, `'\\\\''`)}'`;
 }
 
 function firstLine(text: string): string {
