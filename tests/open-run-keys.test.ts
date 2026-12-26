@@ -5,9 +5,11 @@ import { runCommand, type RunResult } from "../src/intents/run.ts";
 import { sendKeys, validateKey } from "../src/intents/keys.ts";
 import { closeTargets } from "../src/intents/close.ts";
 import { createLifecycle, type DispatchLifecycle } from "../src/lifecycle/lifecycle.ts";
+import { status } from "../src/intents/status.ts";
+import { sampleSnapshot } from "./fake-herdr.ts";
 import { DispatchRegistry } from "../src/lifecycle/registry.ts";
 import { OwnedRegistry } from "../src/lifecycle/owned.ts";
-import { isRecord } from "../src/herdr-types.ts";
+import { isRecord, type AgentInfo } from "../src/herdr-types.ts";
 import { CHROME_READ, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 
 let fake: FakeHerdr | undefined;
@@ -197,10 +199,11 @@ describe("herdr_run", () => {
 	it("pane dado: existe → se usa sin crear nada ni cerrarlo; no existe → error que lista los paneles; keep con pane dado → error", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		fake.setReads({ ...fake.reads(), "w1:p2": "(compilando)\nHOLA\n(done)" });
-		const result = await r.run({ command: "echo HOLA", pane: "w1:p2", waitOutput: { match: "HOLA" } });
-		expect(result).toMatchObject({ paneId: "w1:p2", own: false, closed: false, matchedLine: "HOLA" });
-		expect(calls(fake, "pane.split")).toEqual([]);
+		const given = await r.client.splitPane({ cwd: "/tmp", targetPaneId: "w1:p1" }); // an existing pane that is nobody's own
+		fake.setReads({ ...fake.reads(), [given.paneId]: "(compilando)\nHOLA\n(done)" });
+		const result = await r.run({ command: "echo HOLA", pane: given.paneId, waitOutput: { match: "HOLA" } });
+		expect(result).toMatchObject({ paneId: given.paneId, own: false, closed: false, matchedLine: "HOLA" });
+		expect(calls(fake, "pane.split")).toHaveLength(1); // the test's own, none from herdr_run
 		expect(calls(fake, "pane.close")).toEqual([]);
 		await expect(r.run({ command: "ls", pane: "w9:p9" })).rejects.toThrow(/^herdr-tools: herdr_run pane "w9:p9" — no existe; paneles sin agente: /);
 		expect(calls(fake, "pane.send_text")).toHaveLength(1);
@@ -214,6 +217,7 @@ describe("herdr_run", () => {
 		await expect(r.run({ command: "ls", waitOutput: { timeoutMs: 5 } })).rejects.toThrow(/herdr_run waitOutput — exactamente uno de match o regex \(recibido ninguno\)/);
 		await expect(r.run({ command: "ls", waitOutput: { regex: "(" } })).rejects.toThrow(/herdr_run waitOutput.regex — regex inválida/);
 		await expect(r.run({ command: "ls", waitOutput: { match: "x", timeoutMs: -1 } })).rejects.toThrow(/herdr_run waitOutput.timeoutMs — debe ser un entero ≥ 0/);
+		await expect(r.run({ command: "ls", waitOutput: { match: "x", lines: 0 } })).rejects.toThrow(/herdr_run waitOutput.lines — debe ser un entero ≥ 1/);
 		await expect(r.run({ command: "   " })).rejects.toThrow(/herdr_run command — vacío/);
 		expect(calls(fake, "pane.split")).toEqual([]);
 		expect(calls(fake, "pane.send_text")).toEqual([]);
@@ -223,7 +227,7 @@ describe("herdr_run", () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		fake.failOnce("pane.wait_for_output", { code: "pane_not_found", message: "pane w1:p3 not found" });
-		await expect(r.run({ command: "ls", waitOutput: { match: "x" } })).rejects.toThrow(/^herdr-tools: herdr pane.wait_for_output: pane_not_found — pane w1:p3 not found — pane propio w1:p3 cerrado$/);
+		await expect(r.run({ command: "ls", waitOutput: { match: "x" } })).rejects.toThrow(/^herdr-tools: herdr pane.wait_for_output: pane_not_found — pane w1:p3 not found; pane propio w1:p3 cerrado$/);
 		expect(calls(fake, "pane.close")).toEqual([{ pane_id: "w1:p3" }]);
 	});
 });
@@ -337,3 +341,65 @@ describe("herdr_close extendido", () => {
 		expect(await r.close({ targets: ["w1:t1"], force: true })).toBe("w1:t1 NO cerrado — contiene tu propio panel (w1:p2): cierra los demás pane_ids uno a uno");
 	});
 });
+
+describe("ronda 2 (#37 review)", () => {
+	it("B1 close: un agente en un pane HERMANO de un tab abierto por esta sesión → sin force se niega nombrándolo; con force cierra el tab", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const opened = await r.open({ topology: "tab", label: "build" });
+		// Somebody started an agent in another pane of that tab (not the pane the opening created).
+		await r.client.splitPane({ cwd: "/tmp", targetPaneId: opened.paneId });
+		const snap = await r.client.snapshot();
+		const sibling = snap.panes.find((p) => p.tab_id === opened.tabId && p.pane_id !== opened.paneId);
+		if (!sibling) throw new Error("no sibling pane in the fake");
+		fake.setSnapshot({ ...snap, agents: [...snap.agents, gamma(sibling.pane_id, opened.tabId)] });
+		expect(await r.close({ targets: [opened.tabId] })).toBe("w1:t2 NO cerrado — es de esta sesión pero hay vivo ahí: gamma (w1:p4, pi, idle); usa force:true para cerrarlo igual");
+		expect(calls(fake, "tab.close")).toEqual([]);
+		expect(await r.close({ targets: [opened.tabId], force: true })).toBe("w1:t2 cerrado (tab w1:t2)");
+		expect(calls(fake, "tab.close")).toEqual([{ tab_id: opened.tabId }]);
+	});
+
+	it("B2 run: el panel propio (HERDR_PANE_ID) no recibe comandos — error antes de teclear nada", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await expect(r.run({ command: "ls", pane: "w1:p2" })).rejects.toThrow(/^herdr-tools: herdr_run pane — es tu propio panel \(w1:p2\): no recibe comandos/);
+		expect(calls(fake, "pane.send_text")).toEqual([]);
+		expect(calls(fake, "pane.send_keys")).toEqual([]);
+	});
+
+	it("3 close: un opening-pane dentro del tab que contiene tu panel NO se cuela por el id del tab: el tab se niega (contiene tu panel); el pane sí se cierra por su id", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const opened = await r.open({ topology: "pane" }); // split of w1:p2 → lives in w1:t1, this session's tab
+		expect(opened.tabId).toBe("w1:t1");
+		expect(await r.close({ targets: ["w1:t1"] })).toBe("w1:t1 NO cerrado — contiene tu propio panel (w1:p2): cierra los demás pane_ids uno a uno");
+		expect(calls(fake, "pane.close")).toEqual([]);
+		expect(await r.close({ targets: [opened.paneId] })).toBe("w1:p3 cerrado (pane w1:p3)");
+	});
+
+	it("4 keys: el nombre del propio agente (su pane es HERDR_PANE_ID) también se niega, sin llamar a herdr", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake, { HERDR_PANE_ID: "w1:p1" }); // alpha's pane
+		await expect(r.keys({ target: "alpha", keys: ["esc"] })).rejects.toThrow(/^herdr-tools: herdr_keys target — es tu propio panel \(w1:p1, agente "alpha"\): no te envías teclas a ti mismo/);
+		expect(calls(fake, "agent.send_keys")).toEqual([]);
+	});
+
+	it("5 status: marca los paneles sin agente abiertos por esta sesión (abierto / run de esta sesión), y no los demás", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await r.open({ topology: "tab", label: "build" }); // w1:p3
+		scriptSplitOutput(fake, "Listening");
+		await r.run({ command: "dev server", keep: true, waitOutput: { match: "Listening" } }); // w1:p4
+		const text = await status(r.client, { lines: 0 }, { home: "/home/kx", owned: r.owned.live() });
+		expect(text).toContain("○ w1:p3 (sin agente) /tmp (abierto por esta sesión)");
+		expect(text).toContain("○ w1:p4 (sin agente) /tmp (run de esta sesión)");
+		expect(text).toContain("○ w1:p2 (sin agente) ~/dev/pi-herdr\n");
+	});
+});
+
+/** A named pi agent for the fake snapshot (alpha's record, renamed and moved). */
+function gamma(paneId: string, tabId: string): AgentInfo {
+	const alpha = sampleSnapshot().agents.find((a) => a.name === "alpha");
+	if (!alpha) throw new Error("sample snapshot has no alpha");
+	return { ...alpha, name: "gamma", pane_id: paneId, tab_id: tabId, agent_status: "idle" };
+}

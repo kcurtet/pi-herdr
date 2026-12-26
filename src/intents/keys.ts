@@ -85,6 +85,11 @@ export async function sendKeys(client: HerdrClient, args: KeysArgs, deps: KeysDe
 	// Spec §4: every tool fails with `sin herdr` outside herdr.
 	await client.ensureAvailable();
 	const byPaneId = looksLikePaneId(target);
+	if (!byPaneId && own) {
+		// The name of THIS session's agent (its pane is `HERDR_PANE_ID`) would reach ourselves the same way.
+		const me = (await client.snapshot()).agents.find((a) => a.name === target);
+		if (me?.pane_id === own) throw HerdrToolsError.validation("herdr_keys target", `es tu propio panel (${own}, agente "${target}"): no te envías teclas a ti mismo`);
+	}
 	const what = `herdr_keys target "${target}"`;
 	try {
 		if (byPaneId) await client.sendKeys(target, keys);

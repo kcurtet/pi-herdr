@@ -36,9 +36,17 @@ export class OwnedRegistry {
 		return full;
 	}
 
-	/** The live record that `target` names or is inside of: pane, tab or workspace id, or target id. */
+	/**
+	 * The live record `target` names: first what it created (its target id — or its pane for a
+	 * pane opening), then, for a tab/workspace opening, anything inside it (its tab, pane or
+	 * workspace id). A pane opening is NEVER matched by the tab or workspace that contains it:
+	 * closing those is the generic close's business (it refuses what holds this session's pane).
+	 */
 	find(target: string): OwnedRecord | undefined {
-		return this.live().find((r) => r.paneId === target || r.tabId === target || r.workspaceId === target || r.targetId === target);
+		const live = this.live();
+		const created = live.find((r) => r.targetId === target || (r.topology === "pane" && r.paneId === target));
+		if (created) return created;
+		return live.find((r) => r.topology !== "pane" && (r.tabId === target || r.workspaceId === target || r.paneId === target));
 	}
 
 	/** Live records on that pane (an opening whose pane was later reused by a run). */

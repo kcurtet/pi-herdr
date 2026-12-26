@@ -163,9 +163,17 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 	return lines.join("\n");
 }
 
-/** Own opening / run: closed without `force` unless an agent lives in it now (somebody started one there) — then named, like any refusal. */
+/** Panes an owned record closes: its own pane, every pane of its tab, or of its workspace — what `closeTopology` will take. */
+function panesOfRecord(snapshot: SessionSnapshot, rec: OwnedRecord): string[] {
+	return snapshot.panes
+		.filter((p) => (rec.topology === "pane" ? p.pane_id === rec.targetId : rec.topology === "tab" ? p.tab_id === rec.targetId : p.workspace_id === rec.targetId))
+		.map((p) => p.pane_id);
+}
+
+/** Own opening / run: closed without `force` unless an agent lives anywhere in what gets closed (somebody started one there) — then named, like any refusal. */
 async function closeOwn(client: HerdrClient, owned: OwnedRegistry, rec: OwnedRecord, force: boolean, snapshot: SessionSnapshot): Promise<string> {
-	const agents = snapshot.agents.filter((a) => a.pane_id === rec.paneId);
+	const paneIds = panesOfRecord(snapshot, rec);
+	const agents = snapshot.agents.filter((a) => paneIds.includes(a.pane_id));
 	if (agents.length > 0 && !force) {
 		return `${rec.targetId} NO cerrado — es de esta sesión pero hay vivo ahí: ${describeAgents(agents)}; usa force:true para cerrarlo igual`;
 	}

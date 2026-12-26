@@ -91,6 +91,8 @@ export function planRun(args: RunArgs): { command: string; pane: string | undefi
 	}
 	const timeoutMs = parseTimeout(raw?.timeoutMs);
 	const lines = parseLines(raw?.lines, RUN_WAIT_DEFAULT_LINES, "herdr_run waitOutput.lines");
+	// 0 would make `wait_for_output {lines:0}` search nothing: never a match, always a spurious timeout.
+	if (lines < 1) throw HerdrToolsError.validation("herdr_run waitOutput.lines", `debe ser un entero ≥ 1 (recibido ${lines})`);
 	const keep = args.keep === true;
 	if (keep && pane) throw HerdrToolsError.validation("herdr_run keep", "solo sin pane — un pane dado nunca se cierra");
 	return { command, pane, wait: wanted ? { match: wanted, timeoutMs, lines } : undefined, keep };
@@ -119,6 +121,10 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 	let own = false;
 	let record: ReturnType<OwnedRegistry["add"]> | undefined;
 	if (plan.pane) {
+		// The orchestrator's own pane is a pi: a command typed there is a prompt to itself (keys.ts refuses it too).
+		if (deps.env.HERDR_PANE_ID && plan.pane === deps.env.HERDR_PANE_ID) {
+			throw HerdrToolsError.validation("herdr_run pane", `es tu propio panel (${plan.pane}): no recibe comandos — se teclearía dentro de tu propio pi`);
+		}
 		const snapshot = await client.snapshot();
 		if (!snapshot.panes.some((p) => p.pane_id === plan.pane)) {
 			throw HerdrToolsError.validation(
@@ -165,8 +171,10 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 	} catch (err) {
 		if (!(err instanceof HerdrMethodError) || err.code !== WAIT_TIMEOUT_CODE) {
 			// The pane is ours and the command is in it: the pane goes, the original error travels (plus the close's, if any).
-			const closeNote = own && !plan.keep ? await closeOwn(client, deps.owned, record) : "";
-			throw closeNote ? HerdrToolsError.validation(withoutPrefix(err), closeNote) : err;
+			// The original error travels with its `code`; the close is a note on its message, never a second ` — `.
+			const closedPane = own && !plan.keep ? await closeOwn(client, deps.owned, record) : undefined;
+			if (err instanceof HerdrMethodError && closedPane) throw new HerdrMethodError(err.method, err.code, `${err.herdrMessage}; ${closedPane.note}`);
+			throw err;
 		}
 		timedOut = true;
 	}
@@ -174,9 +182,10 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 	const rawLines = rawWindowFor(plan.wait.lines);
 	const lines = lastCleanLines(timedOut ? (await client.readPane(paneId, { rawLines, source: "recent" })).text : matched?.read.text ?? "", plan.wait.lines);
 	const notes: string[] = [];
+	let closedPane: { ok: boolean; note: string } | undefined;
 	if (own) {
 		if (plan.keep) notes.push(`pane propio ${paneId} conservado: ciérralo con herdr_close`);
-		else notes.push(await closeOwn(client, deps.owned, record));
+		else notes.push((closedPane = await closeOwn(client, deps.owned, record)).note);
 	}
 	const what = `${plan.wait.match.type} "${plan.wait.match.value}"`;
 	const head = timedOut
@@ -184,7 +193,7 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 		: `Ejecutado en ${paneId}: ${plan.command}\nCoincidió en ${waitedMs} ms (${what}): ${matched?.matched_line ?? ""}`;
 	return {
 		...base,
-		closed: own && !plan.keep && notes.every((n) => !n.startsWith("⚠")),
+		closed: closedPane?.ok ?? false,
 		timedOut,
 		waitedMs,
 		matchedLine: timedOut ? null : (matched?.matched_line ?? null),
@@ -194,13 +203,14 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 }
 
 /** Closes an own run pane; the record is closed only when the pane IS closed (a failure leaves it live for `herdr_close`). */
-async function closeOwn(client: HerdrClient, owned: OwnedRegistry, record: ReturnType<OwnedRegistry["add"]> | undefined): Promise<string> {
+async function closeOwn(client: HerdrClient, owned: OwnedRegistry, record: ReturnType<OwnedRegistry["add"]> | undefined): Promise<{ ok: boolean; note: string }> {
+	const paneId = record?.targetId ?? "";
 	try {
-		await client.closePane(record?.targetId ?? "");
+		await client.closePane(paneId);
 		if (record) owned.markClosed(record);
-		return `pane propio ${record?.targetId ?? ""} cerrado`;
+		return { ok: true, note: `pane propio ${paneId} cerrado` };
 	} catch (err) {
-		return `⚠ el pane propio ${record?.targetId ?? ""} NO se cerró — ${withoutPrefix(err)}; sigue siendo de esta sesión: ciérralo con herdr_close`;
+		return { ok: false, note: `⚠ el pane propio ${paneId} NO se cerró — ${withoutPrefix(err)}; sigue siendo de esta sesión: ciérralo con herdr_close` };
 	}
 }
 

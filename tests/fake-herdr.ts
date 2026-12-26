@@ -21,6 +21,7 @@ import { join } from "node:path";
 
 import {
 	EXPECTED_PROTOCOL,
+	isRecord,
 	type AgentInfo,
 	type AgentStatus,
 	type PaneInfo,
@@ -563,10 +564,10 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		const paneId = String(req.params.pane_id);
 		if (!paneExists(paneId)) return paneNotFound(paneId);
 		const match = req.params.match;
-		if (!match || typeof match !== "object" || typeof (match as { value?: unknown }).value !== "string") {
+		if (!isRecord(match) || typeof match.value !== "string") {
 			return { error: { code: "invalid_request", message: "invalid request: missing field `match`" } };
 		}
-		const { type, value } = match as { type?: unknown; value: string };
+		const { type, value } = match;
 		const lines = typeof req.params.lines === "number" ? req.params.lines : undefined;
 		const text = state.reads[paneId] ?? "";
 		const window = lines === undefined ? text.split("\n") : text.split("\n").slice(-lines);
