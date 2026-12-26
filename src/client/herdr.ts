@@ -72,7 +72,7 @@ export interface HerdrClientDeps {
 
 /** Startup budget of a dispatched agent (readiness polling): far longer than a control command. */
 export const AGENT_READY_WAIT_MS = 60_000;
-** The launch calls may outlast the readiness wait (the prompt retries) plus this margin on the wire. */
+/** The launch calls may outlast the readiness wait (the prompt retries) plus this margin on the wire. */
 const START_TRANSPORT_MARGIN_MS = 30_000;
 const START_TRANSPORT_TIMEOUT_MS = AGENT_READY_WAIT_MS + START_TRANSPORT_MARGIN_MS;
 
