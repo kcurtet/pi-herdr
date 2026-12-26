@@ -322,8 +322,8 @@ describe("herdr_dispatch: rollback", () => {
 
 	it("agent.start launch_pending (live socket) → readiness by polling agent.get; NO prompt before interactive_ready", async () => {
 		fake = await startFakeHerdr();
-		fake.holdLaunch({ readyAfterMs: 350 });
-		const r = rig(fake);
+		fake.holdLaunch({ readyAfterMs: 60 });
+		const r = rig(fake, {}, { readyPollMs: 20, readyWaitMs: 2_000 });
 		const result = await r.run({ task: "uno dos tres" });
 		const methods = fake.requests.map((q) => q.method);
 		const firstPrompt = methods.indexOf("agent.prompt");

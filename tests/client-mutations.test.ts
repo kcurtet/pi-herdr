@@ -208,6 +208,28 @@ describe("subscription connection (events.subscribe on a long-lived connection)"
 		expect(sink).toHaveProperty("push");
 	});
 
+	it("a non-JSON line before the handshake → started rejects with a §10 error (never guesses)", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "fake-herdr-garbage-"));
+		const path = join(dir, "herdr.sock");
+		const server = createServer((sock) => {
+			sock.on("data", () => sock.end("garbage before the handshake\n")); // any request → garbage
+			sock.on("error", () => {});
+		});
+		await new Promise<void>((resolve) => server.listen(path, () => resolve()));
+		const sink = collector();
+		const conn = socketEventTransport({ socketPath: path }).open({
+			subscriptions: [{ type: "tab.closed" }],
+			handlers: { onEvent: () => sink.push("event"), onClosed: (reason) => sink.push(`closed:${reason}`) },
+		});
+		await expect(conn.started).rejects.toThrow(/^herdr-tools: herdr events\.subscribe — línea no es JSON: garbage before the handshake$/);
+		await new Promise((r) => setTimeout(r, 20));
+		// nothing was streaming: no close, no event (the collector times out)
+		expect(await sink.next(50).then(() => "something", () => "nothing")).toBe("nothing");
+		conn.close();
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+		rmSync(dir, { recursive: true, force: true });
+	});
+
 	it("no herdr at the path → started rejects as 'sin herdr'", async () => {
 		const conn = socketEventTransport({ socketPath: "/tmp/fake-herdr-does-not-exist/herdr.sock" }).open({
 			subscriptions: [{ type: "tab.closed" }],
