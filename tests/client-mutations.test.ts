@@ -167,6 +167,36 @@ describe("agent.start / agent.prompt against the fake server", () => {
 		expect(agent.name).toBe("t-uno");
 	});
 
+	it("promptAgent with wait sends {target, text, wait:{until, timeout_ms}} and answers once the agent reaches `until` (the agent as it is THEN)", async () => {
+		fake = await startFakeHerdr();
+		const c = client(fake);
+		const { paneId } = await c.createTab({ cwd: "/tmp", label: "x", workspaceId: "w1" });
+		await c.startAgent({ name: "t-uno", kind: "pi", paneId, args: [], timeoutMs: 60_000 });
+		fake.setStatus(paneId, "working");
+		let answered = false;
+		const pending = c.promptAgent({ target: "t-uno", text: "¿2+2?", wait: { until: ["idle", "done", "blocked"], timeoutMs: 5_000 } }).then((a) => {
+			answered = true;
+			return a;
+		});
+		await new Promise((r) => setTimeout(r, 30));
+		expect(answered).toBe(false); // held while the agent works
+		fake.setStatus(paneId, "done");
+		expect(await pending).toMatchObject({ name: "t-uno", agent_status: "done" });
+		expect(fake.requests[3]?.params).toEqual({ target: "t-uno", text: "¿2+2?", wait: { until: ["idle", "done", "blocked"], timeout_ms: 5_000 } });
+	});
+
+	it("promptAgent with wait: the deadline first → HerdrMethodError timeout; an agent already in `until` answers at once", async () => {
+		fake = await startFakeHerdr();
+		const c = client(fake);
+		const { paneId } = await c.createTab({ cwd: "/tmp", label: "x", workspaceId: "w1" });
+		await c.startAgent({ name: "t-uno", kind: "pi", paneId, args: [], timeoutMs: 60_000 });
+		fake.setStatus(paneId, "working");
+		const err = await c.promptAgent({ target: "t-uno", text: "tarda", wait: { until: ["idle", "done", "blocked"], timeoutMs: 40 } }).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(HerdrMethodError);
+		expect((err as HerdrMethodError).code).toBe("timeout");
+		expect(await c.promptAgent({ target: "t-uno", text: "ya", wait: { until: ["working"], timeoutMs: 5_000 } })).toMatchObject({ agent_status: "working" });
+	});
+
 	it("a blocked agent → HerdrMethodError agent_blocked (nothing was sent)", async () => {
 		fake = await startFakeHerdr();
 		const c = client(fake);
