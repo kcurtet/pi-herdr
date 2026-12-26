@@ -18,7 +18,7 @@
 import type { HerdrClient } from "../client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { looksLikePaneId } from "../herdr-types.ts";
-import { barePaneIds, describeAgents } from "./format.ts";
+import { describeAvailable } from "./format.ts";
 
 export const KEY_NAMES = ["enter", "return", "esc", "escape", "tab", "backspace", "bs", "space", "up", "down", "left", "right", "minus", "plus", "comma", "period", "semicolon", "slash", "backslash", "quote"] as const;
 export const KEY_MODIFIERS = ["ctrl", "control", "shift", "alt", "super", "meta", "cmd"] as const;
@@ -108,8 +108,7 @@ async function notFound(client: HerdrClient, what: string): Promise<HerdrToolsEr
 	let listing: string;
 	try {
 		const snapshot = await client.snapshot();
-		const bare = barePaneIds(snapshot);
-		listing = `no existe; paneles sin agente: ${bare.length > 0 ? bare.join(", ") : "(ninguno)"}; agentes: ${describeAgents(snapshot.agents)}`;
+		listing = `no existe; ${describeAvailable(snapshot)}`;
 	} catch (err) {
 		listing = `no se pudo listar los disponibles: ${withoutPrefix(err)}`;
 	}

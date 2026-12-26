@@ -21,7 +21,7 @@ import { RUN_WAIT_DEFAULT_MS, RUN_WAIT_MAX_MS } from "../client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { isRecord, type OutputMatch } from "../herdr-types.ts";
 import { OwnedRegistry } from "../lifecycle/owned.ts";
-import { barePaneIds, describeAgents, parseLines } from "./format.ts";
+import { describeAvailable, parseLines } from "./format.ts";
 import { lastCleanLines, rawWindowFor } from "../readclean.ts";
 
 export const RUN_WAIT_DEFAULT_LINES = 40;
@@ -129,7 +129,7 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 		if (!snapshot.panes.some((p) => p.pane_id === plan.pane)) {
 			throw HerdrToolsError.validation(
 				`herdr_run pane "${plan.pane}"`,
-				`no existe; paneles sin agente: ${listOrNone(barePaneIds(snapshot))}; agentes: ${describeAgents(snapshot.agents)}`,
+				`no existe; ${describeAvailable(snapshot)}`,
 			);
 		}
 		paneId = plan.pane;
@@ -214,6 +214,3 @@ async function closeOwn(client: HerdrClient, owned: OwnedRegistry, record: Retur
 	}
 }
 
-function listOrNone(items: string[]): string {
-	return items.length > 0 ? items.join(", ") : "(ninguno)";
-}

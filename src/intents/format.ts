@@ -89,6 +89,12 @@ export function describeAgents(agents: AgentInfo[]): string {
 		.join(", ");
 }
 
+/** What exists, for a "no existe" error (herdr_run / herdr_keys / herdr_close): `paneles sin agente: …; agentes: …`. */
+export function describeAvailable(snapshot: SessionSnapshot): string {
+	const bare = barePaneIds(snapshot);
+	return `paneles sin agente: ${bare.length > 0 ? bare.join(", ") : "(ninguno)"}; agentes: ${describeAgents(snapshot.agents)}`;
+}
+
 /** Panes that carry no agent: `w1:p2`. */
 export function barePaneIds(snapshot: SessionSnapshot): string[] {
 	const withAgent = new Set(snapshot.agents.map((a) => a.pane_id));

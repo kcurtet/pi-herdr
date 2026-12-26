@@ -11,7 +11,7 @@
 import type { HerdrClient } from "../client/herdr.ts";
 import { closeTopology } from "../client/topology.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
-import { barePaneIds, describeAgents } from "./format.ts";
+import { describeAgents, describeAvailable } from "./format.ts";
 import type { AgentInfo, SessionSnapshot } from "../herdr-types.ts";
 import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
 import type { OwnedRecord, OwnedRegistry } from "../lifecycle/owned.ts";
@@ -194,6 +194,5 @@ async function closeOwn(client: HerdrClient, owned: OwnedRegistry, rec: OwnedRec
 function listing(snapshot: SessionSnapshot): string {
 	const workspaces = snapshot.workspaces.map((w) => `${w.workspace_id} "${w.label}"`).join(", ");
 	const tabs = snapshot.tabs.map((t) => t.tab_id).join(", ");
-	const bare = barePaneIds(snapshot);
-	return `workspaces: ${workspaces}; tabs: ${tabs}; paneles sin agente: ${bare.length > 0 ? bare.join(", ") : "(ninguno)"}; agentes: ${describeAgents(snapshot.agents)}`;
+	return `workspaces: ${workspaces}; tabs: ${tabs}; ${describeAvailable(snapshot)}`;
 }
