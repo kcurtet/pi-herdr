@@ -235,6 +235,25 @@ describe("herdr_dispatch: names", () => {
 		expect(creationCalls(fake)).toEqual([]);
 	});
 
+	it("dos dispatch concurrentes con el MISMO nombre explícito → el segundo falla limpio, sin crear nada (nombre reservado al validar)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const results = await Promise.allSettled([r.run({ task: "uno dos tres", name: "dup" }), r.run({ task: "cuatro cinco seis", name: "dup" })]);
+		expect(results.map((x) => x.status).sort()).toEqual(["fulfilled", "rejected"]);
+		const failed = results.find((x) => x.status === "rejected");
+		expect(failed?.reason instanceof Error ? failed.reason.message : String(failed?.reason)).toMatch(/^herdr-tools: herdr_dispatch name "dup" — ya existe un agente vivo con ese nombre; prueba "dup-2"$/);
+		expect(fake.requests.filter((q) => q.method === "tab.create")).toHaveLength(1);
+		expect(fake.requests.filter((q) => q.method === "agent.start")).toHaveLength(1);
+		expect(r.registry.live().map((x) => x.agent)).toEqual(["dup"]);
+	});
+
+	it("dos dispatch concurrentes con el mismo slug → el segundo toma -2 (reserva al validar, antes de crear nada)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const [a, b] = await Promise.all([r.run({ task: "uno dos tres" }), r.run({ task: "uno dos tres" })]);
+		expect(new Set([a.agent, b.agent])).toEqual(new Set(["uno-dos-tres", "uno-dos-tres-2"]));
+	});
+
 	it("task sin palabras útiles → fallback task-hd-<n>", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
@@ -336,15 +355,19 @@ describe("herdr_dispatch: rollback", () => {
 		expect(fake.requests.filter((q) => q.method === "tab.close")).toHaveLength(1);
 	});
 
-	it("agent.prompt falla → rollback; si el close TAMBIÉN falla, el error menciona ambos", async () => {
+	it("agent.prompt falla → rollback; si el close TAMBIÉN falla, el error menciona ambos y el despacho queda registrado como vivo (herdr_close lo cierra)", async () => {
 		fake = await startFakeHerdr();
 		fake.failOnce("agent.prompt", { code: "prompt_failed", message: "could not type" });
 		fake.failOnce("pane.close", { code: "internal_error", message: "boom" });
 		const r = rig(fake);
 		await expect(r.run({ task: "x y z", topology: "pane" })).rejects.toThrow(
-			/^herdr-tools: herdr_dispatch rollback \(pane w1:p3\) — herdr agent\.prompt: prompt_failed — could not type; y el close de pane w1:p3 TAMBIÉN falló: herdr pane\.close: internal_error — boom — revisa el pane a mano$/,
+			/^herdr-tools: herdr_dispatch rollback \(pane w1:p3\) — herdr agent\.prompt: prompt_failed — could not type; y el close de pane w1:p3 TAMBIÉN falló: herdr pane\.close: internal_error — boom — el despacho queda registrado como vivo: ciérralo con herdr_close$/,
 		);
-		expect(r.registry.live()).toEqual([]);
+		expect(r.registry.live().map((x) => [x.agent, x.topology, x.targetId, x.taskId])).toEqual([["task-hd-1", "pane", "w1:p3", "hd-1"]]);
+		// the retry through herdr_close works, and the record is closed then
+		expect(await r.close({ targets: ["task-hd-1"] })).toBe("task-hd-1 cerrado (pane w1:p3)");
+		expect(fake.requests.filter((q) => q.method === "pane.close")).toHaveLength(2);
+		expect(r.registry.get("task-hd-1")?.status).toBe("closed");
 	});
 
 	it("prompt inicial rechazado (agent_blocked) → aviso explícito, despacho registrado como vivo, nada cerrado", async () => {

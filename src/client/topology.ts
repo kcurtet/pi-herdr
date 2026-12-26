@@ -4,8 +4,15 @@
  * `focus:false` always: the orchestrator never steals the human's focus.
  */
 import { HerdrToolsError } from "../errors.ts";
-import { isRecord, peek } from "../herdr-types.ts";
+import { isRecord, peek, type Topology } from "../herdr-types.ts";
 import type { Transport } from "../transport/socket.ts";
+
+/** What a dispatch created, by topology: what gets closed is `targetId`. */
+export interface TopologyTarget {
+	topology: Topology;
+	/** tab_id | pane_id | workspace_id, by topology. */
+	targetId: string;
+}
 
 /** The three ids a creation answers with; what the dispatch record keeps. */
 export interface CreatedTopology {
@@ -60,6 +67,16 @@ export async function createWorkspace(transport: Transport, opts: CreateWorkspac
 		throw HerdrToolsError.validation("herdr workspace.create", `respuesta malformada (esperado workspace_created.workspace + tab + root_pane): ${peek(result)}`);
 	}
 	return { ...idsOf(result.root_pane, result.tab), workspaceId: str(result.workspace, "workspace_id", "workspace.create") };
+}
+
+/** The client's three closes behind one name (a dispatch record is a `TopologyTarget`). */
+export async function closeTopology(
+	client: { closeTab(id: string): Promise<void>; closePane(id: string): Promise<void>; closeWorkspace(id: string): Promise<void> },
+	target: TopologyTarget,
+): Promise<void> {
+	if (target.topology === "tab") return client.closeTab(target.targetId);
+	if (target.topology === "pane") return client.closePane(target.targetId);
+	return client.closeWorkspace(target.targetId);
 }
 
 /** Closes answer `{type:"ok"}`; anything else is surfaced, never assumed closed. */
