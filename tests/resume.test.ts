@@ -8,6 +8,8 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
+import { HerdrUnavailableError } from "../src/errors.ts";
+import { socketTransport, type Transport } from "../src/transport/socket.ts";
 import { dispatch, type DispatchArgs, type DispatchResult } from "../src/intents/dispatch.ts";
 import { createLifecycle, type DispatchLifecycle, type LifecycleNotification } from "../src/lifecycle/lifecycle.ts";
 import { DISPATCH_CLOSE_TYPE, DISPATCH_RECORD_TYPE, restoreRegistry } from "../src/lifecycle/persist.ts";
@@ -25,6 +27,15 @@ afterEach(async () => {
 });
 
 const IN_HERDR = { HERDR_ENV: "1", HERDR_SOCKET_PATH: "x", HERDR_PANE_ID: "w1:p1", HERDR_WORKSPACE_ID: "w1" };
+
+/** Polls `check` every 10 ms until it holds (≤ 2 s): an observable condition, never a fixed sleep. */
+async function waitUntil(check: () => boolean, what: string): Promise<void> {
+	const deadline = Date.now() + 2000;
+	while (!check()) {
+		if (Date.now() > deadline) throw new Error(`timeout waiting for ${what}`);
+		await new Promise((r) => setTimeout(r, 10));
+	}
+}
 
 interface Entry {
 	type: "custom";
@@ -56,15 +67,19 @@ interface Session {
 	start(): Promise<void>;
 	run(args: DispatchArgs): Promise<DispatchResult>;
 	until(count: number): Promise<LifecycleNotification[]>;
+	/** After a signal or a (re)subscription: waits for the snapshot read it causes. */
 	settled(): Promise<void>;
+	/** After a notification: awaits the read it came from. */
+	drained(): Promise<void>;
 }
 
 function session(
-	socketPath: string,
+	server: Pick<FakeHerdr, "socketPath" | "requests">,
 	file: ReturnType<typeof sessionFile>,
-	opts: { cleanupWorktree?: (rec: DispatchRecord) => Promise<string[]> } = {},
+	opts: { cleanupWorktree?: (rec: DispatchRecord) => Promise<string[]>; transport?: Transport } = {},
 ): Session {
-	const client = createClient({ env: { ...IN_HERDR, HERDR_SOCKET_PATH: socketPath } });
+	const socketPath = server.socketPath;
+	const client = createClient({ env: { ...IN_HERDR, HERDR_SOCKET_PATH: socketPath }, transport: opts.transport });
 	const registry = new DispatchRegistry(file.store);
 	const notes: LifecycleNotification[] = [];
 	const notices: { kind: NoticeKind; content: string }[] = [];
@@ -81,7 +96,7 @@ function session(
 		reconnectDelaysMs: [5, 5, 5],
 	});
 	feeds.push(feed);
-	return {
+	const h: Session = {
 		client,
 		registry,
 		lifecycle,
@@ -106,9 +121,15 @@ function session(
 			}
 			return notes.slice(0, count);
 		},
-		/** Lets the debounced signal become a snapshot read, then awaits that read: no fixed sleep. */
+		/** Right after a signal or a (re)subscription: waits for the debounced snapshot read it causes, then for that read. */
 		async settled() {
-			await new Promise((r) => setTimeout(r, 15)); // debounceMs is 10
+			const reads = () => server.requests.filter((r) => r.method === "session.snapshot").length;
+			const before = reads();
+			await waitUntil(() => reads() > before, "the debounced snapshot read");
+			await h.drained();
+		},
+		/** Waits for the snapshot read in flight (the cycle a notification came from), if any. */
+		async drained() {
 			while (pending) {
 				const current = pending;
 				pending = undefined;
@@ -116,6 +137,7 @@ function session(
 			}
 		},
 	};
+	return h;
 }
 
 const opened = (file: ReturnType<typeof sessionFile>) => file.entries.filter((e) => e.customType === DISPATCH_RECORD_TYPE);
@@ -126,7 +148,7 @@ describe("registry persistence: round trip", () => {
 	it("herdr_dispatch → one open entry with every field of the record; the settle that auto-closes → one close entry naming the agent", async () => {
 		fake = await startFakeHerdr();
 		const file = sessionFile();
-		const s = session(fake.socketPath, file);
+		const s = session(fake, file);
 		await s.start();
 		const before = Date.now();
 		const res = await s.run({ task: "responde solo OK" });
@@ -147,7 +169,7 @@ describe("registry persistence: round trip", () => {
 		await s.settled();
 		fake.setStatus(res.paneId, "done");
 		await s.until(1);
-		await s.settled();
+		await s.drained();
 		expect(closed(file)).toEqual([{ type: "custom", customType: "herdr-dispatch-close", data: { agent: res.agent } }]);
 		// the open entry still says `live`: the store got a copy, not the record that flipped
 		expect((opened(file)[0]?.data as DispatchRecord).status).toBe("live");
@@ -158,7 +180,7 @@ describe("resume: the second session start", () => {
 	it("a live record whose agent is still in herdr is watched again: working → done settles, notifies and auto-closes as if nothing had happened", async () => {
 		fake = await startFakeHerdr();
 		const file = sessionFile();
-		const first = session(fake.socketPath, file);
+		const first = session(fake, file);
 		await first.start();
 		const res = await first.run({ task: "responde solo OK" });
 		await first.settled();
@@ -168,7 +190,7 @@ describe("resume: the second session start", () => {
 		expect(opened(file)).toHaveLength(1);
 
 		// --- the orchestrator comes back (new runtime, same session file, same herdr) ---
-		const second = session(fake.socketPath, file);
+		const second = session(fake, file);
 		await second.start();
 		// visible, no turn: the orchestrator learns what is watched again and how it is right now
 		expect(second.notices).toEqual([{ kind: "info", content: "herdr-tools: vigilancia re-armada para: responde-solo (working)." }]);
@@ -180,7 +202,7 @@ describe("resume: the second session start", () => {
 
 		fake.setStatus(res.paneId, "done");
 		const [n] = await second.until(1);
-		await second.settled();
+		await second.drained();
 		expect(n).toMatchObject({ kind: "settled", agent: res.agent, state: "done", keepOpen: false });
 		expect(n?.content).toBe("[responde-solo] settled (done)\n\nOK");
 		expect(closeCalls(fake)).toEqual(["tab.close"]);
@@ -192,12 +214,12 @@ describe("resume: the second session start", () => {
 	it("task ids continue after the restored ones: the next dispatch of the resumed session is hd-2, never a restored id again", async () => {
 		fake = await startFakeHerdr();
 		const file = sessionFile();
-		const first = session(fake.socketPath, file);
+		const first = session(fake, file);
 		await first.start();
 		const a = await first.run({ task: "uno", keepOpen: true });
 		const b = await first.run({ task: "dos", keepOpen: true });
 		first.feed.stop();
-		const second = session(fake.socketPath, file);
+		const second = session(fake, file);
 		await second.start();
 		const c = await second.run({ task: "tres", keepOpen: true });
 		expect([a.taskId, b.taskId, c.taskId]).toEqual(["hd-1", "hd-2", "hd-3"]);
@@ -228,7 +250,7 @@ describe("reconcile: the agent is gone from herdr", () => {
 		fake = await startFakeHerdr();
 		const cleanup = vi.fn(async (_rec: DispatchRecord) => kept);
 		const file = sessionFile([FANTASMA]);
-		const s = session(fake.socketPath, file, { cleanupWorktree: cleanup });
+		const s = session(fake, file, { cleanupWorktree: cleanup });
 		await s.start();
 		expect(s.registry.get("fantasma")?.status).toBe("closed");
 		expect(cleanup).toHaveBeenCalledTimes(1);
@@ -239,7 +261,7 @@ describe("reconcile: the agent is gone from herdr", () => {
 		expect(s.notes).toEqual([]); // nothing that triggers a turn at start
 		s.feed.stop();
 
-		const again = session(fake.socketPath, file, { cleanupWorktree: cleanup });
+		const again = session(fake, file, { cleanupWorktree: cleanup });
 		await again.start();
 		expect(cleanup).toHaveBeenCalledTimes(1);
 		expect(again.notices).toEqual([]);
@@ -253,13 +275,13 @@ describe("reconcile: the agent is gone from herdr", () => {
 			throw new Error("git falló");
 		});
 		const file = sessionFile([FANTASMA]);
-		const s = session(fake.socketPath, file, { cleanupWorktree: cleanup });
+		const s = session(fake, file, { cleanupWorktree: cleanup });
 		await s.start();
 		expect(s.registry.get("fantasma")?.status).toBe("closed");
 		expect(s.notices).toEqual([{ kind: "info", content: "herdr-tools: despachos cerrados al arrancar porque su agente ya no está en herdr: fantasma (cleanup del worktree /repo/.hd-worktrees/fantasma falló: git falló)." }]);
 		expect(closed(file)).toEqual([closeEntry("fantasma")]);
 		s.feed.stop();
-		const again = session(fake.socketPath, file, { cleanupWorktree: cleanup });
+		const again = session(fake, file, { cleanupWorktree: cleanup });
 		await again.start();
 		expect(cleanup).toHaveBeenCalledTimes(1);
 		again.feed.stop();
@@ -269,7 +291,7 @@ describe("reconcile: the agent is gone from herdr", () => {
 		fake = await startFakeHerdr();
 		const cleanup = vi.fn(async () => kept);
 		const file = sessionFile([betaEntry({ agent: "pasado", status: "closed" }), closeEntry("pasado"), betaEntry({ agent: "sin-worktree", paneId: "w9:p8", tabId: "w9:t8", targetId: "w9:t8", workspaceId: "w9" })]);
-		const s = session(fake.socketPath, file, { cleanupWorktree: cleanup });
+		const s = session(fake, file, { cleanupWorktree: cleanup });
 		await s.start();
 		expect(cleanup).not.toHaveBeenCalled();
 		expect(s.registry.get("pasado")?.status).toBe("closed");
@@ -284,7 +306,7 @@ describe("reconcile: herdr does not answer the snapshot", () => {
 	it("one visible notice, nothing thrown, the records stay live and unwatched (nothing written); herdr_close still closes them by hand", async () => {
 		fake = await startFakeHerdr();
 		const file = sessionFile([betaEntry()]);
-		const s = session(fake.socketPath, file);
+		const s = session(fake, file);
 		fake.failOnce("session.snapshot", { code: "internal_error", message: "boom" });
 		await expect(s.start()).resolves.toBeUndefined();
 		expect(s.notices).toEqual([
@@ -316,7 +338,7 @@ describe("start without herdr", () => {
 		await fake.close();
 		fake = undefined; // herdr is gone
 		const file = sessionFile([betaEntry()]);
-		const s = session(socketPath, file);
+		const s = session({ socketPath, requests: [] }, file);
 		await s.start();
 		expect(s.notices).toEqual([
 			{
@@ -334,7 +356,7 @@ describe("start without herdr", () => {
 		await fake.close();
 		fake = undefined;
 		const file = sessionFile([betaEntry({ agent: "pasado", status: "closed" })]);
-		const s = session(socketPath, file);
+		const s = session({ socketPath, requests: [] }, file);
 		await s.start();
 		expect(s.notices).toEqual([{ kind: "unavailable", content: `herdr-tools: sin herdr (socket ${socketPath} inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch y herdr_unwatch devolverán este error.` }]);
 	});
@@ -429,7 +451,7 @@ describe("legacy sessions (written before the rewrite) are read the same", () =>
 		fake = await startFakeHerdr();
 		fake.setStatus("w2:p1", "working");
 		const file = sessionFile([betaEntry(), otherEntry(DISPATCH_RECORD_TYPE, { agent: "roto" }), otherEntry("dispatch-record", { ...OLD_BETA, agent: "viejo", status: "closed" })]);
-		const s = session(fake.socketPath, file);
+		const s = session(fake, file);
 		await s.start();
 		expect(s.notices).toEqual([
 			{ kind: "error", content: "herdr-tools: entradas del registro de despachos ignoradas — entrada #1 (herdr-dispatch): falta un campo de texto (agent, taskId, targetId, paneId, cwd)" },
@@ -442,7 +464,7 @@ describe("legacy sessions (written before the rewrite) are read the same", () =>
 	it("end to end: a legacy record is watched, settles, auto-closes, and everything written from now on is in the new shape", async () => {
 		fake = await startFakeHerdr();
 		const file = sessionFile([otherEntry("dispatch-record", OLD_BETA)]);
-		const s = session(fake.socketPath, file);
+		const s = session(fake, file);
 		await s.start();
 		// the legacy record had no tab / workspace: taken from where herdr has the agent now
 		expect(s.registry.get("beta")).toMatchObject({ status: "live", taskId: "hd-7", paneId: "w2:p1", tabId: "w2:t1", workspaceId: "w2", title: "arregla el ticket 9" });
@@ -451,7 +473,7 @@ describe("legacy sessions (written before the rewrite) are read the same", () =>
 		await s.settled();
 		fake.setStatus("w2:p1", "done");
 		const [n] = await s.until(1);
-		await s.settled();
+		await s.drained();
 		expect(n).toMatchObject({ kind: "settled", agent: "beta", state: "done", keepOpen: false });
 		expect(closeCalls(fake)).toEqual(["tab.close"]);
 		expect(closed(file)).toEqual([closeEntry("beta")]);
@@ -483,7 +505,7 @@ describe("the agent lives elsewhere now", () => {
 		fake = await startFakeHerdr();
 		fake.setStatus("w2:p1", "working");
 		const file = sessionFile([betaEntry({ topology: "pane", paneId: "w2:p9", targetId: "w2:p9" })]);
-		const s = session(fake.socketPath, file);
+		const s = session(fake, file);
 		await s.start();
 		expect(s.notices).toEqual([{ kind: "info", content: "herdr-tools: vigilancia re-armada para: beta (working)." }]);
 		expect(s.lifecycle.watchedPaneIds()).toEqual(["w2:p1"]);
@@ -493,7 +515,7 @@ describe("the agent lives elsewhere now", () => {
 		await s.settled();
 		fake.setStatus("w2:p1", "done");
 		await s.until(1);
-		await s.settled();
+		await s.drained();
 		expect(s.registry.get("beta")).toMatchObject({ status: "closed", paneId: "w2:p1", targetId: "w2:p1" });
 		expect(fake.requests.filter((r) => r.method === "pane.close").map((r) => r.params)).toEqual([{ pane_id: "w2:p1" }]);
 		expect(closed(file)).toEqual([closeEntry("beta")]);
@@ -505,7 +527,7 @@ describe("how the agent is when the session comes back (ruling D1)", () => {
 		fake = await startFakeHerdr();
 		fake.setStatus("w2:p1", "done");
 		const file = sessionFile([betaEntry()]);
-		const s = session(fake.socketPath, file);
+		const s = session(fake, file);
 		const before = fake.requests.length;
 		await s.start();
 		expect(s.notes).toEqual([{ kind: "settled", agent: "beta", state: "done", keepOpen: false, content: "[beta] settled (done)\n\nlisto\nsin warnings" }]);
@@ -523,7 +545,7 @@ describe("how the agent is when the session comes back (ruling D1)", () => {
 		fake = await startFakeHerdr();
 		fake.setStatus("w2:p1", "done");
 		const file = sessionFile([betaEntry({ keepOpen: true })]);
-		const s = session(fake.socketPath, file);
+		const s = session(fake, file);
 		await s.start();
 		expect(s.notes.map((n) => n.kind)).toEqual(["settled"]);
 		expect(s.notes[0]?.content).toBe("[beta] settled (done)\n\nlisto\nsin warnings\n\n(keepOpen: el pane queda abierto — ciérralo con herdr_close; herdr_send llega en #40)");
@@ -539,7 +561,7 @@ describe("how the agent is when the session comes back (ruling D1)", () => {
 		await s.settled();
 		fake.setStatus("w2:p1", "done");
 		await s.until(2);
-		await s.settled();
+		await s.drained();
 		expect(s.notes.map((n) => n.kind)).toEqual(["settled", "settled"]);
 		expect(closeCalls(fake)).toEqual([]);
 	});
@@ -547,7 +569,7 @@ describe("how the agent is when the session comes back (ruling D1)", () => {
 	it("idle: re-armed and waits — nothing to settle, nothing new to read; the summary says so; the next round settles", async () => {
 		fake = await startFakeHerdr();
 		const file = sessionFile([betaEntry()]); // beta is idle in the sample snapshot
-		const s = session(fake.socketPath, file);
+		const s = session(fake, file);
 		await s.start();
 		expect(s.notices).toEqual([{ kind: "info", content: "herdr-tools: vigilancia re-armada para: beta (idle). beta está idle: no recibirás otro settled de él hasta que vuelva a trabajar." }]);
 		await s.settled();
@@ -558,7 +580,7 @@ describe("how the agent is when the session comes back (ruling D1)", () => {
 		await s.settled();
 		fake.setStatus("w2:p1", "done");
 		const [n] = await s.until(1);
-		await s.settled();
+		await s.drained();
 		expect(n).toMatchObject({ kind: "settled", agent: "beta", state: "done" });
 		expect(closeCalls(fake)).toEqual(["tab.close"]);
 	});
@@ -567,7 +589,7 @@ describe("how the agent is when the session comes back (ruling D1)", () => {
 		fake = await startFakeHerdr();
 		fake.setStatus("w2:p1", "blocked");
 		const file = sessionFile([betaEntry()]);
-		const s = session(fake.socketPath, file);
+		const s = session(fake, file);
 		await s.start();
 		expect(s.notes).toEqual([{ kind: "blocked", agent: "beta", content: "[beta] blocked — el agente espera aprobación o input de un humano. Decídelo en su pane (visible en herdr); no se cerrará solo." }]);
 		expect(s.notices).toEqual([{ kind: "info", content: "herdr-tools: vigilancia re-armada para: beta (blocked)." }]);
@@ -576,7 +598,7 @@ describe("how the agent is when the session comes back (ruling D1)", () => {
 		await s.settled();
 		fake.setStatus("w2:p1", "done");
 		await s.until(2);
-		await s.settled();
+		await s.drained();
 		expect(s.notes[1]).toMatchObject({ kind: "settled", agent: "beta", state: "done" });
 		expect(closeCalls(fake)).toEqual(["tab.close"]);
 	});
@@ -585,7 +607,7 @@ describe("how the agent is when the session comes back (ruling D1)", () => {
 		fake = await startFakeHerdr();
 		fake.setStatus("w2:p1", "done");
 		const file = sessionFile([betaEntry()]);
-		const s = session(fake.socketPath, file);
+		const s = session(fake, file);
 		fake.on("agent.get", () => ({ result: { type: "agent_info", agent: { pane_id: "w2:p1", agent_status: "working", name: "beta" } } }));
 		await s.start();
 		expect(s.notes).toEqual([]);
@@ -597,9 +619,40 @@ describe("how the agent is when the session comes back (ruling D1)", () => {
 		fake.on("agent.get", (req) => ({ result: { type: "agent_info", agent: { pane_id: "w2:p1", agent_status: "done", name: "beta" } } }));
 		fake.setStatus("w2:p1", "done");
 		await s.until(1);
-		await s.settled();
+		await s.drained();
 		expect(s.notes.map((n) => n.kind)).toEqual(["settled"]);
 		expect(closeCalls(fake)).toEqual(["tab.close"]);
+	});
+
+	it("done, but herdr cannot verify it (agent.get unreachable mid-reconcile) → no false settle: re-armed on working, the feed settles it once herdr answers again", async () => {
+		fake = await startFakeHerdr();
+		fake.setStatus("w2:p1", "done");
+		let down = true; // herdr went away between the snapshot and the verification
+		const real = socketTransport({ socketPath: fake.socketPath });
+		const transport: Transport = { request: (method, params) => (down && method === "agent.get" ? Promise.reject(new HerdrUnavailableError("socket inaccesible — ENOENT")) : real.request(method, params)) };
+		const file = sessionFile([betaEntry()]);
+		const s = session(fake, file, { transport });
+		await s.start();
+		expect(s.notes).toEqual([]);
+		expect(closeCalls(fake)).toEqual([]);
+		expect(closed(file)).toEqual([]);
+		expect(s.registry.get("beta")?.status).toBe("live");
+		expect(s.notices).toEqual([{ kind: "info", content: "herdr-tools: vigilancia re-armada para: beta (working)." }]);
+		expect(s.lifecycle.watchedPaneIds()).toEqual(["w2:p1"]);
+		// still unreachable: this refresh leaves everything for the next one
+		await s.settled();
+		fake.setStatus("w2:p1", "done");
+		await s.settled();
+		expect(s.notes).toEqual([]);
+		// herdr is back: the same signal now goes through — one settle, one close, one entry
+		down = false;
+		fake.setStatus("w2:p1", "done");
+		await s.until(1);
+		await s.drained();
+		expect(s.notes.map((n) => n.kind)).toEqual(["settled"]);
+		expect(closeCalls(fake)).toEqual(["tab.close"]);
+		expect(closed(file)).toEqual([closeEntry("beta")]);
+		expect(s.registry.get("beta")?.status).toBe("closed");
 	});
 
 	it("a done one whose close fails stays live and the notification says so (the settle's own rule)", async () => {
@@ -607,7 +660,7 @@ describe("how the agent is when the session comes back (ruling D1)", () => {
 		fake.setStatus("w2:p1", "done");
 		fake.failOnce("tab.close", { code: "internal_error", message: "boom" });
 		const file = sessionFile([betaEntry()]);
-		const s = session(fake.socketPath, file);
+		const s = session(fake, file);
 		await s.start();
 		expect(s.notes[0]?.content).toMatch(/\n\n⚠ close de tab w2:t1 falló: herdr tab\.close: internal_error — boom — el despacho sigue vivo: ciérralo con herdr_close$/);
 		expect(s.registry.get("beta")?.status).toBe("live");
@@ -626,7 +679,7 @@ describe("how the agent is when the session comes back (ruling D1)", () => {
 			betaEntry({ agent: "fantasma", paneId: "w9:p9", tabId: "w9:t9", targetId: "w9:t9", workspaceId: "w9", taskId: "hd-2" }),
 			betaEntry({ agent: "largo", paneId: "w2:p2", tabId: "w2:t1", targetId: "w2:t1", taskId: "hd-3" }),
 		]);
-		const s = session(fake.socketPath, file);
+		const s = session(fake, file);
 		await s.start();
 		expect(s.notes.map((n) => (n.kind === "settled" && "agent" in n ? [n.kind, n.agent] : n.kind))).toEqual([["settled", "corto"]]);
 		expect(closeCalls(fake)).toEqual([]);
@@ -645,7 +698,7 @@ describe("session_shutdown", () => {
 	it("closeAll writes ONE close entry per dispatch, none for a close that failed (that dispatch stays live for the resume), none on a second run", async () => {
 		fake = await startFakeHerdr();
 		const file = sessionFile();
-		const s = session(fake.socketPath, file);
+		const s = session(fake, file);
 		await s.start();
 		const a = await s.run({ task: "keep uno", keepOpen: true });
 		const b = await s.run({ task: "otro dos", keepOpen: true });

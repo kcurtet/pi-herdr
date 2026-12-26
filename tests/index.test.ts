@@ -437,8 +437,10 @@ describe("extension glue: the registry travels in the session (#36)", () => {
 				options: undefined,
 			},
 		]);
+		const reads = () => fake!.requests.filter((r) => r.method === "session.snapshot").length;
+		const before = reads();
 		fake!.setStatus("w2:p1", "working");
-		await new Promise((r) => setTimeout(r, 120));
+		await until(() => reads() > before); // the debounced snapshot read that takes `working` as the baseline
 		fake!.setStatus("w2:p1", "done");
 		await until(() => f.sent.length === 2);
 		expect(f.sent[1]?.message).toMatchObject({ customType: DISPATCH_NOTE_TYPE, details: { agent: "beta", kind: "settled", state: "done", keepOpen: false } });
