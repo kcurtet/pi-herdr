@@ -60,8 +60,8 @@ export interface AskResult {
 	text: string;
 	/** The answer alone (answered), else the last lines shown. */
 	answer: string;
-	/** Whether the echo of THIS question was found in the read (answered): false = the answer may be the previous turn, and `text` says so. */
-	echoFound: boolean;
+	/** Only when `answered`: whether the echo of THIS question was found in the read. Absent otherwise (no echo was looked for); false = the answer may be the previous turn, and `text` says so. */
+	echoFound?: boolean;
 }
 
 /** Receivers with a question in flight, by pane. Memory only: a restart forgets them, like the queue. */
@@ -109,7 +109,7 @@ export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Prom
 		// The authority after the wait: what herdr says now (a wait answer is never acted upon).
 		const state = await currentState(client, before.agent_status, target);
 		const last = await shown();
-		const base = { target, paneId, state, answer: last, echoFound: true };
+		const base = { target, paneId, state, answer: last };
 		if (state === "blocked") {
 			return { ...base, outcome: "blocked", text: `${describeState(receiver, state)} está blocked — no respondió: espera aprobación o input de un humano en su pane. Sus últimas líneas:\n\n${last}` };
 		}

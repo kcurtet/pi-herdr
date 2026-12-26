@@ -2,7 +2,7 @@
  * The per-receiver queue of messages herdr could not type yet (spec §7, #40): a
  * receiver that is `blocked` (its `agent.prompt` would answer `agent_blocked`,
  * sending nothing) or still launching (`agent_not_ready`) keeps its messages here,
- * in order, until its next transition to `idle|working` — or the next
+ * in order, until its next transition to `idle|working|done` — or the next
  * `herdr_send` / `herdr_ask` that finds it free. Memory only: nothing survives a
  * restart, and nobody else can see it.
  */
