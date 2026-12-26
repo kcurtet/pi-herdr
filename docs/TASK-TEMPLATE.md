@@ -45,6 +45,14 @@ Reglas duras — No tocar publicados/*.mp4. Backups -oldsubs.mp4 antes de re-ren
 Decisión no prevista — Parar y reportar con opciones; no decidir formato ni subs por tu cuenta.
 ```
 
+## Después de despachar (para el orquestador)
+
+- El resultado LLEGA SOLO: un aviso `[<name>] settled (idle|done)` con su salida limpia dispara tu turno; sin `keepOpen` el agente ya está cerrado. No hace falta preguntar «cómo vas».
+- `herdr_status` (árbol y estado de todos) y `herdr_read` (salida limpia de uno) para mirar sin esperar.
+- `herdr_send` para otra ronda a un despacho `keepOpen` (cada ronda trae otro `settled`); `herdr_ask` cuando necesitas su respuesta.
+- `herdr_close` para cerrar antes de tiempo (un `blocked`, un `keepOpen` que ya no quieres).
+- Un hijo pi lleva estas mismas tools y recibe el trailer `[herdr] Orquestador: …`: su «decisión no prevista» puede llegar como un `herdr_ask` a ti.
+
 ## Checklist antes de despachar (para el orquestador)
 
 - [ ] ¿Objetivo en una frase? ¿Fuente de verdad con path? ¿Inspección previa?
