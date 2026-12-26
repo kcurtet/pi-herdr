@@ -12,7 +12,7 @@ import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { HerdrToolsError } from "../src/errors.ts";
 import { gitRunner, type GitRunner } from "../src/lifecycle/git.ts";
 import { type DispatchRecord, type WorktreeRef } from "../src/lifecycle/registry.ts";
-import { branchFor, cleanupWorktree, decideCleanup, repoRootOf, worktreePathFor } from "../src/lifecycle/worktree.ts";
+import { branchFor, cleanupWorktree, decideCleanup, dirtySummary, repoRootOf, worktreePathFor } from "../src/lifecycle/worktree.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 
 let fake: FakeHerdr | undefined;
@@ -70,6 +70,15 @@ describe("decideCleanup (pura, portada de main)", () => {
 	});
 });
 
+describe("dirtySummary (pura): qué está sucio, dicho en la nota", () => {
+	it("las entradas del porcelain tal cual (?? sin seguimiento, M modificado), las 5 primeras; el resto contado", () => {
+		expect(dirtySummary("?? wip.txt")).toBe("?? wip.txt");
+		expect(dirtySummary(" M src/a.ts\n?? b.txt\n")).toBe(" M src/a.ts, ?? b.txt");
+		const seven = ["a", "b", "c", "d", "e", "f", "g"].map((f) => `?? ${f}.txt`).join("\n");
+		expect(dirtySummary(seven)).toBe("?? a.txt, ?? b.txt, ?? c.txt, ?? d.txt, ?? e.txt … (+2 más)");
+	});
+});
+
 describe("dónde vive el worktree (puras)", () => {
 	it("<repoRoot>/../.hd-worktrees/<name> y la rama hd/<name>", () => {
 		expect(worktreePathFor("/home/kx/dev/pi-herdr", "t-uno")).toBe("/home/kx/dev/.hd-worktrees/t-uno");
@@ -111,7 +120,7 @@ describe("cleanupWorktree: conservador, con git real y el fake en disco", () => 
 		const { client, record, dir, branch } = await opened(fake, repo, "sucio");
 		writeFileSync(join(dir, "wip.txt"), "trabajo a medias\n");
 		const result = await cleanupWorktree({ client, git: gitRunner }, record);
-		expect(result).toEqual({ removed: false, kept: "dirty", notes: [`worktree ${dir} conservado: tiene cambios sin commitear (dirty) — revisalos a mano`] });
+		expect(result).toEqual({ removed: false, kept: "dirty", notes: [`worktree ${dir} conservado: tiene cambios sin commitear (dirty: ?? wip.txt) — revisalos a mano`] });
 		expect(fake.requests.some((r) => r.method === "worktree.remove")).toBe(false);
 		expect(existsSync(join(dir, "wip.txt"))).toBe(true);
 		expect(hasBranch(repo, branch)).toBe(true);
@@ -171,7 +180,7 @@ describe("cleanupWorktree: conservador, con git real y el fake en disco", () => 
 		expect(result).toEqual({
 			removed: false,
 			kept: undefined,
-			notes: [`worktree ${dir} NO se pudo limpiar: su workspace ya no existe en herdr (herdr worktree.remove: workspace_not_found — no such workspace 'w3') — bórralo a mano: git worktree remove ${dir} && git branch -d ${branch}`],
+			notes: [`worktree ${dir} NO se pudo limpiar: su workspace ya no existe en herdr (herdr worktree.remove: workspace_not_found — no such workspace 'w3') — bórralo a mano: git worktree remove '${dir}' && git branch -d '${branch}'`],
 		});
 		expect(existsSync(dir)).toBe(true);
 		expect(hasBranch(repo, branch)).toBe(true);

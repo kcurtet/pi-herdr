@@ -66,7 +66,7 @@ import { cleanupWorktree } from "./src/lifecycle/worktree.ts";
 import { gitRunner } from "./src/lifecycle/git.ts";
 import { DISPATCH_CLOSE_TYPE, DISPATCH_RECORD_TYPE } from "./src/lifecycle/persist.ts";
 import { OwnedRegistry } from "./src/lifecycle/owned.ts";
-import { type DispatchRecord, DispatchRegistry } from "./src/lifecycle/registry.ts";
+import { type CloseOutcome, type DispatchRecord, DispatchRegistry } from "./src/lifecycle/registry.ts";
 import { startSession } from "./src/lifecycle/start.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription } from "./src/state/feed.ts";
 import { listExtensionNames, listSkillNames } from "./src/piargs.ts";
@@ -147,7 +147,7 @@ const DispatchParams = Type.Object(
 		setupCommand: Type.Optional(
 			Type.String({
 				description:
-					'Solo con worktree. Comando de preparación que corre en el panel del worktree ANTES de arrancar el agente. Omitido o "auto": se detecta por lockfile en la raíz del repo (pnpm-lock.yaml → pnpm install --frozen-lockfile, bun.lock/bun.lockb → bun install, yarn.lock → yarn install --immutable, uv.lock → uv sync --locked, package-lock.json → npm ci); sin lockfile conocido, error. "none": sin setup. Cualquier otro texto: comando literal, una sola línea, tal cual, en el shell interactivo del usuario (p. ej. fish: `npm ci && echo listo`). Máximo 10 min; los setups de despachos concurrentes van uno tras otro.',
+					'Solo con worktree. Comando de preparación que corre en el panel del worktree ANTES de arrancar el agente. Omitido o "auto": se detecta por lockfile en la raíz del repo (pnpm-lock.yaml → pnpm install --frozen-lockfile, bun.lock/bun.lockb → bun install, yarn.lock → yarn install --immutable, uv.lock → uv sync --locked, package-lock.json → npm ci); sin lockfile conocido, error. "none": sin setup. Cualquier otro texto: comando literal, UNA línea que se teclea tal cual en el shell interactivo del usuario de ese panel (fish, bash, zsh…) y solo su FINAL certifica el fin (p. ej. `npm ci && npm run build`): sin `;` (un comando anterior podría fallar y dar OK igual), sin empezar por `#` (comentario) y sin comillas sin cerrar. Máximo 10 min; los setups de despachos concurrentes van uno tras otro.',
 			}),
 		),
 		skills: Type.Optional(
@@ -405,9 +405,14 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		// (pi tears the runtime down right after this handler). Whatever could not be closed is
 		// reported: those panes stay open in herdr and nobody is watching them any more — and each
 		// close is a session entry, so the next start of this session finds exactly the live ones.
+		// A worktree that stayed (dirty, unmerged, unreadable…) goes with the outcome as notes (#38, spec §5.4): the
+		// record is closed and no reconcile will ever mention it again, so this is the one place it is said.
 		try {
-			const failed = (await lifecycle.closeAll()).filter((outcome) => outcome.outcome === "close-failed");
+			const outcomes = await lifecycle.closeAll();
+			const failed = outcomes.filter((outcome) => outcome.outcome === "close-failed");
 			if (failed.length > 0) warn(`herdr-tools: despachos que NO se cerraron en el shutdown — ciérralos a mano: ${failed.map(renderClose).join("; ")}`);
+			const kept = outcomes.filter((outcome): outcome is Extract<CloseOutcome, { outcome: "closed" }> & { notes: string[] } => outcome.outcome === "closed" && outcome.notes !== undefined);
+			if (kept.length > 0) warn(`herdr-tools: worktrees conservados al cerrar — ${kept.map((outcome) => `${outcome.name}: ${outcome.notes.join("; ")}`).join(" | ")}`);
 		} catch (err) {
 			warn(`herdr-tools: cierre de despachos en shutdown incompleto — ${withoutPrefix(err)}`);
 		}
@@ -461,7 +466,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Devuelve ids (agente, pane, task) y vuelve enseguida: el RESULTADO NO está en la respuesta — llega como mensaje que dispara tu turno: `settled (idle|done)` con su salida limpia, `blocked` (espera a un humano; nunca se cierra solo) o `gone` (su pane desapareció). " +
 			"Sin keepOpen, al asentar se cierra solo su tab/pane/workspace; con keepOpen:true queda abierto y se te notifica cada settle (ciérralo con herdr_close). " +
 			"Valida todo antes de crear nada; si el setup, agent.start o el prompt inicial fallan, deshace lo creado (el worktree incluido, sin forzar nada). " +
-			"Cómo arranca el pi hijo se controla con skills, extensions, contextFiles, appendSystemPrompt, worktree/setupCommand y tier/model/thinking, con defaults configurables en `/herdr`; con kind ≠ pi son error. " +
+			"Cómo arranca el pi hijo se controla con skills, extensions, contextFiles, appendSystemPrompt y tier/model/thinking (con kind ≠ pi son error; sus defaults, en `/herdr`) y con worktree/setupCommand (valen con cualquier kind; worktree también tiene default en `/herdr`, setupCommand no). " +
 			"Con worktree:true el agente trabaja en un worktree git propio dentro de su workspace (rama hd/<name>), con su dependencia instalada por setupCommand (lockfile, \"none\" o literal) ANTES de arrancar; al asentar el worktree se elimina solo si está limpio y fusionado (si no, se conserva y el evento lo dice).",
 		promptSnippet: "despachar un agente pi en herdr con un encargo (el resultado llega como evento)",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },

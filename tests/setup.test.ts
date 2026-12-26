@@ -65,7 +65,7 @@ describe("parseSetupMode (pura)", () => {
 
 	it("varias líneas → error temprano (el panel teclea una sola línea: las primeras correrían sin certificar su fin)", () => {
 		for (const multi of ["npm ci\nnpm run build", "npm ci\rmore"]) {
-			expect(() => parseSetupMode({ setupCommand: multi, worktree: true })).toThrow(/^herdr-tools: herdr_dispatch setupCommand — una sola línea, por favor \(recibido con saltos\): encadena con && o ;$/);
+			expect(() => parseSetupMode({ setupCommand: multi, worktree: true })).toThrow(/^herdr-tools: herdr_dispatch setupCommand — una sola línea, por favor \(recibido con saltos\): encadena con &&$/);
 		}
 	});
 
@@ -73,6 +73,22 @@ describe("parseSetupMode (pura)", () => {
 		for (const [literal, tail] of [["npm ci &&", "&&"], ["npm ci |", "|"], ["npm ci &", "&"], ["npm ci \\", "\\"]]) {
 			expect(() => parseSetupMode({ setupCommand: literal, worktree: true })).toThrow(`herdr-tools: herdr_dispatch setupCommand ${JSON.stringify(literal)} — termina en "${tail}": el comando queda incompleto y no se puede certificar su fin`);
 		}
+	});
+
+	it("con `;` dentro → error temprano (el sentinel solo certifica el ÚLTIMO comando simple: `npm ci; echo ok` da OK aunque npm ci falle)", () => {
+		for (const literal of ["npm ci; echo ok", "npm ci ; echo ok", "npm ci; echo ok ;", "a;b;c"]) {
+			expect(() => parseSetupMode({ setupCommand: literal, worktree: true })).toThrow(
+				`herdr-tools: herdr_dispatch setupCommand ${JSON.stringify(literal)} — lleva ";": el sentinel solo certifica el último comando simple (npm ci; echo ok daría OK aunque npm ci fallara) — encadena con &&`,
+			);
+		}
+	});
+
+	it("empieza por # → error temprano (comentario: nada correría y el setup moriría en el timeout de 10 min)", () => {
+		for (const literal of ["# npm ci", "   #npm ci"]) {
+			expect(() => parseSetupMode({ setupCommand: literal, worktree: true })).toThrow(`herdr-tools: herdr_dispatch setupCommand ${JSON.stringify(literal)} — empieza por "#": en el shell es un comentario y nada correría (moriría en el timeout de 10 min)`);
+		}
+		// a `#` that is not a comment start (inside a word) is the user's business
+		expect(parseSetupMode({ setupCommand: "npm ci --tag v1#2", worktree: true })).toEqual({ kind: "literal", command: "npm ci --tag v1#2" });
 	});
 
 	it("sin worktree y omitido → none (cero regresión: nada que ejecutar)", () => {
@@ -189,7 +205,8 @@ describe("createSetupQueue: mutex en proceso (reloj inyectado, sin sleeps)", () 
 		const second = serialize(async () => {
 			events.push("segundo:entra");
 		});
-		await new Promise((r) => setTimeout(r, 20));
+		// Every microtask queued so far runs before a macrotask: the second is chained on the first, which has not finished
+		await new Promise<void>((resolve) => setImmediate(resolve));
 		expect(events).toEqual(["primero:entra"]);
 		release!();
 		await Promise.all([first, second]);
@@ -238,7 +255,7 @@ describe("createSetupQueue: mutex en proceso (reloj inyectado, sin sleeps)", () 
 });
 
 describe("createSetupRunner contra el fake: sentinel en el panel raíz", () => {
-	it("OK: send_text con la línea del sentinel + enter, luego wait_for_output regex anclado + wait_for_output regex anclado; devuelve comando y tiempos; la cola no cuenta sin espera", async () => {
+	it("OK: send_text con la línea del sentinel + enter, luego wait_for_output con la regex anclada; devuelve comando y tiempos; la cola no cuenta sin espera", async () => {
 		fake = await startFakeHerdr();
 		const created = await client(fake).createWorktree({ cwd: "/repo", branch: "hd/x", path: "/.hd-worktrees/x", label: "x" });
 		fake.scriptSetup(created.paneId, "OK", "added 3 packages");
@@ -264,6 +281,25 @@ describe("createSetupRunner contra el fake: sentinel en el panel raíz", () => {
 			output: 'salida del panel:\n❯ npm ci && printf \'__HERDR_SETUP_%s__\\n\' OK || printf \'__HERDR_SETUP_%s__\\n\' FAIL\nnpm error code E404\nnpm error 404 Not Found\n__HERDR_SETUP_FAIL__\n❯',
 		});
 		expect((err as Error).message).toBe(`herdr-tools: setup "npm ci" — ${(err as SetupError).why}; ${(err as SetupError).output}`);
+	});
+
+	it("un literal que imprime __HERDR_SETUP_OK__ y luego falla → FAIL: decide el ÚLTIMO sentinel del panel (el del printf), no el primero que casó (su eco)", async () => {
+		fake = await startFakeHerdr();
+		const created = await client(fake).createWorktree({ cwd: "/repo", branch: "hd/x", path: "/.hd-worktrees/x", label: "x" });
+		// what `echo __HERDR_SETUP_OK__ && false` leaves on the pane: its own OK line, then the printf's FAIL
+		fake.scriptSetup(created.paneId, "FAIL", "__HERDR_SETUP_OK__\nalgo falló");
+		const err = await createSetupRunner({ client: client(fake) }).run({ paneId: created.paneId, command: "echo __HERDR_SETUP_OK__ && false" }).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(SetupError);
+		expect((err as SetupError).why).toBe(`falló en el panel ${created.paneId} (__HERDR_SETUP_FAIL__)`);
+		expect((err as SetupError).output).toContain("__HERDR_SETUP_OK__\nalgo falló\n__HERDR_SETUP_FAIL__");
+	});
+
+	it("un literal que imprime __HERDR_SETUP_FAIL__ y acaba bien → OK por el mismo motivo (el último sentinel manda)", async () => {
+		fake = await startFakeHerdr();
+		const created = await client(fake).createWorktree({ cwd: "/repo", branch: "hd/x", path: "/.hd-worktrees/x", label: "x" });
+		fake.scriptSetup(created.paneId, "OK", "__HERDR_SETUP_FAIL__\ny sin embargo siguió");
+		const run = await createSetupRunner({ client: client(fake), now: () => 0 }).run({ paneId: created.paneId, command: "echo __HERDR_SETUP_FAIL__ && true" });
+		expect(run).toEqual({ command: "echo __HERDR_SETUP_FAIL__ && true", elapsedMs: 0, queuedMs: 0 });
 	});
 
 	it("timeout (herdr: error code \"timeout\") → error que lo dice, con las últimas líneas leídas del panel", async () => {

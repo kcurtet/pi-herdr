@@ -10,7 +10,10 @@
  *   - `source:"recent"` counts the typed line as output: a substring sentinel
  *     matches its own echo at once. The typed line only ever contains
  *     `__HERDR_SETUP_%s__`, never the final text, and the wait is a regex
- *     anchored to a whole line — so only what the command printed matches;
+ *     anchored to a whole line — so only what the command printed matches.
+ *     What the command printed may be a sentinel of its own (`echo __HERDR_SETUP_OK__
+ *     && false`): herdr answers with the FIRST line that matched, so the setup
+ *     is decided on the LAST sentinel of the pane, the printf's;
  *   - `pane.wait_for_output` out of time answers the ERROR `code:"timeout"`;
  *   - a stale sentinel inside the last `lines` lines matches at once: one setup
  *     per pane, which is what a dispatch does (a fresh worktree workspace).
@@ -52,8 +55,11 @@ const LOCKFILE_NAMES = LOCKFILE_COMMANDS.map((entry) => entry.file).filter((file
  * text → literal, run by the pane's shell (surrounding whitespace and a trailing `;`
  * dropped: `cmd ; && printf …` is a syntax error in every shell). Empty → error; a
  * literal without worktree → error (running it in the real directory is an effect
- * nobody asked for); one with line breaks or ending in a connector (`&`, `|`, `\`) →
- * error too: the pane types ONE complete line, and only its end can be certified.
+ * nobody asked for); one with line breaks, ending in a connector (`&`, `|`, `\`), with
+ * a `;` inside or starting with `#` → error too: the pane types ONE complete line in
+ * the user's interactive shell, and only its END can be certified — a `;` would let an
+ * earlier simple command fail unseen (`npm ci; echo ok` is always OK) and a `#` makes
+ * the whole line a comment (nothing runs: a 10-minute timeout).
  */
 export function parseSetupMode(input: { setupCommand: string | undefined; worktree: boolean }): SetupMode {
 	const { setupCommand, worktree } = input;
@@ -68,12 +74,19 @@ export function parseSetupMode(input: { setupCommand: string | undefined; worktr
 	}
 	if (command === SETUP_AUTO) return { kind: "auto" };
 	if (/[\r\n]/.test(command)) {
-		throw HerdrToolsError.validation("herdr_dispatch setupCommand", "una sola línea, por favor (recibido con saltos): encadena con && o ;");
+		throw HerdrToolsError.validation("herdr_dispatch setupCommand", "una sola línea, por favor (recibido con saltos): encadena con &&");
 	}
 	const literal = command.replace(/(?:\s*;)+$/, "");
+	const quoted = JSON.stringify(setupCommand);
+	if (literal.startsWith("#")) {
+		throw HerdrToolsError.validation(`herdr_dispatch setupCommand ${quoted}`, 'empieza por "#": en el shell es un comentario y nada correría (moriría en el timeout de 10 min)');
+	}
+	if (literal.includes(";")) {
+		throw HerdrToolsError.validation(`herdr_dispatch setupCommand ${quoted}`, 'lleva ";": el sentinel solo certifica el último comando simple (npm ci; echo ok daría OK aunque npm ci fallara) — encadena con &&');
+	}
 	const open = literal.match(/(&&|\|\||[&|\\])$/)?.[1];
 	if (open !== undefined) {
-		throw HerdrToolsError.validation(`herdr_dispatch setupCommand ${JSON.stringify(setupCommand)}`, `termina en "${open}": el comando queda incompleto y no se puede certificar su fin`);
+		throw HerdrToolsError.validation(`herdr_dispatch setupCommand ${quoted}`, `termina en "${open}": el comando queda incompleto y no se puede certificar su fin`);
 	}
 	return { kind: "literal", command: literal };
 }
@@ -220,11 +233,13 @@ async function runInPane(client: HerdrClient, opts: { paneId: string; command: s
 		if (err instanceof HerdrMethodError && err.code === WAIT_TIMEOUT_CODE) throw await timedOut(client, { paneId, command, timeoutMs });
 		throw err;
 	}
-	if (!SENTINEL_FAIL_RE.test(matched.matched_line ?? lastSentinelOf(matched.read.text))) return;
+	// NEVER the line herdr matched (the first sentinel in the window: a literal that prints `__HERDR_SETUP_OK__`
+	// then fails would read as OK): the LAST sentinel of the pane is the printf's, by construction.
+	if (!SENTINEL_FAIL_RE.test(lastSentinelOf(matched.read.text))) return;
 	throw new SetupError(command, `falló en el panel ${paneId} (${SENTINEL_FAIL})`, `salida del panel:\n${tail(matched.read.text)}`);
 }
 
-/** The last sentinel line of a pane read (null `matched_line`: decide on the text anyway). */
+/** The last sentinel line of a pane read: the one that decides the setup — the typed line only ever has the `%s` form. */
 function lastSentinelOf(text: string): string {
 	const re = new RegExp(SETUP_SENTINEL_RE);
 	return text.split("\n").findLast((line) => re.test(line)) ?? "";

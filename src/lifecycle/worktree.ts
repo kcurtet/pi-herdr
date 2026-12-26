@@ -44,6 +44,20 @@ export function decideCleanup(statusPorcelain: string, mergedIntoHead: boolean):
 	return { action: "remove" };
 }
 
+/** How many `status --porcelain` entries the dirty note names before it only counts the rest. */
+export const DIRTY_NOTE_ENTRIES = 5;
+
+/**
+ * Pure: what is dirty, for the note — the first porcelain entries as git prints them (`?? file`,
+ * ` M file`), then how many more there are. A setup that leaves `.venv`/`node_modules` without a
+ * `.gitignore` keeps every settle's worktree: the note has to say WHAT is dirty.
+ */
+export function dirtySummary(statusPorcelain: string): string {
+	const entries = statusPorcelain.split("\n").map((line) => line.trimEnd()).filter((line) => line !== "");
+	const shown = entries.slice(0, DIRTY_NOTE_ENTRIES).join(", ");
+	return entries.length > DIRTY_NOTE_ENTRIES ? `${shown} … (+${entries.length - DIRTY_NOTE_ENTRIES} más)` : shown;
+}
+
 /** `<repoRoot>/../.hd-worktrees/<name>` (spec §5.3). */
 export function worktreePathFor(repoRoot: string, name: string): string {
 	return join(dirname(repoRoot), WORKTREES_DIR, name);
@@ -94,7 +108,7 @@ export async function cleanupWorktree(deps: { client: WorktreeClient; git: GitRu
 	if (merged.code !== 0) return kept(undefined, `${what} conservado: no se pudo comprobar si ${wt.branch} está fusionada (git branch: ${firstLine(merged.stderr) || `código ${merged.code}`}) — revísalo a mano`);
 	const decision = decideCleanup(status.stdout, mergedBranches(merged.stdout).has(wt.branch));
 	if (decision.action === "keep") {
-		return kept(decision.reason, decision.reason === "dirty" ? `${what} conservado: tiene cambios sin commitear (dirty) — revisalos a mano` : `${what} conservado: la rama ${wt.branch} tiene commits sin fusionar en HEAD de ${wt.repo} — revísala a mano`);
+		return kept(decision.reason, decision.reason === "dirty" ? `${what} conservado: tiene cambios sin commitear (dirty: ${dirtySummary(status.stdout)}) — revisalos a mano` : `${what} conservado: la rama ${wt.branch} tiene commits sin fusionar en HEAD de ${wt.repo} — revísala a mano`);
 	}
 	try {
 		await client.removeWorktree(record.workspaceId);
@@ -102,7 +116,7 @@ export async function cleanupWorktree(deps: { client: WorktreeClient; git: GitRu
 		const code = err instanceof HerdrMethodError ? err.code : undefined;
 		if (code === WORKSPACE_NOT_FOUND_CODE) {
 			// Nothing can go through herdr any more: left as is, said as such, with the way out.
-			return kept(undefined, `${what} NO se pudo limpiar: su workspace ya no existe en herdr (${withoutPrefix(err)}) — bórralo a mano: git worktree remove ${wt.dir} && git branch -d ${wt.branch}`);
+			return kept(undefined, `${what} NO se pudo limpiar: su workspace ya no existe en herdr (${withoutPrefix(err)}) — bórralo a mano: git worktree remove ${shellQuote(wt.dir)} && git branch -d ${shellQuote(wt.branch)}`);
 		}
 		// A dirty checkout herdr saw and the status did not (a race): dirty all the same. Anything else: kept, said.
 		const dirty = code === DIRTY_WORKTREE_CODE;
@@ -136,6 +150,11 @@ function mergedBranches(stdout: string): Set<string> {
 			.map((line) => line.replace(/^[*+]\s*/, "").trim())
 			.filter((line) => line !== ""),
 	);
+}
+
+/** A word for the user's shell (POSIX and fish alike): single-quoted, a quote inside escaped the POSIX way. */
+function shellQuote(word: string): string {
+	return `'${word.replace(/'/g, `'\\\\''`)}'`;
 }
 
 function firstLine(text: string): string {

@@ -67,7 +67,7 @@ interface Rig {
 	clock: ReturnType<typeof clock>;
 }
 
-function rig(server: FakeHerdr, opts: { agentDir?: string; clock?: ReturnType<typeof clock> } = {}): Rig {
+function rig(server: FakeHerdr, opts: { agentDir?: string; clock?: ReturnType<typeof clock>; /** Called as a dispatch's setup is handed to the runner — synchronously before it joins the queue. */ onSetupRun?: () => void } = {}): Rig {
 	const env = { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath };
 	const client = createClient({ env });
 	const registry = new DispatchRegistry();
@@ -82,10 +82,12 @@ function rig(server: FakeHerdr, opts: { agentDir?: string; clock?: ReturnType<ty
 	});
 	/** The last snapshot re-read the feed asked for (and everything it triggered), awaited by `settled()`. */
 	let pending: Promise<void> | undefined;
+	let invalidations = 0;
 	const feed = createInvalidationFeed({
 		client,
 		subscriptions: () => [...GLOBAL_SUBSCRIPTIONS, ...lifecycle.watchedPaneIds().map(statusSubscription)],
 		onInvalidate: () => {
+			invalidations++;
 			pending = lifecycle.invalidate();
 			return pending;
 		},
@@ -94,6 +96,7 @@ function rig(server: FakeHerdr, opts: { agentDir?: string; clock?: ReturnType<ty
 	});
 	feeds.push(feed);
 	const time = opts.clock ?? clock();
+	const runner = createSetupRunner({ client, now: time.now });
 	const base = mkdtempSync(join(tmpdir(), "herdr-wt-dispatch-agent-"));
 	tmpDirs.push(base);
 	const dispatchEnv = {
@@ -105,7 +108,12 @@ function rig(server: FakeHerdr, opts: { agentDir?: string; clock?: ReturnType<ty
 		agentDir: opts.agentDir ?? join(base, "agent"),
 		selfExtension: join(base, "nowhere", "index.ts"),
 		git: gitRunner,
-		setup: createSetupRunner({ client, now: time.now }),
+		setup: {
+			run: (setupOpts: Parameters<typeof runner.run>[0]) => {
+				opts.onSetupRun?.();
+				return runner.run(setupOpts);
+			},
+		},
 		cleanup: (record: Parameters<typeof cleanupWorktree>[1]) => cleanupWorktree({ client, git: gitRunner }, record),
 	};
 	return {
@@ -122,8 +130,10 @@ function rig(server: FakeHerdr, opts: { agentDir?: string; clock?: ReturnType<ty
 				await new Promise((r) => setTimeout(r, 10));
 			}
 		},
+		/** The debounced signal becomes a snapshot read (counted, not slept for), then that read and everything it triggered are awaited. */
 		async settled() {
-			await new Promise((r) => setTimeout(r, 15));
+			const seen = invalidations;
+			await waitUntil(() => invalidations > seen, "the feed's invalidation");
 			while (pending) {
 				const current = pending;
 				pending = undefined;
@@ -218,16 +228,27 @@ describe("herdr_dispatch con worktree: setup", () => {
 		fake = await startFakeHerdr({ worktreesOnDisk: true });
 		const { repo } = tmpRepo(["package-lock.json"]);
 		const time = clock();
-		const r = rig(fake, { clock: time });
 		fake.scriptSetup("w3:p1", "OK");
 		fake.holdSetup("w3:p1"); // the first setup stays "running" until released
 		fake.scriptSetup("w4:p1", "OK");
 		const server: FakeHerdr = fake;
+		let runs = 0;
+		let secondQueued: () => void = () => {};
+		const queued = new Promise<void>((resolve) => {
+			secondQueued = resolve;
+		});
+		const r = rig(fake, {
+			clock: time,
+			onSetupRun: () => {
+				if (++runs === 2) secondQueued();
+			},
+		});
 		const first = r.run({ task: "uno dos tres", cwd: repo, worktree: true });
 		await waitUntil(() => of(server, "pane.wait_for_output").length === 1);
 		time.advance(2_000); // the first setup has been running for 2 s when the second arrives
 		const second = r.run({ task: "cuatro cinco seis", cwd: repo, worktree: true });
-		await waitUntil(() => of(server, "worktree.create").length === 2);
+		// the second setup is IN the queue behind the held one (not merely past worktree.create: it used to race the release)
+		await queued;
 		time.advance(3_000); // 3 s in the queue
 		fake.releaseSetup("w3:p1");
 		const [a, b] = await Promise.all([first, second]);
@@ -347,7 +368,7 @@ describe("herdr_dispatch con worktree: rollback", () => {
 		const err = await r.run({ task: "uno dos tres", cwd: repo, worktree: true }).catch((e: unknown) => e);
 		const dir = join(base, ".hd-worktrees", "uno-dos-tres");
 		expect(err instanceof Error ? err.message : String(err)).toBe(
-			`herdr-tools: herdr_dispatch setup "npm ci" — falló en el panel w3:p1 (__HERDR_SETUP_FAIL__); worktree ${dir} conservado: tiene cambios sin commitear (dirty) — revisalos a mano; workspace w3 cerrado (el worktree sigue en disco); salida del panel:\n❯ npm ci && printf '__HERDR_SETUP_%s__\\n' OK || printf '__HERDR_SETUP_%s__\\n' FAIL\nnpm error code E404\n__HERDR_SETUP_FAIL__\n❯`,
+			`herdr-tools: herdr_dispatch setup "npm ci" — falló en el panel w3:p1 (__HERDR_SETUP_FAIL__); worktree ${dir} conservado: tiene cambios sin commitear (dirty: ?? npm-debug.log) — revisalos a mano; workspace w3 cerrado (el worktree sigue en disco); salida del panel:\n❯ npm ci && printf '__HERDR_SETUP_%s__\\n' OK || printf '__HERDR_SETUP_%s__\\n' FAIL\nnpm error code E404\n__HERDR_SETUP_FAIL__\n❯`,
 		);
 		// the workspace of a kept worktree is closed all the same (nothing stays open unwatched)
 		expect(of(fake, "workspace.close")).toEqual([{ workspace_id: "w3" }]);
@@ -417,7 +438,7 @@ describe("herdr_dispatch con worktree: rollback", () => {
 		const err = await r.run({ task: "uno dos tres", cwd: repo, worktree: true }).catch((e: unknown) => e);
 		const message = err instanceof Error ? err.message : String(err);
 		expect(message).toMatch(
-			/^herdr-tools: herdr_dispatch setup "npm ci" — falló en el panel w3:p1 \(__HERDR_SETUP_FAIL__\); worktree .*\.hd-worktrees\/uno-dos-tres conservado: tiene cambios sin commitear \(dirty\) — revisalos a mano; y el close de workspace w3 TAMBIÉN falló: herdr workspace\.close: internal_error — boom — el despacho queda registrado como vivo: ciérralo con herdr_close/,
+			/^herdr-tools: herdr_dispatch setup "npm ci" — falló en el panel w3:p1 \(__HERDR_SETUP_FAIL__\); worktree .*\.hd-worktrees\/uno-dos-tres conservado: tiene cambios sin commitear \(dirty: \?\? npm-debug\.log\) — revisalos a mano; y el close de workspace w3 TAMBIÉN falló: herdr workspace\.close: internal_error — boom — el despacho queda registrado como vivo: ciérralo con herdr_close/,
 		);
 		expect(message).toContain("; salida del panel:\n❯ npm ci && printf");
 		expect(of(fake, "worktree.remove")).toEqual([]); // kept: never asked to remove

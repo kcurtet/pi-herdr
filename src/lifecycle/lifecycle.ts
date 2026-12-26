@@ -394,13 +394,31 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		closeError?: string;
 	}
 
+	/** The ending in flight per dispatch (`taskId` is unique to one dispatch): a second caller joins it, never repeats its cleanup. */
+	const endings = new Map<string, Promise<DispatchEnd>>();
+
 	/**
 	 * Ends a live dispatch that is not `keepOpen`: its worktree first (kept or removed, never
 	 * forced), then its topology — skipped when the removal already closed the workspace, and
 	 * moot when herdr no longer knows it (closed by hand). A failed close leaves it live and is
 	 * said (`closeError`), never thrown: what became of the worktree travels with it either way.
+	 *
+	 * One ending at a time per dispatch: `herdr_close`, `closeAll` and a settle can land on the
+	 * same record together, and a second cleanup would run git on a worktree the first one just
+	 * removed — and note it as "conservado: no se pudo leer su estado". Overlapping callers get
+	 * the same outcome; once it settled the memo goes (a close that failed stays retryable).
 	 */
-	async function endDispatch(rec: DispatchRecord): Promise<DispatchEnd> {
+	function endDispatch(rec: DispatchRecord): Promise<DispatchEnd> {
+		const inFlight = endings.get(rec.taskId);
+		if (inFlight) return inFlight;
+		const end = endDispatchOnce(rec).finally(() => {
+			endings.delete(rec.taskId);
+		});
+		endings.set(rec.taskId, end);
+		return end;
+	}
+
+	async function endDispatchOnce(rec: DispatchRecord): Promise<DispatchEnd> {
 		const cleanup = await cleanupWorktreeOf(rec);
 		const notes = [...cleanup.notes];
 		if (!cleanup.removed) {

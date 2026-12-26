@@ -721,7 +721,7 @@ describe("lifecycle with worktrees (#38): conservative cleanup", () => {
 		const d = await dispatchedWorktree(h, { repo });
 		writeFileSync(join(d.dir, "wip.txt"), "a medias\n");
 		const [n] = await settleThroughFeed(h, d.paneId);
-		expect(n?.content).toBe(`[wt-uno] settled (done)\n\nOK\n\nworktree ${d.dir} conservado: tiene cambios sin commitear (dirty) — revisalos a mano`);
+		expect(n?.content).toBe(`[wt-uno] settled (done)\n\nOK\n\nworktree ${d.dir} conservado: tiene cambios sin commitear (dirty: ?? wip.txt) — revisalos a mano`);
 		expect(fake.requests.some((r) => r.method === "worktree.remove")).toBe(false);
 		expect(fake.requests.filter((r) => r.method === "workspace.close").map((r) => r.params)).toEqual([{ workspace_id: d.workspaceId }]);
 		expect(existsSync(join(d.dir, "wip.txt"))).toBe(true);
@@ -737,7 +737,7 @@ describe("lifecycle with worktrees (#38): conservative cleanup", () => {
 		writeFileSync(join(d.dir, "wip.txt"), "a medias\n");
 		fake.failOnce("workspace.close", { code: "internal_error", message: "boom" });
 		const [n] = await settleThroughFeed(h, d.paneId);
-		expect(n?.content).toMatch(/\n\nworktree .* conservado: tiene cambios sin commitear \(dirty\) — revisalos a mano\n\n⚠ close de workspace w3 falló: herdr workspace\.close: internal_error — boom — el despacho sigue vivo: ciérralo con herdr_close$/);
+		expect(n?.content).toMatch(/\n\nworktree .* conservado: tiene cambios sin commitear \(dirty: \?\? wip\.txt\) — revisalos a mano\n\n⚠ close de workspace w3 falló: herdr workspace\.close: internal_error — boom — el despacho sigue vivo: ciérralo con herdr_close$/);
 		expect(h.registry.get(d.name)?.status).toBe("live");
 	});
 
@@ -752,7 +752,7 @@ describe("lifecycle with worktrees (#38): conservative cleanup", () => {
 			name: d.name,
 			outcome: "close-failed",
 			error: "herdr workspace.close: internal_error — boom",
-			notes: [`worktree ${d.dir} conservado: tiene cambios sin commitear (dirty) — revisalos a mano`],
+			notes: [`worktree ${d.dir} conservado: tiene cambios sin commitear (dirty: ?? wip.txt) — revisalos a mano`],
 		});
 		expect(h.registry.get(d.name)?.status).toBe("live");
 	});
@@ -828,13 +828,42 @@ describe("lifecycle with worktrees (#38): conservative cleanup", () => {
 			["wt-limpio", "closed"],
 			["wt-sucio", "closed"],
 		]);
-		expect(outcomes[1]).toMatchObject({ notes: [`worktree ${b.dir} conservado: tiene cambios sin commitear (dirty) — revisalos a mano`] });
+		expect(outcomes[1]).toMatchObject({ notes: [`worktree ${b.dir} conservado: tiene cambios sin commitear (dirty: ?? wip.txt) — revisalos a mano`] });
 		expect(existsSync(a.dir)).toBe(false);
 		expect(hasBranch(repo, a.branch)).toBe(false);
 		expect(existsSync(join(b.dir, "wip.txt"))).toBe(true);
 		expect(hasBranch(repo, b.branch)).toBe(true);
 		expect(fake.requests.filter((r) => r.method === "workspace.close").map((r) => r.params)).toEqual([{ workspace_id: b.workspaceId }]);
 		expect(h.registry.live()).toEqual([]);
+	});
+
+	it("dos cierres solapados del mismo despacho (herdr_close + closeAll) → UNA sola limpieza: sin doble cleanup sobre el mismo worktree ni nota falsa de estado ilegible", async () => {
+		fake = await startFakeHerdr({ worktreesOnDisk: true });
+		const { repo } = wtRepo();
+		let release: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let calls = 0;
+		const h = harness(fake, {
+			cleanup: async (rec) => {
+				calls++;
+				await gate; // the cleanup of the first close is in flight when the second arrives
+				return cleanupWorktree({ client: h.client, git: gitRunner }, rec);
+			},
+		});
+		const d = await dispatchedWorktree(h, { repo, keepOpen: true });
+		const first = h.lifecycle.close(d.name);
+		const second = h.lifecycle.closeAll();
+		// synchronous up to the gate: the second close joined the first one's cleanup instead of starting its own
+		expect(calls).toBe(1);
+		release();
+		const [a, [b]] = await Promise.all([first, second]);
+		const closed = { name: d.name, outcome: "closed", topology: "workspace", targetId: d.workspaceId, notes: [`worktree ${d.dir} y rama ${d.branch} eliminados`] };
+		expect(a).toEqual(closed);
+		expect(b).toEqual(closed);
+		expect(fake.requests.filter((r) => r.method === "worktree.remove")).toHaveLength(1);
+		expect(existsSync(d.dir)).toBe(false);
 	});
 
 	it("un cleanup que lanza nunca tumba el settle: viaja como nota y el workspace se cierra como siempre", async () => {
