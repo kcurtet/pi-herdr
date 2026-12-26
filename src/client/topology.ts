@@ -58,7 +58,7 @@ export async function splitPane(transport: Transport, opts: SplitPaneOptions): P
 	if (!isRecord(result) || result.type !== "pane_info" || !isRecord(result.pane)) {
 		throw HerdrToolsError.validation("herdr pane.split", `respuesta malformada (esperado pane_info.pane): ${peek(result)}`);
 	}
-	return { paneId: str(result.pane, "pane_id", "pane.split"), tabId: str(result.pane, "tab_id", "pane.split"), workspaceId: str(result.pane, "workspace_id", "pane.split") };
+	return { paneId: requiredString(result.pane, "pane_id", "pane.split"), tabId: requiredString(result.pane, "tab_id", "pane.split"), workspaceId: requiredString(result.pane, "workspace_id", "pane.split") };
 }
 
 export async function createWorkspace(transport: Transport, opts: CreateWorkspaceOptions): Promise<CreatedTopology> {
@@ -66,7 +66,7 @@ export async function createWorkspace(transport: Transport, opts: CreateWorkspac
 	if (!isRecord(result) || result.type !== "workspace_created" || !isRecord(result.workspace) || !isRecord(result.tab) || !isRecord(result.root_pane)) {
 		throw HerdrToolsError.validation("herdr workspace.create", `respuesta malformada (esperado workspace_created.workspace + tab + root_pane): ${peek(result)}`);
 	}
-	return { ...idsOf(result.root_pane, result.tab), workspaceId: str(result.workspace, "workspace_id", "workspace.create") };
+	return { ...idsOf(result.root_pane, result.tab), workspaceId: requiredString(result.workspace, "workspace_id", "workspace.create") };
 }
 
 /** The client's three closes behind one name (a dispatch record is a `TopologyTarget`). */
@@ -90,10 +90,11 @@ export async function closeTarget(transport: Transport, target: { topology: "tab
 }
 
 function idsOf(pane: Record<string, unknown>, tab: Record<string, unknown>): CreatedTopology {
-	return { paneId: str(pane, "pane_id", "create"), tabId: str(tab, "tab_id", "create"), workspaceId: str(pane, "workspace_id", "create") };
+	return { paneId: requiredString(pane, "pane_id", "create"), tabId: requiredString(tab, "tab_id", "create"), workspaceId: requiredString(pane, "workspace_id", "create") };
 }
 
-function str(record: Record<string, unknown>, key: string, method: string): string {
+/** A non-empty string field of a creation answer, or a §10 error naming the method. */
+export function requiredString(record: Record<string, unknown>, key: string, method: string): string {
 	const value = record[key];
 	if (typeof value !== "string" || value.length === 0) {
 		throw HerdrToolsError.validation(`herdr ${method}`, `respuesta malformada (${key} ausente): ${peek(record)}`);
