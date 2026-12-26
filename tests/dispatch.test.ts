@@ -33,8 +33,8 @@ interface Rig {
 	settled(ms?: number): Promise<void>;
 }
 
-function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: { paneReadyWaitMs?: number; promptWaitMs?: number } = {}): Rig {
-	const { paneReadyWaitMs, promptWaitMs } = opts;
+function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: { paneReadyWaitMs?: number; promptWaitMs?: number; readyWaitMs?: number } = {}): Rig {
+	const { paneReadyWaitMs, promptWaitMs, readyWaitMs } = opts;
 	const herdrOverrides = env;
 	const herdrEnv = { ...IN_HERDR, ...herdrOverrides, HERDR_SOCKET_PATH: server.socketPath };
 	const client = createClient({ env: herdrEnv });
@@ -54,7 +54,7 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, op
 		registry,
 		notes,
 		env: herdrEnv,
-		run: (args) => dispatch(client, args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed, paneReadyWaitMs, promptWaitMs }),
+		run: (args) => dispatch(client, args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed, paneReadyWaitMs, promptWaitMs, readyWaitMs }),
 		plan: (args) => planDispatch(args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed }),
 		close: (args) => closeDispatches(client, lifecycle, registry, args),
 		async until(count) {
@@ -77,17 +77,19 @@ describe("herdr_dispatch: tracer bullet (tab)", () => {
 		const result = await r.run({ task: "responde solo OK" });
 		expect(result).toMatchObject({ agent: "responde-solo", taskId: "hd-1", keepOpen: false, initialBlocked: false, workspaceId: "w1" });
 		expect(result.text).toBe(`Despachado responde-solo en ${result.paneId} (task hd-1 · tab ${result.tabId}). Recibirás el resultado como evento; sigue con tu trabajo.`);
-		expect(fake.requests.slice(0, 6).map((q) => q.method)).toEqual([
+		expect(fake.requests.slice(0, 7).map((q) => q.method)).toEqual([
 			"ping",
 			"session.snapshot", // name collision check
 			"tab.create",
 			"agent.start",
+			"agent.get", // readiness (interactive_ready: true at once in the default fake)
 			"agent.prompt",
 			"events.subscribe", // the feed re-arms after a successful tool call, now with this pane's status
 		]);
 		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "responde-solo", workspace_id: "w1", focus: false });
 		expect(fake.requests[3]?.params).toEqual({ name: "responde-solo", kind: "pi", pane_id: result.paneId, args: ["--no-skills", "--no-extensions", "--no-context-files"], timeout_ms: 60_000 });
-		expect(fake.requests[4]?.params).toEqual({ target: "responde-solo", text: "responde solo OK" }); // interactive_ready: true → no wait
+		expect(fake.requests[4]?.params).toEqual({ target: "responde-solo" });
+		expect(fake.requests[5]?.params).toEqual({ target: "responde-solo", text: "responde solo OK" }); // interactive_ready: true → no wait
 		expect(r.registry.get("responde-solo")).toMatchObject({ status: "live", topology: "tab", targetId: result.tabId, paneId: result.paneId, title: "responde solo OK" });
 		await r.settled();
 		expect(fake.subscriptions[0]).toEqual(expect.arrayContaining([{ type: "pane.agent_status_changed", pane_id: result.paneId }]));
@@ -186,7 +188,7 @@ describe("herdr_dispatch: validations before any effect", () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { HOME: dir });
 		const result = await r.run({ taskRef: "~/encargo.md", task: "notas de hoy" });
-		expect(fake.requests[4]?.params).toEqual({
+		expect(fake.requests[5]?.params).toEqual({
 			target: "encargo-prueba-objetivo",
 			text: "## Encargo: prueba\n\n★ Objetivo — responde OK.\n\n## Notas de esta vez\nnotas de hoy",
 		});
@@ -277,20 +279,35 @@ describe("herdr_dispatch: rollback", () => {
 		expect(fake.requests.filter((q) => q.method === "tab.close")).toHaveLength(1);
 	});
 
-	it("agent.start launch_pending (live socket) → agent.wait until idle|done|blocked (the CLI's readiness wait) → then one prompt", async () => {
+	it("agent.start launch_pending (live socket) → readiness by polling agent.get; NO prompt before interactive_ready", async () => {
 		fake = await startFakeHerdr();
-		fake.holdLaunch();
+		fake.holdLaunch({ readyAfterMs: 350 });
 		const r = rig(fake);
-		const pending = r.run({ task: "uno dos tres" });
-		await r.settled(100);
-		const wait = fake.requests.find((q) => q.method === "agent.wait");
-		expect(wait?.params).toEqual({ target: "uno-dos-tres", until: ["idle", "done", "blocked"], timeout_ms: 60_000 });
-		expect(fake.requests.some((q) => q.method === "agent.prompt")).toBe(false);
-		fake.setStatus("w1:p3", "idle");
-		const result = await pending;
+		const result = await r.run({ task: "uno dos tres" });
+		const methods = fake.requests.map((q) => q.method);
+		const firstPrompt = methods.indexOf("agent.prompt");
+		const beforePrompt = methods.slice(methods.indexOf("agent.start"), firstPrompt + 1);
+		expect(beforePrompt[0]).toBe("agent.start");
+		expect(beforePrompt.at(-1)).toBe("agent.prompt");
+		expect(beforePrompt.slice(1, -1).length).toBeGreaterThanOrEqual(2); // pending → ready (≥350 ms at a 250 ms poll)
+		expect(beforePrompt.slice(1, -1).every((m) => m === "agent.get")).toBe(true); // nothing else, and no prompt, before readiness
+		expect(new Set(fake.requests.filter((q) => q.method === "agent.get").map((q) => q.params.target))).toEqual(new Set(["uno-dos-tres"]));
+		expect(methods).not.toContain("agent.wait"); // never the readiness gate
 		expect(result.initialBlocked).toBe(false);
-		expect(fake.requests.filter((q) => q.method === "agent.prompt")).toHaveLength(1);
 		expect(r.registry.get("uno-dos-tres")?.status).toBe("live");
+	});
+
+	it("readiness timeout → startup failure: rollback (tab.close) + error naming agent.get and agent.explain; zero prompts", async () => {
+		fake = await startFakeHerdr();
+		fake.holdLaunch(); // never clears launch_pending
+		const r = rig(fake, {}, { readyWaitMs: 300 });
+		await expect(r.run({ task: "uno dos tres" })).rejects.toThrow(
+			/^herdr-tools: herdr_dispatch rollback \(tab w1:t2\) — herdr_dispatch agent\.start — uno-dos-tres no quedó interactivo en 300 ms — agent\.get: agent_status=unknown launch_pending=true interactive_ready=false; agent\.explain: \{"type":"agent_explain".*"launch_pending":true.*\}; tab w1:t2 cerrado$/,
+		);
+		expect(fake.requests.some((q) => q.method === "agent.prompt")).toBe(false);
+		expect(fake.requests.filter((q) => q.method === "agent.explain").map((q) => q.params)).toEqual([{ target: "uno-dos-tres" }]);
+		expect(fake.requests.filter((q) => q.method === "tab.close").map((q) => q.params)).toEqual([{ tab_id: "w1:t2" }]);
+		expect(r.registry.live()).toEqual([]);
 	});
 
 	it("agent.prompt → agent_not_ready (pi aún arrancando) → reintenta hasta que el agente está listo; agotado → rollback", async () => {

@@ -13,7 +13,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { HerdrMethodError, HerdrToolsError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
-import type { AgentInfo, Topology } from "../herdr-types.ts";
+import { peek, type AgentInfo, type Topology } from "../herdr-types.ts";
 import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
 import type { DispatchRegistry } from "../lifecycle/registry.ts";
 import { assertHerdrEnv } from "../transport/resolve.ts";
@@ -27,17 +27,22 @@ export const DISPATCH_TOPOLOGIES = ["tab", "pane", "workspace"] as const;
  * `tab.create` / `pane.split` / `workspace.create` answer before the pane's shell
  * is up; `agent.start` on such a pane answers `agent_pane_busy — … is not an
  * available shell` (verified live, herdr 0.9.5). Bounded retry until it is.
- * `agent.start` carries `timeout_ms` so herdr waits for interactive readiness.
  */
 export const PANE_BUSY_CODE = "agent_pane_busy";
 export const PANE_READY_RETRY_MS = 250;
 export const PANE_READY_WAIT_MS = 15_000;
 
 /**
- * Safety net around `agent.prompt`: while an agent is not yet an active named
- * agent herdr answers `agent_not_ready` and sends nothing (verified live). The
- * prompt is retried until it is accepted.
+ * Readiness (verified live): the socket `agent.start` answers at once with
+ * `launch_pending: true`; the server clears it by itself (~3 s for pi) and sets
+ * `interactive_ready: true`. Until then `agent.prompt` answers `agent_not_ready`
+ * and sends nothing — and every such attempt is an error line in herdr's server
+ * log — so the prompt is never sent before `agent.get` reports the agent ready.
+ * `agent.wait` is NOT a readiness gate: it answered `idle` ~500 ms after the
+ * launch, before readiness.
  */
+export const READY_POLL_MS = 250;
+
 /**
  * pi argv for a dispatched child until the flags are parameters (#39): the
  * spec §4.2 builtins — no skills, no extensions, no context files — plus the
@@ -52,6 +57,7 @@ export function piDefaultArgs(env: Record<string, string | undefined>): string[]
 	return args;
 }
 
+/** Safety net around `agent.prompt`: `agent_not_ready` sends nothing (verified live); retried until accepted. */
 export const AGENT_NOT_READY_CODE = "agent_not_ready";
 export const PROMPT_RETRY_MS = 300;
 export const PROMPT_WAIT_MS = 60_000;
@@ -82,6 +88,8 @@ export interface DispatchEnv {
 	paneReadyWaitMs?: number;
 	/** How long `agent.prompt` is retried while the agent is still booting (tests shorten it). */
 	promptWaitMs?: number;
+	/** How long readiness is polled after `agent.start` (tests shorten it). */
+	readyWaitMs?: number;
 }
 
 export interface DispatchResult {
@@ -120,7 +128,7 @@ export async function dispatch(client: HerdrClient, args: DispatchArgs, env: Dis
 	let initialBlocked = false;
 	try {
 		started = await startWhenPaneReady(client, { name, kind: plan.kind, paneId: created.paneId, args: piArgs, timeoutMs: AGENT_START_TIMEOUT_MS }, env.paneReadyWaitMs ?? PANE_READY_WAIT_MS);
-		await untilInteractive(client, started, name);
+		await waitInteractive(client, name, env.readyWaitMs ?? AGENT_START_TIMEOUT_MS);
 		initial = await promptWhenReady(client, { target: name, text: plan.task }, env.promptWaitMs ?? PROMPT_WAIT_MS);
 	} catch (err) {
 		if (err instanceof HerdrMethodError && err.code === AGENT_BLOCKED && started) {
@@ -228,18 +236,38 @@ async function startWhenPaneReady(client: HerdrClient, opts: Parameters<HerdrCli
 	}
 }
 
-/**
- * The socket `agent.start` answers at once (`launch_pending: true`) where the CLI
- * waits for interactive readiness; `agent.wait` on the fresh name is that wait
- * (until idle|done|blocked). Its failure never aborts: the prompt retry follows.
- */
-async function untilInteractive(client: HerdrClient, started: AgentInfo, name: string): Promise<void> {
-	if (started.interactive_ready === true) return;
+/** The last `agent.get` answer while waiting: the agent, or herdr's error text. */
+type Readiness = { kind: "agent"; agent: AgentInfo } | { kind: "error"; message: string };
+
+async function readinessOf(client: HerdrClient, name: string): Promise<Readiness> {
 	try {
-		await client.waitAgent({ target: name, until: ["idle", "done", "blocked"], timeoutMs: AGENT_START_TIMEOUT_MS });
+		return { kind: "agent", agent: await client.getAgent(name) };
 	} catch (err) {
 		if (err instanceof HerdrUnavailableError) throw err;
+		return { kind: "error", message: withoutPrefix(err) };
 	}
+}
+
+/**
+ * Polls `agent.get` until the agent is interactive (never prompts a pending launch).
+ * On timeout: a startup failure that names the last `agent.get` and `agent.explain`.
+ */
+async function waitInteractive(client: HerdrClient, name: string, waitMs: number): Promise<AgentInfo> {
+	const deadline = Date.now() + waitMs;
+	for (;;) {
+		const readiness = await readinessOf(client, name);
+		// Ready = herdr says so, or the agent is blocked at startup (alive, waiting for a human):
+		// then the prompt is refused with `agent_blocked` and the dispatch stays live (§5.1).
+		if (readiness.kind === "agent" && (readiness.agent.interactive_ready === true || readiness.agent.agent_status === "blocked")) return readiness.agent;
+		if (Date.now() + READY_POLL_MS > deadline) throw await notInteractive(client, name, waitMs, readiness);
+		await new Promise((resolve) => setTimeout(resolve, READY_POLL_MS));
+	}
+}
+
+async function notInteractive(client: HerdrClient, name: string, waitMs: number, last: Readiness): Promise<HerdrToolsError> {
+	const getLast = last.kind === "agent" ? `agent_status=${last.agent.agent_status} launch_pending=${last.agent.launch_pending === true} interactive_ready=${last.agent.interactive_ready === true}` : last.message;
+	const explained = await client.explainAgent(name).then((x) => peek(x, 400), (err: unknown) => `no disponible: ${withoutPrefix(err)}`);
+	return HerdrToolsError.validation("herdr_dispatch agent.start", `${name} no quedó interactivo en ${waitMs} ms — agent.get: ${getLast}; agent.explain: ${explained}`);
 }
 
 async function promptWhenReady(client: HerdrClient, opts: { target: string; text: string }, waitMs: number): Promise<AgentInfo> {

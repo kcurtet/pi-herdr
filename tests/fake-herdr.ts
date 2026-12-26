@@ -91,8 +91,12 @@ export interface FakeHerdr {
 	emitEvent(event: string, data: Record<string, unknown>, opts?: { to: "subscribers" | "all" }): void;
 	/** Kills every open subscription connection (herdr restarted, socket dropped). */
 	dropSubscriptions(): void;
-	/** Like the live socket: `agent.start` answers at once with the launch pending (unknown, not promptable) until `setStatus`. */
-	holdLaunch(): void;
+	/**
+	 * Like the live socket: `agent.start` answers at once with the launch pending (unknown, not
+	 * promptable). The launch clears at the first `agent.get` after `readyAfterMs` (never, when
+	 * omitted) or at the first status report (`setStatus`).
+	 */
+	holdLaunch(opts?: { readyAfterMs?: number }): void;
 	/** Documented `events_lost`: an error reply with the subscription's id, then the connection closes. */
 	loseEvents(): void;
 	close(): Promise<void>;
@@ -214,6 +218,8 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 	const version = opts.version ?? "0.9.5";
 	const state = {
 		holdLaunch: false,
+		launchReadyAfterMs: undefined as number | undefined,
+		launchPendingSince: 0,
 		snapshot: opts.snapshot ?? sampleSnapshot(),
 		reads: opts.reads ?? defaultReads(),
 		readFailures: new Map<string, FakeFailure>(),
@@ -259,9 +265,29 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 				(req) => {
 					const target = String(req.params.target);
 					const found = state.snapshot.agents.find((a) => a.pane_id === target || a.name === target);
-					return found
-						? { result: { type: "agent_info", agent: found } }
-						: { error: { code: "agent_not_found", message: `agent target ${target} not found` } };
+					if (!found) return { error: { code: "agent_not_found", message: `agent target ${target} not found` } };
+					if (found.launch_pending && state.launchReadyAfterMs !== undefined && Date.now() - state.launchPendingSince >= state.launchReadyAfterMs) clearLaunch(found);
+					return { result: { type: "agent_info", agent: found } };
+				},
+			],
+			[
+				"agent.explain",
+				(req) => {
+					const target = String(req.params.target);
+					const found = state.snapshot.agents.find((a) => a.pane_id === target || a.name === target);
+					if (!found) return { error: { code: "agent_not_found", message: `agent target ${target} not found` } };
+					return {
+						result: {
+							type: "agent_explain",
+							explain: true,
+							pane_id: found.pane_id,
+							name: found.name ?? null,
+							agent: found.agent ?? null,
+							agent_status: found.agent_status,
+							launch_pending: found.launch_pending === true,
+							interactive_ready: found.interactive_ready === true,
+						},
+					};
 				},
 			],
 			["tab.create", (req) => createTab(req.params)],
@@ -405,7 +431,10 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		// Default: ready at once. `holdLaunch()` models the live socket answer (launch pending until the agent reports).
 		info.interactive_ready = !state.holdLaunch;
 		info.launch_pending = state.holdLaunch;
-		if (state.holdLaunch) info.agent_status = "unknown";
+		if (state.holdLaunch) {
+			info.agent_status = "unknown";
+			state.launchPendingSince = Date.now();
+		}
 		info.state_change_seq = 0;
 		info.completion_seq = null;
 		target.agent = kind;
@@ -446,6 +475,14 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 				event: { event: "pane_agent_status_changed", data: { type: "pane_agent_status_changed", pane_id: info.pane_id, workspace_id: info.workspace_id, agent_status: info.agent_status } },
 			},
 		};
+	}
+
+	function clearLaunch(info: AgentInfo): void {
+		info.launch_pending = false;
+		info.interactive_ready = true;
+		info.agent_status = "idle";
+		const target = state.snapshot.panes.find((p) => p.pane_id === info.pane_id);
+		if (target) target.agent_status = "idle";
 	}
 
 	function pushStatus(info: AgentInfo): void {
@@ -619,7 +656,10 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			for (const s of subscribers) s.sock.destroy();
 			subscribers.clear();
 		},
-		holdLaunch: () => void (state.holdLaunch = true),
+		holdLaunch: (opts) => {
+			state.holdLaunch = true;
+			state.launchReadyAfterMs = opts?.readyAfterMs;
+		},
 		loseEvents: () => {
 			for (const sub of subscribers) {
 				sub.sock.write(`${JSON.stringify({ id: subscriberIds.get(sub.sock), error: { code: "events_lost", message: "subscriber fell behind the retained event history" } })}\n`);

@@ -11,6 +11,7 @@ import { assertHerdrEnv } from "../transport/resolve.ts";
 import { socketTransport, type Transport } from "../transport/socket.ts";
 import { socketEventTransport, type EventConnection, type EventStreamHandlers, type EventTransport } from "../transport/events.ts";
 import {
+	explainAgent,
 	getAgent,
 	listAgents,
 	promptAgent,
@@ -36,6 +37,8 @@ export interface HerdrClient {
 	listAgents(): Promise<AgentInfo[]>;
 	/** Spec §6.3 anti-blip: re-check an agent's status before acting on a settle. */
 	getAgent(target: string): Promise<AgentInfo>;
+	/** Detection/readiness state of an agent (diagnostics only). */
+	explainAgent(target: string): Promise<Record<string, unknown>>;
 	readAgent(target: string, opts: AgentReadOptions): Promise<PaneReadResult>;
 	readPane(paneId: string, opts: PaneReadOptions): Promise<PaneReadResult>;
 	createTab(opts: CreateTabOptions): Promise<CreatedTopology>;
@@ -44,7 +47,11 @@ export interface HerdrClient {
 	closeTab(tabId: string): Promise<void>;
 	closePane(paneId: string): Promise<void>;
 	closeWorkspace(workspaceId: string): Promise<void>;
-	/** Waits (≤ `timeoutMs`) for the agent to be interactive; rejects with `agent_not_ready` & co. otherwise. */
+	/**
+	 * Launches the agent. `timeoutMs` travels as `timeout_ms` for compatibility only: the live
+	 * server (0.9.5) answers at once with `launch_pending: true` and never waits; readiness is
+	 * `getAgent(...).interactive_ready`, polled by the caller.
+	 */
 	startAgent(opts: StartAgentOptions): Promise<AgentInfo>;
 	/** Rejects with `HerdrMethodError` code `agent_blocked` when the agent is blocked (nothing was sent). */
 	promptAgent(opts: PromptAgentOptions): Promise<AgentInfo>;
@@ -63,7 +70,7 @@ export interface HerdrClientDeps {
 	events?: EventTransport;
 }
 
-/** `agent.start` waits for the agent's interactive readiness: far longer than a control command. */
+/** Startup budget of a dispatched agent (readiness polling): far longer than a control command. */
 export const AGENT_START_TIMEOUT_MS = 60_000;
 const START_TRANSPORT_TIMEOUT_MS = AGENT_START_TIMEOUT_MS + 30_000;
 
@@ -98,6 +105,7 @@ export function createClient(deps: HerdrClientDeps): HerdrClient {
 		snapshot: () => guarded(() => fetchSnapshot(transport)),
 		listAgents: () => guarded(() => listAgents(transport)),
 		getAgent: (target) => guarded(() => getAgent(transport, target)),
+		explainAgent: (target) => guarded(() => explainAgent(transport, target)),
 		readAgent: (target, opts) => guarded(() => readAgent(transport, target, opts)),
 		readPane: (paneId, opts) => guarded(() => readPane(transport, paneId, opts)),
 		createTab: (opts) => guarded(() => createTab(transport, opts)),

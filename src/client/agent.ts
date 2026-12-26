@@ -52,8 +52,8 @@ export interface StartAgentOptions {
 
 /**
  * `agent.start {name, kind, pane_id, args, timeout_ms}` → `{agent, argv}`; the pane must be at a shell prompt.
- * Without `timeout_ms` herdr answers at once with `launch_pending: true` and the agent never
- * becomes promptable (verified live); with it, herdr waits for interactive readiness.
+ * Verified live: herdr answers at once with `launch_pending: true` with or without `timeout_ms`;
+ * the server clears it by itself ~3 s later (`interactive_ready: true`) — poll `agent.get`.
  */
 export async function startAgent(transport: Transport, opts: StartAgentOptions): Promise<AgentInfo> {
 	const result: unknown = await transport.request("agent.start", {
@@ -67,6 +67,19 @@ export async function startAgent(transport: Transport, opts: StartAgentOptions):
 		throw HerdrToolsError.validation("herdr agent.start", `respuesta malformada (esperado agent_started.agent): ${peek(result)}`);
 	}
 	return parseAgentInfo(result, "agent.start", "agent_started");
+}
+
+/**
+ * `agent.explain {target}` — detection state of an agent, as herdr reports it. The schema
+ * types the result loosely (`{type:"agent_explain", explain:true}`); the raw object is kept
+ * for diagnostics (it is only ever shown in an error).
+ */
+export async function explainAgent(transport: Transport, target: string): Promise<Record<string, unknown>> {
+	const result: unknown = await transport.request("agent.explain", { target });
+	if (!isRecord(result) || result.type !== "agent_explain") {
+		throw HerdrToolsError.validation("herdr agent.explain", `respuesta malformada (esperado agent_explain): ${peek(result)}`);
+	}
+	return result;
 }
 
 export interface WaitAgentOptions {
