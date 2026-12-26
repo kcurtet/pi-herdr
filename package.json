@@ -1,6 +1,6 @@
 {
 	"name": "pi-herdr",
-	"version": "0.1.0",
+	"version": "1.0.0",
 	"type": "module",
 	"description": "herdr-tools: operate herdr from pi over its unix socket (status, read, dispatch, messaging) — one tool call per intent",
 	"keywords": [
