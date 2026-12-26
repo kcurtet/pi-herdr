@@ -321,7 +321,7 @@ describe("start without herdr", () => {
 		expect(s.notices).toEqual([
 			{
 				kind: "unavailable",
-				content: `herdr-tools: sin herdr (socket ${socketPath} inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch y herdr_unwatch devolverán este error. Despachos de esta sesión que quedan vivos SIN vigilar: beta — ciérralos con herdr_close.`,
+				content: `herdr-tools: sin herdr (socket ${socketPath} inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch y herdr_unwatch devolverán este error. Despachos de esta sesión que quedan vivos SIN vigilar: beta — ciérralos con herdr_close cuando herdr responda.`,
 			},
 		]);
 		expect(s.registry.get("beta")?.status).toBe("live");
@@ -527,7 +527,7 @@ describe("how the agent is when the session comes back (ruling D1)", () => {
 		await s.start();
 		expect(s.notes.map((n) => n.kind)).toEqual(["settled"]);
 		expect(s.notes[0]?.content).toBe("[beta] settled (done)\n\nlisto\nsin warnings\n\n(keepOpen: el pane queda abierto — ciérralo con herdr_close; herdr_send llega en #40)");
-		expect(s.notices).toEqual([{ kind: "info", content: "herdr-tools: asentados al volver (ya habían terminado): beta (done). herdr-tools: vigilancia re-armada para: beta (done)." }]);
+		expect(s.notices).toEqual([{ kind: "info", content: "herdr-tools: asentados al volver (ya habían terminado): beta (done). vigilancia re-armada para: beta (done)." }]);
 		expect(closeCalls(fake)).toEqual([]);
 		expect(s.registry.get("beta")?.status).toBe("live");
 		expect(s.lifecycle.watchedPaneIds()).toEqual(["w2:p1"]);
@@ -634,7 +634,7 @@ describe("how the agent is when the session comes back (ruling D1)", () => {
 			{
 				kind: "info",
 				content:
-					"herdr-tools: despachos cerrados al arrancar porque su agente ya no está en herdr: fantasma. herdr-tools: asentados al volver (ya habían terminado): corto (done). herdr-tools: vigilancia re-armada para: corto (done), largo (idle). largo está idle: no recibirás otro settled de él hasta que vuelva a trabajar.",
+					"herdr-tools: despachos cerrados al arrancar porque su agente ya no está en herdr: fantasma. asentados al volver (ya habían terminado): corto (done). vigilancia re-armada para: corto (done), largo (idle). largo está idle: no recibirás otro settled de él hasta que vuelva a trabajar.",
 			},
 		]);
 		s.feed.stop();
