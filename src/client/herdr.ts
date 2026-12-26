@@ -1,18 +1,21 @@
 /**
- * The read-only client the intents talk to. Owns availability and the transport:
+ * The client the intents talk to. Owns availability and the transport:
  * the first call of a session pings (protocol check); a herdr that dies
  * mid-session makes the next call probe again instead of trusting the cache.
- * This object is where `src/state/` (snapshot cache + subscription) and
- * `src/lifecycle/` plug in next.
+ *
+ * Two wire shapes below it: `Transport` (one connection per request) and
+ * `EventTransport` (one long-lived connection per subscription set, #34).
  */
 import { ping } from "../transport/ping.ts";
 import { assertHerdrEnv } from "../transport/resolve.ts";
 import { socketTransport, type Transport } from "../transport/socket.ts";
-import { getAgent, listAgents, readAgent, type AgentReadOptions } from "./agent.ts";
+import { socketEventTransport, type EventConnection, type EventStreamHandlers, type EventTransport } from "../transport/events.ts";
+import { getAgent, listAgents, promptAgent, readAgent, startAgent, type AgentReadOptions, type PromptAgentOptions, type StartAgentOptions } from "./agent.ts";
 import { readPane, type PaneReadOptions } from "./pane.ts";
 import { fetchSnapshot } from "./session.ts";
+import { closeTarget, createTab, createWorkspace, splitPane, type CreateTabOptions, type CreateWorkspaceOptions, type CreatedTopology, type SplitPaneOptions } from "./topology.ts";
 import { HerdrMethodError, HerdrScreenUnreadableError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
-import type { AgentInfo, PaneReadResult, Pong, SessionSnapshot } from "../herdr-types.ts";
+import type { AgentInfo, PaneReadResult, Pong, SessionSnapshot, Subscription } from "../herdr-types.ts";
 
 export interface HerdrClient {
 	/** Resolves with the pong, or throws `HerdrUnavailableError` (HERDR_ENV ausente · socket inaccesible · protocolo ≠ 22). */
@@ -24,6 +27,17 @@ export interface HerdrClient {
 	getAgent(target: string): Promise<AgentInfo>;
 	readAgent(target: string, opts: AgentReadOptions): Promise<PaneReadResult>;
 	readPane(paneId: string, opts: PaneReadOptions): Promise<PaneReadResult>;
+	createTab(opts: CreateTabOptions): Promise<CreatedTopology>;
+	splitPane(opts: SplitPaneOptions): Promise<CreatedTopology>;
+	createWorkspace(opts: CreateWorkspaceOptions): Promise<CreatedTopology>;
+	closeTab(tabId: string): Promise<void>;
+	closePane(paneId: string): Promise<void>;
+	closeWorkspace(workspaceId: string): Promise<void>;
+	startAgent(opts: StartAgentOptions): Promise<AgentInfo>;
+	/** Rejects with `HerdrMethodError` code `agent_blocked` when the agent is blocked (nothing was sent). */
+	promptAgent(opts: PromptAgentOptions): Promise<AgentInfo>;
+	/** Opens the subscription connection; see `src/transport/events.ts` for the handshake. */
+	subscribe(subscriptions: Subscription[], handlers: EventStreamHandlers): EventConnection;
 }
 
 export interface HerdrClientDeps {
@@ -31,11 +45,14 @@ export interface HerdrClientDeps {
 	env: Record<string, string | undefined>;
 	/** Defaults to the unix socket at `env.HERDR_SOCKET_PATH`. */
 	transport?: Transport;
+	/** Defaults to the same unix socket, long-lived connections. */
+	events?: EventTransport;
 }
 
 export function createClient(deps: HerdrClientDeps): HerdrClient {
 	const { env } = deps;
 	const transport = deps.transport ?? socketTransport({ socketPath: env.HERDR_SOCKET_PATH });
+	const events = deps.events ?? socketEventTransport({ socketPath: env.HERDR_SOCKET_PATH });
 	let pong: Pong | undefined;
 
 	async function ensureAvailable(): Promise<Pong> {
@@ -63,11 +80,23 @@ export function createClient(deps: HerdrClientDeps): HerdrClient {
 		getAgent: (target) => guarded(() => getAgent(transport, target)),
 		readAgent: (target, opts) => guarded(() => readAgent(transport, target, opts)),
 		readPane: (paneId, opts) => guarded(() => readPane(transport, paneId, opts)),
+		createTab: (opts) => guarded(() => createTab(transport, opts)),
+		splitPane: (opts) => guarded(() => splitPane(transport, opts)),
+		createWorkspace: (opts) => guarded(() => createWorkspace(transport, opts)),
+		closeTab: (tabId) => guarded(() => closeTarget(transport, { topology: "tab", id: tabId })),
+		closePane: (paneId) => guarded(() => closeTarget(transport, { topology: "pane", id: paneId })),
+		closeWorkspace: (workspaceId) => guarded(() => closeTarget(transport, { topology: "workspace", id: workspaceId })),
+		startAgent: (opts) => guarded(() => startAgent(transport, opts)),
+		promptAgent: (opts) => guarded(() => promptAgent(transport, opts)),
+		subscribe: (subscriptions, handlers) => events.open({ subscriptions, handlers }),
 	};
 }
 
 /** herdr's error code when an agent is working and its history beyond the visible area is refused. */
 export const AGENT_NOT_IDLE = "agent_not_idle";
+
+/** herdr's error code when `agent.prompt` targets a blocked agent (nothing was sent). */
+export const AGENT_BLOCKED = "agent_blocked";
 
 export type AgentOutput = { kind: "history" | "visible"; text: string };
 

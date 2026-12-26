@@ -1,6 +1,7 @@
 /**
- * `agent.*` reads. `agent.read` must always carry a `source` (the schema requires
- * it; the live server rejects the call without it); it defaults to recent_unwrapped.
+ * `agent.*` reads and the two mutations of a dispatch. `agent.read` must always
+ * carry a `source` (the schema requires it; the live server rejects the call
+ * without it); it defaults to recent_unwrapped.
  */
 import { HerdrToolsError } from "../errors.ts";
 import { isRecord, peek, type AgentInfo, type PaneReadResult, type ReadSource } from "../herdr-types.ts";
@@ -36,8 +37,48 @@ export async function listAgents(transport: Transport): Promise<AgentInfo[]> {
 
 export async function getAgent(transport: Transport, target: string): Promise<AgentInfo> {
 	const result: unknown = await transport.request("agent.get", { target });
-	if (!isRecord(result) || result.type !== "agent_info" || !isRecord(result.agent)) {
-		throw HerdrToolsError.validation("herdr agent.get", `respuesta malformada (esperado agent_info.agent): ${peek(result)}`);
+	return parseAgentInfo(result, "agent.get", "agent_info");
+}
+
+export interface StartAgentOptions {
+	name: string;
+	kind: string;
+	paneId: string;
+	/** Extra argv for the agent's CLI, verbatim after the kind's binary. */
+	args: string[];
+}
+
+/** `agent.start {name, kind, pane_id, args}` → `{agent, argv}`; the pane must be at a shell prompt. */
+export async function startAgent(transport: Transport, opts: StartAgentOptions): Promise<AgentInfo> {
+	const result: unknown = await transport.request("agent.start", { name: opts.name, kind: opts.kind, pane_id: opts.paneId, args: opts.args });
+	if (!isRecord(result)) {
+		throw HerdrToolsError.validation("herdr agent.start", `respuesta malformada (esperado agent_started.agent): ${peek(result)}`);
 	}
+	return parseAgentInfo(result, "agent.start", "agent_started");
+}
+
+export interface PromptAgentOptions {
+	target: string;
+	text: string;
+}
+
+/**
+ * `agent.prompt {target, text}` without `wait` (the outcome arrives by notification).
+ * A blocked agent makes herdr answer the `agent_blocked` error without sending:
+ * it travels as `HerdrMethodError` for the caller to branch on.
+ */
+export async function promptAgent(transport: Transport, opts: PromptAgentOptions): Promise<AgentInfo> {
+	const result: unknown = await transport.request("agent.prompt", { target: opts.target, text: opts.text });
+	if (!isRecord(result)) {
+		throw HerdrToolsError.validation("herdr agent.prompt", `respuesta malformada (esperado agent_prompted.agent): ${peek(result)}`);
+	}
+	return parseAgentInfo(result, "agent.prompt", "agent_prompted");
+}
+
+function parseAgentInfo(result: unknown, method: string, expectedType: string): AgentInfo {
+	if (!isRecord(result) || result.type !== expectedType || !isRecord(result.agent) || typeof result.agent.pane_id !== "string" || typeof result.agent.agent_status !== "string") {
+		throw HerdrToolsError.validation(`herdr ${method}`, `respuesta malformada (esperado ${expectedType}.agent con pane_id y agent_status): ${peek(result)}`);
+	}
+	// Element shape is the schema's AgentInfo (src/herdr-types.ts); presence of other optional fields is not asserted.
 	return result.agent as AgentInfo;
 }

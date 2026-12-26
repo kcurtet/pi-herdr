@@ -4,15 +4,31 @@
  * `{id, error:{code, message}}` out, herdr v0.9.5 / protocol 22) with scripted
  * answers, and records every request it receives.
  *
- * Grows with the next tickets (subscriptions, dispatch, …). Tests NEVER talk to
- * a real herdr.
+ * Since #34 it also models what a dispatch touches: topology creation/closing,
+ * `agent.start` / `agent.prompt`, and the subscription connection
+ * (`events.subscribe` answers `subscription_started` on the SAME connection and
+ * then pushes `{event, data}` lines). The fake keeps the snapshot authoritative
+ * and pushes events the way the real server does: a status change is BOTH a
+ * snapshot update AND a `pane_agent_status_changed` push — the extension must
+ * decide on the snapshot, never on the push.
+ *
+ * Tests NEVER talk to a real herdr.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { EXPECTED_PROTOCOL, type AgentInfo, type AgentStatus, type PaneInfo, type SessionSnapshot } from "../src/herdr-types.ts";
+import {
+	EXPECTED_PROTOCOL,
+	type AgentInfo,
+	type AgentStatus,
+	type PaneInfo,
+	type SessionSnapshot,
+	type Subscription,
+	type TabInfo,
+	type WorkspaceInfo,
+} from "../src/herdr-types.ts";
 
 export interface FakeRequest {
 	id: string;
@@ -28,10 +44,31 @@ export type FakeHandler = (req: FakeRequest) => FakeReply | Promise<FakeReply>;
 /** Low-level responder for cases the JSON-line contract cannot express (garbage, silence, reset). */
 export type FakeResponder = (req: FakeRequest, sock: Socket, raw: string) => void;
 
+export interface FakeFailure {
+	code: string;
+	message: string;
+}
+
+/** Kinds that the real server only accepts per pane (schema: `pane_id` required). */
+export const PER_PANE_EVENT_KINDS = new Set(["pane.agent_status_changed", "pane.output_matched", "pane.scroll_changed"]);
+
+export const GLOBAL_EVENT_KINDS = [
+	"pane.created",
+	"pane.closed",
+	"pane.exited",
+	"tab.created",
+	"tab.closed",
+	"workspace.created",
+	"workspace.closed",
+	"worktree.removed",
+] as const;
+
 export interface FakeHerdr {
 	readonly socketPath: string;
-	/** Every request received, in order. */
+	/** Every request received, in order (subscriptions included). */
 	readonly requests: FakeRequest[];
+	/** Subscription connections currently open, with what each one subscribed to. */
+	readonly subscriptions: Subscription[][];
 	/** Script (or replace) the handler of one method. */
 	on(method: string, handler: FakeHandler): void;
 	/** Replace the whole responder — bypasses the JSON-line contract. */
@@ -40,6 +77,20 @@ export interface FakeHerdr {
 	setSnapshot(snapshot: SessionSnapshot): void;
 	/** Swap the texts served by `agent.read` / `pane.read` (keyed by target / pane_id). */
 	setReads(reads: Record<string, string>): void;
+	/** The next call of `method` answers this error, then the default behavior resumes. */
+	failOnce(method: string, failure: FakeFailure): void;
+	/** `agent.read` / `pane.read` of that target/pane answers this error until cleared with `undefined`. */
+	setReadFailure(target: string, failure: FakeFailure | undefined): void;
+	/** Changes an agent's status in the snapshot AND pushes `pane_agent_status_changed` (what herdr does). */
+	setStatus(paneId: string, status: AgentStatus): void;
+	/** The pane vanished without a `pane.close` request (closed by hand, herdr cleaned it up). */
+	removePane(paneId: string): void;
+	/** The pane stays but its agent is gone (pi exited, shell left behind). */
+	removeAgent(paneId: string): void;
+	/** Pushes a raw `{event, data}` line to the connections subscribed to that (underscored) kind. */
+	emitEvent(event: string, data: Record<string, unknown>): void;
+	/** Kills every open subscription connection (herdr restarted, socket dropped). */
+	dropSubscriptions(): void;
 	close(): Promise<void>;
 }
 
@@ -144,52 +195,291 @@ export const CHROME_READ = [
 	" high",
 ].join("\n");
 
+/** What a fresh pi pane looks like once a dispatch's task ran there. */
+export const TASK_OUTPUT = " OK\n" + ` ${"─".repeat(80)}` + "\n ~/dev/pi-herdr (main)\n ↑44k ↓19k R655k CH98.3% $0.318 4.8%/1.0M (auto)   (zai) glm-5.4 •";
+
+interface Subscriber {
+	sock: Socket;
+	subscriptions: Subscription[];
+}
+
 export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeHerdr> {
 	const dir = mkdtempSync(join(tmpdir(), "fake-herdr-"));
 	const socketPath = join(dir, "herdr.sock");
 	const protocol = opts.protocol ?? EXPECTED_PROTOCOL;
 	const version = opts.version ?? "0.9.5";
-	const state = { snapshot: opts.snapshot ?? sampleSnapshot(), reads: opts.reads ?? defaultReads() };
+	const state = {
+		snapshot: opts.snapshot ?? sampleSnapshot(),
+		reads: opts.reads ?? defaultReads(),
+		readFailures: new Map<string, FakeFailure>(),
+		failOnce: new Map<string, FakeFailure>(),
+	};
 	const requests: FakeRequest[] = [];
-	const handlers = new Map<string, FakeHandler>(defaultHandlers(state));
+	const subscribers = new Set<Subscriber>();
+	const handlers = new Map<string, FakeHandler>(defaultHandlers());
 	let responder: FakeResponder = jsonLineResponder;
 
-	function defaultHandlers(s: typeof state): [string, FakeHandler][] {
+	function defaultHandlers(): [string, FakeHandler][] {
 		return [
 			["ping", () => ({ result: { type: "pong", version, protocol, capabilities: { live_handoff: true } } })],
-			["session.snapshot", () => ({ result: { type: "session_snapshot", snapshot: s.snapshot } })],
+			["session.snapshot", () => ({ result: { type: "session_snapshot", snapshot: state.snapshot } })],
 			[
 				"agent.read",
 				(req) => {
 					const target = String(req.params.target);
 					// Like the real server: the target resolves to the agent and `read.pane_id` is ITS pane.
-					const found = s.snapshot.agents.find((a) => a.pane_id === target || a.name === target);
+					const found = state.snapshot.agents.find((a) => a.pane_id === target || a.name === target);
 					if (!found) return { error: { code: "agent_not_found", message: `agent target ${target} not found` } };
-					return { result: readResult(found.pane_id, s.reads[found.pane_id] ?? s.reads[target] ?? "", req.params) };
+					const failure = state.readFailures.get(found.pane_id) ?? state.readFailures.get(target);
+					if (failure) return { error: failure };
+					return { result: readResult(found.pane_id, state.reads[found.pane_id] ?? state.reads[target] ?? "", req.params) };
 				},
 			],
 			[
 				"pane.read",
 				(req) => {
 					const paneId = String(req.params.pane_id);
-					if (!s.snapshot.panes.some((p) => p.pane_id === paneId)) {
+					if (!state.snapshot.panes.some((p) => p.pane_id === paneId)) {
 						return { error: { code: "pane_not_found", message: `pane ${paneId} not found` } };
 					}
-					return { result: readResult(paneId, s.reads[paneId] ?? "", req.params) };
+					const failure = state.readFailures.get(paneId);
+					if (failure) return { error: failure };
+					return { result: readResult(paneId, state.reads[paneId] ?? "", req.params) };
 				},
 			],
-			["agent.list", () => ({ result: { type: "agent_list", agents: s.snapshot.agents } })],
+			["agent.list", () => ({ result: { type: "agent_list", agents: state.snapshot.agents } })],
 			[
 				"agent.get",
 				(req) => {
 					const target = String(req.params.target);
-					const found = s.snapshot.agents.find((a) => a.pane_id === target || a.name === target);
+					const found = state.snapshot.agents.find((a) => a.pane_id === target || a.name === target);
 					return found
 						? { result: { type: "agent_info", agent: found } }
 						: { error: { code: "agent_not_found", message: `agent target ${target} not found` } };
 				},
 			],
+			["tab.create", (req) => createTab(req.params)],
+			["pane.split", (req) => splitPane(req.params)],
+			["workspace.create", (req) => createWorkspace(req.params)],
+			["tab.close", (req) => closeTab(String(req.params.tab_id))],
+			["pane.close", (req) => closePane(String(req.params.pane_id))],
+			["workspace.close", (req) => closeWorkspace(String(req.params.workspace_id))],
+			["agent.start", (req) => startAgent(req.params)],
+			["agent.prompt", (req) => promptAgent(req.params)],
 		];
+	}
+
+	// ---- topology (the snapshot is the truth; events are pushed like herdr does) ----
+
+	function nextId(prefix: string, taken: string[]): string {
+		let n = 1;
+		while (taken.includes(`${prefix}${n}`)) n++;
+		return `${prefix}${n}`;
+	}
+
+	function createTab(params: Record<string, unknown>): FakeReply {
+		const workspaceId = String(params.workspace_id ?? state.snapshot.focused_workspace_id);
+		const ws = state.snapshot.workspaces.find((w) => w.workspace_id === workspaceId);
+		if (!ws) return { error: { code: "workspace_not_found", message: `workspace ${workspaceId} not found` } };
+		const tabId = nextId(`${workspaceId}:t`, state.snapshot.tabs.map((t) => t.tab_id));
+		const paneId = nextId(`${workspaceId}:p`, state.snapshot.panes.map((p) => p.pane_id));
+		const tab: TabInfo = { tab_id: tabId, workspace_id: workspaceId, number: state.snapshot.tabs.length + 1, label: String(params.label ?? ""), focused: false, pane_count: 1, agent_status: "idle" };
+		const newPane = pane(paneId, workspaceId, tabId, String(params.cwd ?? null), null, "idle", false);
+		newPane.revision = 0;
+		state.snapshot.tabs.push(tab);
+		state.snapshot.panes.push(newPane);
+		ws.tab_count++;
+		ws.pane_count++;
+		push("tab_created", { type: "tab_created", tab });
+		push("pane_created", { type: "pane_created", pane: newPane });
+		return { result: { type: "tab_created", tab, root_pane: newPane } };
+	}
+
+	function splitPane(params: Record<string, unknown>): FakeReply {
+		const target = state.snapshot.panes.find((p) => p.pane_id === String(params.target_pane_id));
+		if (!target) return { error: { code: "pane_not_found", message: `pane ${String(params.target_pane_id)} not found` } };
+		const paneId = nextId(`${target.workspace_id}:p`, state.snapshot.panes.map((p) => p.pane_id));
+		const newPane = pane(paneId, target.workspace_id, target.tab_id, String(params.cwd ?? null), null, "idle", false);
+		newPane.revision = 0;
+		state.snapshot.panes.push(newPane);
+		const tab = state.snapshot.tabs.find((t) => t.tab_id === target.tab_id);
+		if (tab) tab.pane_count++;
+		const ws = state.snapshot.workspaces.find((w) => w.workspace_id === target.workspace_id);
+		if (ws) ws.pane_count++;
+		push("pane_created", { type: "pane_created", pane: newPane });
+		return { result: { type: "pane_info", pane: newPane } };
+	}
+
+	function createWorkspace(params: Record<string, unknown>): FakeReply {
+		const workspaceId = nextId("w", state.snapshot.workspaces.map((w) => w.workspace_id));
+		const tabId = `${workspaceId}:t1`;
+		const paneId = `${workspaceId}:p1`;
+		const ws: WorkspaceInfo = {
+			workspace_id: workspaceId,
+			number: state.snapshot.workspaces.length + 1,
+			label: String(params.label ?? ""),
+			focused: false,
+			pane_count: 1,
+			tab_count: 1,
+			active_tab_id: tabId,
+			agent_status: "idle",
+		};
+		const tab: TabInfo = { tab_id: tabId, workspace_id: workspaceId, number: 1, label: String(params.label ?? ""), focused: false, pane_count: 1, agent_status: "idle" };
+		const newPane = pane(paneId, workspaceId, tabId, String(params.cwd ?? null), null, "idle", false);
+		newPane.revision = 0;
+		state.snapshot.workspaces.push(ws);
+		state.snapshot.tabs.push(tab);
+		state.snapshot.panes.push(newPane);
+		push("workspace_created", { type: "workspace_created", workspace: ws });
+		push("tab_created", { type: "tab_created", tab });
+		push("pane_created", { type: "pane_created", pane: newPane });
+		return { result: { type: "workspace_created", workspace: ws, tab, root_pane: newPane } };
+	}
+
+	function forgetPanes(panes: PaneInfo[]): void {
+		for (const p of panes) {
+			push("pane_closed", { type: "pane_closed", pane_id: p.pane_id, workspace_id: p.workspace_id });
+		}
+		const ids = new Set(panes.map((p) => p.pane_id));
+		state.snapshot.panes = state.snapshot.panes.filter((p) => !ids.has(p.pane_id));
+		state.snapshot.agents = state.snapshot.agents.filter((a) => !ids.has(a.pane_id));
+	}
+
+	function closeTab(tabId: string): FakeReply {
+		const tab = state.snapshot.tabs.find((t) => t.tab_id === tabId);
+		if (!tab) return { error: { code: "tab_not_found", message: `tab ${tabId} not found` } };
+		forgetPanes(state.snapshot.panes.filter((p) => p.tab_id === tabId));
+		state.snapshot.tabs = state.snapshot.tabs.filter((t) => t.tab_id !== tabId);
+		const ws = state.snapshot.workspaces.find((w) => w.workspace_id === tab.workspace_id);
+		if (ws) {
+			ws.tab_count--;
+			ws.pane_count = state.snapshot.panes.filter((p) => p.workspace_id === ws.workspace_id).length;
+		}
+		push("tab_closed", { type: "tab_closed", tab_id: tabId, workspace_id: tab.workspace_id });
+		return { result: { type: "ok" } };
+	}
+
+	function closePane(paneId: string): FakeReply {
+		const target = state.snapshot.panes.find((p) => p.pane_id === paneId);
+		if (!target) return { error: { code: "pane_not_found", message: `pane ${paneId} not found` } };
+		forgetPanes([target]);
+		const tab = state.snapshot.tabs.find((t) => t.tab_id === target.tab_id);
+		if (tab) tab.pane_count = state.snapshot.panes.filter((p) => p.tab_id === tab.tab_id).length;
+		const ws = state.snapshot.workspaces.find((w) => w.workspace_id === target.workspace_id);
+		if (ws) ws.pane_count = state.snapshot.panes.filter((p) => p.workspace_id === ws.workspace_id).length;
+		return { result: { type: "ok" } };
+	}
+
+	function closeWorkspace(workspaceId: string): FakeReply {
+		const ws = state.snapshot.workspaces.find((w) => w.workspace_id === workspaceId);
+		if (!ws) return { error: { code: "workspace_not_found", message: `workspace ${workspaceId} not found` } };
+		const tabs = state.snapshot.tabs.filter((t) => t.workspace_id === workspaceId);
+		forgetPanes(state.snapshot.panes.filter((p) => p.workspace_id === workspaceId));
+		for (const t of tabs) push("tab_closed", { type: "tab_closed", tab_id: t.tab_id, workspace_id: workspaceId });
+		state.snapshot.tabs = state.snapshot.tabs.filter((t) => t.workspace_id !== workspaceId);
+		state.snapshot.workspaces = state.snapshot.workspaces.filter((w) => w.workspace_id !== workspaceId);
+		push("workspace_closed", { type: "workspace_closed", workspace_id: workspaceId, workspace: null });
+		return { result: { type: "ok" } };
+	}
+
+	// ---- agents ----
+
+	function startAgent(params: Record<string, unknown>): FakeReply {
+		const paneId = String(params.pane_id);
+		const target = state.snapshot.panes.find((p) => p.pane_id === paneId);
+		if (!target) return { error: { code: "pane_not_found", message: `pane ${paneId} not found` } };
+		const name = String(params.name);
+		const kind = String(params.kind);
+		if (state.snapshot.agents.some((a) => a.name === name)) {
+			return { error: { code: "agent_name_taken", message: `agent name ${name} already in use` } };
+		}
+		const args = Array.isArray(params.args) ? params.args.map(String) : [];
+		const info = agent(name, kind, paneId, target.workspace_id, target.tab_id, target.cwd ?? null, "idle", null);
+		info.interactive_ready = true;
+		info.state_change_seq = 0;
+		info.completion_seq = null;
+		target.agent = kind;
+		target.terminal_title = `${kind} - ${target.cwd?.split("/").pop() ?? ""}`;
+		target.terminal_title_stripped = target.terminal_title;
+		state.snapshot.agents.push(info);
+		state.reads[paneId] = TASK_OUTPUT;
+		push("pane_agent_detected", { type: "pane_agent_detected", pane_id: paneId, workspace_id: target.workspace_id, agent: kind, final_status: null, released: false });
+		pushStatus(info);
+		return { result: { type: "agent_started", agent: info, argv: [kind, ...args] } };
+	}
+
+	function promptAgent(params: Record<string, unknown>): FakeReply {
+		const found = state.snapshot.agents.find((a) => a.pane_id === params.target || a.name === params.target);
+		if (!found) return { error: { code: "agent_not_found", message: `agent target ${String(params.target)} not found` } };
+		if (found.agent_status === "blocked") {
+			return { error: { code: "agent_blocked", message: `agent ${found.name ?? found.pane_id} is blocked (waiting for approval or input); prompt not sent` } };
+		}
+		return { result: { type: "agent_prompted", agent: found } };
+	}
+
+	function pushStatus(info: AgentInfo): void {
+		push("pane_agent_status_changed", {
+			type: "pane_agent_status_changed",
+			pane_id: info.pane_id,
+			workspace_id: info.workspace_id,
+			agent_status: info.agent_status,
+			agent: info.agent ?? null,
+			display_agent: info.display_agent ?? null,
+			state_labels: info.state_labels ?? {},
+			title: info.title ?? null,
+		});
+	}
+
+	function setStatus(paneId: string, status: AgentStatus): void {
+		const info = state.snapshot.agents.find((a) => a.pane_id === paneId);
+		const target = state.snapshot.panes.find((p) => p.pane_id === paneId);
+		if (!info || !target) throw new Error(`fake-herdr: no agent in ${paneId} to set status`);
+		info.agent_status = status;
+		target.agent_status = status;
+		info.state_change_seq = (info.state_change_seq ?? 0) + 1;
+		if ((status === "idle" || status === "done") && info.completion_seq == null) info.completion_seq = info.state_change_seq;
+		pushStatus(info);
+	}
+
+	// ---- subscriptions ----
+
+	/** `tab_closed` → `tab.closed`: the subscription names are dotted, the pushed kinds underscored. */
+	function dotted(event: string): string {
+		return event.replace("_", ".");
+	}
+
+	function push(event: string, data: Record<string, unknown>): void {
+		const type = dotted(event);
+		for (const sub of subscribers) {
+			const wants = sub.subscriptions.some((s) => s.type === type && (s.pane_id === undefined || s.pane_id === data.pane_id));
+			if (wants) sub.sock.write(`${JSON.stringify({ data, event })}\n`);
+		}
+	}
+
+	function subscribe(req: FakeRequest, sock: Socket): void {
+		const list = req.params.subscriptions;
+		const reply = (payload: object) => sock.write(`${JSON.stringify({ id: req.id, ...payload })}\n`);
+		if (!Array.isArray(list)) {
+			reply({ error: { code: "invalid_request", message: "invalid request: missing field `subscriptions`" } });
+			sock.end();
+			return;
+		}
+		const subs: Subscription[] = [];
+		for (const raw of list) {
+			const type = typeof raw?.type === "string" ? raw.type : "";
+			if (!/^[a-z]+\.[a-z_]+$/.test(type) || (PER_PANE_EVENT_KINDS.has(type) && typeof raw?.pane_id !== "string")) {
+				const message = PER_PANE_EVENT_KINDS.has(type) ? "invalid request: missing field `pane_id`" : `invalid request: unknown variant \`${type}\``;
+				reply({ error: { code: "invalid_request", message } });
+				sock.end();
+				return;
+			}
+			subs.push(type === "pane.agent_status_changed" || PER_PANE_EVENT_KINDS.has(type) ? { type, pane_id: String(raw?.pane_id) } : { type });
+		}
+		reply({ result: { type: "subscription_started" } });
+		subscribers.add({ sock, subscriptions: subs });
+		sock.on("close", () => {
+			for (const s of subscribers) if (s.sock === sock) subscribers.delete(s);
+		});
 	}
 
 	function readResult(paneId: string, text: string, params: Record<string, unknown>) {
@@ -214,6 +504,12 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			sock.end(`${JSON.stringify({ id: req.id, error: { code: "invalid_request", message: `unknown method \`${req.method}\`` } })}\n`);
 			return;
 		}
+		const once = state.failOnce.get(req.method);
+		if (once) {
+			state.failOnce.delete(req.method);
+			sock.end(`${JSON.stringify({ id: req.id, error: once })}\n`);
+			return;
+		}
 		void Promise.resolve(handler(req)).then((reply) => sock.end(`${JSON.stringify({ id: req.id, ...reply })}\n`));
 	}
 
@@ -234,6 +530,16 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 				return;
 			}
 			requests.push(req);
+			if (req.method === "events.subscribe") {
+				const once = state.failOnce.get(req.method);
+				if (once) {
+					state.failOnce.delete(req.method);
+					sock.end(`${JSON.stringify({ id: req.id, error: once })}\n`);
+					return;
+				}
+				subscribe(req, sock);
+				return;
+			}
 			responder(req, sock, raw);
 		});
 		sock.on("error", () => {});
@@ -246,12 +552,37 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 	return {
 		socketPath,
 		requests,
+		get subscriptions() {
+			return [...subscribers].map((s) => s.subscriptions);
+		},
 		on: (method, handler) => void handlers.set(method, handler),
 		setResponder: (r) => void (responder = r),
 		setSnapshot: (snapshot) => void (state.snapshot = snapshot),
 		setReads: (reads) => void (state.reads = reads),
+		failOnce: (method, failure) => void state.failOnce.set(method, failure),
+		setReadFailure: (target, failure) => void (failure ? state.readFailures.set(target, failure) : state.readFailures.delete(target)),
+		setStatus,
+		removePane: (paneId) => {
+			const target = state.snapshot.panes.find((p) => p.pane_id === paneId);
+			if (target) forgetPanes([target]);
+		},
+		removeAgent: (paneId) => {
+			state.snapshot.agents = state.snapshot.agents.filter((a) => a.pane_id !== paneId);
+			const target = state.snapshot.panes.find((p) => p.pane_id === paneId);
+			if (target) {
+				target.agent = null;
+				target.agent_status = "idle";
+			}
+			push("pane_exited", { type: "pane_exited", pane_id: paneId, workspace_id: target?.workspace_id ?? "" });
+		},
+		emitEvent: (event, data) => push(event, data),
+		dropSubscriptions: () => {
+			for (const s of subscribers) s.sock.destroy();
+			subscribers.clear();
+		},
 		close: () =>
 			new Promise<void>((resolve) => {
+				for (const s of subscribers) s.sock.destroy();
 				server.close(() => {
 					rmSync(dir, { recursive: true, force: true });
 					resolve();
