@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import type { EventTransport } from "../src/transport/events.ts";
-import { createLifecycle, type DispatchLifecycle, type DispatchNotification } from "../src/lifecycle/lifecycle.ts";
+import { createLifecycle, type DispatchLifecycle, type LifecycleNotification } from "../src/lifecycle/lifecycle.ts";
 import { DispatchRegistry } from "../src/lifecycle/registry.ts";
 import { diffSnapshot } from "../src/lifecycle/transitions.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription, type InvalidationFeed } from "../src/state/feed.ts";
@@ -24,10 +24,10 @@ interface Harness {
 	registry: DispatchRegistry;
 	lifecycle: DispatchLifecycle;
 	feed: InvalidationFeed;
-	notes: DispatchNotification[];
+	notes: LifecycleNotification[];
 	errors: unknown[];
 	/** Waits until the notifications reach `count`, or times out. */
-	until(count: number, timeoutMs?: number): Promise<DispatchNotification[]>;
+	until(count: number, timeoutMs?: number): Promise<LifecycleNotification[]>;
 	/** Waits for the debounced refresh and the snapshot read it triggers (not a fixed sleep). */
 	settled(): Promise<void>;
 }
@@ -35,7 +35,7 @@ interface Harness {
 function harness(server: FakeHerdr, opts: { reconnectDelaysMs?: number[] } = {}): Harness {
 	const client = createClient({ env: { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath } });
 	const registry = new DispatchRegistry();
-	const notes: DispatchNotification[] = [];
+	const notes: LifecycleNotification[] = [];
 	const errors: unknown[] = [];
 	const lifecycle = createLifecycle({ client, registry, emit: (n) => notes.push(n), onError: (e) => errors.push(e), settleLines: 20, onWatchedChanged: () => feed.refresh() });
 	/** The last snapshot re-read the feed asked for (and everything it triggered), awaited by `settled()`. */

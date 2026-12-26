@@ -1,0 +1,104 @@
+/**
+ * `herdr_watch` / `herdr_unwatch` (spec §4, §6.3; #35): watch agents this session
+ * did NOT dispatch and get the dispatches' notifications — `blocked`,
+ * `settled (idle|done)` with the clean output, `gone` — without anything ever
+ * being closed.
+ *
+ * A watch is decided on the snapshot before it is added: targets are agent names
+ * or pane_ids, its label is the caller's or `<kind> <basename(cwd)>`.
+ */
+import type { HerdrClient } from "../client/herdr.ts";
+import { basename } from "node:path";
+import { HerdrToolsError } from "../errors.ts";
+import type { AgentInfo } from "../herdr-types.ts";
+import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
+import type { Watch } from "../lifecycle/watch.ts";
+import type { DispatchRegistry } from "../lifecycle/registry.ts";
+
+export interface WatchArgs {
+	targets?: string[];
+	keep?: boolean;
+	label?: string;
+}
+
+export interface UnwatchArgs {
+	targets?: string[];
+}
+
+/** What the watch intents need: the lifecycle that owns the watches and the registry of own dispatches. */
+export interface WatchEnv {
+	lifecycle: DispatchLifecycle;
+	registry: DispatchRegistry;
+}
+
+export interface Watched {
+	label: string;
+	agent: string | null;
+	paneId: string;
+	keep: boolean;
+}
+
+export interface WatchResult {
+	text: string;
+	watching: Watched[];
+	/** Targets that matched no agent: named in the text; the found ones are watched all the same. */
+	notFound: string[];
+}
+
+/** `label` default (spec §6.3): the agent's kind and the name of its working directory. */
+export function defaultWatchLabel(agent: AgentInfo): string {
+	return `${agent.agent ?? "?"} ${basename(agent.cwd ?? "")}`;
+}
+
+/** `Vigilando <label> (<name>, <pane>)[, keep]`; an unnamed agent is addressed by its pane only. */
+export function watchingLine(agent: { name?: string | null }, paneId: string, label: string, keep: boolean): string {
+	const who = agent.name ? `${agent.name}, ${paneId}` : paneId;
+	return `Vigilando ${label} (${who})${keep ? ", keep" : ""}`;
+}
+
+/** `<label> (<name>, <pane>)`: how a watch is named everywhere it is listed. */
+export function watchName(watch: Watch): string {
+	return `${watch.label} (${watch.agent ? `${watch.agent}, ${watch.paneId}` : watch.paneId})`;
+}
+
+export async function watch(client: HerdrClient, args: WatchArgs, env: WatchEnv): Promise<WatchResult> {
+	const targets = (args.targets ?? []).map((t) => t.trim()).filter((t) => t !== "");
+	const keep = args.keep === true;
+	const snapshot = await client.snapshot();
+	const watching: Watched[] = [];
+	for (const target of targets) {
+		const agent = snapshot.agents.find((a) => a.name === target) ?? snapshot.agents.find((a) => a.pane_id === target);
+		if (!agent) continue;
+		const label = args.label?.trim() || defaultWatchLabel(agent);
+		env.lifecycle.watch({ watch: { paneId: agent.pane_id, agent: agent.name ?? undefined, label, keep }, initial: agent.agent_status });
+		watching.push({ label, agent: agent.name ?? null, paneId: agent.pane_id, keep });
+	}
+	return { text: watching.map((w) => watchingLine({ name: w.agent }, w.paneId, w.label, w.keep)).join("\n"), watching, notFound: [] };
+}
+
+/** `herdr_unwatch`: what the watch intents need is just the lifecycle that owns the watches. */
+export interface UnwatchEnv {
+	lifecycle: DispatchLifecycle;
+}
+
+/**
+ * Ends watches by agent name or pane_id, or every watch when `targets` is omitted. One
+ * line per target; a target that was not watched is named as such (idempotent, nothing throws).
+ * An explicitly empty list is NOT "all": it is an error, so a slip cannot drop every watch.
+ */
+export async function unwatch(client: HerdrClient, args: UnwatchArgs, env: UnwatchEnv): Promise<string> {
+	// Spec §4: outside herdr every tool fails with `sin herdr`, before any other validation.
+	await client.ensureAvailable();
+	const targets = (args.targets ?? []).map((t) => t.trim()).filter((t) => t !== "");
+	if (args.targets !== undefined && targets.length === 0) {
+		throw HerdrToolsError.validation("herdr_unwatch targets", "vacío — omite targets para retirar todos");
+	}
+	if (targets.length === 0) {
+		const all = env.lifecycle.unwatchAll();
+		return all.length === 0 ? "No hay vigilados." : all.map((w) => `Sin vigilar: ${watchName(w)}`).join("\n");
+	}
+	return targets.map((target) => {
+		const ended = env.lifecycle.unwatch(target);
+		return ended ? `Sin vigilar: ${watchName(ended)}` : `${target} no era vigilado`;
+	}).join("\n");
+}

@@ -1,0 +1,264 @@
+import { afterEach, describe, expect, it } from "vitest";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import extension, { NOTIFICATION_TYPE } from "../index.ts";
+import { createClient, type HerdrClient } from "../src/client/herdr.ts";
+import { unwatch, watch } from "../src/intents/watch.ts";
+import { createLifecycle, type DispatchLifecycle, type LifecycleNotification } from "../src/lifecycle/lifecycle.ts";
+import { DispatchRegistry } from "../src/lifecycle/registry.ts";
+import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription, type InvalidationFeed } from "../src/state/feed.ts";
+import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+
+let fake: FakeHerdr | undefined;
+/** Every feed a harness created: stopped after the test so no socket outlives it. */
+const feeds: InvalidationFeed[] = [];
+afterEach(async () => {
+	for (const feed of feeds.splice(0)) feed.stop();
+	await fake?.close();
+	fake = undefined;
+});
+
+const IN_HERDR = { HERDR_ENV: "1", HERDR_SOCKET_PATH: "x", HERDR_PANE_ID: "w1:p1", HERDR_WORKSPACE_ID: "w1" };
+
+interface Harness {
+	client: HerdrClient;
+	registry: DispatchRegistry;
+	lifecycle: DispatchLifecycle;
+	feed: InvalidationFeed;
+	notes: LifecycleNotification[];
+	/** Waits until the notifications reach `count`, or times out. */
+	until(count: number, timeoutMs?: number): Promise<LifecycleNotification[]>;
+	/** Waits for the debounced refresh and the snapshot read it triggers (not a fixed sleep). */
+	settled(): Promise<void>;
+}
+
+/** Same wiring as index.ts: lifecycle + registry + one invalidation feed over the fake. */
+function harness(server: FakeHerdr): Harness {
+	const client = createClient({ env: { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath } });
+	const registry = new DispatchRegistry();
+	const notes: LifecycleNotification[] = [];
+	const lifecycle = createLifecycle({ client, registry, emit: (n) => notes.push(n), settleLines: 20, onWatchedChanged: () => feed.refresh() });
+	/** The last snapshot re-read the feed asked for (and everything it triggered), awaited by `settled()`. */
+	let pending: Promise<void> | undefined;
+	const feed = createInvalidationFeed({
+		client,
+		subscriptions: () => [...GLOBAL_SUBSCRIPTIONS, ...lifecycle.watchedPaneIds().map(statusSubscription)],
+		onInvalidate: () => {
+			pending = lifecycle.invalidate();
+			return pending;
+		},
+		debounceMs: 10,
+		reconnectDelaysMs: [5, 5, 5],
+	});
+	feeds.push(feed);
+	return {
+		client,
+		registry,
+		lifecycle,
+		feed,
+		notes,
+		async until(count, timeoutMs = 2000) {
+			const deadline = Date.now() + timeoutMs;
+			while (notes.length < count) {
+				if (Date.now() > deadline) throw new Error(`timeout: ${notes.length}/${count} notifications (${notes.map((n) => n.kind).join(",")})`);
+				await new Promise((r) => setTimeout(r, 10));
+			}
+			return notes.slice(0, count);
+		},
+		/** Lets the debounced signal become a snapshot read, then awaits that read: no fixed sleep. */
+		async settled() {
+			await new Promise((r) => setTimeout(r, 15)); // debounceMs is 10
+			while (pending) {
+				const current = pending;
+				pending = undefined;
+				await current;
+			}
+		},
+	};
+}
+
+/** Polls `check` every 10 ms until it holds (≤ 2 s): an observable condition, never a fixed sleep. */
+async function waitUntil(check: () => boolean, what: string): Promise<void> {
+	const deadline = Date.now() + 2000;
+	while (!check()) {
+		if (Date.now() > deadline) throw new Error(`timeout waiting for ${what}`);
+		await new Promise((r) => setTimeout(r, 10));
+	}
+}
+
+/** Every mutation of a pane the fake received: what a watcher must NEVER cause. */
+function closeRequests(server: FakeHerdr): string[] {
+	return server.requests.filter((r) => r.method === "tab.close" || r.method === "pane.close" || r.method === "workspace.close").map((r) => r.method);
+}
+
+/** `herdr_watch` with the session's deps (this pi lives in `w1:p1`). */
+function watchDeps(h: Harness) {
+	return { lifecycle: h.lifecycle, registry: h.registry, env: IN_HERDR };
+}
+
+describe("herdr_watch", () => {
+	it("working → idle: `[label] settled (idle)` arrives with the clean output, and the watch ends", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		const result = await watch(h.client, { targets: ["beta"] }, watchDeps(h));
+		expect(result.text).toBe("Vigilando pi nyx (beta, w2:p1)");
+		// watched: its pane's status is subscribed, and the first refresh sees nothing new
+		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
+		await h.settled();
+		expect(h.notes).toEqual([]);
+		fake.setStatus("w2:p1", "working");
+		await h.settled();
+		expect(h.notes).toEqual([]);
+		fake.setStatus("w2:p1", "idle");
+		const [n] = await h.until(1);
+		await h.settled();
+		expect(n?.content).toBe("[pi nyx] settled (idle)\n\nlisto\nsin warnings");
+		expect(h.lifecycle.watchedPaneIds()).toEqual([]);
+		expect(fake.requests.map((r) => r.method)).toContain("agent.get"); // anti-blip verification
+		expect(closeRequests(fake)).toEqual([]);
+	});
+});
+
+describe("herdr_unwatch", () => {
+	it("by name or pane_id: one line per target, and a target that was not watched is named as such", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await watch(h.client, { targets: ["beta", "w2:p2"] }, watchDeps(h)); // a named agent and an unnamed one
+		const text = await unwatch(h.client, { targets: ["beta", "w2:p2", "alpha"] }, { lifecycle: h.lifecycle });
+		expect(text).toBe("Sin vigilar: pi nyx (beta, w2:p1)\nSin vigilar: claude nyx (w2:p2)\nalpha no era vigilado");
+		expect(h.lifecycle.watches()).toEqual([]);
+	});
+
+	it("without targets: every watch ends; with nothing watched it says so", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await watch(h.client, { targets: ["beta", "alpha"] }, watchDeps(h));
+		expect(await unwatch(h.client, {}, { lifecycle: h.lifecycle })).toBe("Sin vigilar: pi nyx (beta, w2:p1)\nSin vigilar: pi pi-herdr (alpha, w1:p1)");
+		expect(await unwatch(h.client, {}, { lifecycle: h.lifecycle })).toBe("No hay vigilados.");
+	});
+
+	it("after unwatch not a single notification of that pane arrives, and its status subscription is gone", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		await watch(h.client, { targets: ["beta"] }, watchDeps(h));
+		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
+		await unwatch(h.client, { targets: ["beta"] }, { lifecycle: h.lifecycle });
+		await waitUntil(() => fake!.subscriptions.length === 1 && !fake!.subscriptions[0]!.some((s) => s.pane_id === "w2:p1"), "the subscription without the pane");
+		fake.setStatus("w2:p1", "working");
+		await h.settled();
+		fake.setStatus("w2:p1", "idle");
+		await h.settled();
+		expect(h.notes).toEqual([]);
+	});
+
+	it("an empty targets list is not \"all\": it is an error that says how to ask for all", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await watch(h.client, { targets: ["beta"] }, watchDeps(h));
+		await expect(unwatch(h.client, { targets: [] }, { lifecycle: h.lifecycle })).rejects.toThrow(/^herdr-tools: herdr_unwatch targets — vacío — omite targets para retirar todos$/);
+		expect(h.lifecycle.watches()).toHaveLength(1);
+	});
+});
+
+// ---- extension glue (index.ts): the only place that imports pi ----
+
+interface Registered {
+	name: string;
+	description: string;
+	parameters: { $id?: string; required?: string[]; properties: Record<string, unknown> };
+	execute: (id: string, params: Record<string, unknown>) => Promise<{ content: { type: string; text: string }[]; details: unknown }>;
+}
+interface Sent {
+	message: { customType: string; content: string; display?: boolean; details?: Record<string, unknown> };
+	options: { triggerTurn?: boolean } | undefined;
+}
+
+/** Structural stand-in for the pi API surface the extension uses (same as tests/index.test.ts). */
+function fakePi() {
+	const tools = new Map<string, Registered>();
+	const handlers = new Map<string, () => Promise<void>>();
+	const sent: Sent[] = [];
+	const pi = {
+		registerTool: (tool: Registered) => void tools.set(tool.name, tool),
+		on: (event: string, handler: () => Promise<void>) => void handlers.set(event, handler),
+		sendMessage: (message: Sent["message"], options?: { triggerTurn?: boolean }) => void sent.push({ message, options }),
+	};
+	return {
+		pi: pi as unknown as ExtensionAPI,
+		tools,
+		sent,
+		emit: (event: string) => handlers.get(event)!(),
+	};
+}
+
+function inHerdr(server: FakeHerdr) {
+	const f = fakePi();
+	extension(f.pi, { env: { ...IN_HERDR, HOME: "/home/kx", HERDR_SOCKET_PATH: server.socketPath }, cwd: "/tmp" });
+	return f;
+}
+
+async function until(check: () => boolean, what: string): Promise<void> {
+	const deadline = Date.now() + 2000;
+	while (!check()) {
+		if (Date.now() > deadline) throw new Error(`timeout waiting for ${what}`);
+		await new Promise((r) => setTimeout(r, 10));
+	}
+}
+
+/**
+ * The extension's feed debounces with the production 50 ms (not injectable here). Waits for the
+ * signal to become a snapshot read, then for one more herdr round trip: by the time herdr has
+ * answered that later request, the read's transitions are handled (its answer arrived first).
+ */
+async function afterRefresh(f: ReturnType<typeof fakePi>, server: FakeHerdr): Promise<void> {
+	const reads = () => server.requests.filter((r) => r.method === "session.snapshot").length;
+	const before = reads();
+	await until(() => reads() > before, "the debounced snapshot read");
+	await f.tools.get("herdr_status")!.execute("probe", { lines: 0 });
+}
+
+describe("extension glue: herdr_watch / herdr_unwatch", () => {
+	it("registers both tools with their schemas and model-facing descriptions", () => {
+		const f = fakePi();
+		extension(f.pi, { env: {} });
+		const w = f.tools.get("herdr_watch")!;
+		expect(w.parameters).toMatchObject({ $id: "HerdrWatchParams", required: ["targets"] });
+		expect(Object.keys(w.parameters.properties).sort()).toEqual(["keep", "label", "targets"]);
+		expect(w.description).toMatch(/settled \(idle\|done\)/);
+		const u = f.tools.get("herdr_unwatch")!;
+		expect(u.parameters).toMatchObject({ $id: "HerdrUnwatchParams" });
+		expect(u.parameters.required).toBeUndefined();
+	});
+
+	it("a watched agent's settle arrives as a turn-triggering message whose details name the watch", async () => {
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake);
+		await f.emit("session_start");
+		const res = await f.tools.get("herdr_watch")!.execute("c1", { targets: ["beta"] });
+		expect(res.content[0]?.text).toBe("Vigilando pi nyx (beta, w2:p1)");
+		expect(res.details).toEqual({ watching: [{ label: "pi nyx", agent: "beta", paneId: "w2:p1", keep: false }], notFound: [] });
+		await until(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the watched pane's status subscription");
+		fake.setStatus("w2:p1", "working");
+		await afterRefresh(f, fake);
+		expect(f.sent).toEqual([]);
+		fake.setStatus("w2:p1", "idle");
+		await until(() => f.sent.length === 1, "the settle message");
+		expect(f.sent[0]?.message).toEqual({
+			customType: NOTIFICATION_TYPE,
+			content: "[pi nyx] settled (idle)\n\nlisto\nsin warnings",
+			display: true,
+			details: { watch: true, label: "pi nyx", agent: "beta", paneId: "w2:p1", kind: "settled", state: "idle", keep: false },
+		});
+		expect(f.sent[0]?.options).toEqual({ triggerTurn: true });
+	});
+});
+
+describe("extension glue: sin herdr", () => {
+	it("herdr_watch and herdr_unwatch fail with the clear `sin herdr` error like every tool (spec §4)", async () => {
+		const f = fakePi();
+		extension(f.pi, { env: { HOME: "/home/kx" } });
+		await expect(f.tools.get("herdr_watch")!.execute("c1", { targets: ["alpha"] })).rejects.toThrow(/^herdr-tools: sin herdr \(HERDR_ENV ausente\)$/);
+		await expect(f.tools.get("herdr_unwatch")!.execute("c2", {})).rejects.toThrow(/^herdr-tools: sin herdr \(HERDR_ENV ausente\)$/);
+	});
+});
