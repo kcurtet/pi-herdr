@@ -9,7 +9,10 @@ import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts"
 import type { SessionSnapshot } from "../src/herdr-types.ts";
 
 let fake: FakeHerdr | undefined;
+/** Every feed a harness created: stopped after the test so no socket outlives it. */
+const feeds: InvalidationFeed[] = [];
 afterEach(async () => {
+	for (const feed of feeds.splice(0)) feed.stop();
 	await fake?.close();
 	fake = undefined;
 });
@@ -25,8 +28,8 @@ interface Harness {
 	errors: unknown[];
 	/** Waits until the notifications reach `count`, or times out. */
 	until(count: number, timeoutMs?: number): Promise<DispatchNotification[]>;
-	/** Long enough for a debounced refresh (10 ms) plus a socket round-trip to settle. */
-	settled(ms?: number): Promise<void>;
+	/** Waits for the debounced refresh and the snapshot read it triggers (not a fixed sleep). */
+	settled(): Promise<void>;
 }
 
 function harness(server: FakeHerdr, opts: { reconnectDelaysMs?: number[] } = {}): Harness {
@@ -35,13 +38,19 @@ function harness(server: FakeHerdr, opts: { reconnectDelaysMs?: number[] } = {})
 	const notes: DispatchNotification[] = [];
 	const errors: unknown[] = [];
 	const lifecycle = createLifecycle({ client, registry, emit: (n) => notes.push(n), onError: (e) => errors.push(e), settleLines: 20 });
+	/** The last snapshot re-read the feed asked for (and everything it triggered), awaited by `settled()`. */
+	let pending: Promise<void> | undefined;
 	const feed = createInvalidationFeed({
 		client,
 		subscriptions: () => [...GLOBAL_SUBSCRIPTIONS, ...lifecycle.watchedPaneIds().map(statusSubscription)],
-		onInvalidate: () => void lifecycle.invalidate(),
+		onInvalidate: () => {
+			pending = lifecycle.invalidate();
+			return pending;
+		},
 		debounceMs: 10,
 		reconnectDelaysMs: opts.reconnectDelaysMs ?? [5, 5, 5],
 	});
+	feeds.push(feed);
 	lifecycle.attach(feed);
 	return {
 		client,
@@ -58,7 +67,15 @@ function harness(server: FakeHerdr, opts: { reconnectDelaysMs?: number[] } = {})
 			}
 			return notes.slice(0, count);
 		},
-		settled: (ms = 150) => new Promise((r) => setTimeout(r, ms)),
+		/** Lets the debounced signal become a snapshot read, then awaits that read: no fixed sleep. */
+		async settled() {
+			await new Promise((r) => setTimeout(r, 15)); // debounceMs is 10
+			while (pending) {
+				const current = pending;
+				pending = undefined;
+				await current;
+			}
+		},
 	};
 }
 
@@ -137,7 +154,7 @@ describe("lifecycle: working → settle", () => {
 		await h.until(1);
 		await h.settled();
 		fake.setStatus(d.paneId, "idle");
-		await h.settled(250);
+		await h.settled();
 		expect(h.notes).toHaveLength(1);
 	});
 
@@ -282,7 +299,7 @@ describe("lifecycle: blocked / gone / blip / no-working", () => {
 		// herdr answers agent.get with "working" while the snapshot already said done
 		fake.on("agent.get", () => ({ result: { type: "agent_info", agent: { pane_id: d.paneId, agent_status: "working", name: "t-uno" } } }));
 		fake.setStatus(d.paneId, "done");
-		await h.settled(300);
+		await h.settled();
 		expect(h.notes).toEqual([]);
 		expect(fake.requests.some((r) => r.method === "tab.close")).toBe(false);
 		// herdr tells the truth again: the next settle goes through
@@ -301,7 +318,7 @@ describe("lifecycle: blocked / gone / blip / no-working", () => {
 		const d = await dispatchedTab(h);
 		await h.settled();
 		fake.setStatus(d.paneId, "done"); // pi shows "done" right after startup
-		await h.settled(300);
+		await h.settled();
 		expect(h.notes).toEqual([]);
 		expect(fake.requests.some((r) => r.method === "tab.close")).toBe(false);
 		expect(h.registry.get(d.name)?.status).toBe("live");
@@ -327,14 +344,14 @@ describe("lifecycle: feed", () => {
 		await h.feed.start();
 		const d = await dispatchedTab(h);
 		await h.settled();
-		const before = fake.requests.filter((r) => r.method === "events.subscribe").length;
+		const subscribes = () => fake!.requests.filter((r) => r.method === "events.subscribe").length;
+		const before = subscribes();
 		fake.setStatus(d.paneId, "working");
 		await h.settled();
 		fake.dropSubscriptions();
-		await new Promise((r) => setTimeout(r, 20));
-		expect(h.feed.state).toBe("reconnecting");
-		await h.settled(100);
-		expect(h.feed.state).toBe("subscribed");
+		await waitUntil(() => h.feed.state === "reconnecting", "the backoff after the drop");
+		await waitUntil(() => h.feed.state === "subscribed" && subscribes() === before + 1, "the reconnect after the backoff");
+		await h.settled();
 		expect(fake.requests.filter((r) => r.method === "events.subscribe")).toHaveLength(before + 1);
 		// a missed change while disconnected is caught by the re-read on subscription_started
 		fake.setStatus(d.paneId, "done");
@@ -379,7 +396,8 @@ describe("lifecycle: feed", () => {
 		const subscribes = () => fake!.requests.filter((r) => r.method === "events.subscribe").length;
 		const [n, s] = [reads(), subscribes()];
 		fake.loseEvents();
-		await h.settled(200);
+		await waitUntil(() => h.feed.state === "subscribed" && subscribes() >= s + 1, "the resubscription after events_lost");
+		await h.settled();
 		expect(h.feed.state).toBe("subscribed");
 		expect(subscribes()).toBe(s + 1);
 		expect(reads()).toBe(n + 1);
@@ -398,7 +416,7 @@ describe("lifecycle: feed", () => {
 		const n = reads();
 		fake.emitEvent("tab_closed", { type: "tab_closed", tab_id: "wX:t9", workspace_id: "wX" });
 		fake.emitEvent("pane_created", { type: "pane_created", pane_id: "wX:p9" });
-		await h.settled(200);
+		await h.settled();
 		expect(reads()).toBe(n + 1);
 	});
 

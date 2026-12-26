@@ -5,15 +5,18 @@ import { join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { HerdrToolsError } from "../src/errors.ts";
 import { closeDispatches } from "../src/intents/close.ts";
-import { dispatch, PANE_READY_RETRY_MS, planDispatch } from "../src/intents/dispatch.ts";
+import { dispatch, planDispatch } from "../src/intents/dispatch.ts";
 import { slugify, withSuffix } from "../src/intents/names.ts";
 import { createLifecycle, type DispatchNotification } from "../src/lifecycle/lifecycle.ts";
 import { DispatchRegistry } from "../src/lifecycle/registry.ts";
-import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription } from "../src/state/feed.ts";
+import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription, type InvalidationFeed } from "../src/state/feed.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 
 let fake: FakeHerdr | undefined;
+/** Every feed a rig created: stopped after the test so no socket outlives it. */
+const feeds: InvalidationFeed[] = [];
 afterEach(async () => {
+	for (const feed of feeds.splice(0)) feed.stop();
 	await fake?.close();
 	fake = undefined;
 });
@@ -33,8 +36,8 @@ interface Rig {
 	settled(ms?: number): Promise<void>;
 }
 
-function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: { paneReadyWaitMs?: number; promptWaitMs?: number; readyWaitMs?: number } = {}): Rig {
-	const { paneReadyWaitMs, promptWaitMs, readyWaitMs } = opts;
+function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: { paneReadyWaitMs?: number; promptWaitMs?: number; readyWaitMs?: number; paneReadyRetryMs?: number; promptRetryMs?: number; readyPollMs?: number } = {}): Rig {
+	const { paneReadyWaitMs, promptWaitMs, readyWaitMs, paneReadyRetryMs, promptRetryMs, readyPollMs } = opts;
 	const herdrOverrides = env;
 	const herdrEnv = { ...IN_HERDR, ...herdrOverrides, HERDR_SOCKET_PATH: server.socketPath };
 	const client = createClient({ env: herdrEnv });
@@ -49,12 +52,13 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, op
 		reconnectDelaysMs: [5, 5, 5],
 	});
 	lifecycle.attach(feed);
+	feeds.push(feed);
 	return {
 		client,
 		registry,
 		notes,
 		env: herdrEnv,
-		run: (args) => dispatch(client, args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed, paneReadyWaitMs, promptWaitMs, readyWaitMs }),
+		run: (args) => dispatch(client, args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed, paneReadyWaitMs, promptWaitMs, readyWaitMs, paneReadyRetryMs, promptRetryMs, readyPollMs }),
 		plan: (args) => planDispatch(args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed }),
 		close: (args) => closeDispatches(client, lifecycle, registry, args),
 		async until(count) {
@@ -290,11 +294,12 @@ describe("herdr_dispatch: rollback", () => {
 		expect(fake.requests.filter((q) => q.method === "agent.start")).toHaveLength(2);
 		expect(r.registry.get("uno-dos-tres")?.status).toBe("live");
 		// exhausted: every attempt busy → rollback (short wait for the test)
-		const again = rig(fake, {}, { paneReadyWaitMs: 300 });
+		// retry cadence shortened too: the wait is the real clock, the sleeps are not 250 ms each
+		const again = rig(fake, {}, { paneReadyWaitMs: 300, paneReadyRetryMs: 20 });
 		fake.on("agent.start", () => ({ error: { code: "agent_pane_busy", message: "busy" } }));
 		const started = Date.now();
 		await expect(again.run({ task: "a b c" })).rejects.toThrow(/herdr agent\.start: agent_pane_busy — busy; tab w1:t3 cerrado$/);
-		expect(Date.now() - started).toBeGreaterThanOrEqual(300 - PANE_READY_RETRY_MS);
+		expect(Date.now() - started).toBeGreaterThanOrEqual(300 - 20);
 		expect(fake.requests.filter((q) => q.method === "tab.close")).toHaveLength(1);
 	});
 
@@ -319,9 +324,9 @@ describe("herdr_dispatch: rollback", () => {
 	it("readiness timeout → startup failure: rollback (tab.close) + error naming agent.get and agent.explain; zero prompts", async () => {
 		fake = await startFakeHerdr();
 		fake.holdLaunch(); // never clears launch_pending
-		const r = rig(fake, {}, { readyWaitMs: 300 });
+		const r = rig(fake, {}, { readyWaitMs: 120, readyPollMs: 20 });
 		await expect(r.run({ task: "uno dos tres" })).rejects.toThrow(
-			/^herdr-tools: herdr_dispatch rollback \(tab w1:t2\) — herdr_dispatch agent\.start — uno-dos-tres no quedó interactivo en 300 ms — agent\.get: agent_status=unknown launch_pending=true interactive_ready=false; agent\.explain: \{"type":"agent_explain".*"launch_pending":true.*\}; tab w1:t2 cerrado$/,
+			/^herdr-tools: herdr_dispatch rollback \(tab w1:t2\) — herdr_dispatch agent\.start — uno-dos-tres no quedó interactivo en 120 ms — agent\.get: agent_status=unknown launch_pending=true interactive_ready=false; agent\.explain: \{"type":"agent_explain".*"launch_pending":true.*\}; tab w1:t2 cerrado$/,
 		);
 		expect(fake.requests.some((q) => q.method === "agent.prompt")).toBe(false);
 		expect(fake.requests.filter((q) => q.method === "agent.explain").map((q) => q.params)).toEqual([{ target: "uno-dos-tres" }]);
@@ -333,9 +338,9 @@ describe("herdr_dispatch: rollback", () => {
 		fake = await startFakeHerdr();
 		fake.holdLaunch(); // never clears launch_pending
 		fake.on("agent.get", (req) => ({ result: { type: "agent_info", agent: { pane_id: "w1:p3", name: req.params.target, agent: "pi", agent_status: "blocked", launch_pending: true, interactive_ready: false } } }));
-		const r = rig(fake, {}, { readyWaitMs: 300 });
+		const r = rig(fake, {}, { readyWaitMs: 120, readyPollMs: 20 });
 		await expect(r.run({ task: "uno dos tres" })).rejects.toThrow(
-			/^herdr-tools: herdr_dispatch rollback \(tab w1:t2\) — herdr_dispatch agent\.start — uno-dos-tres no quedó interactivo en 300 ms — agent\.get: agent_status=blocked launch_pending=true interactive_ready=false; agent\.explain:/,
+			/^herdr-tools: herdr_dispatch rollback \(tab w1:t2\) — herdr_dispatch agent\.start — uno-dos-tres no quedó interactivo en 120 ms — agent\.get: agent_status=blocked launch_pending=true interactive_ready=false; agent\.explain:/,
 		);
 		expect(fake.requests.some((q) => q.method === "agent.prompt")).toBe(false);
 		expect(fake.requests.filter((q) => q.method === "agent.get").length).toBeGreaterThanOrEqual(2);
@@ -349,7 +354,7 @@ describe("herdr_dispatch: rollback", () => {
 		const result = await r.run({ task: "uno dos tres" });
 		expect(result.agent).toBe("uno-dos-tres");
 		expect(fake.requests.filter((q) => q.method === "agent.prompt")).toHaveLength(2);
-		const again = rig(fake, {}, { promptWaitMs: 400 });
+		const again = rig(fake, {}, { promptWaitMs: 400, promptRetryMs: 20 });
 		fake.on("agent.prompt", () => ({ error: { code: "agent_not_ready", message: "not ready" } }));
 		await expect(again.run({ task: "a b c" })).rejects.toThrow(/herdr agent\.prompt: agent_not_ready — not ready; tab w1:t3 cerrado$/);
 		expect(fake.requests.filter((q) => q.method === "tab.close")).toHaveLength(1);

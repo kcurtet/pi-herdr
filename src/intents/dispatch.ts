@@ -93,6 +93,10 @@ export interface DispatchEnv {
 	promptWaitMs?: number;
 	/** How long readiness is polled after `agent.start` (tests shorten it). */
 	readyWaitMs?: number;
+	/** Test seams: the retry/poll cadence of the three waits above (defaults are the production constants). */
+	paneReadyRetryMs?: number;
+	promptRetryMs?: number;
+	readyPollMs?: number;
 }
 
 export interface DispatchResult {
@@ -152,9 +156,9 @@ export async function dispatch(client: HerdrClient, args: DispatchArgs, env: Dis
 	let initial: AgentInfo;
 	let initialBlocked = false;
 	try {
-		started = await startWhenPaneReady(client, { name, kind: plan.kind, paneId: created.paneId, args: piArgs, timeoutMs: AGENT_READY_WAIT_MS }, env.paneReadyWaitMs ?? PANE_READY_WAIT_MS);
-		await waitInteractive(client, name, env.readyWaitMs ?? AGENT_READY_WAIT_MS);
-		initial = await promptWhenReady(client, { target: name, text: plan.task }, env.promptWaitMs ?? PROMPT_WAIT_MS);
+		started = await startWhenPaneReady(client, { name, kind: plan.kind, paneId: created.paneId, args: piArgs, timeoutMs: AGENT_READY_WAIT_MS, retryMs: env.paneReadyRetryMs ?? PANE_READY_RETRY_MS }, env.paneReadyWaitMs ?? PANE_READY_WAIT_MS);
+		await waitInteractive(client, { name, waitMs: env.readyWaitMs ?? AGENT_READY_WAIT_MS, pollMs: env.readyPollMs ?? READY_POLL_MS });
+		initial = await promptWhenReady(client, { target: name, text: plan.task, retryMs: env.promptRetryMs ?? PROMPT_RETRY_MS }, env.promptWaitMs ?? PROMPT_WAIT_MS);
 	} catch (err) {
 		if (err instanceof HerdrMethodError && err.code === AGENT_BLOCKED && started) {
 			initialBlocked = true;
@@ -233,14 +237,16 @@ function targetOf(topology: Topology, created: CreatedTopology): string {
 	return topology === "tab" ? created.tabId : topology === "pane" ? created.paneId : created.workspaceId;
 }
 
-async function startWhenPaneReady(client: HerdrClient, opts: Parameters<HerdrClient["startAgent"]>[0], waitMs: number): Promise<AgentInfo> {
+async function startWhenPaneReady(client: HerdrClient, opts: Parameters<HerdrClient["startAgent"]>[0] & { retryMs: number }, waitMs: number): Promise<AgentInfo> {
+	// `retryMs` is ours, not herdr's: it never travels in the request.
+	const { retryMs, ...start } = opts;
 	const deadline = Date.now() + waitMs;
 	for (;;) {
 		try {
-			return await client.startAgent(opts);
+			return await client.startAgent(start);
 		} catch (err) {
-			if (!(err instanceof HerdrMethodError) || err.code !== PANE_BUSY_CODE || Date.now() + PANE_READY_RETRY_MS > deadline) throw err;
-			await new Promise((resolve) => setTimeout(resolve, PANE_READY_RETRY_MS));
+			if (!(err instanceof HerdrMethodError) || err.code !== PANE_BUSY_CODE || Date.now() + retryMs > deadline) throw err;
+			await new Promise((resolve) => setTimeout(resolve, retryMs));
 		}
 	}
 }
@@ -261,7 +267,8 @@ async function readinessOf(client: HerdrClient, name: string): Promise<Readiness
  * Polls `agent.get` until the agent is interactive (never prompts a pending launch).
  * On timeout: a startup failure that names the last `agent.get` and `agent.explain`.
  */
-async function waitInteractive(client: HerdrClient, name: string, waitMs: number): Promise<AgentInfo> {
+async function waitInteractive(client: HerdrClient, ctx: { name: string; waitMs: number; pollMs: number }): Promise<AgentInfo> {
+	const { name, waitMs, pollMs } = ctx;
 	const deadline = Date.now() + waitMs;
 	for (;;) {
 		const readiness = await readinessOf(client, name);
@@ -271,8 +278,8 @@ async function waitInteractive(client: HerdrClient, name: string, waitMs: number
 		const agent = readiness.kind === "agent" ? readiness.agent : undefined;
 		const ready = agent?.interactive_ready === true || (agent?.agent_status === "blocked" && agent.launch_pending !== true);
 		if (agent && ready) return agent;
-		if (Date.now() + READY_POLL_MS > deadline) throw await notInteractive(client, { name, waitMs, last: readiness });
-		await new Promise((resolve) => setTimeout(resolve, READY_POLL_MS));
+		if (Date.now() + pollMs > deadline) throw await notInteractive(client, { name, waitMs, last: readiness });
+		await new Promise((resolve) => setTimeout(resolve, pollMs));
 	}
 }
 
@@ -283,14 +290,15 @@ async function notInteractive(client: HerdrClient, ctx: { name: string; waitMs: 
 	return HerdrToolsError.validation("herdr_dispatch agent.start", `${name} no quedó interactivo en ${waitMs} ms — agent.get: ${getLast}; agent.explain: ${explained}`);
 }
 
-async function promptWhenReady(client: HerdrClient, opts: { target: string; text: string }, waitMs: number): Promise<AgentInfo> {
+async function promptWhenReady(client: HerdrClient, opts: { target: string; text: string; retryMs: number }, waitMs: number): Promise<AgentInfo> {
+	const { retryMs, ...prompt } = opts;
 	const deadline = Date.now() + waitMs;
 	for (;;) {
 		try {
-			return await client.promptAgent(opts);
+			return await client.promptAgent(prompt);
 		} catch (err) {
-			if (!(err instanceof HerdrMethodError) || err.code !== AGENT_NOT_READY_CODE || Date.now() + PROMPT_RETRY_MS > deadline) throw err;
-			await new Promise((resolve) => setTimeout(resolve, PROMPT_RETRY_MS));
+			if (!(err instanceof HerdrMethodError) || err.code !== AGENT_NOT_READY_CODE || Date.now() + retryMs > deadline) throw err;
+			await new Promise((resolve) => setTimeout(resolve, retryMs));
 		}
 	}
 }
