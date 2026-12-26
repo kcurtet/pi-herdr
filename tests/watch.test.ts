@@ -332,6 +332,54 @@ describe("herdr_watch", () => {
 		expect(result.watching).toHaveLength(1);
 		expect(h.lifecycle.watches()).toHaveLength(1);
 	});
+
+	it("unwatch while that pane's settle is in flight (its verification held by herdr): the notice being prepared is dropped too", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		await watch(h.client, { targets: ["beta"] }, watchDeps(h));
+		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
+		await h.settled();
+		fake.setStatus("w2:p1", "working");
+		await h.settled();
+		// herdr takes its time to answer the anti-blip verification of the settle
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => (release = resolve));
+		fake.on("agent.get", async () => {
+			await gate;
+			return { result: { type: "agent_info", agent: { pane_id: "w2:p1", agent_status: "idle", name: "beta" } } };
+		});
+		fake.setStatus("w2:p1", "idle");
+		await waitUntil(() => fake!.requests.some((r) => r.method === "agent.get"), "the held verification");
+		await unwatch(h.client, { targets: ["beta"] }, { lifecycle: h.lifecycle });
+		release();
+		await h.settled();
+		expect(h.notes).toEqual([]);
+	});
+
+	it("re-watching the same pane while its settle is in flight: the old watch's notice is dropped, the new watch survives", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		await watch(h.client, { targets: ["beta"], label: "old" }, watchDeps(h));
+		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
+		await h.settled();
+		fake.setStatus("w2:p1", "working");
+		await h.settled();
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => (release = resolve));
+		fake.on("agent.get", async () => {
+			await gate;
+			return { result: { type: "agent_info", agent: { pane_id: "w2:p1", agent_status: "idle", name: "beta" } } };
+		});
+		fake.setStatus("w2:p1", "idle");
+		await waitUntil(() => fake!.requests.some((r) => r.method === "agent.get"), "the held verification");
+		await watch(h.client, { targets: ["beta"], label: "new" }, watchDeps(h)); // replaces the watch on that pane
+		release();
+		await h.settled();
+		expect(h.notes).toEqual([]);
+		expect(h.lifecycle.watches().map((w) => w.label)).toEqual(["new"]);
+	});
 });
 
 describe("herdr_unwatch", () => {

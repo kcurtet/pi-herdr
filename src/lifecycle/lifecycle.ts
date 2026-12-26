@@ -114,6 +114,11 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		if (initial === "blocked") await notifyWatchBlocked(entry);
 	}
 
+	/** Whether `watch` is still the watch on its pane: an `unwatch` (or a re-watch) during an in-flight settle makes it stale. */
+	function isCurrent(watch: Watch): boolean {
+		return watches.get(watch.paneId) === watch;
+	}
+
 	/** Ends a watch: its baseline goes with it, the subscription set shrinks. */
 	function removeWatch(watch: Watch): void {
 		watches.remove(watch.paneId);
@@ -210,9 +215,10 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		}
 	}
 
-	/** A watcher's `blocked` (#35): notified with its last lines, never closed, still watched. */
+	/** A watcher's `blocked` (#35): notified with its last lines, never closed, still watched (unless unwatched meanwhile). */
 	async function notifyWatchBlocked(watch: Watch): Promise<void> {
 		const output = await readSettleOutput(watch.agent ?? watch.paneId, watch.paneId);
+		if (!isCurrent(watch)) return;
 		deps.emit({ kind: "blocked", watch, content: watchBlockedNotice(watch.label, output) });
 	}
 
@@ -246,9 +252,14 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		void deps.onWatchedChanged?.();
 	}
 
-	/** A watcher's settle (#35): the notification, then the watch ends unless `keep`. Nothing is ever closed. */
+	/**
+	 * A watcher's settle (#35): the notification, then the watch ends unless `keep`. Nothing is ever closed.
+	 * A watch that was unwatched (or replaced) while its output was being read gets nothing: after
+	 * `herdr_unwatch` not one more notice of that pane, and a stale watch never removes its successor.
+	 */
 	async function settleWatch(watch: Watch, state: AgentStatus): Promise<void> {
 		const output = await readSettleOutput(watch.agent ?? watch.paneId, watch.paneId);
+		if (!isCurrent(watch)) return;
 		deps.emit({ kind: "settled", watch, state, content: settledNotice(watch.label, state, { output, notes: watch.keep ? [WATCH_KEEP_NOTE] : [] }) });
 		if (!watch.keep) removeWatch(watch);
 	}
