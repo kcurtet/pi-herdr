@@ -141,6 +141,30 @@ describe("herdr_watch", () => {
 		expect(second?.content).toBe(`[nyx] settled (idle)\n\nlisto\nsin warnings\n\n${keepNote}`);
 		expect(closeRequests(fake)).toEqual([]);
 	});
+
+	it("working → blocked: `[label] blocked` arrives with its last clean lines; the pane is untouched and the watch goes on", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		await watch(h.client, { targets: ["beta"] }, watchDeps(h));
+		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
+		await h.settled();
+		fake.setStatus("w2:p1", "working");
+		await h.settled();
+		fake.setStatus("w2:p1", "blocked");
+		const [n] = await h.until(1);
+		await h.settled();
+		expect(n?.content).toBe("[pi nyx] blocked — el agente espera aprobación o input de un humano. Decídelo en su pane (visible en herdr); no se cerrará solo.\n\nlisto\nsin warnings");
+		expect(closeRequests(fake)).toEqual([]); // blocked never closes
+		expect(h.lifecycle.watches().map((w) => w.paneId)).toEqual(["w2:p1"]);
+		// unblocked by a human → it works and settles: the watch ends
+		fake.setStatus("w2:p1", "working");
+		await h.settled();
+		fake.setStatus("w2:p1", "idle");
+		await h.until(2);
+		expect(h.notes[1]?.kind).toBe("settled");
+		expect(h.lifecycle.watches()).toEqual([]);
+	});
 });
 
 describe("herdr_unwatch", () => {

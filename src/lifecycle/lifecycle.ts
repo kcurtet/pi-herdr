@@ -24,7 +24,7 @@ import { HerdrUnavailableError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, AgentStatus } from "../herdr-types.ts";
 import { lastCleanLines, rawWindowFor, READ_DEFAULT_LINES } from "../readclean.ts";
 import { type CloseOutcome, type DispatchRecord, DispatchRegistry } from "./registry.ts";
-import { blockedNotice, goneNotice, KEEP_OPEN_NOTE, NO_OUTPUT, settledNotice, unreadableOutput, WATCH_KEEP_NOTE } from "./notify.ts";
+import { blockedNotice, goneNotice, KEEP_OPEN_NOTE, NO_OUTPUT, settledNotice, unreadableOutput, WATCH_KEEP_NOTE, watchBlockedNotice } from "./notify.ts";
 import { diffSnapshot, isSettleCandidate, type LastStatus, type Transition } from "./transitions.ts";
 import { type Watch, WatchList } from "./watch.ts";
 
@@ -197,8 +197,15 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		}
 		if (to === "blocked") {
 			for (const rec of records) deps.emit({ kind: "blocked", agent: rec.agent, content: blockedNotice(rec.agent) });
+			if (watch) await notifyWatchBlocked(watch);
 			return;
 		}
+	}
+
+	/** A watcher's `blocked` (#35): notified with its last lines, never closed, still watched. */
+	async function notifyWatchBlocked(watch: Watch): Promise<void> {
+		const output = await readSettleOutput(watch.agent ?? watch.paneId, watch.paneId);
+		deps.emit({ kind: "blocked", watch, content: watchBlockedNotice(watch.label, output) });
 	}
 
 	/**

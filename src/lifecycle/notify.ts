@@ -12,8 +12,15 @@ export const KEEP_OPEN_NOTE = "(keepOpen: el pane queda abierto — ciérralo co
 /** A watcher's settle with `keep: true` (#35): nothing to close, but the model must know it keeps arriving. */
 export const WATCH_KEEP_NOTE = "(keep: sigue vigilado — recibirás cada settle; herdr_unwatch para dejar de vigilar)";
 
+const BLOCKED_WHY = "blocked — el agente espera aprobación o input de un humano. Decídelo en su pane (visible en herdr); no se cerrará solo.";
+
 export function blockedNotice(name: string): string {
-	return `[${name}] blocked — el agente espera aprobación o input de un humano. Decídelo en su pane (visible en herdr); no se cerrará solo.`;
+	return `[${name}] ${BLOCKED_WHY}`;
+}
+
+/** A watcher's `blocked` (#35): the same sentence plus the agent's last clean lines — the orchestrator did not give it a task, so its screen is what tells it what is being waited for. */
+export function watchBlockedNotice(label: string, output: string): string {
+	return `[${label}] ${BLOCKED_WHY}\n\n${output}`;
 }
 
 export function goneNotice(name: string, reason: string): string {
