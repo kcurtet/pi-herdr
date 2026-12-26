@@ -7,8 +7,8 @@
 export interface Watch {
 	/** The watched pane: the identity of the watch (an unnamed agent has only this). */
 	paneId: string;
-	/** The agent's name, when it has one. */
-	agent?: string;
+	/** The agent's name; null when it has none (it is then addressed by its pane). */
+	agent: string | null;
 	/** What the notifications call it: the caller's label or `<kind> <basename(cwd)>`. */
 	label: string;
 	/** false (default): the watch ends with the first settle; true: every settle notifies. */

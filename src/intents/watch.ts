@@ -12,7 +12,8 @@ import { basename } from "node:path";
 import { HerdrToolsError } from "../errors.ts";
 import type { AgentInfo } from "../herdr-types.ts";
 import { describeAgents } from "./format.ts";
-import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
+import type { DispatchLifecycle, WatchInput } from "../lifecycle/lifecycle.ts";
+import type { Watch } from "../lifecycle/watch.ts";
 import type { DispatchRegistry } from "../lifecycle/registry.ts";
 
 export interface WatchArgs {
@@ -32,12 +33,8 @@ export interface WatchEnv {
 	env: Record<string, string | undefined>;
 }
 
-export interface Watched {
-	label: string;
-	agent: string | null;
-	paneId: string;
-	keep: boolean;
-}
+/** What `herdr_watch` reports back per target: the watch it created (its label, its agent, its pane). */
+export type Watched = Omit<Watch, "header">;
 
 export interface WatchResult {
 	text: string;
@@ -50,6 +47,11 @@ export interface WatchResult {
 export function defaultWatchLabel(agent: AgentInfo): string {
 	const dir = basename(agent.cwd ?? "").trim();
 	return dir ? `${agent.agent ?? "?"} ${dir}` : (agent.agent ?? "?");
+}
+
+/** `targets` as the model sent them: trimmed, blanks dropped (an omitted list is an empty one). */
+export function normalizeTargets(raw: string[] | undefined): string[] {
+	return (raw ?? []).map((t) => t.trim()).filter((t) => t !== "");
 }
 
 /** `<label> (<name>, <pane>)`: how a watch is named everywhere it is listed; an unnamed agent is addressed by its pane only. */
@@ -65,7 +67,7 @@ function watchingLine(w: Watched): string {
 export async function watch(client: HerdrClient, args: WatchArgs, env: WatchEnv): Promise<WatchResult> {
 	// Spec §4: outside herdr every tool fails with `sin herdr`, before any other validation.
 	await client.ensureAvailable();
-	const targets = (args.targets ?? []).map((t) => t.trim()).filter((t) => t !== "");
+	const targets = normalizeTargets(args.targets);
 	if (targets.length === 0) throw HerdrToolsError.validation("herdr_watch targets", "vacío — pasa nombres de agentes o pane_ids (w1:p2)");
 	if (args.keep !== undefined && typeof args.keep !== "boolean") {
 		throw HerdrToolsError.validation("herdr_watch keep", `debe ser true o false (recibido ${JSON.stringify(args.keep)})`);
@@ -113,11 +115,14 @@ export async function watch(client: HerdrClient, args: WatchArgs, env: WatchEnv)
 		for (const r of resolved) sharing.set(r.label, (sharing.get(r.label) ?? 0) + 1);
 		for (const r of resolved) if ((sharing.get(r.label) ?? 0) > 1) r.header = `${r.label} (${r.agent.name ?? r.agent.pane_id})`;
 	}
-	// Applied in ONE call: one change of the subscription set whatever the number of targets.
-	await env.lifecycle.watchAll(
-		resolved.map(({ agent, label, keep, header }) => ({ watch: { paneId: agent.pane_id, agent: agent.name ?? undefined, label, keep, header }, initial: agent.agent_status })),
-	);
-	const watching: Watched[] = resolved.map(({ agent, label, keep }) => ({ label, agent: agent.name ?? null, paneId: agent.pane_id, keep }));
+	// The watches are built once and applied in ONE call (one change of the subscription set); the
+	// answer reports those same objects.
+	const applied: WatchInput[] = resolved.map(({ agent, label, keep, header }) => ({
+		watch: { paneId: agent.pane_id, agent: agent.name ?? null, label, keep, header },
+		initial: agent.agent_status,
+	}));
+	await env.lifecycle.watchAll(applied);
+	const watching: Watched[] = applied.map(({ watch: { label, agent, paneId, keep } }) => ({ label, agent, paneId, keep }));
 	const available = `Disponibles: ${describeAgents(snapshot.agents)}`;
 	if (watching.length === 0) throw HerdrToolsError.validation("herdr_watch targets", `no encontrados: ${notFound.join(", ")}. ${available}`);
 	const lines = watching.map(watchingLine);
@@ -139,7 +144,7 @@ export interface UnwatchEnv {
 export async function unwatch(client: HerdrClient, args: UnwatchArgs, env: UnwatchEnv): Promise<string> {
 	// Spec §4: outside herdr every tool fails with `sin herdr`, before any other validation.
 	await client.ensureAvailable();
-	const targets = (args.targets ?? []).map((t) => t.trim()).filter((t) => t !== "");
+	const targets = normalizeTargets(args.targets);
 	if (args.targets !== undefined && targets.length === 0) {
 		throw HerdrToolsError.validation("herdr_unwatch targets", "vacío — omite targets para retirar todos");
 	}
