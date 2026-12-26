@@ -191,7 +191,7 @@ describe("herdr_send: cola por receptor", () => {
 		await r.settled(); // the watch is subscribed (its status subscription) before the pane changes
 		server.setStatus("w2:p1", "blocked");
 		const out = await send(r.client, { to: "beta", text: "cuando puedas" }, { env: r.env, lifecycle: r.lifecycle });
-		expect(out.text).toBe("Enviado a beta (w2:p1, blocked): en cola — está blocked (espera aprobación o input de un humano); se entrega en cuanto pase a idle|working.");
+		expect(out.text).toBe("Enviado a beta (w2:p1, blocked): en cola — está blocked (espera aprobación o input de un humano); se entrega en cuanto pase a idle|working|done.");
 		expect(out.outcome).toBe("queued");
 		expect(prompts(server)).toEqual([]);
 		await r.settled();
@@ -210,7 +210,7 @@ describe("herdr_send: cola por receptor", () => {
 		const out = await send(r.client, { to: "beta", text: "hola" }, { env: r.env, lifecycle: r.lifecycle });
 		expect(out.outcome).toBe("queued");
 		expect(out.text).toBe(
-			"Enviado a beta (w2:p1, idle): en cola — está arrancando (aún no acepta prompts); se entrega en cuanto pase a idle|working. ⚠ beta no está vigilado por esta sesión: no recibirás evento; la cola se entrega en la próxima llamada a herdr_send/herdr_ask que lo encuentre libre (herdr_watch para que se entregue en el acto)",
+			"Enviado a beta (w2:p1, idle): en cola — está arrancando (aún no acepta prompts); se entrega en cuanto pase a idle|working|done. ⚠ beta no está vigilado por esta sesión: no recibirás evento; la cola se entrega en la próxima llamada a herdr_send/herdr_ask que lo encuentre libre (herdr_watch para que se entregue en el acto)",
 		);
 	});
 
@@ -234,42 +234,59 @@ describe("herdr_send: cola por receptor", () => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);
+		await r.lifecycle.watchAll([{ watch: { paneId: "w2:p1", agent: "beta", label: "beta", keep: true }, initial: "idle" }]);
 		const d = await dispatched(r, "t-q");
+		await r.settled();
 		server.setStatus(d.paneId, "blocked");
 		await r.settled();
 		await send(r.client, { to: "t-q", text: "uno" }, { env: r.env, lifecycle: r.lifecycle });
 		expect(r.notes.map((n) => n.kind)).toEqual(["blocked"]);
 		// The tab is closed with the queue still waiting: the pane is gone from herdr, but its queue keeps it followed.
 		expect(await r.lifecycle.close("t-q")).toMatchObject({ outcome: "closed" });
-		expect(r.lifecycle.watchedPaneIds()).toEqual([d.paneId]);
+		expect(r.lifecycle.watchedPaneIds()).toEqual(["w2:p1", d.paneId]);
 		await r.settled();
 		expect(r.notes.map((n) => n.kind)).toEqual(["blocked", "dropped"]);
 		expect(r.notes[1]?.content).toBe("[t-q] gone — 1 mensaje en cola sin entregar: descartados (pane cerrado).");
-		expect(r.lifecycle.watchedPaneIds()).toEqual([]);
+		expect(r.lifecycle.watchedPaneIds()).toEqual(["w2:p1"]);
 		// The subscription was rebuilt WITHOUT the vanished pane and the fake accepted it (a stale pane gets the WHOLE request rejected: that killed the feed).
 		await r.settled();
 		expect(server.subscriptions.length).toBeGreaterThan(0);
 		expect(server.subscriptions.flat().map((s) => s.pane_id)).not.toContain(d.paneId);
+		// The feed is ALIVE: a status change of another watched pane still reaches the lifecycle after the resubscription.
+		server.setStatus("w2:p1", "working");
+		await r.settled();
+		server.setStatus("w2:p1", "done");
+		await r.settled();
+		expect(r.notes.slice(-1)).toMatchObject([{ kind: "settled", state: "done", watch: { paneId: "w2:p1" } }]);
 	});
 
 	it("cola huérfana (C): un vigía con cola al que se hace herdr_unwatch → la cola sigue seguida; el pane cerrado a mano → `dropped` y la suscripción se rehace sin él", async () => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);
-		await r.lifecycle.watchAll([{ watch: { paneId: "w2:p1", agent: "beta", label: "beta", keep: true }, initial: "idle" }]);
+		await r.lifecycle.watchAll([
+			{ watch: { paneId: "w2:p1", agent: "beta", label: "beta", keep: true }, initial: "idle" },
+			{ watch: { paneId: "w2:p2", agent: null, label: "w2:p2", keep: true }, initial: "done" },
+		]);
 		await r.settled();
 		server.setStatus("w2:p1", "blocked");
 		await r.settled();
 		await send(r.client, { to: "beta", text: "uno" }, { env: r.env, lifecycle: r.lifecycle });
 		expect(r.lifecycle.unwatch("beta")).toMatchObject({ paneId: "w2:p1" });
-		expect(r.lifecycle.watchedPaneIds()).toEqual(["w2:p1"]);
+		expect([...new Set(r.lifecycle.watchedPaneIds())]).toEqual(["w2:p2", "w2:p1"]);
 		server.removePane("w2:p1");
 		await r.settled();
 		expect(r.notes.map((n) => n.kind)).toEqual(["blocked", "dropped"]);
-		expect(r.lifecycle.watchedPaneIds()).toEqual([]);
+		expect(r.lifecycle.watchedPaneIds()).toEqual(["w2:p2"]);
 		await r.settled();
 		expect(server.subscriptions.length).toBeGreaterThan(0);
 		expect(server.subscriptions.flat().map((s) => s.pane_id)).not.toContain("w2:p1");
+		// The feed is ALIVE: a status change of the other watched pane still reaches the lifecycle after the resubscription.
+		server.setStatus("w2:p2", "working");
+		await r.settled();
+		server.setStatus("w2:p2", "done");
+		await r.settled();
+		expect(r.notes.slice(-1)).toMatchObject([{ kind: "settled", state: "done", watch: { paneId: "w2:p2" } }]);
 	});
 
 	it("un receptor blocked con cola que pasa directamente a done (el humano rechazó su tool y el working fue demasiado breve para verlo) → la cola se entrega igual: done acepta prompts (ruling: antes quedaba para siempre, sin evento ni aviso)", async () => {
@@ -361,6 +378,10 @@ describe("herdr_send: interrupt", () => {
 			"[t-blq] interrupted — el abort asentó el turno sin retomar; el despacho sigue vivo. El enter automático no se envió: el receptor está blocked (espera aprobación o input de un humano). Verificado en vivo: el mensaje encolado queda en el editor del receptor, sin enviar — un enter (herdr_keys) lo envía como turno nuevo, o edítalo en su pane.",
 		);
 		expect(r.registry.get("t-blq")?.status).toBe("live");
+		// The grace is spent with its notice: a change of that pane still inside the window is just a change (no second `interrupted`).
+		server.setStatus(d.paneId, "blocked");
+		await r.settled();
+		expect(r.notes.map((n) => n.kind)).toEqual(["interrupted", "blocked"]);
 	});
 
 	it("si el enter automático falla (herdr lo rechaza) → `interrupted` honesto con el error: nada se pierde, el mensaje sigue en el editor", async () => {
@@ -438,7 +459,7 @@ describe("herdr_send: interrupt", () => {
 		server.setStatus("w2:p1", "blocked");
 		const blocked = await send(r.client, { to: "beta", text: "b", interrupt: true }, { env: r.env, lifecycle: r.lifecycle });
 		expect(blocked.outcome).toBe("queued");
-		expect(blocked.text).toMatch(/^Enviado a beta \(w2:p1, blocked\): en cola — .*se entrega en cuanto pase a idle\|working\. interrupt ignorado: beta está blocked, no working/);
+		expect(blocked.text).toMatch(/^Enviado a beta \(w2:p1, blocked\): en cola — .*se entrega en cuanto pase a idle\|working\|done\. interrupt ignorado: beta está blocked, no working/);
 		expect(keys(server)).toEqual([]);
 	});
 
@@ -652,6 +673,7 @@ describe("herdr_ask", () => {
 		server.setStatus("w2:p1", "blocked");
 		const out = await pending;
 		expect(out).toMatchObject({ outcome: "blocked", state: "blocked" });
+		expect(out).not.toHaveProperty("echoFound"); // no echo was looked for: only `answered` carries it
 		expect(out.text).toBe("beta (w2:p1, blocked) está blocked — no respondió: espera aprobación o input de un humano en su pane. Sus últimas líneas:\n\nlisto\nsin warnings");
 	});
 
@@ -662,6 +684,7 @@ describe("herdr_ask", () => {
 		server.setStatus("w2:p1", "working");
 		const out = await ask(r.client, { to: "beta", text: "tarda", timeoutMs: 60 }, { env: r.env, lifecycle: r.lifecycle });
 		expect(out).toMatchObject({ outcome: "timeout", state: "working" });
+		expect(out).not.toHaveProperty("echoFound"); // no echo was looked for: only `answered` carries it
 		expect(out.text).toBe("beta (w2:p1, working) no asentó en 60 ms (estado actual: working). Sus últimas líneas:\n\nlisto\nsin warnings\n\nLa pregunta sigue en su turno; no queda ninguna pregunta en vuelo.");
 		const again = ask(r.client, { to: "beta", text: "otra", timeoutMs: 60 }, { env: r.env, lifecycle: r.lifecycle });
 		await expect(again).resolves.toMatchObject({ outcome: "timeout" });

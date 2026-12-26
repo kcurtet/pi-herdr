@@ -596,7 +596,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Deja un mensaje a otro agente de herdr, SIN esperar respuesta: el texto se teclea en su panel con la trama `[Mensaje de <tú> <tu pane>]` delante. " +
 			"`to` = nombre de agente o pane_id (w1:p2), tal como salen en herdr_status; si no existe, el error lista los agentes. " +
 			"El estado del receptor se verifica antes de teclear: idle|done → turno nuevo; working → steering (lo procesa al terminar la tool call en curso, dentro de ese mismo turno — verificado en vivo: sustituye la consigna que ese turno aún tenía pendiente); " +
-			"blocked o arrancando → `queued`: se entrega en cuanto pase a idle|working (si no lo vigilas, en la próxima llamada a herdr_send/herdr_ask que lo encuentre libre). " +
+			"blocked o arrancando → `queued`: se entrega en cuanto pase a idle|working|done (si no lo vigilas, en la próxima llamada a herdr_send/herdr_ask que lo encuentre libre). " +
 			"`interrupt: true` SOLO actúa si el receptor está verificado working: primero el mensaje, luego `esc` (aborta la tool call en curso) y 5 s de gracia; a un receptor idle/done/blocked jamás se le envía esc. " +
 			"Verificado en vivo (pi 1.12): tras el abort el mensaje queda en el editor del receptor sin enviar; al ver ese asentamiento se le envía un `enter` (solo con el receptor verificado idle|done) y lo procesa como turno nuevo: recibirás `[nombre] interrupt: … recibirás su settled`. Si está blocked o el enter falla, recibes `[nombre] interrupted — …` (el despacho sigue vivo; el mensaje sigue en su editor: un `enter` con herdr_keys lo envía). " +
 			"Trade-off del enter: si un humano había dejado texto tecleado en el editor del receptor, se envía junto con el mensaje. " +
@@ -627,7 +627,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		async execute(_id, params) {
 			const result = await ask(client, params, { env, lifecycle });
 			await rearmFeed();
-			return { content: [{ type: "text", text: result.text }], details: { to: params.to, outcome: result.outcome, target: result.target, paneId: result.paneId, state: result.state, answer: result.answer, echoFound: result.echoFound } };
+			return { content: [{ type: "text", text: result.text }], details: { to: params.to, outcome: result.outcome, target: result.target, paneId: result.paneId, state: result.state, answer: result.answer, ...(result.echoFound !== undefined ? { echoFound: result.echoFound } : {}) } };
 		},
 	});
 

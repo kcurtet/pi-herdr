@@ -9,7 +9,7 @@
  *   - `idle|done|working` → the prompt goes now: `delivered`;
  *   - `blocked` or still launching (`agent.prompt` would answer `agent_blocked` /
  *     `agent_not_ready`, sending nothing) → the message waits in the queue the
- *     lifecycle keeps per receiver: `queued`, delivered on its next `idle|working`.
+ *     lifecycle keeps per receiver: `queued`, delivered on its next `idle|working|done`.
  *
  * `interrupt: true` only acts on a receiver VERIFIED working: the prompt first (it
  * stays inside), then `esc` (abort of the tool call in course) and a grace period
@@ -141,7 +141,7 @@ function deliveredText(receiver: Receiver, state: AgentStatus): string {
 function queuedText(receiver: Receiver, state: AgentStatus, why: string): string {
 	const detail =
 		why === "blocked" ? "está blocked (espera aprobación o input de un humano)" : why === "arrancando" ? "está arrancando (aún no acepta prompts)" : `herdr no tecleó nada (${why})`;
-	return `Enviado a ${describeState(receiver, state)}: en cola — ${detail}; se entrega en cuanto pase a idle|working.`;
+	return `Enviado a ${describeState(receiver, state)}: en cola — ${detail}; se entrega en cuanto pase a idle|working|done.`;
 }
 
 /**

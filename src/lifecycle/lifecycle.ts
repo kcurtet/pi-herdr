@@ -166,7 +166,7 @@ export interface DispatchLifecycle {
 	watches(): Watch[];
 	/**
 	 * `herdr_send` to a receiver that could not take the message (#40): it waits in the queue until the
-	 * receiver's next `idle|working` (watched from now on: delivery rides its transitions) — or the
+	 * receiver's next `idle|working|done` (watched from now on: delivery rides its transitions) — or the
 	 * next call that finds it free (`deliverQueued`). `status` is the state herdr just verified.
 	 */
 	queue(input: { message: PendingMessage; status: AgentStatus }): void;
@@ -246,20 +246,20 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		 * error) re-queues a message herdr may have typed after all: the next delivery types it again, and the receiver
 		 * can get it twice — accepted, since dropping a message on a guess is worse.
 		 */
-		let stopped: unknown;
+		let stopped: { err: unknown } | undefined;
 		for (const message of waiting) {
 			try {
 				await client.promptAgent({ target: message.target, text: message.text });
 				delivered.push(message);
 			} catch (err) {
 				stayed.push(...waiting.slice(delivered.length));
-				stopped = err;
+				stopped = { err };
 				break;
 			}
 		}
 		const rest = waiting.length - delivered.length;
 		if (stopped !== undefined) {
-			const err: unknown = stopped;
+			const err: unknown = stopped.err;
 			if (err instanceof HerdrMethodError && !NOT_FREE.has(err.code)) {
 				// No receiver behind the target any more (agent gone, pane closed by hand): nothing will ever take them.
 				stayed.length = 0;
@@ -480,6 +480,8 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 				const resumed = await resumeInterrupted(transition.paneId, target, verified);
 				for (const rec of records) deps.emit({ kind: "interrupted", agent: rec.agent, content: resumed === true ? interruptResumedNotice(rec.agent) : interruptedNotice(rec.agent, resumed.why) });
 				if (watch) deps.emit({ kind: "interrupted", watch, content: resumed === true ? watchInterruptResumedNotice(watchHeader(watch)) : watchInterruptedNotice(watchHeader(watch), resumed.why) });
+				// The grace is spent with its notice: nothing later on that pane is judged by it (the `enter`'s turn counts from its own `working`).
+				graces.delete(transition.paneId);
 				return;
 			}
 		} else {
