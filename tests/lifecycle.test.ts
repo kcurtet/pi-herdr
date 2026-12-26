@@ -66,7 +66,7 @@ function harness(server: FakeHerdr, opts: { reconnectDelaysMs?: number[] } = {})
 async function dispatchedTab(h: Harness, opts: { name?: string; keepOpen?: boolean } = {}): Promise<{ name: string; paneId: string; tabId: string }> {
 	const name = opts.name ?? "t-uno";
 	const created = await h.client.createTab({ cwd: "/tmp", label: name, workspaceId: "w1" });
-	const initial = await h.client.startAgent({ name, kind: "pi", paneId: created.paneId, args: [] });
+	const initial = await h.client.startAgent({ name, kind: "pi", paneId: created.paneId, args: [], timeoutMs: 60_000 });
 	h.lifecycle.register({
 		record: { agent: name, taskId: "hd-1", topology: "tab", targetId: created.tabId, paneId: created.paneId, tabId: created.tabId, workspaceId: "w1", cwd: "/tmp", keepOpen: opts.keepOpen ?? false, createdAt: 0, kind: "pi", title: "responde solo OK" },
 		initial,
@@ -209,7 +209,7 @@ describe("lifecycle: blocked / gone / blip / no-working", () => {
 		fake = await startFakeHerdr();
 		const h = harness(fake);
 		const created = await h.client.createTab({ cwd: "/tmp", label: "t-blocked", workspaceId: "w1" });
-		await h.client.startAgent({ name: "t-blocked", kind: "pi", paneId: created.paneId, args: [] });
+		await h.client.startAgent({ name: "t-blocked", kind: "pi", paneId: created.paneId, args: [], timeoutMs: 60_000 });
 		fake.setStatus(created.paneId, "blocked");
 		h.lifecycle.register({
 			record: { agent: "t-blocked", taskId: "hd-1", topology: "tab", targetId: created.tabId, paneId: created.paneId, tabId: created.tabId, workspaceId: "w1", cwd: "/tmp", keepOpen: false, createdAt: 0, kind: "pi", title: "x" },

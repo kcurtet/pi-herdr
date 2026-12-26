@@ -46,11 +46,23 @@ export interface StartAgentOptions {
 	paneId: string;
 	/** Extra argv for the agent's CLI, verbatim after the kind's binary. */
 	args: string[];
+	/** How long herdr waits for the agent to become interactive before answering (schema: 3000..300000). */
+	timeoutMs: number;
 }
 
-/** `agent.start {name, kind, pane_id, args}` → `{agent, argv}`; the pane must be at a shell prompt. */
+/**
+ * `agent.start {name, kind, pane_id, args, timeout_ms}` → `{agent, argv}`; the pane must be at a shell prompt.
+ * Without `timeout_ms` herdr answers at once with `launch_pending: true` and the agent never
+ * becomes promptable (verified live); with it, herdr waits for interactive readiness.
+ */
 export async function startAgent(transport: Transport, opts: StartAgentOptions): Promise<AgentInfo> {
-	const result: unknown = await transport.request("agent.start", { name: opts.name, kind: opts.kind, pane_id: opts.paneId, args: opts.args });
+	const result: unknown = await transport.request("agent.start", {
+		name: opts.name,
+		kind: opts.kind,
+		pane_id: opts.paneId,
+		args: opts.args,
+		timeout_ms: opts.timeoutMs,
+	});
 	if (!isRecord(result)) {
 		throw HerdrToolsError.validation("herdr agent.start", `respuesta malformada (esperado agent_started.agent): ${peek(result)}`);
 	}

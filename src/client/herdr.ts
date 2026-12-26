@@ -33,6 +33,7 @@ export interface HerdrClient {
 	closeTab(tabId: string): Promise<void>;
 	closePane(paneId: string): Promise<void>;
 	closeWorkspace(workspaceId: string): Promise<void>;
+	/** Waits (≤ `timeoutMs`) for the agent to be interactive; rejects with `agent_not_ready` & co. otherwise. */
 	startAgent(opts: StartAgentOptions): Promise<AgentInfo>;
 	/** Rejects with `HerdrMethodError` code `agent_blocked` when the agent is blocked (nothing was sent). */
 	promptAgent(opts: PromptAgentOptions): Promise<AgentInfo>;
@@ -49,9 +50,15 @@ export interface HerdrClientDeps {
 	events?: EventTransport;
 }
 
+/** `agent.start` waits for the agent's interactive readiness: far longer than a control command. */
+export const AGENT_START_TIMEOUT_MS = 60_000;
+const START_TRANSPORT_TIMEOUT_MS = AGENT_START_TIMEOUT_MS + 30_000;
+
 export function createClient(deps: HerdrClientDeps): HerdrClient {
 	const { env } = deps;
 	const transport = deps.transport ?? socketTransport({ socketPath: env.HERDR_SOCKET_PATH });
+	// Same socket, longer deadline: only `agent.start` goes through it.
+	const slowTransport = deps.transport ?? socketTransport({ socketPath: env.HERDR_SOCKET_PATH, timeoutMs: START_TRANSPORT_TIMEOUT_MS });
 	const events = deps.events ?? socketEventTransport({ socketPath: env.HERDR_SOCKET_PATH });
 	let pong: Pong | undefined;
 
@@ -86,7 +93,7 @@ export function createClient(deps: HerdrClientDeps): HerdrClient {
 		closeTab: (tabId) => guarded(() => closeTarget(transport, { topology: "tab", id: tabId })),
 		closePane: (paneId) => guarded(() => closeTarget(transport, { topology: "pane", id: paneId })),
 		closeWorkspace: (workspaceId) => guarded(() => closeTarget(transport, { topology: "workspace", id: workspaceId })),
-		startAgent: (opts) => guarded(() => startAgent(transport, opts)),
+		startAgent: (opts) => guarded(() => startAgent(slowTransport, opts)),
 		promptAgent: (opts) => guarded(() => promptAgent(transport, opts)),
 		subscribe: (subscriptions, handlers) => events.open({ subscriptions, handlers }),
 	};

@@ -395,7 +395,9 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		}
 		const args = Array.isArray(params.args) ? params.args.map(String) : [];
 		const info = agent(name, kind, paneId, target.workspace_id, target.tab_id, target.cwd ?? null, "idle", null);
-		info.interactive_ready = true;
+		// Like the live server: only a request with `timeout_ms` waits for interactive readiness.
+		info.interactive_ready = typeof params.timeout_ms === "number";
+		info.launch_pending = !info.interactive_ready;
 		info.state_change_seq = 0;
 		info.completion_seq = null;
 		target.agent = kind;
@@ -411,6 +413,9 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 	function promptAgent(params: Record<string, unknown>): FakeReply {
 		const found = state.snapshot.agents.find((a) => a.pane_id === params.target || a.name === params.target);
 		if (!found) return { error: { code: "agent_not_found", message: `agent target ${String(params.target)} not found` } };
+		if (found.launch_pending) {
+			return { error: { code: "agent_not_ready", message: `agent ${found.name ?? found.pane_id} is not an active named agent` } };
+		}
 		if (found.agent_status === "blocked") {
 			return { error: { code: "agent_blocked", message: `agent ${found.name ?? found.pane_id} is blocked (waiting for approval or input); prompt not sent` } };
 		}

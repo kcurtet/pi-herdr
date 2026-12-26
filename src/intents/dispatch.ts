@@ -8,7 +8,7 @@
  * fails too the error names BOTH failures — a tab left open silently is worse
  * than a long message.
  */
-import { AGENT_BLOCKED, type HerdrClient } from "../client/herdr.ts";
+import { AGENT_BLOCKED, AGENT_START_TIMEOUT_MS, type HerdrClient } from "../client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, Topology } from "../herdr-types.ts";
 import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
@@ -24,16 +24,16 @@ export const DISPATCH_TOPOLOGIES = ["tab", "pane", "workspace"] as const;
  * `tab.create` / `pane.split` / `workspace.create` answer before the pane's shell
  * is up; `agent.start` on such a pane answers `agent_pane_busy — … is not an
  * available shell` (verified live, herdr 0.9.5). Bounded retry until it is.
+ * `agent.start` carries `timeout_ms` so herdr waits for interactive readiness.
  */
 export const PANE_BUSY_CODE = "agent_pane_busy";
 export const PANE_READY_RETRY_MS = 250;
 export const PANE_READY_WAIT_MS = 15_000;
 
 /**
- * The socket `agent.start` answers as soon as the process is launched (agent
- * still `unknown`, `launch_pending`); `agent.prompt` on it answers
- * `agent_not_ready — … is not an active named agent` (verified live) while pi
- * boots. Nothing was sent, so the prompt is retried until the agent is ready.
+ * Safety net around `agent.prompt`: while an agent is not yet an active named
+ * agent herdr answers `agent_not_ready` and sends nothing (verified live). The
+ * prompt is retried until it is accepted.
  */
 export const AGENT_NOT_READY_CODE = "agent_not_ready";
 export const PROMPT_RETRY_MS = 300;
@@ -101,7 +101,7 @@ export async function dispatch(client: HerdrClient, args: DispatchArgs, env: Dis
 	let initial: AgentInfo;
 	let initialBlocked = false;
 	try {
-		started = await startWhenPaneReady(client, { name, kind: plan.kind, paneId: created.paneId, args: [] }, env.paneReadyWaitMs ?? PANE_READY_WAIT_MS);
+		started = await startWhenPaneReady(client, { name, kind: plan.kind, paneId: created.paneId, args: [], timeoutMs: AGENT_START_TIMEOUT_MS }, env.paneReadyWaitMs ?? PANE_READY_WAIT_MS);
 		initial = await promptWhenReady(client, { target: name, text: plan.task }, env.promptWaitMs ?? PROMPT_WAIT_MS);
 	} catch (err) {
 		if (err instanceof HerdrMethodError && err.code === AGENT_BLOCKED && started) {
@@ -197,7 +197,7 @@ function targetOf(topology: Topology, created: { paneId: string; tabId: string; 
 	return topology === "tab" ? created.tabId : topology === "pane" ? created.paneId : created.workspaceId;
 }
 
-async function startWhenPaneReady(client: HerdrClient, opts: { name: string; kind: string; paneId: string; args: string[] }, waitMs: number): Promise<AgentInfo> {
+async function startWhenPaneReady(client: HerdrClient, opts: Parameters<HerdrClient["startAgent"]>[0], waitMs: number): Promise<AgentInfo> {
 	const deadline = Date.now() + waitMs;
 	for (;;) {
 		try {

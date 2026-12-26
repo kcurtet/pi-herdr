@@ -86,7 +86,7 @@ describe("herdr_dispatch: tracer bullet (tab)", () => {
 			"events.subscribe", // the feed re-arms after a successful tool call, now with this pane's status
 		]);
 		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "responde-solo", workspace_id: "w1", focus: false });
-		expect(fake.requests[3]?.params).toEqual({ name: "responde-solo", kind: "pi", pane_id: result.paneId, args: [] });
+		expect(fake.requests[3]?.params).toEqual({ name: "responde-solo", kind: "pi", pane_id: result.paneId, args: [], timeout_ms: 60_000 });
 		expect(fake.requests[4]?.params).toEqual({ target: "responde-solo", text: "responde solo OK" });
 		expect(r.registry.get("responde-solo")).toMatchObject({ status: "live", topology: "tab", targetId: result.tabId, paneId: result.paneId, title: "responde solo OK" });
 		await r.settled();

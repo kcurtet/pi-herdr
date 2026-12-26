@@ -104,8 +104,8 @@ describe("agent.start / agent.prompt against the fake server", () => {
 		fake = await startFakeHerdr();
 		const c = client(fake);
 		const { paneId } = await c.createTab({ cwd: "/tmp", label: "x", workspaceId: "w1" });
-		const agent = await c.startAgent({ name: "t-uno", kind: "pi", paneId, args: [] });
-		expect(fake.requests[2]?.params).toEqual({ name: "t-uno", kind: "pi", pane_id: paneId, args: [] });
+		const agent = await c.startAgent({ name: "t-uno", kind: "pi", paneId, args: [], timeoutMs: 60_000 });
+		expect(fake.requests[2]?.params).toEqual({ name: "t-uno", kind: "pi", pane_id: paneId, args: [], timeout_ms: 60_000 });
 		expect(agent).toMatchObject({ name: "t-uno", agent: "pi", pane_id: paneId, agent_status: "idle", interactive_ready: true });
 	});
 
@@ -113,7 +113,7 @@ describe("agent.start / agent.prompt against the fake server", () => {
 		fake = await startFakeHerdr();
 		const c = client(fake);
 		const { paneId } = await c.createTab({ cwd: "/tmp", label: "x", workspaceId: "w1" });
-		await c.startAgent({ name: "t-uno", kind: "pi", paneId, args: [] });
+		await c.startAgent({ name: "t-uno", kind: "pi", paneId, args: [], timeoutMs: 60_000 });
 		const agent = await c.promptAgent({ target: "t-uno", text: "responde solo OK" });
 		expect(fake.requests[3]?.params).toEqual({ target: "t-uno", text: "responde solo OK" });
 		expect(agent.name).toBe("t-uno");
@@ -123,7 +123,7 @@ describe("agent.start / agent.prompt against the fake server", () => {
 		fake = await startFakeHerdr();
 		const c = client(fake);
 		const { paneId } = await c.createTab({ cwd: "/tmp", label: "x", workspaceId: "w1" });
-		await c.startAgent({ name: "t-uno", kind: "pi", paneId, args: [] });
+		await c.startAgent({ name: "t-uno", kind: "pi", paneId, args: [], timeoutMs: 60_000 });
 		fake.setStatus(paneId, "blocked");
 		const err = await c.promptAgent({ target: "t-uno", text: "hola" }).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrMethodError);
@@ -135,7 +135,7 @@ describe("agent.start / agent.prompt against the fake server", () => {
 		fake = await startFakeHerdr();
 		const c = client(fake);
 		const { paneId } = await c.createTab({ cwd: "/tmp", label: "x", workspaceId: "w1" });
-		await expect(c.startAgent({ name: "beta", kind: "pi", paneId, args: [] })).rejects.toThrow(/agent_name_taken/);
+		await expect(c.startAgent({ name: "beta", kind: "pi", paneId, args: [], timeoutMs: 60_000 })).rejects.toThrow(/agent_name_taken/);
 	});
 });
 
