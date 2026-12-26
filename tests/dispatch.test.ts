@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { HerdrToolsError } from "../src/errors.ts";
 import { closeDispatches } from "../src/intents/close.ts";
-import { dispatch, planDispatch } from "../src/intents/dispatch.ts";
+import { dispatch, PANE_READY_RETRY_MS, planDispatch } from "../src/intents/dispatch.ts";
 import { slugify, withSuffix } from "../src/intents/names.ts";
 import { createLifecycle, type DispatchNotification } from "../src/lifecycle/lifecycle.ts";
 import { DispatchRegistry } from "../src/lifecycle/registry.ts";
@@ -33,8 +33,10 @@ interface Rig {
 	settled(ms?: number): Promise<void>;
 }
 
-function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}): Rig {
-	const herdrEnv = { ...IN_HERDR, ...env, HERDR_SOCKET_PATH: server.socketPath };
+function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: { paneReadyWaitMs?: number } = {}): Rig {
+	const { paneReadyWaitMs } = opts;
+	const herdrOverrides = env;
+	const herdrEnv = { ...IN_HERDR, ...herdrOverrides, HERDR_SOCKET_PATH: server.socketPath };
 	const client = createClient({ env: herdrEnv });
 	const registry = new DispatchRegistry();
 	const notes: DispatchNotification[] = [];
@@ -52,7 +54,7 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}): R
 		registry,
 		notes,
 		env: herdrEnv,
-		run: (args) => dispatch(client, args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed }),
+		run: (args) => dispatch(client, args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed, paneReadyWaitMs }),
 		plan: (args) => planDispatch(args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed }),
 		close: (args) => closeDispatches(client, lifecycle, registry, args),
 		async until(count) {
@@ -256,6 +258,23 @@ describe("herdr_dispatch: rollback", () => {
 		);
 		expect(fake.requests.filter((q) => q.method === "tab.close").map((q) => q.params)).toEqual([{ tab_id: "w1:t2" }]);
 		expect(r.registry.live()).toEqual([]);
+	});
+
+	it("agent.start → agent_pane_busy (shell aún no listo) → reintenta y despacha; el agotamiento hace rollback", async () => {
+		fake = await startFakeHerdr();
+		fake.failOnce("agent.start", { code: "agent_pane_busy", message: "agent target pane w1:p3 is not an available shell" });
+		const r = rig(fake);
+		const result = await r.run({ task: "uno dos tres" });
+		expect(result.agent).toBe("uno-dos-tres");
+		expect(fake.requests.filter((q) => q.method === "agent.start")).toHaveLength(2);
+		expect(r.registry.get("uno-dos-tres")?.status).toBe("live");
+		// exhausted: every attempt busy → rollback (short wait for the test)
+		const again = rig(fake, {}, { paneReadyWaitMs: 300 });
+		fake.on("agent.start", () => ({ error: { code: "agent_pane_busy", message: "busy" } }));
+		const started = Date.now();
+		await expect(again.run({ task: "a b c" })).rejects.toThrow(/herdr agent\.start: agent_pane_busy — busy; tab w1:t3 cerrado$/);
+		expect(Date.now() - started).toBeGreaterThanOrEqual(300 - PANE_READY_RETRY_MS);
+		expect(fake.requests.filter((q) => q.method === "tab.close")).toHaveLength(1);
 	});
 
 	it("agent.prompt falla → rollback; si el close TAMBIÉN falla, el error menciona ambos", async () => {

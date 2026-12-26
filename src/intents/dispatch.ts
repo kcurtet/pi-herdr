@@ -19,6 +19,15 @@ import { assertValidName, resolveAgentName } from "./names.ts";
 import { assertDirectory, effectiveTask, taskTitle } from "./task.ts";
 
 export const DISPATCH_TOPOLOGIES = ["tab", "pane", "workspace"] as const;
+
+/**
+ * `tab.create` / `pane.split` / `workspace.create` answer before the pane's shell
+ * is up; `agent.start` on such a pane answers `agent_pane_busy — … is not an
+ * available shell` (verified live, herdr 0.9.5). Bounded retry until it is.
+ */
+export const PANE_BUSY_CODE = "agent_pane_busy";
+export const PANE_READY_RETRY_MS = 250;
+export const PANE_READY_WAIT_MS = 15_000;
 export const DEFAULT_KIND = "pi";
 
 /** Pi CLI flags: built in #39 (and worktree/setup in #38). Accepted nowhere yet, so they are refused honestly. */
@@ -42,6 +51,8 @@ export interface DispatchEnv {
 	registry: DispatchRegistry;
 	lifecycle: DispatchLifecycle;
 	feed: InvalidationFeed;
+	/** How long `agent.start` is retried while the pane's shell is not up yet (tests shorten it). */
+	paneReadyWaitMs?: number;
 }
 
 export interface DispatchResult {
@@ -78,7 +89,7 @@ export async function dispatch(client: HerdrClient, args: DispatchArgs, env: Dis
 	let initial: AgentInfo;
 	let initialBlocked = false;
 	try {
-		started = await client.startAgent({ name, kind: plan.kind, paneId: created.paneId, args: [] });
+		started = await startWhenPaneReady(client, { name, kind: plan.kind, paneId: created.paneId, args: [] }, env.paneReadyWaitMs ?? PANE_READY_WAIT_MS);
 		initial = await client.promptAgent({ target: name, text: plan.task });
 	} catch (err) {
 		if (err instanceof HerdrMethodError && err.code === AGENT_BLOCKED && started) {
@@ -172,6 +183,18 @@ async function createTopology(
 
 function targetOf(topology: Topology, created: { paneId: string; tabId: string; workspaceId: string }): string {
 	return topology === "tab" ? created.tabId : topology === "pane" ? created.paneId : created.workspaceId;
+}
+
+async function startWhenPaneReady(client: HerdrClient, opts: { name: string; kind: string; paneId: string; args: string[] }, waitMs: number): Promise<AgentInfo> {
+	const deadline = Date.now() + waitMs;
+	for (;;) {
+		try {
+			return await client.startAgent(opts);
+		} catch (err) {
+			if (!(err instanceof HerdrMethodError) || err.code !== PANE_BUSY_CODE || Date.now() + PANE_READY_RETRY_MS > deadline) throw err;
+			await new Promise((resolve) => setTimeout(resolve, PANE_READY_RETRY_MS));
+		}
+	}
 }
 
 async function currentAgent(client: HerdrClient, name: string): Promise<AgentInfo | undefined> {
