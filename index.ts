@@ -38,7 +38,9 @@ const StatusParams = Type.Object(
 const ReadParams = Type.Object(
 	{
 		target: Type.String({ description: "Nombre de agente o pane_id (w1:p2), tal como salen en herdr_status." }),
-		lines: Type.Optional(Type.Integer({ minimum: 0, description: `Últimas N líneas limpias (default ${READ_DEFAULT_LINES}).` })),
+		lines: Type.Optional(
+			Type.Integer({ minimum: 0, description: `Últimas N líneas limpias (default ${READ_DEFAULT_LINES}; 0 = nada, sin petición).` }),
+		),
 		source: Type.Optional(
 			Type.String({
 				description: "Válido para nombres de agente y pane_ids (default recent_unwrapped; visible = pantalla visible). Valores: visible|recent|recent_unwrapped|detection.",
@@ -61,7 +63,9 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	const client: HerdrClient = createClient({ env });
 
 	// Outside herdr (or with a mismatched protocol): visible warning, no turn.
-	// Any other failure is surfaced too — a throw here is swallowed by pi's runner.
+	// Any other failure is surfaced the same way: in pi 1.12.0 `runner.emit` captures a
+	// throw from a handler and forwards it to `emitError` — not lost, but it never reaches
+	// the user as a visible message.
 	// Registered in an event handler — sendMessage is a stub until pi binds the core.
 	pi.on("session_start", async () => {
 		try {
