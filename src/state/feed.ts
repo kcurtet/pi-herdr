@@ -64,6 +64,8 @@ export interface FeedOptions {
 	stableMs?: number;
 	/** A line herdr pushed that the protocol does not promise: reported, never acted upon. */
 	onNotice?: (reason: string) => void;
+	/** An `onInvalidate` that rejected (the snapshot re-read failed): reported, never swallowed. */
+	onError?: (err: unknown) => void;
 }
 
 export interface InvalidationFeed {
@@ -72,7 +74,10 @@ export interface InvalidationFeed {
 	start(): Promise<void>;
 	/** The subscription set may have changed: reconnects if it did. */
 	refresh(): void;
-	/** After a successful tool call: a dead or idle feed starts over; an alive one is left alone. */
+	/**
+	 * After a successful tool call (herdr just answered): a dead or idle feed starts over, one
+	 * waiting out its backoff retries now; a subscribed or connecting one is left alone.
+	 */
 	ensureRunning(): Promise<void>;
 	stop(): void;
 }
@@ -95,11 +100,15 @@ export function createInvalidationFeed(opts: FeedOptions): InvalidationFeed {
 	/** A rejected handshake is being recovered (snapshot re-read in flight): `refresh()` must not open meanwhile. */
 	let recovering = false;
 
+	function onError(err: unknown): void {
+		opts.onError?.(err);
+	}
+
 	function invalidate(signal: string): void {
 		if (debounceTimer) return;
 		debounceTimer = setTimeout(() => {
 			debounceTimer = undefined;
-			opts.onInvalidate(signal);
+			void Promise.resolve().then(() => opts.onInvalidate(signal)).catch(onError);
 		}, debounceMs);
 	}
 
@@ -158,8 +167,9 @@ export function createInvalidationFeed(opts: FeedOptions): InvalidationFeed {
 		state = "reconnecting";
 		try {
 			await opts.onInvalidate("handshake_rejected");
-		} catch {
-			// The lifecycle reports its own failures (onError); the retry goes on with the set it leaves.
+		} catch (err) {
+			// Reported, not swallowed: the retry goes on with whatever set the re-read left behind.
+			onError(err);
 		} finally {
 			recovering = false;
 		}

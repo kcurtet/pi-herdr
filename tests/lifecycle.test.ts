@@ -419,6 +419,41 @@ describe("lifecycle: feed", () => {
 		expect(reads()).toBe(n + 1);
 	});
 
+	it("a successful tool call during the backoff retries at once — the delay is not waited (ensureRunning since 615eb89)", async () => {
+		const failingTransport = (): { events: EventTransport; opens: () => number } => {
+			let opens = 0;
+			return {
+				opens: () => opens,
+				events: {
+					open() {
+						opens++;
+						return { started: Promise.reject(new Error("socket inaccesible — ENOENT")), close: () => {} };
+					},
+				},
+			};
+		};
+		const pong = { request: async () => ({ type: "pong", version: "0.9.5", protocol: 22 }) };
+		// A backoff far longer than the test: only an immediate retry can be observed.
+		const slow = failingTransport();
+		const feed = createInvalidationFeed({ client: createClient({ env: { ...IN_HERDR }, transport: pong, events: slow.events }), subscriptions: () => GLOBAL_SUBSCRIPTIONS, onInvalidate: () => {}, reconnectDelaysMs: [60_000, 60_000] });
+		feeds.push(feed);
+		await expect(feed.start()).rejects.toThrow("ENOENT");
+		expect(feed.state).toBe("reconnecting");
+		expect(slow.opens()).toBe(1);
+		const started = Date.now();
+		await expect(feed.ensureRunning()).rejects.toThrow("ENOENT"); // herdr just answered a tool call: retry NOW
+		expect(slow.opens()).toBe(2);
+		expect(Date.now() - started).toBeLessThan(5_000);
+		expect(feed.state).toBe("reconnecting");
+		// Control: without the tool call the same wait leaves the counter untouched.
+		const control = failingTransport();
+		const quiet = createInvalidationFeed({ client: createClient({ env: { ...IN_HERDR }, transport: pong, events: control.events }), subscriptions: () => GLOBAL_SUBSCRIPTIONS, onInvalidate: () => {}, reconnectDelaysMs: [60_000, 60_000] });
+		feeds.push(quiet);
+		await expect(quiet.start()).rejects.toThrow("ENOENT");
+		await new Promise((r) => setTimeout(r, 100));
+		expect(control.opens()).toBe(1);
+	});
+
 	it("a herdr that never answers: bounded attempts, then `dead` — no retry loop; ensureRunning() revives it", async () => {
 		let opens = 0;
 		const events: EventTransport = {
@@ -469,6 +504,57 @@ describe("lifecycle: feed", () => {
 		await waitUntil(() => feed.state === "dead", "dead once the earned-back attempts are spent");
 		expect(conns).toHaveLength(5); // 1 + 2 + 2: no attempt forgiven without stability, two earned back
 		feed.stop();
+	});
+});
+
+describe("lifecycle: refresh cycle and feed error reporting", () => {
+	it("invalidate() during a read returns the promise of the cycle in progress, resolved after the extra read", async () => {
+		fake = await startFakeHerdr();
+		const slow = (ms: number) => async () => {
+			await new Promise((r) => setTimeout(r, ms));
+			return { result: { type: "session_snapshot", snapshot: sampleSnapshot() } };
+		};
+		fake.on("session.snapshot", slow(60));
+		const h = harness(fake);
+		const reads = () => fake!.requests.filter((r) => r.method === "session.snapshot").length;
+		const first = h.lifecycle.invalidate();
+		const during = h.lifecycle.invalidate(); // lands mid-read
+		const third = h.lifecycle.invalidate();
+		let resolved = 0;
+		void first.then(() => resolved++);
+		await new Promise((r) => setTimeout(r, 20));
+		expect(resolved).toBe(0); // the mid-read signal asked for one more read: nothing resolves before it
+		await Promise.all([first, during, third]);
+		expect(reads()).toBe(2);
+		expect(h.lifecycle.watchedPaneIds()).toEqual([]);
+	});
+
+	it("an onInvalidate that rejects reaches onError (debounced path and handshake-rejection path), never swallowed", async () => {
+		fake = await startFakeHerdr();
+		const errors: unknown[] = [];
+		const client = createClient({ env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath } });
+		let rejectNext = false;
+		const feed = createInvalidationFeed({
+			client,
+			subscriptions: () => GLOBAL_SUBSCRIPTIONS,
+			onInvalidate: () => (rejectNext ? Promise.reject(new Error("snapshot boom")) : undefined),
+			onError: (e) => errors.push(e),
+			debounceMs: 1,
+			reconnectDelaysMs: [5, 5],
+		});
+		feeds.push(feed);
+		await feed.start();
+		await new Promise((r) => setTimeout(r, 30)); // subscription_started → first (fine) read
+		expect(errors).toEqual([]);
+		rejectNext = true;
+		fake.emitEvent("tab_closed", { type: "tab_closed", tab_id: "wX:t9", workspace_id: "wX" });
+		await new Promise((r) => setTimeout(r, 30));
+		expect(errors.map((e) => (e as Error).message)).toEqual(["snapshot boom"]);
+		// handshake rejected: the re-read rejects too → reported, then the normal backoff applies
+		fake.dropSubscriptions();
+		await new Promise((r) => setTimeout(r, 150));
+		expect(errors.length).toBeGreaterThanOrEqual(2);
+		expect(feed.state).toBe("subscribed");
 	});
 });
 
