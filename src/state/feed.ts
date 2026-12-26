@@ -176,9 +176,17 @@ export function createInvalidationFeed(opts: FeedOptions): InvalidationFeed {
 			if (current && current.key === JSON.stringify(opts.subscriptions())) return;
 			void open().catch(() => {});
 		},
+		/**
+		 * After a successful tool call: a dead or idle feed starts over; one waiting out its
+		 * backoff retries now (herdr just answered); a subscribed/connecting one is left alone.
+		 */
 		async ensureRunning() {
 			if (state === "dead" || state === "idle") attempt = 0;
-			if (state !== "dead" && state !== "idle") return;
+			else if (state !== "reconnecting" || recovering) return;
+			else {
+				clearTimeout(reconnectTimer);
+				reconnectTimer = undefined;
+			}
 			await open();
 		},
 		stop() {

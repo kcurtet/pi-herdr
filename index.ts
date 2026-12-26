@@ -10,6 +10,10 @@
  * Outside herdr the tools are registered all the same and fail with a clear
  * `sin herdr (…)` error; `session_start` warns about it once.
  *
+ * Spec §6.2: every successful tool call re-arms the event feed (`rearmFeed`),
+ * so a feed that could not subscribe — or died — starts over with the next
+ * tool that works.
+ *
  * Lifecycle notifications (#34) are the ONLY messages with `triggerTurn: true`:
  * a dispatched agent's settle/blocked/gone must start a turn of an idle
  * orchestrator. Warnings never do.
@@ -158,6 +162,15 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		pi.sendMessage({ customType: "herdr-tools-error", content, display: true });
 	}
 
+	/** After a successful tool call: the tool's result always stands; a refused subscription is a warning. */
+	async function rearmFeed(): Promise<void> {
+		try {
+			await feed.ensureRunning();
+		} catch (err) {
+			warn(`herdr-tools: suscripción de eventos no disponible — ${withoutPrefix(err)}; los eventos de los despachos pueden no llegar (se reintenta en cada tool call)`);
+		}
+	}
+
 	pi.on("session_start", async () => {
 		try {
 			await client.ensureAvailable();
@@ -173,7 +186,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			return;
 		}
 		// The global subscription (§6.2): every event re-reads the snapshot. A herdr that
-		// refuses it is reported once; the feed retries with every successful tool call.
+		// refuses it is reported once; every successful tool call re-arms the feed (rearmFeed).
 		try {
 			await feed.start();
 		} catch (err) {
@@ -207,6 +220,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		parameters: StatusParams,
 		async execute(_id, params) {
 			const text = await status(client, params, { home });
+			await rearmFeed();
 			return { content: [{ type: "text", text }], details: { scope: params.scope ?? null, lines: params.lines ?? STATUS_DEFAULT_LINES } };
 		},
 	});
@@ -224,6 +238,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		parameters: ReadParams,
 		async execute(_id, params) {
 			const text = await readAgentOutput(client, params);
+			await rearmFeed();
 			return { content: [{ type: "text", text }], details: { target: params.target, lines: params.lines ?? READ_DEFAULT_LINES } };
 		},
 	});
@@ -260,6 +275,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		parameters: CloseParams,
 		async execute(_id, params) {
 			const text = await closeDispatches(client, lifecycle, registry, params);
+			await rearmFeed();
 			return { content: [{ type: "text", text }], details: { targets: params.targets } };
 		},
 	});

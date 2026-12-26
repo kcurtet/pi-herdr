@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import extension, { NOTIFICATION_TYPE } from "../index.ts";
+import { HerdrUnavailableError } from "../src/errors.ts";
+import { socketTransport, type Transport } from "../src/transport/socket.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 
 interface Registered {
@@ -179,6 +181,32 @@ describe("extension glue", () => {
 		const rd = await f.tools.get("herdr_read")!.execute("c2", { target: "alpha", lines: 2 });
 		expect(rd.content[0]?.text).toBe("todo listo\n186 passed");
 		expect(fake.requests.filter((r) => r.method === "agent.read").length).toBe(4); // 3 from status + 1 from read
+	});
+
+	it("the feed is re-armed after EVERY successful tool call (spec §6.2): idle after a herdr-less start → the next status/read/close subscribes; a refused re-arm is a warning, the tool's result stands", async () => {
+		fake = await startFakeHerdr();
+		let down = true;
+		const real = socketTransport({ socketPath: fake.socketPath });
+		const transport: Transport = { request: (method, params) => (down ? Promise.reject(new HerdrUnavailableError("socket inaccesible — ENOENT")) : real.request(method, params)) };
+		const f = fakePi();
+		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/tmp", transport });
+		await f.emit("session_start");
+		// herdr was not there at startup: one notice, no subscription attempted, the feed stays idle
+		expect(f.sent.map((s) => s.message.content)).toEqual(["herdr-tools: sin herdr (socket inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch y herdr_close devolverán este error."]);
+		expect(fake.requests.some((r) => r.method === "events.subscribe")).toBe(false);
+		down = false;
+		fake.failOnce("events.subscribe", { code: "invalid_request", message: "nope" });
+		const st = await f.tools.get("herdr_status")!.execute("c1", { lines: 0 });
+		expect(st.content[0]?.text).toContain('workspace w1 "pi-herdr" (focused)'); // the result stands
+		expect(f.sent).toHaveLength(2);
+		expect(f.sent[1]?.message.content).toMatch(/^herdr-tools: suscripción de eventos no disponible — herdr events\.subscribe: invalid_request — nope; los eventos de los despachos pueden no llegar \(se reintenta en cada tool call\)$/);
+		expect(f.sent[1]?.options?.triggerTurn).not.toBe(true);
+		// the next successful tool call re-arms it: subscribed, no new message
+		const rd = await f.tools.get("herdr_read")!.execute("c2", { target: "alpha", lines: 1 });
+		expect(rd.content[0]?.text).toBe("186 passed");
+		expect(fake.requests.filter((r) => r.method === "events.subscribe")).toHaveLength(2);
+		expect(fake.subscriptions).toHaveLength(1);
+		expect(f.sent).toHaveLength(2);
 	});
 
 	it("tool errors travel as the §10 message (no wrapping, no stack)", async () => {
