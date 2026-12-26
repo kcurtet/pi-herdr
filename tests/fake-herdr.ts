@@ -597,7 +597,15 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		void Promise.resolve(handler(req)).then((reply) => sock.end(`${JSON.stringify({ id: req.id, ...reply })}\n`));
 	}
 
+	/** Every accepted socket, from the moment it is accepted — `close()` must not wait on any of them. */
+	const sockets = new Set<Socket>();
+
 	const server: Server = createServer((sock: Socket) => {
+		// Tracked at once: a subscription socket whose handshake is still in flight is not yet a
+		// subscriber, and left open it would keep `server.close` waiting forever (a test that ends
+		// while the extension resubscribes hits exactly that).
+		sockets.add(sock);
+		sock.on("close", () => sockets.delete(sock));
 		let buf = "";
 		sock.on("data", (chunk: Buffer) => {
 			buf += chunk.toString("utf8");
@@ -678,6 +686,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		close: () =>
 			new Promise<void>((resolve) => {
 				for (const s of subscribers) s.sock.destroy();
+				for (const sock of sockets) sock.destroy();
 				server.close(() => {
 					rmSync(dir, { recursive: true, force: true });
 					resolve();
