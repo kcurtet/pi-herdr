@@ -46,7 +46,7 @@ herdr-tools: sin herdr (<reason>)                HERDR_ENV ausente · HERDR_SOCK
 |---|---|---|---|---|
 | `herdr_status` | How everything (or one branch) is going | `scope?`, `lines?` (15) | workspaces → tabs → panes tree; per agent `● name kind pane state cwd "title"` + its clean last lines | unknown `scope` (lists what exists) |
 | `herdr_read` | Clean output of an agent or pane | `target`, `lines?` (200), `source?` | the last `lines` clean lines | unknown target; screen unreadable while working |
-| `herdr_dispatch` | Launch an agent with a task, in one call | see [Dispatch](#herdr_dispatch) | ids + task id; **the result arrives as an event** | everything is validated before any effect |
+| `herdr_dispatch` | Launch an agent with a task, in one call | see [Dispatch](#herdr_dispatch--one-call-one-agent-one-life) | ids + task id; **the result arrives as an event** | everything is validated before any effect |
 | `herdr_open` | Open an empty workspace / tab / pane | `cwd?`, `label?`, `topology?` (tab), `direction?` (right) | `{workspaceId, tabId, paneId}` | `cwd` that does not exist; unknown topology |
 | `herdr_run` | Type a command in a pane, optionally wait for a line | `command`, `pane?`, `cwd?`, `waitOutput?`, `keep?` | the matched line + the last clean lines, or TIMEOUT (not an error) | `match`+`regex` at once, invalid regex, unknown pane |
 | `herdr_keys` | Send key presses to a pane or agent | `target`, `keys: string[]` | `ok` | invalid key (lists the grammar), unknown target |
@@ -407,7 +407,7 @@ herdr-tools: sin herdr (HERDR_ENV ausente) — herdr_status, herdr_read, herdr_d
 
 If the session had live dispatches they stay live and unwatched, and the notice names them (`… — ciérralos con herdr_close cuando herdr responda.`). When herdr comes back mid-session, the next successful tool call re-arms the subscription. `/herdr` works without herdr (it only reads and writes the file).
 
-Inside herdr this cannot happen by accident: herdr puts `HERDR_ENV=1` (and the pane ids) into **every** pane it spawns, and the `env` argument of `tab.create` / `workspace.create` does not override them (verified live: a pane created with `env: {HERDR_ENV: ""}` still ran pi with `HERDR_ENV=1`). "Without herdr" means a pi started in a terminal that is not a herdr pane.
+Inside herdr this cannot happen by accident: herdr puts `HERDR_ENV=1` (and the pane ids) into **every** pane it spawns, and the `env` argument of `tab.create` does not override them (verified live: a pane created with `env: {HERDR_ENV: ""}` still ran pi with `HERDR_ENV=1`; `workspace.create` was not probed). "Without herdr" means a pi started in a terminal that is not a herdr pane.
 
 ## Development
 
