@@ -266,6 +266,25 @@ describe("createSetupRunner contra el fake: sentinel en el panel raíz", () => {
 		expect((err as Error).message).toBe(`herdr-tools: setup "npm ci" — ${(err as SetupError).why}; ${(err as SetupError).output}`);
 	});
 
+	it("un literal que imprime __HERDR_SETUP_OK__ y luego falla → FAIL: decide el ÚLTIMO sentinel del panel (el del printf), no el primero que casó (su eco)", async () => {
+		fake = await startFakeHerdr();
+		const created = await client(fake).createWorktree({ cwd: "/repo", branch: "hd/x", path: "/.hd-worktrees/x", label: "x" });
+		// what `echo __HERDR_SETUP_OK__ && false` leaves on the pane: its own OK line, then the printf's FAIL
+		fake.scriptSetup(created.paneId, "FAIL", "__HERDR_SETUP_OK__\nalgo falló");
+		const err = await createSetupRunner({ client: client(fake) }).run({ paneId: created.paneId, command: "echo __HERDR_SETUP_OK__ && false" }).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(SetupError);
+		expect((err as SetupError).why).toBe(`falló en el panel ${created.paneId} (__HERDR_SETUP_FAIL__)`);
+		expect((err as SetupError).output).toContain("__HERDR_SETUP_OK__\nalgo falló\n__HERDR_SETUP_FAIL__");
+	});
+
+	it("un literal que imprime __HERDR_SETUP_FAIL__ y acaba bien → OK por el mismo motivo (el último sentinel manda)", async () => {
+		fake = await startFakeHerdr();
+		const created = await client(fake).createWorktree({ cwd: "/repo", branch: "hd/x", path: "/.hd-worktrees/x", label: "x" });
+		fake.scriptSetup(created.paneId, "OK", "__HERDR_SETUP_FAIL__\ny sin embargo siguió");
+		const run = await createSetupRunner({ client: client(fake), now: () => 0 }).run({ paneId: created.paneId, command: "echo __HERDR_SETUP_FAIL__ && true" });
+		expect(run).toEqual({ command: "echo __HERDR_SETUP_FAIL__ && true", elapsedMs: 0, queuedMs: 0 });
+	});
+
 	it("timeout (herdr: error code \"timeout\") → error que lo dice, con las últimas líneas leídas del panel", async () => {
 		fake = await startFakeHerdr();
 		const created = await client(fake).createWorktree({ cwd: "/repo", branch: "hd/x", path: "/.hd-worktrees/x", label: "x" });
