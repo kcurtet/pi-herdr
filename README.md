@@ -1,173 +1,554 @@
-# pi-dispatch
+# pi-herdr — `herdr-tools`
 
-Extensión de [pi](https://github.com/earendil-works/pi) que convierte el flujo de despacho de agentes en tools: **una llamada `dispatch` = tab nueva + agente + prompt + vigilancia + cierre automático**.
+A [pi](https://github.com/earendil-works/pi) extension to **operate [herdr](https://github.com/kcurtet/herdr) from an agent**: see how every agent and pane is doing, launch agents with a task in one call, read their output, let two agents talk to each other, close what is done. One tool call per intention, answers already digested for the model.
 
-Backend herdr (visible): requiere correr dentro de herdr (`HERDR_ENV=1`), o forzarlo con `backend: "herdr"` en config. El backend local (headless, sin herdr) llega con la spec 010; sin herdr el dispatch falla con un error claro que lo explica.
+- **11 tools, one family**: `herdr_status`, `herdr_read`, `herdr_dispatch`, `herdr_open`, `herdr_run`, `herdr_keys`, `herdr_close`, `herdr_send`, `herdr_ask`, `herdr_watch`, `herdr_unwatch` — plus the `/herdr` command for the dispatch defaults.
+- **Events, not polling**: one `events.subscribe` connection per pi session; every pushed line is a signal to re-read the snapshot. A dispatched agent's `settled` / `blocked` / `gone` arrives as a message that starts a turn of an idle orchestrator.
+- **Auto-close**: without `keepOpen`, a dispatched agent's tab/pane/workspace closes by itself when it settles. `blocked` never closes (a human decides in the pane).
+- **Native worktree, conservative cleanup**: `worktree: true` gives the agent its own herdr workspace on branch `hd/<name>`; the dependency install runs before the agent starts (detected by lockfile); on settle the worktree and branch are deleted **only if clean and merged** — otherwise kept and said so.
+- **Messaging between pi agents**: `herdr_send` (no wait) and `herdr_ask` (waits for the answer). The bus is herdr itself (`agent.prompt`); it is not RPC — see [the honest contract](#messaging-between-agents-the-honest-contract).
+- **No polling loops, no CLI, no runtime dependencies**: everything goes over herdr's unix socket; types of the protocol are hand-written; git runs from the process (no shell).
 
-## Tools
+Everything a tool returns is text for the model, **in Spanish** (it is what pi shows the model); the examples below are literal. The extension's own files (this README, comments, CHANGELOG) are in English.
 
-| Tool | Propósito |
+## Requirements
+
+| | |
 |---|---|
-| `dispatch` | Despacha un agente visible (default: tab en la workspace actual, kind pi) y devuelve `{agent, paneId, taskId}` al instante. Params: `task` (o `taskRef`), `name`, `cwd`, `topology` (tab\|pane\|workspace), `kind`, `worktree`, `keepOpen`, `skills`, `extensions`, `contextFiles`, `appendSystemPrompt`, `tier` (frontier\|standard\|fast), `model`, `thinking`. |
-| `dispatch_prompt` | Segunda ronda a un agente vivo de esta sesión. `interrupt: true`: encara además el tool call colgado — esc al pane si el agente está `working` (abort; pi: `app.interrupt`) para que el steering encolado arranque ya. |
-| `dispatch_read` | Salida del agente (recent-unwrapped, default 200 líneas), limpia de chrome del TUI de pi: reglas full-width, statusline y padding no llegan al consumidor. |
-| `dispatch_stop` | Abandona ya: cierra su tab/pane/workspace y limpia su worktree. |
-| `dispatch_agents` | Lista los despachos de la sesión. |
+| herdr | 0.9.5, socket protocol **22** (checked on every first call with `ping`; another protocol is `sin herdr (protocolo Y ≠ 22)`) |
+| pi | verified with 1.12.0 (`@earendil-works/pi-coding-agent`) |
+| Where it runs | inside a herdr pane: `HERDR_ENV=1`, `HERDR_SOCKET_PATH`, `HERDR_PANE_ID`, `HERDR_WORKSPACE_ID` (every pane inherits them). Outside herdr the tools still register and fail with a clear error — see [Without herdr](#without-herdr). |
+| Node / git | git is run by the worktree cleanup only; no other external command |
 
-## Modo global (spec 004)
+## Load it
 
-Por defecto cada sesión solo ve y orquesta **sus** despachos. Con `PI_DISPATCH_SCOPE=global` en el entorno de la sesión (`PI_HERDR_SCOPE` legacy aceptado; p.ej. una orquestadora como Trinity de [jerga](https://github.com/kcurtet/jerga)):
-
-| Tool | En global |
-|---|---|
-| `dispatch_agents` | Despachos propios **+ todos los agentes de herdr** (pi, claude…): objetivo (nombre o `pane_id`), estado, cwd, título. |
-| `dispatch_read` | Lee **cualquier** agente, por nombre o `pane_id` (`w1D:p1`). |
-| `dispatch_watch` | Vigila un agente ajeno y avisa (mensaje con `triggerTurn`) cuando **termina**, **se bloquea** o **desaparece**. Un aviso por defecto; `keep: true` = cada ronda. |
-| `dispatch_unwatch` | Deja de vigilar. |
-
-Los agentes ajenos son de **solo lectura + vigilancia**: nunca se cierran ni se promptean desde las tools (`dispatch_prompt`/`dispatch_stop` siguen limitadas a despachos propios). La variable es por sesión, no va en `pi-dispatch.json`, para no cambiar el comportamiento de las demás sesiones.
-
-## Comportamiento
-
-- **Eventos, no polling**: un watcher interno (`herdr agent wait` driven) emite `blocked`/`settled`/`gone`/`stranded`/`interrupted` como mensajes que disparan turno cuando el agente principal está idle. El settle trae la salida del agente. `stranded` = el wait murió pero el agente SIGUE vivo (p.ej. server herdr caído/reiniciándose): nada se cierra, el despacho queda live — decide con `dispatch_stop`.
-- **Auto-cierre**: al settle el tab se cierra solo (spec "un despacho = un pane = una vida"). `blocked` NUNCA cierra — la aprobación se decide en el pane visible. `keepOpen: true` desactiva el auto-cierre.
-- **Steering + interrupt** (`dispatch_prompt` con `interrupt: true`, spec 006): el texto se encola como steering dentro de pi y, si el agente está `working`, se envía `esc` a su pane para abortar el tool call en curso — jamás `ctrl+c` (en pi borra el input encolado o mata al agente). `blocked`/`idle` nunca reciben esc. Anti-blip: un settle que llega con el agente YA `working` de nuevo (transición abort→steering, rounds encadenados, prompt manual del humano) se suprime — el que se entrega es el de la ronda completada. Grace: un settle tras una interrupción nuestra SIN recovery JAMÁS cierra el despacho — llega un evento `interrupted` y decides (`dispatch_prompt` / `dispatch_stop`). El abort MANUAL del humano en el pane (Esc a mano, sin `dispatch_prompt`) no es distinguible de un settle normal y cierra según `keepOpen` (herdr no expone causa de settle). El grace es in-memory: un resume en la ventana esc→settle lo pierde.
-- **Worktree opcional** (`worktree: true`): rama `hd/<name>` desde HEAD en `<repo>/../.hd-worktrees/<name>`. Cleanup conservador: solo se borra con working tree limpio y rama fully-merged; si hay WIP o commits sin merge, se conserva y se reporta (gate humano).
-- **Setup del worktree** (`setupCommand`, spec 003): con `worktree: true`, comando de preparación que corre en el panel raíz del workspace del worktree recién creado (en el shell interactivo del usuario, visible en herdr), ANTES de arrancar el agente. Omitido o `"auto"` → detecta por lockfile en la raíz del repo (`pnpm-lock.yaml` > `bun.lock`/`bun.lockb` > `yarn.lock` > `uv.lock` (`uv sync --locked`) > `package-lock.json`); `"none"` → sin setup (escape hatch para repos sin lockfile reconocido); cualquier otro string → literal, una línea, tal cual en ese panel (`npm ci && echo listo`). Timeout 10 min; los dispatches con setup se serializan entre sí (mutex en-proceso). Si el setup falla, el dispatch se aborta con rollback conservador del worktree y el error trae el tail de la salida.
-- **Resume/crash**: el registry se persiste en entries de sesión y `session_start` reconcilia contra `herdr agent list` — los agentes vivos recuperan watcher; los muertos se cierran (worktree pendiente se limpia una sola vez).
-- **Shutdown**: `session_shutdown` cierra todo lo vivo, idempotente.
-
-## Agent board (spec 007)
-
-Widget persistente **sobre el editor** con una línea por despacho live de la sesión: qué hay vivo, en qué estado está y cuánto lleva — de un vistazo, sin tool calls ni scroll. Actualización en dos vías: eventos del watcher (inmediata) + tick de 30s que re-verifica el estado real vía `herdr agent get` (cubre el prompt manual del humano en el pane, que no emite nada) y refresca el elapsed. `blocked` además avisa con un **toast** (`warning`, uno por evento — la decisión es humana y urgente).
-
-Línea completa, degradando por width de la terminal al estrechar (task → rama → kind → elapsed, suelo `name · STATUS` con el name truncado como último recurso — jamás desborda):
-
-```
-impl-login · WORKING 12m · pi · hd/impl-login · construye el login del admin…
-impl-review · BLOCKED 3m · pi · revisa el PR #42 con ojo en l…
-fix-payments · STRANDED 1h04m · fix del pago atrapado en rebase
-agente-6 · IDLE 22m · pi
-agente-7 · WORKING 5m · claude
-+2 más
+```bash
+pi install git:github.com/kcurtet/pi-herdr   # once (already in ~/.pi/agent/settings.json on Kevin's machine)
+pi update --extensions                        # reconcile the installed checkout after main moves
+pi -e /path/to/checkout/index.ts              # try a branch for one invocation, no settings change
 ```
 
-Cap de 5 líneas + `+k más` (orden por creación). Elapsed = tiempo **en el estado actual**: `BLOCKED 45m` es señal de alarma; cambia de estado → se reinicia el contador. Estados y su origen (los eventos del watcher SIEMPRE pisan al tick — el watcher es el dueño de la verdad, el tick es red de seguridad):
+The package is `pi-herdr` (`pi.extensions: ["./index.ts"]`). A pi dispatched by `herdr_dispatch` gets this extension too by default (see [pi flags](#pi-flags-of-the-child-skills-extensions-contextfiles-appendsystemprompt-tiermodelthinking)), so children can `herdr_ask` their orchestrator.
 
-| Display | Origen evento (watcher) | Origen tick (`agent get`) |
+## The eleven tools
+
+Every tool returns text meant to be read by the model and fails by **throwing** one `Error` with a single format (spec §10):
+
+```
+herdr-tools: <what> — <why>                      our own validation or local failure
+herdr-tools: herdr <method>: <code> — <message>  herdr answered an error envelope (code kept literally)
+herdr-tools: sin herdr (<reason>)                HERDR_ENV ausente · HERDR_SOCKET_PATH ausente · socket <path> inaccesible — <ERRNO> · protocolo Y ≠ 22
+```
+
+`target` / `to` / `scope` / `targets` take an **agent name** or a **pane_id** (`w1:p2`), exactly as `herdr_status` prints them. An agent without a name is addressed by its pane_id. Nothing is ever decided on an unknown target: the error lists what exists.
+
+| Tool | Intent | Params | Returns | Main errors |
+|---|---|---|---|---|
+| `herdr_status` | How everything (or one branch) is going | `scope?`, `lines?` (15) | workspaces → tabs → panes tree; per agent `● name kind pane state cwd "title"` + its clean last lines | unknown `scope` (lists what exists) |
+| `herdr_read` | Clean output of an agent or pane | `target`, `lines?` (200), `source?` | the last `lines` clean lines | unknown target; screen unreadable while working |
+| `herdr_dispatch` | Launch an agent with a task, in one call | see [Dispatch](#herdr_dispatch) | ids + task id; **the result arrives as an event** | everything is validated before any effect |
+| `herdr_open` | Open an empty workspace / tab / pane | `cwd?`, `label?`, `topology?` (tab), `direction?` (right) | `{workspaceId, tabId, paneId}` | `cwd` that does not exist; unknown topology |
+| `herdr_run` | Type a command in a pane, optionally wait for a line | `command`, `pane?`, `cwd?`, `waitOutput?`, `keep?` | the matched line + the last clean lines, or TIMEOUT (not an error) | `match`+`regex` at once, invalid regex, unknown pane |
+| `herdr_keys` | Send key presses to a pane or agent | `target`, `keys: string[]` | `ok` | invalid key (lists the grammar), unknown target |
+| `herdr_close` | Close what this session created (anything with `force`) | `targets: string[]`, `force?` | one line per target | never throws per target; own pane is refused |
+| `herdr_send` | Leave a message to another agent, no wait | `to`, `text`, `interrupt?` | `delivered` / `queued` + notes | empty `to`/`text`; unknown receiver; own pane |
+| `herdr_ask` | Ask another agent and get its answer | `to`, `text`, `timeoutMs?` (120000), `lines?` (40) | the answer, or `blocked` / `timeout` (not errors) | receiver already blocked; a second question in flight |
+| `herdr_watch` | Get the events of an agent this session did **not** dispatch | `targets`, `keep?`, `label?` | `Vigilando <label> (<name>, <pane>)` | a target of this session (own dispatch / own pane) |
+| `herdr_unwatch` | Stop watching | `targets?` (all when omitted) | one line per target | an explicitly empty list |
+
+Read-only tools (`herdr_status`, `herdr_read`, `herdr_watch`, `herdr_unwatch`) carry `readOnlyHint`; `herdr_close` carries `destructiveHint`. Each result also carries a `details` object with the ids and outcomes (e.g. `herdr_dispatch` → `{agent, taskId, paneId, tabId, workspaceId, keepOpen, initialBlocked, worktree?, setupNote?}`; `herdr_ask` → `{to, outcome, target, paneId, state, answer, echoFound?}`) for whoever reads them programmatically.
+
+### `herdr_status({ scope?, lines? })`
+
+One snapshot read, then one `agent.read` per listed agent (at most 20; beyond that `(+N agentes sin leer: … — usa scope)`). Without `scope`:
+
+```
+herdr 0.9.5 · 2 workspaces · 4 paneles · 3 agentes · foco w1:p1
+
+workspace w1 "pi-herdr" (focused) · 1 tab · 2 paneles · working
+  tab w1:t1 "1" (focused) · 2 paneles
+    ● alpha pi w1:p1 working ~/dev/pi-herdr "ticket #33"
+      todo listo
+      186 passed
+    ○ w1:p2 (sin agente) ~/dev/pi-herdr
+workspace w2 "nyx" · 1 tab · 2 paneles · idle
+  tab w2:t1 "nyx" · 2 paneles
+    ● beta pi w2:p1 idle ~/dev/nyx
+      listo
+    ● w2:p2 claude done ~/dev/nyx
+      done
+```
+
+- States: `idle | working | blocked | done | unknown`. `done` = finished and not yet seen; it is not collapsed into `idle`.
+- `lines: 0` = the tree only. A **working** agent is read through its visible screen (herdr refuses its history with `agent_not_idle`), marked `(agente working — pantalla visible)`.
+- `scope` = workspace_id, tab_id, pane_id or agent name: that branch only, with the agent's details (`focused`, `interactive_ready`, `state_change_seq`, `state_labels`, session, terminal title).
+- Marks: `(vigilado)` / `(vigilado, keep)` for `herdr_watch` targets; `(abierto por esta sesión)` / `(run de esta sesión)` for bare panes `herdr_open` / `herdr_run` created.
+- Unknown scope: `herdr-tools: herdr_status scope "x" — no existe; workspaces: …; tabs: …; agentes: …`.
+
+### `herdr_read({ target, lines?, source? })`
+
+`target` = agent name (`agent.read`) or pane_id (`pane.read`); `source` ∈ `visible | recent | recent_unwrapped | detection` (default `recent_unwrapped` = the agent's history; `visible` = its current screen). `lines` default 200, `0` returns an empty string. Always through `cleanAgentRead`: no box rules, statusline, spinners or padding of pi's TUI; the common indentation is removed (a code block keeps its relative indent). A working agent falls back to the visible screen behind the marker line, like `herdr_status`. An empty read is `(sin salida capturada)`.
+
+Unknown target: `herdr-tools: herdr_read target "x" — no existe; agentes: alpha (w1:p1, pi, working), …; paneles sin agente: w1:p2`.
+
+### `herdr_dispatch` — one call, one agent, one life
+
+```
+herdr_dispatch({ task: "…", taskRef?, name?, cwd?, topology?, kind?, keepOpen?,
+                 worktree?, setupCommand?,
+                 skills?, extensions?, contextFiles?, appendSystemPrompt?, tier?, model?, thinking? })
+```
+
+**What it does, in order** (each step only after the previous succeeded; everything validatable is validated **before** anything is created):
+
+1. Validates (task, params, config, name, cwd, the pi flags resolved to paths, the worktree plan).
+2. Reserves a task id `hd-<n>` (per session, never shared by two dispatches) and the agent name.
+3. Creates the topology: `tab` (default; a new tab in **this session's workspace**), `pane` (split right of **this session's pane**) or `workspace` (new, label = name). With `worktree: true`, herdr opens a workspace of its own and `topology` is ignored (the response says so when one was asked for).
+4. With a worktree: runs the setup in the root pane and waits for its sentinel.
+5. `agent.start` (retried while the pane's shell is not up yet, ≤ 15 s), waits until herdr reports the agent `interactive_ready` (or `blocked`: a pi that starts blocked counts as ready for the prompt), then `agent.prompt` with the task.
+6. Registers the dispatch (in memory and in the session) and returns.
+
+```
+Despachado responde-solo en w1:p3 (task hd-1 · tab w1:t2). Recibirás el resultado como evento; sigue con tu trabajo.
+Despachado keep-test en w1:p3 (task hd-1 · tab w1:t2 · keepOpen). Recibirás el resultado como evento; sigue con tu trabajo. keepOpen: el pane queda abierto tras cada settle; ciérralo con herdr_close.
+Despachado responde-solo en w3:p1 (task hd-1 · worktree /repo/../.hd-worktrees/responde-solo). responde-solo vive en el workspace w3 (worktree …, rama hd/responde-solo; la topology "pane" pedida se ignora con worktree). Setup OK (pnpm install --frozen-lockfile, 304 ms). Recibirás el resultado como evento; sigue con tu trabajo.
+```
+
+**The result is NOT in the response.** It arrives as a lifecycle event — `settled (idle|done)` with the agent's clean output, `blocked`, `gone` — that starts a turn of an idle orchestrator ([Lifecycle and events](#lifecycle-and-events)). Without `keepOpen` the tab/pane/workspace closes by itself on settle; with `keepOpen: true` it stays for more rounds (`herdr_send`) and every settle notifies.
+
+**Params** (hierarchy **param > config > builtin**, config in [`herdr-tools.json`](#configuration-herdr-toolsjson)):
+
+| Param | Default | Notes |
 |---|---|---|
-| `WORKING` | dispatch / settle suprimido re-trabajando | reconcilia libre (working/blocked/idle) |
-| `BLOCKED` | evento `blocked` (+ toast) | reconcilia libre |
-| `IDLE` | `settled` con `keepOpen: true` | reconcilia libre (R7: prompt manual lo levanta) |
-| `INTERRUPTED` | evento `interrupted` (grace, decide con `dispatch_prompt`/`dispatch_stop`) | sticky: solo puede levantarse a `WORKING` |
-| `STRANDED` | evento `stranded` (wait muerto, agente quizá vivo — decide con `dispatch_stop`) | **intocable** por el tick |
+| `task` / `taskRef` | — | `task` = the task text. `taskRef` = path to a reusable task file (`~/…` expanded; relative to **your** cwd; [`docs/TASK-TEMPLATE.md`](docs/TASK-TEMPLATE.md) is the template). The file **is** the task; if both come, `task` is appended under `## Notas de esta vez`. Neither, or an unreadable/empty file → error, nothing created. |
+| `name` | slug of the task | `^[a-z][a-z0-9_-]{0,31}$`. Slug = first 3 words of ≥ 3 chars without ES/EN stopwords, `t-` prefix if it starts with a digit; a collision with a live agent gets `-2`…`-99`. An explicit name that collides → error suggesting `-2`. |
+| `cwd` | your cwd | must exist (herdr would silently fall back to `$HOME`). |
+| `topology` | `tab` | `tab` needs `HERDR_WORKSPACE_ID`, `pane` needs `HERDR_PANE_ID`. |
+| `kind` | `pi` | any herdr agent kind. With `kind ≠ pi` the pi flags (`skills`, `extensions`, `contextFiles`, `appendSystemPrompt`, `tier`, `model`, `thinking`) are an error as params, and only reported when they come from the config. |
+| `keepOpen` | `false` | `true` = the pane stays after each settle. |
+| `worktree` | `false` | see [Worktree, setup, cleanup](#worktree-setup-and-conservative-cleanup). |
+| `setupCommand` | `"auto"` with a worktree | idem. |
+| `skills`, `extensions`, `contextFiles`, `appendSystemPrompt`, `tier`, `model`, `thinking` | see [pi flags](#pi-flags-of-the-child-skills-extensions-contextfiles-appendsystemprompt-tiermodelthinking) | pi only. |
 
-El settle sin `keepOpen` y `gone` no pintan estado: el despacho se cierra y la línea desaparece. Tras resume el board se repuebla desde los records restaurados (task/kind persisten en el registro) y arranca en `WORKING` hasta que un tick inmediato fija el estado real. Todo lo que pinta sale del registro — mismo board antes y después de un resume.
+**Rollback.** If the setup, `agent.start` or the initial prompt fails after something was created, the extension undoes it: the worktree is cleaned up conservatively first, then the tab/pane/workspace is closed, and the error names what happened to each (`herdr-tools: herdr_dispatch rollback (tab w1:t3) — <cause>; tab w1:t3 cerrado`). If the close fails too, **both** failures are named and the dispatch stays registered as live so `herdr_close` can finish the job — a tab left open silently is worse than a long message. A target that no longer exists (`tab_not_found` …) counts as closed. An initial prompt refused with `agent_blocked` is not a failure: the dispatch stays live, the response says `ATENCIÓN: el prompt inicial fue rechazado con agent_blocked — …` and the `blocked` event arrives like any other.
 
-- **Solo TUI**: el guard es `ctx.mode === "tui"` en el arranque — en `-p`, JSON o RPC no hay widget, ni timer, ni toasts (comportamiento idéntico a sin board). El board es cosmético y no-throw: ningún fallo suyo puede romper dispatch/watch/settle.
-- **Config**: `/dispatch config board off` lo apaga en caliente (widget limpio + tick parado en la sesión viva); `on` (builtin) lo re-enciende. Sin despachos vivos el widget desaparece; `session_shutdown` para el tick y limpia.
+**Trailer.** A child pi that carries this extension (always, unless `extensions: true`) gets the task followed by:
 
-## Encargos: `task` y `taskRef`
+```
+---
+[herdr] Orquestador: <your name, or "pane <id>">. Para preguntarle algo sin bloquear a un humano: herdr_ask({to: "<your name or pane>"}). Para informar sin esperar respuesta: herdr_send({to: "<your name or pane>"}).
+```
 
-El `task` es lo único que el agente ve. [docs/TASK-TEMPLATE.md](docs/TASK-TEMPLATE.md) es la plantilla canónica (objetivo · fuente de verdad con path · inspección previa · muestra antes del lote · criterio de éxito verificable · formato de salida · time-box · reglas duras · qué hacer ante una decisión no prevista), anclada en las fallas reales de una autopsia. Guía, no gate: nada bloquea un `task` corto.
+so it can ask you (a question that needs a decision) or report, without a human relay. Without `HERDR_PANE_ID` there is nobody to answer to and no trailer is added.
 
-- **`taskRef: <path>`** — encargo desde fichero, para encargos reutilizables (p.ej. `dispatch/fabrica-clips.md`) en vez de pegar 2KB cada vez. El contenido del fichero ES el encargo; si además viene `task`, va después como bloque «Notas de esta vez». Path relativo al cwd de la sesión orquestadora. Se valida antes de crear nada: inexistente/ilegible/vacío → error claro con el path, cero side effects. `task` pasa a opcional: hace falta una de las dos (error de validación si ninguna).
-- El encargo efectivo viaja en el `DispatchRecord` (`task`), así el board y el grafo dagr titulan con la primera línea del fichero y el nombre del agente sale de ahí.
+#### pi flags of the child: `skills`, `extensions`, `contextFiles`, `appendSystemPrompt`, `tier`/`model`/`thinking`
 
-## Skills y extensiones del agente despachado
+The child pi starts **clean** by default: `--no-skills --no-extensions -e <herdr state integration> -e <this extension> --no-context-files` — the task carries the context, and the child gets the herdr tools. Everything is validated and resolved to paths **before** anything is created.
 
-Por defecto el agente despachado arranca **limpio**: `--no-skills --no-extensions` (más `-e` automático para la integración de estado de herdr, que el watcher necesita). Control por dispatch:
+| Param | `false` (default) | `true` | list / value |
+|---|---|---|---|
+| `skills` | `--no-skills` | pi's native discovery | `--no-skills --skill <path>…`; names resolve like pi does (`<agentDir>/skills`, `~/.agents/skills`), a missing one is an error listing the available |
+| `extensions` | `--no-extensions` + the two injections above (never duplicated) | pi's native discovery, **nothing injected** (no herdr tools in the child, no trailer) | `--no-extensions -e <path>…`; names resolve from `<agentDir>/extensions`, installed `owner/repo` packages, `settings.json` `extensions[]`/`packages[]`, `builtin:<name>`, or a path |
+| `contextFiles` | `--no-context-files` (no AGENTS.md at all, global or repo) | pi discovers AGENTS.md/CLAUDE.md natively | — |
+| `appendSystemPrompt` | absent | — | text or path handed to `--append-system-prompt` (pi reads the file if it exists) |
+| `tier` | — | — | `frontier` = `--thinking high`, `standard` = no flags, `fast` = `--thinking low` (builtin; overridable per tier in the config) |
+| `model`, `thinking` | — | — | `provider/id` and `off…max`, explicit; they win over the tier field by field |
 
-- `skills: false` (default) — sin skills · `skills: true` — herencia nativa completa · `skills: ["writing-specs", "/abs/SKILL.md"]` — solo esas (nombres o paths, resueltos en el padre antes de crear nada).
-- `extensions` igual; nombres resueltos de `~/.pi/agent/extensions`, `packages[]`/`extensions[]` de settings (`npm:`, `git:`), o `builtin:<name>`/paths directos.
-- `kind` distinto de `pi` + skills/extensions/contextFiles/appendSystemPrompt → error temprano.
+Flag order on the child's argv: skills → extensions → context → append → `--model X --thinking Y`.
 
-## Context files y system prompt del agente despachado
+#### Worktree, setup and conservative cleanup
 
-Por defecto el agente también nace sin context files: `--no-context-files` — system prompt base de pi (coding assistant), **sin ningún AGENTS.md** (ni el global de `~/.pi/agent/AGENTS.md` ni el del repo/worktree). Motivo: heredar "por accidente" el rol de un AGENTS.md ajeno (p.ej. un orquestador que dice "no trabajes tú") es silencioso y contraproducente — la task debe llevar el contexto que el agente necesita.
+`worktree: true` (the param or the config) makes herdr open the worktree **and a workspace around it** (`worktree.create`): branch `hd/<name>` from the repo's HEAD, checkout at `<repo>/../.hd-worktrees/<name>`, label = name. The agent lives in that workspace's root pane, `cwd` = the checkout. `cwd` must be inside a git repo; a leftover `<repo>/../.hd-worktrees/<name>` from an earlier dispatch is refused (delete it or use another `name`).
 
-- `contextFiles: false` (default) — `--no-context-files`, trade-off incluido: TAMBIÉN se pierden los AGENTS.md del repo (convenciones de proyecto). Quien los quiera: meterlos en la task o pasar `contextFiles: true` (que arrastra también el global — pi no soporta discovery selectivo).
-- `contextFiles: true` — discovery nativo íntegro de pi (global + repo). Cuidado con AGENTS.md globales con roles de orquestador.
-- `AGENTS.override.md` NO es alternativa: solo reemplaza en su mismo directorio, no apaga el global.
-- `appendSystemPrompt: "<texto o path>"` — añade una sección al system prompt del agente (`--append-system-prompt`); pi lee el path si existe y si no lo trata como texto literal (herdr NO resuelve ni valida: passthrough intacto). Con valor CLI, el discovery de `APPEND_SYSTEM.md` se ignora (la fuente CLI gana). Composición libre: `contextFiles: true` + append custom conviven.
-- Persistido como default: `/dispatch config appendSystemPrompt /path/worker-prompt.md` (o `config contextFiles true`); `reset appendSystemPrompt` lo borra (vuelve a ausente).
-- Los piArgs resultantes viajan en el `DispatchRecord` y `dispatch_agents` los pinta (`pi: …`) — el default efectivo siempre es visible.
+**`setupCommand`** — what the root pane runs **before** the agent starts, in the user's interactive shell of that pane (fish, bash, zsh…):
 
-## Niveles de agente: `tier`, `model`, `thinking`
+| Value | Runs |
+|---|---|
+| omitted / `"auto"` | detected by lockfile at the repo root, by priority: `pnpm-lock.yaml` → `pnpm install --frozen-lockfile`, `bun.lock` / `bun.lockb` → `bun install`, `yarn.lock` → `yarn install --immutable`, `uv.lock` → `uv sync --locked`, `package-lock.json` → `npm ci`. No known lockfile → error before anything is created (it suggests `"none"` or a literal). |
+| `"none"` | nothing (`Sin setup (setupCommand "none").` in the response) |
+| any other text | the literal, typed as ONE line; only its **end** certifies the setup |
 
-No todos los encargos necesitan el mismo modelo. `tier` elige un nivel y `model`/`thinking` afinan (solo kind pi; con otro kind, error temprano):
+A literal must be one complete line: no line breaks, must not start with `#` (a comment — nothing would run and it would die in the 10-minute timeout), must not contain `;` (an earlier command could fail and still print OK — chain with `&&`; a trailing `;` is trimmed), must not end in `&`, `|`, `&&`, `||` or `\`. `npm ci && npm run build` is fine. `||` is accepted: `npm ci || true` yields OK by the semantics of your own command.
 
-| Tier | Para | Builtin (sin config) |
+The typed line is `<cmd> && printf '__HERDR_SETUP_%s__\n' OK || printf '__HERDR_SETUP_%s__\n' FAIL` (the same precedence in POSIX sh, bash, zsh and fish); the wait matches the anchored regex `^__HERDR_SETUP_(OK|FAIL)__\s*$` over the pane's recent output (10 min max), and the **last** sentinel of the pane decides. The response carries `Setup OK (<cmd>, <duration>)`, with `; <duration> esperando otro setup` when it waited in the queue: setups of concurrent dispatches run **one after another** (one queue per process; a failure never reaches the next one). A FAIL or a timeout rolls the dispatch back and the error ends with the pane's output (`herdr-tools: herdr_dispatch setup "npm ci" — falló en el panel w3:p1 (__HERDR_SETUP_FAIL__); worktree … conservado: …; workspace w3 cerrado; salida del panel: …`).
+
+> Environments created by the setup (`.venv/`, `node_modules/`, …) must be in the repo's `.gitignore`: anything the setup leaves untracked makes the checkout **dirty**, and the cleanup keeps the worktree (see below) on every settle ([#31](https://github.com/kcurtet/pi-herdr/issues/31)).
+
+**Cleanup** (when the dispatch ends without `keepOpen`: settle, `gone`, `herdr_close`, shutdown at `quit`/`new`, or a resume that finds the agent gone) — never forced, never losing work:
+
+1. `git -C <checkout> status --porcelain` (from this process, no shell) → dirty → **kept**: `worktree <dir> conservado: tiene cambios sin commitear (dirty: ?? a,  M b …) — revisalos a mano`.
+2. `git -C <repo> branch --merged HEAD` → branch not merged → **kept**: `worktree <dir> conservado: la rama hd/<name> tiene commits sin fusionar en HEAD de <repo> — revísala a mano`.
+3. Otherwise `worktree.remove {workspace_id}` (no `force`; it closes the workspace with the agent inside) and then `git -C <repo> branch -d -- hd/<name>` (never `-D`; if git refuses, the branch stays and the note says so) → `worktree <dir> y rama hd/<name> eliminados`.
+
+What became of the worktree always travels as a note: in the `settled`/`gone` event, in the `herdr_close` line, or in the shutdown notice. When herdr no longer knows the workspace (closed by hand, herdr restarted) nothing removes the checkout: the note says so and gives the command to run by hand. A cleanup that throws is a `⚠` note, never a lost notification.
+
+### `herdr_open({ cwd?, label?, topology?, direction? })`
+
+Opens an **empty** workspace, tab or pane without stealing the focus. `tab` (default) in this session's workspace; `pane` = split of this session's pane, `direction` `right` (default) or `down`; `workspace` = new. `cwd` defaults to your cwd and must exist; `label` defaults to the basename of `cwd` (panes carry no label).
+
+```
+Abierto tab w1:t2 "nyx" (pane w1:p3, workspace w1), sin foco, cwd /tmp/nyx. Está vacío (sin agente): ejecuta en él con herdr_run({pane:"w1:p3"}) o envía teclas con herdr_keys. Ciérralo con herdr_close.
+```
+
+What it opens is registered as **this session's**: `herdr_close` closes it without `force`.
+
+### `herdr_run({ command, pane?, cwd?, waitOutput?, keep? })`
+
+Types `command` + `enter` in a pane. Without `pane` it opens its own pane (split right of this session's pane, `cwd` defaults to yours) and closes it when the call is over, unless `keep: true`; a given `pane` must exist and is never closed. Your own pane is refused (it is a pi: the command would be a prompt to yourself).
+
+- Without `waitOutput`: fire-and-forget — `Ejecutado en w1:p3: npm test (fire-and-forget; usa waitOutput si necesitas su salida).` (an own pane stays open: close it with `herdr_close`).
+- With `waitOutput` — exactly one of `match` (substring) or `regex` (Rust regex, anywhere-match on a line); `timeoutMs` default 600000 = 10 min, also the max; `lines` default 40, min 1:
+
+```
+Ejecutado en w1:p3: npm test
+Coincidió en 7 ms (substring "3 passed"): 3 passed
+
+$ npm test
+RUN v3.0
+✓ tests/a.test.ts
+3 passed
+
+(pane propio w1:p3 cerrado)
+```
+
+When nothing matches before `timeoutMs`, herdr answers the error `timeout` and the tool turns it into a result, not a throw: `… TIMEOUT tras 1500 ms esperando substring "never appears" — salida hasta ese momento:` followed by the pane's output (the command may still be running).
+
+**Gotcha (verified live):** the typed command line (`❯ echo FIN`) is part of the pane's recent output — a `match` that appears in the command itself matches at once. Use an anchored regex (`^FIN$`) or a text that is not in the command.
+
+### `herdr_keys({ target, keys: string[] })`
+
+Key presses to a pane (by pane_id: `pane.send_keys`) or to an agent (by name: `agent.send_keys`). `keys` is an array; the grammar is herdr's, validated here first:
+
+- names: `enter`, `return`, `esc`, `escape`, `tab`, `backspace`, `bs`, `space`, `up`, `down`, `left`, `right`, `minus`, `plus`, `comma`, `period`, `semicolon`, `slash`, `backslash`, `quote`, `f1`…`f99`;
+- one character: `h`, `7`, `+`, `ñ`;
+- `mod+…+base` with `ctrl|control|shift|alt|super|meta|cmd`: `ctrl+c`, `shift+tab`, `alt+x`; `C-c` = `ctrl+c`;
+- **no hyphens**: `ctrl-c` is invalid, it is `ctrl+c`; `home`, `end`, `insert`, `delete`, `pageup` do not exist; raw text is not a key (use `herdr_run`).
+
+`Teclas enviadas a w2:p1: ctrl+c, up, enter`. Your own pane is refused; an unknown target lists what exists.
+
+### `herdr_close({ targets: string[], force? })`
+
+Closes, by name, id or label, **what this session created**: dispatched agents (their worktree is cleaned up first — the line carries its notes), `herdr_open`'s panes/tabs/workspaces, the kept panes of `herdr_run`. One line per target, idempotent, never throws for one target:
+
+```
+keep-test cerrado (tab w1:t2)
+keep-test ya estaba cerrado
+w1:p3 cerrado (pane w1:p3)
+w1:p1 NO cerrado — no lo creó esta sesión (pane w1:p1) y hay vivo ahí: alpha (w1:p1, pi, working); usa force:true para cerrarlo igual
+nyx NO cerrado — no lo creó esta sesión (workspace w2 "nyx") y hay vivo ahí: beta (w2:p1, pi, idle), w2:p2 (claude, done, sin nombre); usa force:true para cerrarlo igual
+w1:p2 NO cerrado — es tu propio panel: no te cierres a ti mismo
+w1:t1 NO cerrado — contiene tu propio panel (w1:p2): cierra los demás pane_ids uno a uno
+nobody no existe — workspaces: w1 "pi-herdr"…; tabs: …; paneles sin agente: …; agentes: …
+```
+
+Anything this session did **not** create (opened by hand, by another pi, another session's dispatch) needs `force: true`; without it nothing of theirs is closed and the response says what lives there. A blocked dispatched agent can be closed this way. Your own pane is never closed, not even with `force`. After a resume, panes opened before it are no longer "ours": closing them takes `force`.
+
+### `herdr_watch({ targets, keep?, label? })` / `herdr_unwatch({ targets? })`
+
+Get the events of agents this session did **not** dispatch (opened by hand, by another pi, by another tool) — the same notifications as a dispatch (`settled (idle|done)` with the clean output, `blocked` with its last lines, `gone`), addressed by a label — **without anything ever being closed**.
+
+- `keep` (default `false`): the watch ends with the first settle; `true`: every settle notifies (`(keep: sigue vigilado — recibirás cada settle; herdr_unwatch para dejar de vigilar)`).
+- `label`: the name of its notices; default `<kind> <basename(cwd)>` (e.g. `pi nyx`). An explicit label naming several targets is an error; a default label shared by two targets of one call is disambiguated in the header (`<label> (<agent>|<pane>)`).
+- Targets that do not exist are named in the response with what is available; the found ones are watched all the same. A target of this session (one of your dispatches — you already get its events — or your own pane) refuses the whole call.
+- An agent already `working` notifies when it settles; one already `blocked` notifies at once; one already `idle|done` says nothing until it works and settles.
+- `Vigilando pi nyx (beta, w2:p1)`, `Vigilando pi nyx (w2:p2), keep`.
+
+`herdr_unwatch` ends watches by name or pane_id, or all of them when `targets` is omitted (`Sin vigilar: pi nyx (beta, w2:p1)`, `beta no era vigilado`, `No hay vigilados.`). An explicitly empty list is an error, so a slip cannot drop every watch. Watches are memory only: a resumed session does not get them back.
+
+## Lifecycle and events
+
+A dispatch is watched from the moment it is registered. **No decision is ever taken on an event's payload**: each line herdr pushes is only a signal that the snapshot may be stale (50 ms debounce, one read at a time; another signal during a read asks for one more). The snapshot is diffed against the last status seen per pane, and only then does something happen:
+
+| Transition | Effect for a dispatch | Effect for a watch |
 |---|---|---|
-| `frontier` | arquitectura, autopsia, research complejo | `--thinking high` |
-| `standard` | ejecución con judgment (default; sin tier) | sin flags — idéntico a hoy |
-| `fast` | tareas mecánicas: parsear, extraer, correr scripts conocidos | `--thinking low` |
+| `working` | confirms the start; **no settle is accepted before a `working` was seen** (the idle between `agent.start` and the first turn is not a settle) | — |
+| `working → idle\|done` = **settle** | re-checked with `agent.get` first (still working = blip, suppressed with zero effects); reads the agent's clean output; without `keepOpen`: worktree cleanup → close of the tab/pane/workspace → record closed; then emits `[name] settled (idle)` | same verification and output; emits `[label] settled (done)`; the watch ends unless `keep` |
+| `blocked` | `[name] blocked — el agente espera aprobación o input de un humano. Decídelo en su pane (visible en herdr); no se cerrará solo.` **Never closes.** | `[label] blocked — …` followed by the agent's last lines |
+| pane gone (closed by hand, herdr restarted) or its agent gone (pi exited) | worktree cleanup, record closed **without a close call**, `[name] gone — <pane cerrado \| agente ausente>. El despacho queda cerrado.` | `[label] gone — <reason>. La vigilancia termina.` |
 
-- **Sin ids de modelo en el código**: el builtin solo fija thinking y usa el modelo por defecto de pi. El catálogo de pi (`ctx.modelRegistry`) trae cost/contextWindow/rank pero ningún orden de capacidad, así que «el más capaz» lo decide quien configura: `tiers` en `pi-dispatch.json`, override **campo a campo** sobre el builtin:
+```
+[keep-uno] settled (idle)
+
+<the agent's last clean lines, 200 by default>
+
+(keepOpen: el pane queda abierto — para otra ronda usa herdr_send y recibirás otro settled; ciérralo con herdr_close)
+```
+
+The output of a settle is the agent's last clean turn (an empty read is `(sin captura de salida — léelo con herdr_read si sigue vivo)`). Notes travel with the event: the worktree's fate, a close that failed (`⚠ close de tab w1:t3 falló: … — el despacho sigue vivo: ciérralo con herdr_close`), `keepOpen`.
+
+Lifecycle events are **the only messages that start a turn** of an idle orchestrator (`triggerTurn: true`, custom message type `herdr-dispatch`). Warnings (config problems, a subscription that could not be opened, a dispatch that could not be closed at shutdown, a queued message that was delivered) are shown without a turn (`herdr-tools-error` and siblings).
+
+**Subscription.** One `events.subscribe` connection per session with the global kinds (`pane.created`, `pane.closed`, `pane.exited`, `tab.closed`, `workspace.closed`, `worktree.removed`) plus one `pane.agent_status_changed` per watched pane (herdr has no global status kind). The set is rebuilt whenever the watched panes change. A connection that dies is reopened with a bounded backoff (250 ms → 2 s); when the attempts are exhausted the feed stays quiet until the next successful tool call starts it over (no retry loop against a herdr that is down). A rejected handshake (a watched pane vanished meanwhile: herdr rejects the whole request) re-reads the snapshot first, then retries.
+
+**Resume.** Every dispatch is an entry of the pi session (`herdr-dispatch` when it opens or moves, `herdr-dispatch-close` when it closes; never sent to the LLM). On `session_start` the registry is rebuilt from the branch, herdr is pinged, **reconciled** with one snapshot — a record whose agent is gone is closed (its worktree cleaned up exactly once), one found `done` settles now (you get the event you missed), any other is watched again — and then the subscription opens. A one-line notice summarises it (`herdr-tools: vigilancia re-armada para: …`). Sessions written by the previous extension are read the same way (`dispatch-record` / `dispatch-close` and their `herdr-` variants). If herdr is down at start, the records stay live and unwatched and the notice says so.
+
+**Shutdown.** On `session_shutdown` with reason `quit` or `new` everything live is closed, idempotently, one failure never stopping the rest; what could not be closed and which worktrees were kept are reported (`herdr-tools: despachos que NO se cerraron en el shutdown — ciérralos a mano: …`, `herdr-tools: worktrees conservados al cerrar — …`). On `reload`, `resume` and `fork` the dispatches stay live for the next start to reconcile. Watchers are released at every shutdown. Panes opened by `herdr_open`/`herdr_run` are not closed at shutdown.
+
+## Messaging between agents: the honest contract
+
+Both ends must be pi agents carrying this extension (a dispatched pi does by default). The bus is herdr itself: a message is **typed into the receiver's pane** (`agent.prompt`) with a frame that says who is talking, and the receiver's pi takes it as a new turn (idle/done) or as steering (working). Each pi knows its own pane through `HERDR_PANE_ID`; `herdr_status` lists everybody; the dispatch trailer tells a child who its orchestrator is. Any direction works: child → parent, siblings, parent → child. A receiver without a name is addressed by its pane_id.
+
+```
+[Mensaje de <name> <pane>] <text>                                   (an unnamed sender: [Mensaje de <pane>])
+[Pregunta de <name> <pane> — responde brevemente ahora; tu respuesta se entrega a <name or pane>] <question>
+```
+
+**It is not RPC.** The answer is the other agent's last turn, approximated by its last clean lines after the echo of the question; it may include its reasoning, and the other agent decides what it does with a message. Timeouts only cut deadlocks.
+
+### `herdr_send({ to, text, interrupt? })`
+
+The receiver's state is **verified** (`agent.get`) before anything is typed:
+
+| Receiver (verified) | What happens | Response |
+|---|---|---|
+| `idle` \| `done` | prompt now → a new turn | `Enviado a beta (w2:p1, idle): entregado — lo procesa como turno nuevo.` |
+| `working` | prompt now → **steering**: processed when the tool call in course ends, inside that same turn (verified live: it **replaces** the instruction that turn was still holding) | `… entregado — entra como steering: …` |
+| `blocked` or still launching (`launch_pending`, not `interactive_ready`) | nothing is typed (`agent.prompt` would answer `agent_blocked` / `agent_not_ready`): the message waits in an **in-memory queue per receiver**, delivered in order on its next transition to `idle`, `working` or `done` | `Enviado a beta (w2:p1, blocked): en cola — está blocked (espera aprobación o input de un humano); se entrega en cuanto pase a idle\|working\|done.` |
+
+A receiver that nobody watches (not your dispatch, not a watch) gets the message but you get **no event** from it: the response says so (`⚠ beta no está vigilado por esta sesión: no recibirás eventos de él (herdr_watch para recibir su settled/blocked).`), and its queue is flushed by the next `herdr_send`/`herdr_ask` that finds it free. Messages whose receiver vanished are dropped, and that is said (`[beta] gone — 1 mensaje en cola sin entregar: descartados (…)`).
+
+**`interrupt: true`** only acts on a receiver **verified working**: the message first (it stays in), then `esc` (abort of the tool call in course) and a 5-second grace in the lifecycle. An `esc` is never sent to an idle/done/blocked receiver (herdr would accept it and the receiver's pi would clear its editor). What happens next was verified live with pi 1.12.0 (ruling D-a of #40): the abort settles the turn and **the message is left in the receiver's editor, unsent**. When the grace sees that settle and the receiver is verified `idle|done` (never blocked, never your own pane), the lifecycle sends it an automatic `enter`, which submits the message as a **new turn** — you get `[name] interrupt: el abort asentó el turno y el mensaje encolado se envió como turno nuevo — recibirás su settled.`, then its `settled`. Otherwise you get the honest `[name] interrupted — el abort asentó el turno sin retomar; el despacho sigue vivo. El enter automático no se envió: <why>.` (the message is still in its editor: an `enter` with `herdr_keys` sends it). Trade-off of the automatic `enter`: text a human had typed in the receiver's editor goes with the message. If the `esc` itself fails, the prompt did go in as steering and the response says there is no grace.
+
+### `herdr_ask({ to, text, timeoutMs?, lines? })`
+
+| Receiver (verified) | What happens |
+|---|---|
+| `blocked` already | **error at once**, no queue (nobody would answer): `herdr-tools: herdr_ask to "beta" — está blocked (…): no se pregunta ni se encola. Sus últimas líneas: …` |
+| still launching | error: ask again in a few seconds |
+| `idle` \| `done` | `agent.prompt` with a server-side wait (`until: idle, done, blocked`) |
+| `working` | the question enters as steering (`agent.prompt` without wait) and `agent.wait` rides its settlement |
+
+Then one `agent.get` (the authority) and a clean read: `answered` (`Respuesta de beta (w2:p1, done):` + the lines after the echo of the question), `blocked` (it got blocked while waiting: its last lines) or `timeout` (`<timeoutMs>` elapsed: its current state and last lines; the question stays in its turn) — none of the last two is an error. `timeoutMs` defaults to 120000, max 300000 (herdr's cap); `lines` defaults to 40, min 1. **At most one question in flight per receiver**: another one meanwhile is an error at once.
+
+The echo of the question is looked for in the read and the answer is what comes after it. If the echo is not found, or there is nothing after it (seen live once: the read at `done` did not carry the answer yet), the text says so with a `⚠` instead of selling you an empty answer — it may be the previous turn; read again with `herdr_read` or ask again.
+
+**What is not observable with pi on herdr 0.9.5 (ruling D-b):** a pi never reports `blocked` (its state manifest only has `working` rules), so the `blocked` paths of `herdr_send` (queue) and `herdr_ask` (immediate error) are covered by the tests against the fake server and kept by contract (`agent_blocked` is what herdr answers); they cannot be exercised live. Other agent kinds may report `blocked`.
+
+## Configuration: `herdr-tools.json`
+
+Defaults of `herdr_dispatch` live in **`<agentDir>/extensions-config/herdr-tools.json`** (`agentDir` = pi's own config dir, `~/.pi/agent` today; `--agent-dir` / `PI_CODING_AGENT_DIR` aware). Flat JSON, every key optional; **param > config > builtin**. The file is read again on every dispatch and every `/herdr` (no cache: it is tiny and a dispatch takes seconds). An invalid value is dropped with a warning and the rest stands — a broken file can never break a dispatch; unknown keys are ignored with a warning. Warnings are shown once per session, without a turn.
+
+| Key | Builtin | Values |
+|---|---|---|
+| `skills` | `false` | `true` \| `false` \| list of names/paths |
+| `extensions` | `false` | `true` \| `false` \| list |
+| `topology` | `tab` | `tab` \| `pane` \| `workspace` |
+| `kind` | `pi` | any non-empty agent kind (completions offer `pi`, `claude`, `codex`, `gemini`, `cursor`) |
+| `keepOpen` | `false` | boolean |
+| `worktree` | `false` | boolean |
+| `contextFiles` | `false` | boolean |
+| `appendSystemPrompt` | absent | text or path |
+| `tiers` | see below | `{ frontier|standard|fast: { model?, thinking? } }` — field-by-field override of the builtin |
 
 ```json
-{ "defaults": { "tiers": { "frontier": { "model": "zai/glm-5.4" }, "fast": { "model": "zai/glm-5.3-flash", "thinking": "off" } } } }
+{
+  "topology": "tab",
+  "keepOpen": true,
+  "tiers": { "frontier": { "model": "zai/glm-5.4" }, "fast": { "model": "zai/glm-5.3-flash", "thinking": "off" } }
+}
 ```
 
-- `model` (patrón `provider/id` tal cual `pi --model`) y `thinking` (`off…max`, como `pi --thinking`) son params de escape: **ganan campo a campo al tier**. Sin tier, van solos.
-- `high` (no `xhigh`/`max`) como tope del builtin: pi solo ofrece los superiores si el modelo los declara, y recorta cualquier nivel a lo que el modelo soporte.
-- Un `model` que no esté en `pi --list-models` con credenciales no falla al arrancar: pi lo trata como id custom y falla en la primera petición — revisa el id antes.
-- `/dispatch` pinta el mapa efectivo (`tiers.<tier>  model … · thinking …` con origen builtin/config); se edita en el JSON. Los flags viajan en el record y `dispatch_agents` los muestra.
+Builtin tiers: `frontier` → `--thinking high`, `standard` → no flags, `fast` → `--thinking low`. **No model id lives in the code**: pi's catalogue has no capability order, so whoever configures decides (`tiers.<tier>.model`). `high` (not `xhigh`/`max`) is the builtin ceiling: pi only offers the higher levels when the model declares them.
 
-## Defaults configurables: `/dispatch`
+Pi flags in the config with `kind ≠ pi` are not an error (reported): they are flags of the pi CLI.
 
-Estilo turnkit: wizard + autocompletado + persistencia en `$PI_HOME/extensions-config/pi-dispatch.json`.
+### `/herdr`
 
 ```
-/dispatch                                  # estado (origen config/builtin)
-/dispatch config                           # wizard interactivo
-/dispatch config skills writing-specs,triage
-/dispatch config topology pane
-/dispatch reset [key]
+/herdr                                   # every default with its origin (config | builtin), the tiers, the warnings, the file path
+/herdr config topology pane              # set one key — affects the next dispatch
+/herdr config skills a,b                 # lists: comma or space separated
+/herdr config tiers.fast.model provider/id
+/herdr config reset [key]                # back to builtin (everything, without a key: empties the file)
 ```
 
-Los defaults: `skills`, `extensions`, `topology`, `kind`, `keepOpen`, `worktree`, `board`, `contextFiles`, `appendSystemPrompt`, `backend` (`auto` | `herdr` | `local`; builtin `auto` = herdr dentro de herdr, local fuera — aún pendiente 010). Jerarquía: **param de la tool > config > builtin**. El estado pinta además, readonly, el mapa de `tiers` (`model`/`thinking` por tier con origen) y los flags dagr; los tiers se editan en el JSON.
-
-## Auto-dagr (spec 005)
-
-Con `HERDR_ENV=1` cada sesión con pi-dispatch graba **su propio grafo dagr** (contrato v3) en `~/.local/state/herdr-dagr/<workspace-label>/<session-id>.json` — sin cooperación de ningún agente:
-
-- `dispatch` crea la tarea (id estable `<agente>-<n>`, kind `agent`) con intento a1 y el estado REAL de herdr; `dispatch_prompt` añade intentos (a2, a3…); settle/blocked/gone/stop/reconcile/shutdown actualizan según el mapeo D0 (settle → `settled_unverified`/`asserted` — nunca éxito verificado; blocked → tarea `blocked` con unblock operator; gone → intento `lost` + tarea `failed`; stop/fin de sesión → tarea `canceled`).
-- **Linaje**: el dispatch inyecta `DAGR_RUN`/`DAGR_TASK` al hijo vía `--env` al crear la topología; la sesión hija registra `lineage` en su propio run. Con dagr activo los hijos arrancan con pi-dispatch auto-exento (como herdr-agent-state) para que graben su subárbol — escape: `herdr_dagr_children: false`.
-- **Vista compuesta**: tras cada write, la sesión regenera `composed-<raíz>.json` (atómico, último-gana) integrando hijos bajo SU tarea mediante proyectos wrapper. Abre el pane de dagr sobre ese fichero y ves los tres niveles (Nyx → orquestadores → trabajadores) en vivo.
-- Grabado jamás rompe ni retrasa una tool: writes tmp→rename serializados, errores → warning y seguir; `dagr check --strict` sobre el tmp como validación blanda si el binario está (PATH o plugin instalado).
-- Config: `herdr_dagr: false` apaga todo (ni ficheros ni inyección); `PI_HERDR_DAGR_STATE_DIR` reubica el estado (tests/nichos). `/dispatch` muestra ambos flags (readonly).
-
-## Install
+With argument completions (keys, then their values: `true|false`, the topologies, the kinds, the thinking levels, your skill and extension names). Keys are the eight above plus `tiers.<tier>.model` / `tiers.<tier>.thinking`; there is no `/herdr reset` alias. Setting or resetting one key never wipes unknown keys you keep on disk; a total reset does on purpose.
 
 ```
-pi install github:kcurtet/pi-herdr
+herdr-tools — defaults de herdr_dispatch (param de la tool > config > builtin):
+  skills              false (builtin)
+  extensions          false (builtin)
+  topology            pane (config)
+  kind                pi (builtin)
+  keepOpen            false (builtin)
+  worktree            false (builtin)
+  contextFiles        false (builtin)
+  appendSystemPrompt  (ausente) (builtin)
+  tiers.frontier      model (ausente) (builtin) · thinking high (builtin)
+  tiers.standard      model (ausente) (builtin) · thinking (ausente) (builtin)
+  tiers.fast          model zai/glm-5.3-flash (config) · thinking low (builtin)
+
+  fichero             /home/kx/.pi/agent/extensions-config/herdr-tools.json
+…
 ```
 
-o copia/symlink a `~/.pi/agent/extensions/` (el dir de la extensión pasa a llamarse `pi-dispatch` tras el rename; ver Migración).
+### Migration from `pi-dispatch.json`
 
-## Migración desde pi-herdr (spec 009)
+The previous extension (`pi-dispatch`) kept its defaults in `<agentDir>/extensions-config/pi-dispatch.json` (with a `defaults` wrapper). When `herdr-tools.json` does not exist and the legacy file does, it is read **once**: the valid keys (`skills`, `extensions`, `topology`, `kind`, `keepOpen`, `worktree`, `contextFiles`, `appendSystemPrompt`, `tiers`) move to the new file and the legacy is **renamed** `pi-dispatch.json.migrada` (kept for you, read by nothing again). `backend`, `board`, the dagr flags and anything else are discarded, each named in a warning. If both files exist the new one wins and the legacy is reported until you delete or rename it. A failed write keeps the legacy values for that read and leaves everything for the next one; a failed rename leaves a working new file and a legacy that keeps being reported.
 
-El paquete se renombró (`pi-herdr` → `pi-dispatch`) con rename limpio, sin aliases:
+## Without herdr
 
-- **Tools**: `herdr_dispatch`/`herdr_prompt`/`herdr_read`/`herdr_stop`/`herdr_agents`/`herdr_watch`/`herdr_unwatch` → `dispatch`/`dispatch_prompt`/`dispatch_read`/`dispatch_stop`/`dispatch_agents`/`dispatch_watch`/`dispatch_unwatch`. Un prompt que use los nombres viejos recibe "tool desconocida" — el AGENTS.md que orqueste con estas tools (p.ej. el global de `~/.pi/agent/AGENTS.md`) hay que actualizarlo a mano: es FUERA de este repo.
-- **Comando**: `/herdr` → `/dispatch` (mismos subcomandos config/reset).
-- **Config**: se lee de `$PI_HOME/extensions-config/pi-dispatch.json`; si no existe, cae al legacy `pi-herdr.json` (misma shape, cero pérdida — se escribe el nuevo en el primer `/dispatch config|reset`; con ambos, el nuevo gana y el legacy se ignora con warning). No hay que copiar nada a mano.
-- **Env**: `PI_HERDR_SCOPE=global` sigue funcionando (legacy); la nueva es `PI_DISPATCH_SCOPE`.
-- **Sesiones vivas**: los entries de sesión persistían `herdr-dispatch-*`; el restore acepta AMBOS nombres (`dispatch-*` nuevo), así que un resume tras el upgrade no pierde despachos ni deja tabs/worktrees huérfanos.
-- **Dagr**: la auto-exención de hijos pasa a resolverse como `pi-dispatch` (reinstala con el nombre nuevo para que la resolución por `packages[]`/`extensions` del settings la encuentre). Los flags `herdr_dagr`/`herdr_dagr_children` y el state dir no cambian.
-- **Dónde reinstalar**: `pi install github:kcurtet/pi-herdr` sigue siendo la URL del repo (el repo no cambia de nombre); tras el install, el dir de la extensión pasa a llamarse `pi-dispatch`. Si tenías copia/symlink manual, renómbralo.
-
-## Dev
+Outside a herdr pane (a pi in a plain terminal), or when the socket is unreachable or the protocol is not 22, the **tools are registered all the same** and every call fails with one clear error before any other validation:
 
 ```
-npm install
-npm test        # vitest — suite completa (seams RunFn/spawnWait, sin herdr real)
-npm run typecheck
+herdr-tools: sin herdr (HERDR_ENV ausente)
+herdr-tools: sin herdr (HERDR_SOCKET_PATH ausente)
+herdr-tools: sin herdr (socket /home/kx/.config/herdr/herdr.sock inaccesible — ECONNREFUSED)
+herdr-tools: sin herdr (protocolo 23 ≠ 22)
 ```
 
-Carga local: `pi --extension .`
+At `session_start` one visible notice says so, without a turn (custom type `herdr-tools-unavailable`):
+
+```
+herdr-tools: sin herdr (HERDR_ENV ausente) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_run, herdr_keys, herdr_send y herdr_ask devolverán este error.
+```
+
+If the session had live dispatches they stay live and unwatched, and the notice names them (`… — ciérralos con herdr_close cuando herdr responda.`). When herdr comes back mid-session, the next successful tool call re-arms the subscription. `/herdr` works without herdr (it only reads and writes the file).
+
+## Development
+
+```bash
+npm ci
+npm test            # vitest, 20 files / 483 tests against a fake herdr — no real herdr, no pi
+npm run typecheck   # tsc --noEmit against the repo's own (older) pi types
+```
+
+**Typecheck against the real pi.** The worktree installs an older `@earendil-works/pi-coding-agent`; the extension runs on pi 1.12.0. Before closing a ticket, typecheck against the installed pi with a temporary tsconfig whose `paths` point at the install:
+
+```json
+{
+  "extends": "<repo>/tsconfig.json",
+  "compilerOptions": {
+    "typeRoots": ["/home/kx/.pi/agent/install/releases/1.12.0/node_modules/@types"],
+    "paths": {
+      "@earendil-works/pi-coding-agent": ["/home/kx/.pi/agent/install/releases/1.12.0/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts"],
+      "@earendil-works/pi-tui": ["/home/kx/.pi/agent/install/releases/1.12.0/node_modules/@earendil-works/pi-tui/dist/index.d.ts"],
+      "typebox": ["/home/kx/.pi/agent/install/releases/1.12.0/node_modules/typebox/build/index.d.mts"],
+      "@types/node": ["/home/kx/.pi/agent/install/releases/1.12.0/node_modules/@types/node"]
+    }
+  },
+  "include": ["<repo>/index.ts", "<repo>/src", "<repo>/tests"]
+}
+```
+
+`npx tsc --noEmit -p <that file>` must exit 0. There is no automated integration test against a real herdr: that verification is manual, per ticket, with the real binary (two pi at most, everything closed afterwards, `herdr agent list` clean).
+
+### The fake herdr (`tests/fake-herdr.ts`)
+
+`startFakeHerdr()` opens a unix socket in a temp directory and speaks the real wire protocol line by line (one JSON line per connection; `events.subscribe` answers `subscription_started` on the same connection and then pushes `{event, data}`). It keeps the **snapshot authoritative** and pushes events the way the real server does: a status change is both a snapshot update and a `pane_agent_status_changed` push. It records every request. Tests never talk to a real herdr.
+
+```ts
+const fake = await startFakeHerdr({ snapshot, reads, worktreesOnDisk: true });  // worktreesOnDisk: worktree.create/remove run REAL git
+fake.socketPath;                        // → extension(pi, { env: { HERDR_ENV: "1", HERDR_SOCKET_PATH: fake.socketPath, … } })
+fake.requests;                          // every request, in order (assert on method + params)
+fake.on("agent.get", (req) => ({ result: { … } }));          // script or replace the handler of one method
+fake.answerOnce("agent.start", { result: { … } });           // the next call answers this, then the default resumes
+fake.failOnce("tab.close", { code: "internal_error", message: "boom" });
+fake.after("tab.create", (req, reply) => { … });             // runs after every reply of a method (script what the new pane "prints")
+fake.setSnapshot(snapshot); fake.setStatus(paneId, "done"); fake.removePane(paneId); fake.removeAgent(paneId);
+fake.setReads({ "w1:p1": "text" }); fake.setReadFailure("w1:p1", { code: "agent_not_idle", message: "…" });
+fake.scriptSetup(paneId, "OK" | "FAIL" | "never", output);    // a setup command typed into a pane prints a sentinel (or never does)
+fake.holdLaunch({ readyAfterMs: 3000 });                     // agent.start answers launch_pending, like the live server
+fake.emitEvent("tab_closed", { … }); fake.dropSubscriptions(); fake.loseEvents();
+```
+
+**Adding a method to the fake.** For one test, `fake.on("<method>", (req) => ({ result: { type: "…", … } }) | { error: { code, message } })` — `req.params` is whatever arrived. For a method many tests need, add a default handler to `defaultHandlers()` in `tests/fake-herdr.ts` next to the others (`["agent.get", (req) => …]`), updating the snapshot when the real server would and pushing the event it would push (`push("pane_created", …)`). A method with no handler answers `{error:{code:"invalid_request", message:"unknown method \`<method>\`"}}`, like a real refusal — so an unscripted call fails loudly in the test that made it.
+
+**Testing the glue.** `tests/index.test.ts` has `fakePi()`, a structural stand-in of the `ExtensionAPI` surface the extension uses (`registerTool`, `registerCommand`, `on`, `sendMessage`, `appendEntry`/`getBranch`): it records the tools, the sent messages and the session entries, and `emit("session_start" | "session_shutdown")` runs the handlers. The extension takes seams as its second argument: `extension(pi, { env, cwd, agentDir, selfExtension, transport, events })` — every test passes a temporary `agentDir` so the real user's config is never read.
+
+**Test layout:** unit tests per module (`readclean` with the real TUI fixtures in `tests/fixtures/`, `tiers`, `config`, `piargs`, `setup`, `worktree`, `transport`, the lifecycle's pure diff) and intention tests against the fake (`dispatch`, `dispatch-worktree`, `open-run-keys`, `send-ask`, `watch`, `resume`, `index`). Tests inject clocks and shorten the production waits through the `*WaitMs` / `*RetryMs` / `*Ms` seams of each module; a few poll with short `setTimeout`s.
+
+### Limits of the code (kept on purpose, checked in review)
+
+- **No `as any`** anywhere (`src/`, `index.ts`, `tests/`); the wire is `unknown` until proven (`isRecord`, `peek`).
+- **No `console.`** in `src/` or `index.ts`: everything the user must see goes through `pi.sendMessage` (visible, without a turn); a thrown error inside a handler never reaches the user in pi 1.12, so handlers report instead of throwing.
+- **No import of pi under `src/`**: `index.ts` is the only file that imports `@earendil-works/pi-coding-agent`; everything below is tested without pi.
+- **No CLI, no `child_process`** except `src/lifecycle/git.ts` (`execFile("git", args)` without a shell, `GIT_TERMINAL_PROMPT=0`, 15 s timeout): herdr is only ever talked to over its socket.
+- **One error format** (`src/errors.ts`), never swallowed: every failed close or cleanup is reported.
+- TypeScript as pi loads it: explicit `.ts` extensions in imports, no parameter properties (Node's own type stripping refuses them).
+
+## Architecture
+
+```
+index.ts                     the ONLY file that imports pi: TypeBox schemas + registerTool (11 tools),
+                             /herdr command, session_start / session_shutdown, appendEntry, sendMessage
+   │  calls
+   ▼
+src/intents/                 one module per tool — validate, then act, then render the text the model reads
+   status · read · dispatch · open · run · keys · send · ask · close · watch
+   identity (who I am, frames, trailer) · receiver · names (slug) · task (task/taskRef) · format
+   │  use
+   ▼
+src/lifecycle/               what happens over time
+   lifecycle.ts   transitions → notifications / auto-close / queue (one engine for dispatches and watches)
+   transitions.ts the pure diff (snapshot vs last status per pane)
+   notify.ts      the texts of the notifications
+   registry.ts    this session's dispatches (task ids hd-<n>, names)   persist.ts  …as session entries, and back
+   start.ts       session_start: restore → ping → reconcile → subscribe
+   watch.ts       watches (memory only)                 owned.ts     panes opened without an agent (memory only)
+   queue.ts       messages waiting for a blocked/launching receiver
+   setup.ts       the setup command and its sentinel, one queue per process
+   worktree.ts    where the worktree lives, the conservative decision   git.ts  the only git runner
+   │  use
+   ▼
+src/state/feed.ts            ONE subscription per session: every pushed line = "snapshot may be stale" (debounce,
+                             serialized, bounded reconnect); the snapshot is the only authority
+   │  uses
+   ▼
+src/client/                  the protocol, one wrapper per method: agent · pane · topology (tab/pane/workspace)
+                             worktree · session (snapshot) · herdr.ts (the client: availability, ping gate, wire timeouts)
+   │  uses
+   ▼
+src/transport/               socket.ts (one connection per request) · events.ts (the long-lived subscription)
+                             ping.ts (protocol check) · resolve.ts (env → socket path, "sin herdr")
+
+src/config.ts    herdr-tools.json + the pure half of /herdr      src/tiers.ts    frontier / standard / fast
+src/piargs.ts    the child's argv (flags, names → paths)        src/herdr-types.ts  hand-written subset of the schema
+src/errors.ts    the one error format                             src/readclean.ts     cleanAgentRead (TUI chrome out)
+```
+
+Dependency rule: **transport ← client ← state ← lifecycle / intents ← index.ts**; nothing below `index.ts` knows pi. A future MCP adapter would reuse everything under `src/`. The socket is only touched in `src/transport/`; the intents receive the `HerdrClient` interface (the tests inject the fake through the real socket).
+
+What is NOT here (non-goals of v1): an MCP server, a herdr plugin (the reverse direction), a CLI fallback, a `local` backend, the dagr graph and the agent board of the previous extension. `docs/TASK-TEMPLATE.md` is the template of a dispatch's `taskRef`.
+
+## Verified live on herdr 0.9.5 — what the code relies on
+
+Facts the extension depends on, observed against the real server (they differ from what the schema or the docs suggest):
+
+- **Readiness**: `agent.start` answers at once with `launch_pending: true`; the server clears it by itself (~3 s for pi) and then `agent.prompt` is accepted. Before that `agent.prompt` answers `agent_not_ready` and sends nothing, so the extension polls `agent.get` until `interactive_ready === true` (≤ 60 s) and never prompts a pending launch. `agent.wait` is not a readiness gate (it answered `idle` ~500 ms after the launch).
+- `tab.create` / `pane.split` answer before the pane's shell is up; `agent.start` on such a pane answers `agent_pane_busy` (retried, ≤ 15 s).
+- `agent.read` requires `source`; on a **working** agent its history is refused with `agent_not_idle` (the visible screen is read instead, behind a marker).
+- `pane.wait_for_output` out of time answers the **error** `timeout` (no result without `matched_line`); a `glob` match is refused with `invalid_request`; `source: "recent"` counts the typed command line as output.
+- `pane.agent_status_changed` **requires `pane_id`** (there is no global status subscription; the generic kinds are accepted alone). `events_lost` is not in the 0.9.5 schema; it is handled defensively as documented.
+- `agent.wait` answers `{type:"agent_info"}` although the schema promises `wait_matched`: both are accepted.
+- Keys: `keys` must be an array; `ctrl-c` is `invalid_key` (it is `ctrl+c` / `control+c` / `C-c`); `home`, `end`, `insert`, `delete`, `pageup` do not exist; herdr answers `ok` to any valid key, even to an idle agent (which is why the extension never sends `esc` to one).
+- A cwd that does not exist makes herdr fall back to `$HOME` in silence: the extension validates `cwd` first.
+- `worktree.create` always opens a workspace; `worktree.remove` refuses a dirty checkout with `dirty_worktree_requires_force`, **never deletes the branch**, and does **not** protect unmerged commits (hence the merged check before it and `branch -d` after it); `branch -d` refuses while the worktree is still mounted. `trust_repository` made no observable difference and is not sent.
+- A setup runs in the pane's **interactive shell** (fish here): the sentinel line is a portable `a && b || c`, never `( … )` (a command substitution in fish); `source: "recent"` would match the echo of the typed line, so the typed line only ever carries `__HERDR_SETUP_%s__` and the wait is an anchored regex.
+- **`blocked` is not observable with pi** (ruling D-b): the `pi.toml` manifest only has `working` rules. `blocked` paths are tested against the fake and kept by contract.
+- After every `tab.close` the herdr server logs `WARN herdr::app::actions: PaneDied for unknown pane`: an internal race processing the PTY death of a pane that is already closed. It is benign and not an API error; nothing to do in the extension.
+- Pi 1.12 + `esc`: an abort leaves the typed message in the receiver's editor (ruling D-a, above).
+
+## Migration from `pi-dispatch`
+
+Clean rename, no aliases — a prompt using an old name gets "unknown tool".
+
+| Before | Now |
+|---|---|
+| `dispatch` | `herdr_dispatch` |
+| `dispatch_prompt` | `herdr_send` (`interrupt: true` keeps the abort) or `herdr_ask` when you want the answer |
+| `dispatch_read` | `herdr_read` (any agent or pane, not only yours) |
+| `dispatch_stop` | `herdr_close` |
+| `dispatch_agents` | `herdr_status` |
+| `dispatch_watch` / `dispatch_unwatch` | `herdr_watch` / `herdr_unwatch` |
+| — | `herdr_open`, `herdr_run`, `herdr_keys` (new) |
+| `/dispatch` | `/herdr` (`config <key> <valor>`, `config reset [key]`) |
+| `PI_DISPATCH_SCOPE=global` | gone: every agent is readable and watchable by default |
+| `pi-dispatch.json` | migrated once to `herdr-tools.json` (see above); `backend`, `board`, the dagr flags are gone |
+| Session entries `dispatch-record` / `dispatch-close` | read on resume (`herdr-dispatch` / `herdr-dispatch-close` are written) |
+
+The instructions that orchestrate with these tools (a global `AGENTS.md`, project memory notes) must be updated by hand: they live outside this repo — see [`docs/migration-agents-md.md`](docs/migration-agents-md.md) for the proposed edit.
 
 ## Tracker
 
-Specs, tickets y minors viven en [GitHub Issues](https://github.com/kcurtet/pi-herdr/issues).
+Specs, tickets and residuals live in [GitHub Issues](https://github.com/kcurtet/pi-herdr/issues); the spec of this extension is [#32](https://github.com/kcurtet/pi-herdr/issues/32). Changes per version: [CHANGELOG.md](CHANGELOG.md).
