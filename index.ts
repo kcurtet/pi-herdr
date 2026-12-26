@@ -247,7 +247,7 @@ const SendParams = Type.Object(
 		interrupt: Type.Optional(
 			Type.Boolean({
 				description:
-					"true: si el receptor está verificado working, el mensaje entra como steering y ADEMÁS se le envía `esc` (aborta la tool call en curso). A un receptor idle/done/blocked nunca se le envía esc. Verificado en vivo (pi 1.12): tras el abort el mensaje queda en el editor del receptor sin enviar y recibirás `[nombre] interrupted — …` (el despacho sigue vivo); un `enter` con herdr_keys lo envía como turno nuevo.",
+					"true: si el receptor está verificado working, el mensaje entra como steering y ADEMÁS se le envía `esc` (aborta la tool call en curso). A un receptor idle/done/blocked nunca se le envía esc. Verificado en vivo (pi 1.12): tras el abort el mensaje queda en el editor del receptor sin enviar; cuando el ciclo de vida ve ese asentamiento (≤ 5 s) le envía un `enter` (solo si está verificado idle|done) y lo procesa como turno nuevo: recibirás `[nombre] interrupt: … recibirás su settled`. Si está blocked o el enter falla, recibirás `[nombre] interrupted — …` (el despacho sigue vivo). Ojo: si un humano había dejado texto tecleado en el editor del receptor, el enter lo envía junto con el mensaje.",
 			}),
 		),
 	},
@@ -373,6 +373,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		// The feed is created next and this closure only runs on a later tool call or event.
 		onWatchedChanged: () => feed.refresh(),
 		cleanupWorktree: cleanup,
+		// #40: the automatic `enter` of an interrupt never goes to this session's own pane.
+		ownPaneId: env.HERDR_PANE_ID,
 	});
 	const feed = createInvalidationFeed({
 		client,
@@ -596,7 +598,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"El estado del receptor se verifica antes de teclear: idle|done → turno nuevo; working → steering (lo procesa al terminar la tool call en curso, dentro de ese mismo turno — verificado en vivo: sustituye la consigna que ese turno aún tenía pendiente); " +
 			"blocked o arrancando → `queued`: se entrega en cuanto pase a idle|working (si no lo vigilas, en la próxima llamada a herdr_send/herdr_ask que lo encuentre libre). " +
 			"`interrupt: true` SOLO actúa si el receptor está verificado working: primero el mensaje, luego `esc` (aborta la tool call en curso) y 5 s de gracia; a un receptor idle/done/blocked jamás se le envía esc. " +
-			"Verificado en vivo (pi 1.12): tras el abort el mensaje queda en el editor del receptor sin enviar y recibirás `[nombre] interrupted — …` (el despacho sigue vivo); un `enter` con herdr_keys lo envía como turno nuevo. " +
+			"Verificado en vivo (pi 1.12): tras el abort el mensaje queda en el editor del receptor sin enviar; al ver ese asentamiento se le envía un `enter` (solo con el receptor verificado idle|done) y lo procesa como turno nuevo: recibirás `[nombre] interrupt: … recibirás su settled`. Si está blocked o el enter falla, recibes `[nombre] interrupted — …` (el despacho sigue vivo; el mensaje sigue en su editor: un `enter` con herdr_keys lo envía). " +
+			"Trade-off del enter: si un humano había dejado texto tecleado en el editor del receptor, se envía junto con el mensaje. " +
 			"Si el receptor no es un despacho de esta sesión ni está vigilado (herdr_watch), no recibirás sus eventos y la respuesta lo dice. No es RPC: el otro decide qué hace con el mensaje.",
 		promptSnippet: "dejar un mensaje a otro agente de herdr sin esperar respuesta",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
@@ -614,7 +617,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		description:
 			"Pregunta a otro agente de herdr y devuelve su respuesta: la pregunta se teclea en su panel con la trama `[Pregunta de <tú> <tu pane> — responde brevemente ahora; tu respuesta se entrega a <tú>]` delante. " +
 			"`to` = nombre de agente o pane_id (w1:p2), tal como salen en herdr_status; si no existe, el error lista los agentes. " +
-			"NO es RPC: la respuesta es el último turno del otro, aproximado por sus últimas `lines` líneas limpias (puede incluir su razonamiento). " +
+			"NO es RPC: la respuesta es el último turno del otro, aproximado por sus últimas `lines` líneas limpias tras el eco de la pregunta (puede incluir su razonamiento); si el eco no aparece en la lectura, la salida lo avisa con ⚠: puede ser el turno anterior. " +
 			"Receptor idle|done → prompt con espera server-side; working → la pregunta entra como steering y se responde en su próximo asentamiento (verificado: sustituye la consigna pendiente de ese turno). " +
 			"Resultados: la respuesta; `blocked` (se bloqueó esperando a un humano: sus últimas líneas); `timeout` (`timeoutMs`, corta cualquier interbloqueo: estado actual y últimas líneas; la pregunta sigue en su turno). " +
 			"Si YA está blocked → error inmediato, sin cola. Máximo UNA pregunta en vuelo por receptor: otra mientras, error inmediato.",
@@ -624,7 +627,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		async execute(_id, params) {
 			const result = await ask(client, params, { env, lifecycle });
 			await rearmFeed();
-			return { content: [{ type: "text", text: result.text }], details: { to: params.to, outcome: result.outcome, target: result.target, paneId: result.paneId, state: result.state, answer: result.answer } };
+			return { content: [{ type: "text", text: result.text }], details: { to: params.to, outcome: result.outcome, target: result.target, paneId: result.paneId, state: result.state, answer: result.answer, echoFound: result.echoFound } };
 		},
 	});
 

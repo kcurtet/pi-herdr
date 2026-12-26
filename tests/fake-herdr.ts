@@ -106,6 +106,10 @@ export interface FakeHerdr {
 	removePane(paneId: string): void;
 	/** The pane stays but its agent is gone (pi exited, shell left behind). */
 	removeAgent(paneId: string): void;
+	/** pi's editor of that pane (#40, verified live): the text an `esc` left unsent after aborting the turn, until an `enter` submits it. */
+	editorText(paneId: string): string | undefined;
+	/** The texts that started a turn in that pane (#40): a prompt to an idle|done agent, or the `enter` that submitted the editor's text. */
+	turnsOf(paneId: string): string[];
 	/** Pushes a raw `{event, data}` line: to the connections subscribed to that (underscored) kind, or to every connection (`to: "all"`, e.g. `events_lost`). */
 	emitEvent(event: string, data: Record<string, unknown>, opts?: { to: "subscribers" | "all" }): void;
 	/** Kills every open subscription connection (herdr restarted, socket dropped). */
@@ -568,6 +572,11 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		if (found.agent_status === "blocked") {
 			return { error: { code: "agent_blocked", message: `agent ${found.name ?? found.pane_id} is blocked (waiting for approval or input); prompt not sent` } };
 		}
+		const text = String(params.text ?? "");
+		// pi 1.12 (verified live, #40): a prompt typed while the agent works is steering inside the turn — the text
+		// the `esc` of an interrupt leaves in the editor; typed while idle|done it starts a turn of its own.
+		if (found.agent_status === "working") steering.set(found.pane_id, text);
+		else turnStarted(found.pane_id, text);
 		// With `wait` (#40) the live server holds the request until the agent reaches one of `until` and
 		// answers the agent as it is THEN; the caller's deadline first is the ERROR `timeout`.
 		// Unlike `agent.wait`, the wait of a prompt only observes changes AFTER the submission: a receiver
@@ -653,6 +662,16 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		});
 	}
 
+	/** Steering text typed into a working agent and not yet aborted: what an `esc` leaves in its editor. */
+	const steering = new Map<string, string>();
+	/** pi's editor per pane: what the `esc` left unsent, until an `enter` submits it. */
+	const editor = new Map<string, string>();
+	const turns = new Map<string, string[]>();
+
+	function turnStarted(paneId: string, text: string): void {
+		turns.set(paneId, [...(turns.get(paneId) ?? []), text]);
+	}
+
 	function setStatus(paneId: string, status: AgentStatus): void {
 		const info = state.snapshot.agents.find((a) => a.pane_id === paneId);
 		const target = state.snapshot.panes.find((p) => p.pane_id === paneId);
@@ -722,7 +741,24 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		if (kind === "pane" && !paneExists(req.params.pane_id)) return paneNotFound(req.params.pane_id);
 		if (kind === "agent") {
 			const target = String(req.params.target);
-			if (!state.snapshot.agents.some((a) => a.pane_id === target || a.name === target)) return { error: { code: "agent_not_found", message: `agent target ${target} not found` } };
+			const agent = state.snapshot.agents.find((a) => a.pane_id === target || a.name === target);
+			if (!agent) return { error: { code: "agent_not_found", message: `agent target ${target} not found` } };
+			if (Array.isArray(keys) && keys.every((k) => typeof k === "string")) {
+				const names = keys.map((k) => String(k).toLowerCase());
+				// pi 1.12's editor (verified live, #40): the `esc` that aborts the turn leaves the steering text typed
+				// before it in the editor unsent (and clears an editor that had nothing of ours); an `enter` submits it as a new turn.
+				if (names.includes("esc") || names.includes("escape")) {
+					const left = steering.get(agent.pane_id);
+					steering.delete(agent.pane_id);
+					if (left !== undefined) editor.set(agent.pane_id, left);
+					else editor.delete(agent.pane_id);
+				}
+				if (names.includes("enter") || names.includes("return")) {
+					const typed = editor.get(agent.pane_id);
+					editor.delete(agent.pane_id);
+					if (typed !== undefined) turnStarted(agent.pane_id, typed);
+				}
+			}
 		}
 		if (!Array.isArray(keys)) return { error: { code: "invalid_request", message: `invalid request: invalid type: ${JSON.stringify(keys)}, expected a sequence` } };
 		const bad = keys.find((k) => !validKey(k));
@@ -966,6 +1002,8 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			release?.();
 		},
 		worktreeOf: (workspaceId) => state.worktrees.get(workspaceId),
+		editorText: (paneId) => editor.get(paneId),
+		turnsOf: (paneId) => [...(turns.get(paneId) ?? [])],
 		close: () =>
 			new Promise<void>((resolve) => {
 				for (const timer of deadlines) clearTimeout(timer);

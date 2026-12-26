@@ -39,7 +39,7 @@ export async function readAgentOutput(client: HerdrClient, args: ReadArgs): Prom
 			byPaneId ? { rawLines, paneId: target } : { rawLines, locatePane: () => paneIdOf(client, target) },
 			() => (byPaneId ? client.readPane(target, { rawLines, source }) : client.readAgent(target, { rawLines, source })),
 		);
-		return render(lastCleanLines(output.text, lines), output.kind === "visible");
+		return renderCleanRead(lastCleanLines(output.text, lines), output.kind === "visible");
 	} catch (err) {
 		if (err instanceof HerdrMethodError && NOT_FOUND.has(err.code)) throw await notFound(client, what);
 		if (err instanceof HerdrScreenUnreadableError) {
@@ -49,7 +49,8 @@ export async function readAgentOutput(client: HerdrClient, args: ReadArgs): Prom
 	}
 }
 
-function render(kept: string[], working: boolean): string {
+/** `herdr_read`, `herdr_ask` (#40) and the settle output render a clean read the same way: the marker while the agent works, a placeholder when nothing was captured. */
+export function renderCleanRead(kept: string[], working: boolean): string {
 	const head = working ? [WORKING_MARKER] : [];
 	if (kept.length === 0) return [...head, "(sin salida capturada)"].join("\n");
 	return [...head, ...kept].join("\n");
