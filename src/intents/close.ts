@@ -1,23 +1,78 @@
 /**
- * `herdr_close` — close a dispatch of this session (spec §4): its topology is
- * closed and the record marked closed. Idempotent, one line per target, never
- * throws for one target's failure (the line says what happened). The generic
- * variant for panes this session did not dispatch arrives with #37.
+ * `herdr_close` — close what this session created (spec §4, #37): a dispatch (its
+ * topology is closed through the lifecycle and the record marked closed, #34), an
+ * opening of `herdr_open` or a kept run pane of `herdr_run` (the `OwnedRegistry`),
+ * each by name / id / label and without `force`. Anything else — a workspace, tab
+ * or pane opened by hand, by another pi, another session's dispatch — is refused
+ * unless `force:true`, and the refusal says what lives in there (agents, or a
+ * bare shell). Idempotent, one line per target, never throws for one target's
+ * failure (the line says what happened).
  */
 import type { HerdrClient } from "../client/herdr.ts";
-import { HerdrToolsError } from "../errors.ts";
+import { closeTopology } from "../client/topology.ts";
+import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
+import { barePaneIds, describeAgents } from "./format.ts";
+import type { AgentInfo, SessionSnapshot } from "../herdr-types.ts";
 import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
+import type { OwnedRecord, OwnedRegistry } from "../lifecycle/owned.ts";
 import type { CloseOutcome, DispatchRegistry } from "../lifecycle/registry.ts";
 
 export interface CloseArgs {
 	targets?: string[];
+	force?: boolean;
 }
 
-/** What a close needs from the session: the herdr client, the lifecycle that owns the records, the registry. */
+/** What the dispatch-only close needs: the herdr client, the lifecycle that owns the records, the registry. */
 export interface CloseDeps {
 	client: HerdrClient;
 	lifecycle: DispatchLifecycle;
 	registry: DispatchRegistry;
+}
+
+/** What `herdr_close` needs: the above plus the openings/runs of this session and where this session's own pane is. */
+export interface CloseAllDeps extends CloseDeps {
+	owned: OwnedRegistry;
+	/** This pi's environment: `HERDR_PANE_ID` is never closed (the model would kill itself). */
+	env?: Record<string, string | undefined>;
+}
+
+const NOT_FOUND = new Set(["pane_not_found", "tab_not_found", "workspace_not_found", "agent_not_found"]);
+
+/** Something herdr has right now, by id or label; `agents` = what lives in it (an agent per pane). */
+interface Found {
+	kind: "workspace" | "tab" | "pane";
+	id: string;
+	label: string;
+	agents: AgentInfo[];
+	/** True when this session's own pane is inside. */
+	holdsOwnPane: boolean;
+}
+
+function findIn(snapshot: SessionSnapshot, target: string, ownPane: string | undefined): Found | undefined {
+	const agentsIn = (paneIds: string[]) => snapshot.agents.filter((a) => paneIds.includes(a.pane_id));
+	const ws = snapshot.workspaces.find((w) => w.workspace_id === target || w.label === target);
+	if (ws) {
+		const paneIds = snapshot.panes.filter((p) => p.workspace_id === ws.workspace_id).map((p) => p.pane_id);
+		return { kind: "workspace", id: ws.workspace_id, label: ws.label, agents: agentsIn(paneIds), holdsOwnPane: paneIds.includes(ownPane ?? "\u0000") };
+	}
+	const tab = snapshot.tabs.find((t) => t.tab_id === target || t.label === target);
+	if (tab) {
+		const paneIds = snapshot.panes.filter((p) => p.tab_id === tab.tab_id).map((p) => p.pane_id);
+		return { kind: "tab", id: tab.tab_id, label: tab.label, agents: agentsIn(paneIds), holdsOwnPane: paneIds.includes(ownPane ?? "\u0000") };
+	}
+	const agent = snapshot.agents.find((a) => a.name === target);
+	const paneId = agent?.pane_id ?? target;
+	const pane = snapshot.panes.find((p) => p.pane_id === paneId);
+	if (pane) return { kind: "pane", id: pane.pane_id, label: pane.label ?? "", agents: agentsIn([pane.pane_id]), holdsOwnPane: pane.pane_id === ownPane };
+	return undefined;
+}
+
+function alive(found: Found): string {
+	return found.agents.length > 0 ? describeAgents(found.agents) : "un panel sin agente (un shell)";
+}
+
+function naming(found: Found): string {
+	return `${found.kind} ${found.id}${found.label ? ` "${found.label}"` : ""}`;
 }
 
 export function renderClose(outcome: CloseOutcome): string {
@@ -38,6 +93,7 @@ export function resolveTargets(registry: DispatchRegistry, raw: string[]): strin
 	return raw.map((target) => registry.findByPane(target)?.agent ?? target);
 }
 
+/** Dispatches only (the #34 contract, kept for callers that have no `OwnedRegistry`): `herdr_close` itself is `closeTargets`. */
 export async function closeDispatches(deps: CloseDeps, args: CloseArgs): Promise<string> {
 	const { client, lifecycle, registry } = deps;
 	const raw = (args.targets ?? []).map((t) => t.trim()).filter((t) => t !== "");
@@ -51,4 +107,85 @@ export async function closeDispatches(deps: CloseDeps, args: CloseArgs): Promise
 		lines.push(renderClose(await lifecycle.close(name)));
 	}
 	return lines.join("\n");
+}
+
+/** One line per target, in order; a target's failure is its line, never a throw. */
+export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise<string> {
+	const { client, lifecycle, registry, owned } = deps;
+	const raw = (args.targets ?? []).map((t) => t.trim()).filter((t) => t !== "");
+	if (raw.length === 0) {
+		throw HerdrToolsError.validation("herdr_close targets", "vacío — pasa agentes despachados, paneles/tab/workspaces abiertos por esta sesión (ids o labels), o cualquier objetivo con force:true");
+	}
+	const force = args.force === true;
+	// Spec §4: every tool fails with `sin herdr` outside herdr, even when its answer would not need herdr.
+	await client.ensureAvailable();
+	const lines: string[] = [];
+	let snapshot: SessionSnapshot | undefined;
+	const snapshotOf = async (): Promise<SessionSnapshot> => (snapshot ??= await client.snapshot());
+	for (const target of raw) {
+		// 1. A dispatch of this session (by agent name or its pane_id): the lifecycle closes it, whatever `force` says.
+		const dispatch = registry.findByPane(target);
+		if (dispatch) {
+			lines.push(renderClose(await lifecycle.close(dispatch.agent)));
+			continue;
+		}
+		// 2. An opening / run pane of this session.
+		const mine = owned.find(target);
+		if (mine) {
+			lines.push(await closeOwn(client, owned, mine, force, await snapshotOf()));
+			continue;
+		}
+		// 3. Anything else in herdr.
+		const found = findIn(await snapshotOf(), target, deps.env?.HERDR_PANE_ID);
+		if (!found) {
+			lines.push(`${target} no existe — ${listing(await snapshotOf())}`);
+			continue;
+		}
+		if (found.holdsOwnPane) {
+			lines.push(
+				found.kind === "pane"
+					? `${target} NO cerrado — es tu propio panel: no te cierres a ti mismo`
+					: `${target} NO cerrado — contiene tu propio panel (${deps.env?.HERDR_PANE_ID}): cierra los demás pane_ids uno a uno`,
+			);
+			continue;
+		}
+		if (!force) {
+			lines.push(`${target} NO cerrado — no lo creó esta sesión (${naming(found)}) y hay vivo ahí: ${alive(found)}; usa force:true para cerrarlo igual`);
+			continue;
+		}
+		try {
+			await closeTopology(client, { topology: found.kind, targetId: found.id });
+			lines.push(`${target} cerrado (${found.kind} ${found.id})`);
+		} catch (err) {
+			lines.push(`${target} NO cerrado — ${withoutPrefix(err)}`);
+		}
+	}
+	return lines.join("\n");
+}
+
+/** Own opening / run: closed without `force` unless an agent lives in it now (somebody started one there) — then named, like any refusal. */
+async function closeOwn(client: HerdrClient, owned: OwnedRegistry, rec: OwnedRecord, force: boolean, snapshot: SessionSnapshot): Promise<string> {
+	const agents = snapshot.agents.filter((a) => a.pane_id === rec.paneId);
+	if (agents.length > 0 && !force) {
+		return `${rec.targetId} NO cerrado — es de esta sesión pero hay vivo ahí: ${describeAgents(agents)}; usa force:true para cerrarlo igual`;
+	}
+	try {
+		await closeTopology(client, rec);
+	} catch (err) {
+		if (err instanceof HerdrMethodError && NOT_FOUND.has(err.code)) {
+			// Already gone from herdr (closed by hand): nothing to close, the record just ends.
+			owned.markClosed(rec);
+			return `${rec.targetId} ya no existe en herdr (¿cerrado a mano?) — marcado cerrado`;
+		}
+		return `${rec.targetId} NO cerrado — ${withoutPrefix(err)}; sigue siendo de esta sesión: reinténtalo`;
+	}
+	owned.markClosed(rec);
+	return `${rec.targetId} cerrado (${rec.topology} ${rec.targetId})`;
+}
+
+function listing(snapshot: SessionSnapshot): string {
+	const workspaces = snapshot.workspaces.map((w) => `${w.workspace_id} "${w.label}"`).join(", ");
+	const tabs = snapshot.tabs.map((t) => t.tab_id).join(", ");
+	const bare = barePaneIds(snapshot);
+	return `workspaces: ${workspaces}; tabs: ${tabs}; paneles sin agente: ${bare.length > 0 ? bare.join(", ") : "(ninguno)"}; agentes: ${describeAgents(snapshot.agents)}`;
 }

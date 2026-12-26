@@ -3,6 +3,9 @@ import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { openPanel, type OpenResult } from "../src/intents/open.ts";
 import { runCommand, type RunResult } from "../src/intents/run.ts";
 import { sendKeys, validateKey } from "../src/intents/keys.ts";
+import { closeTargets } from "../src/intents/close.ts";
+import { createLifecycle, type DispatchLifecycle } from "../src/lifecycle/lifecycle.ts";
+import { DispatchRegistry } from "../src/lifecycle/registry.ts";
 import { OwnedRegistry } from "../src/lifecycle/owned.ts";
 import { isRecord } from "../src/herdr-types.ts";
 import { CHROME_READ, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
@@ -22,6 +25,9 @@ interface Rig {
 	open(args: Record<string, unknown>): Promise<OpenResult>;
 	run(args: Record<string, unknown>): Promise<RunResult>;
 	keys(args: Record<string, unknown>): Promise<string>;
+	close(args: { targets?: string[]; force?: boolean }): Promise<string>;
+	registry: DispatchRegistry;
+	lifecycle: DispatchLifecycle;
 	/** Injected clock: `now` is bumped by `tickMs` on every call. */
 	setClock(startMs: number, tickMs: number): void;
 }
@@ -32,13 +38,18 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}): R
 	const owned = new OwnedRegistry();
 	const clock = { now: 0, tick: 0, calls: 0 };
 	const now = () => clock.now + clock.tick * clock.calls++;
+	const registry = new DispatchRegistry();
+	const lifecycle = createLifecycle({ client, registry, emit: () => {} });
 	return {
 		client,
 		owned,
 		env: herdrEnv,
+		registry,
+		lifecycle,
 		open: (args) => openPanel(client, args, { env: herdrEnv, cwd: "/tmp", owned }),
 		run: (args) => runCommand(client, args, { env: herdrEnv, cwd: "/tmp", owned, now }),
 		keys: (args) => sendKeys(client, args, { env: herdrEnv }),
+		close: (args) => closeTargets({ client, lifecycle, registry, owned, env: herdrEnv }, args),
 		setClock: (startMs, tickMs) => {
 			clock.now = startMs;
 			clock.tick = tickMs;
@@ -280,3 +291,49 @@ async function messageOf(promise: Promise<unknown>): Promise<string> {
 		return err instanceof Error ? err.message : String(err);
 	}
 }
+
+describe("herdr_close extendido", () => {
+	it("un opening de esta sesión se cierra sin force por tab_id o por su pane_id; idempotente después", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const opened = await r.open({ topology: "tab", label: "build" });
+		expect(await r.close({ targets: ["w1:p3"] })).toBe(`${opened.tabId} cerrado (tab ${opened.tabId})`);
+		expect(calls(fake, "tab.close")).toEqual([{ tab_id: opened.tabId }]);
+		expect(r.owned.find(opened.tabId)).toBeUndefined();
+		// Idempotent: the second close finds nothing of this session and nothing in herdr.
+		expect(await r.close({ targets: [opened.tabId] })).toMatch(/^w1:t2 no existe — workspaces: /);
+	});
+
+	it("un run con keep se cierra sin force (pane.close); un despacho propio sigue su camino (lifecycle.close)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		scriptSplitOutput(fake, "Listening");
+		await r.run({ command: "dev server", keep: true, waitOutput: { match: "Listening" } });
+		expect(await r.close({ targets: ["w1:p3"] })).toBe("w1:p3 cerrado (pane w1:p3)");
+		expect(calls(fake, "pane.close")).toEqual([{ pane_id: "w1:p3" }]);
+		// A dispatch of this session: closed by the lifecycle, named by its agent (unchanged behavior).
+		r.registry.add({ agent: "beta", taskId: "hd-1", topology: "pane", targetId: "w2:p1", paneId: "w2:p1", tabId: "w2:t1", workspaceId: "w2", cwd: "/x", keepOpen: true, createdAt: 0, status: "live", kind: "pi", title: "t" });
+		expect(await r.close({ targets: ["beta"] })).toBe("beta cerrado (pane w2:p1)");
+	});
+
+	it("un panel ajeno sin force → se niega explicando qué hay vivo ahí (agente o shell); con force → se cierra", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		expect(await r.close({ targets: ["w1:p1"] })).toBe("w1:p1 NO cerrado — no lo creó esta sesión (pane w1:p1) y hay vivo ahí: alpha (w1:p1, pi, working); usa force:true para cerrarlo igual");
+		expect(await r.close({ targets: ["w2:p2"] })).toBe("w2:p2 NO cerrado — no lo creó esta sesión (pane w2:p2) y hay vivo ahí: w2:p2 (claude, done, sin nombre); usa force:true para cerrarlo igual");
+		expect(await r.close({ targets: ["nyx"] })).toBe('nyx NO cerrado — no lo creó esta sesión (workspace w2 "nyx") y hay vivo ahí: beta (w2:p1, pi, idle), w2:p2 (claude, done, sin nombre); usa force:true para cerrarlo igual');
+		expect(await r.close({ targets: ["w1:p1", "nyx"], force: true })).toBe('w1:p1 cerrado (pane w1:p1)\nnyx cerrado (workspace w2)');
+		expect(calls(fake, "workspace.close")).toEqual([{ workspace_id: "w2" }]);
+		expect((await r.client.snapshot()).workspaces.map((w) => w.workspace_id)).toEqual(["w1"]);
+	});
+
+	it("el propio panel nunca se cierra (ni con force); un objetivo desconocido dice qué hay; un tab ajeno vacío sin agente también exige force", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		expect(await r.close({ targets: ["w1:p2"] })).toBe("w1:p2 NO cerrado — es tu propio panel: no te cierres a ti mismo");
+		expect(await r.close({ targets: ["w1:p2"], force: true })).toBe("w1:p2 NO cerrado — es tu propio panel: no te cierres a ti mismo");
+		expect(await r.close({ targets: ["nada-de-nada"] })).toMatch(/^nada-de-nada no existe — workspaces: w1 "pi-herdr", w2 "nyx"; tabs: w1:t1, w2:t1; paneles sin agente: w1:p2; agentes: /);
+		// A tab that contains this session's own pane is never closed either, force or not.
+		expect(await r.close({ targets: ["w1:t1"], force: true })).toBe("w1:t1 NO cerrado — contiene tu propio panel (w1:p2): cierra los demás pane_ids uno a uno");
+	});
+});
