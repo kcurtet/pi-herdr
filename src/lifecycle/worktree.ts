@@ -11,6 +11,9 @@
  *   otherwise: `worktree.remove {workspace_id}` (never `force`: it closes the
  *   workspace, the agent inside included) and `git -C <repo> branch -d` (never
  *   `-D`: when git refuses, the branch stays and the note says so).
+ *   When herdr no longer knows the workspace (closed by hand, herdr restarted)
+ *   nothing removes the checkout: it stays, and the note says so — and how to
+ *   remove it by hand. It never passes for a deliberate "conservado".
  *
  * Verified live (Fase 0, #38): `worktree.remove` refuses a dirty checkout with
  * `dirty_worktree_requires_force`, NEVER deletes the branch, and does NOT
@@ -71,6 +74,8 @@ export type WorktreeClient = Pick<HerdrClient, "removeWorktree">;
 
 /** herdr's code when the checkout is dirty and `force` was not given (verified live). */
 export const DIRTY_WORKTREE_CODE = "dirty_worktree_requires_force";
+/** herdr's code when the workspace of the worktree is already gone (verified live, #38: closing the workspace by hand). */
+export const WORKSPACE_NOT_FOUND_CODE = "workspace_not_found";
 
 /**
  * Conservative cleanup of a dispatch's worktree. A record without one is a no-op.
@@ -94,15 +99,33 @@ export async function cleanupWorktree(deps: { client: WorktreeClient; git: GitRu
 	try {
 		await client.removeWorktree(record.workspaceId);
 	} catch (err) {
+		const code = err instanceof HerdrMethodError ? err.code : undefined;
+		if (code === WORKSPACE_NOT_FOUND_CODE) {
+			// Nothing can go through herdr any more: left as is, said as such, with the way out.
+			return kept(undefined, `${what} NO se pudo limpiar: su workspace ya no existe en herdr (${withoutPrefix(err)}) — bórralo a mano: git worktree remove ${wt.dir} && git branch -d ${wt.branch}`);
+		}
 		// A dirty checkout herdr saw and the status did not (a race): dirty all the same. Anything else: kept, said.
-		const dirty = err instanceof HerdrMethodError && err.code === DIRTY_WORKTREE_CODE;
+		const dirty = code === DIRTY_WORKTREE_CODE;
 		return kept(dirty ? "dirty" : undefined, `${what} conservado: ${withoutPrefix(err)}`);
 	}
-	const deleted = await git(["branch", "-d", wt.branch], { cwd: wt.repo });
+	const deleted = await git(["branch", "-d", "--", wt.branch], { cwd: wt.repo });
 	if (deleted.code !== 0) {
 		return { removed: true, notes: [`${what} eliminado; la rama ${wt.branch} NO se borró (git se negó: ${firstLine(deleted.stderr)}) — se conserva`] };
 	}
 	return { removed: true, notes: [`${what} y rama ${wt.branch} eliminados`] };
+}
+
+/**
+ * The cleanup's outcome whatever happened: one that threw is a note too (`⚠`), never an
+ * exception — the end of a dispatch must not be lost to its cleanup. No worktree: nothing.
+ */
+export async function guardedCleanup<R extends Pick<DispatchRecord, "worktree">>(record: R, cleanup: (record: R) => Promise<WorktreeCleanup>): Promise<WorktreeCleanup> {
+	if (!record.worktree) return { removed: false, notes: [] };
+	try {
+		return await cleanup(record);
+	} catch (err) {
+		return { removed: false, notes: [`⚠ cleanup del worktree ${record.worktree.dir} falló: ${withoutPrefix(err)}`] };
+	}
 }
 
 /** `git branch --merged HEAD` lists one branch per line, prefixed `* ` (current) or `+ ` (mounted in a worktree). */

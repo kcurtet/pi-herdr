@@ -729,6 +729,34 @@ describe("lifecycle with worktrees (#38): conservative cleanup", () => {
 		expect(h.registry.get(d.name)?.status).toBe("closed");
 	});
 
+	it("settle de un worktree SUCIO cuyo workspace no se puede cerrar → el evento trae la nota del worktree Y la del close; sigue vivo", async () => {
+		fake = await startFakeHerdr({ worktreesOnDisk: true });
+		const { repo } = wtRepo();
+		const h = harness(fake, { cleanupWorktree: true });
+		const d = await dispatchedWorktree(h, { repo });
+		writeFileSync(join(d.dir, "wip.txt"), "a medias\n");
+		fake.failOnce("workspace.close", { code: "internal_error", message: "boom" });
+		const [n] = await settleThroughFeed(h, d.paneId);
+		expect(n?.content).toMatch(/\n\nworktree .* conservado: tiene cambios sin commitear \(dirty\) — revisalos a mano\n\n⚠ close de workspace w3 falló: herdr workspace\.close: internal_error — boom — el despacho sigue vivo: ciérralo con herdr_close$/);
+		expect(h.registry.get(d.name)?.status).toBe("live");
+	});
+
+	it("herdr_close de un worktree SUCIO cuyo close falla → close-failed con la nota del worktree (no se pierde lo que pasó con él)", async () => {
+		fake = await startFakeHerdr({ worktreesOnDisk: true });
+		const { repo } = wtRepo();
+		const h = harness(fake, { cleanupWorktree: true });
+		const d = await dispatchedWorktree(h, { repo });
+		writeFileSync(join(d.dir, "wip.txt"), "a medias\n");
+		fake.failOnce("workspace.close", { code: "internal_error", message: "boom" });
+		expect(await h.lifecycle.close(d.name)).toEqual({
+			name: d.name,
+			outcome: "close-failed",
+			error: "herdr workspace.close: internal_error — boom",
+			notes: [`worktree ${d.dir} conservado: tiene cambios sin commitear (dirty) — revisalos a mano`],
+		});
+		expect(h.registry.get(d.name)?.status).toBe("live");
+	});
+
 	it("settle de un worktree limpio con la rama SIN fusionar → se conservan, el workspace se cierra, el evento lo dice", async () => {
 		fake = await startFakeHerdr({ worktreesOnDisk: true });
 		const { repo } = wtRepo();

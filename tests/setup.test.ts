@@ -56,9 +56,23 @@ describe("parseSetupMode (pura)", () => {
 		expect(parseSetupMode({ setupCommand: "auto", worktree: true })).toEqual({ kind: "auto" });
 	});
 
-	it("\"none\" → sin setup, con o sin worktree", () => {
+	it("\"none\" → sin setup, con o sin worktree; los espacios de alrededor no lo convierten en un comando llamado none", () => {
 		expect(parseSetupMode({ setupCommand: "none", worktree: true })).toEqual({ kind: "none" });
 		expect(parseSetupMode({ setupCommand: "none", worktree: false })).toEqual({ kind: "none" });
+		expect(parseSetupMode({ setupCommand: " none ", worktree: false })).toEqual({ kind: "none" });
+		expect(parseSetupMode({ setupCommand: " auto ", worktree: true })).toEqual({ kind: "auto" });
+	});
+
+	it("varias líneas → error temprano (el panel teclea una sola línea: las primeras correrían sin certificar su fin)", () => {
+		for (const multi of ["npm ci\nnpm run build", "npm ci\rmore"]) {
+			expect(() => parseSetupMode({ setupCommand: multi, worktree: true })).toThrow(/^herdr-tools: herdr_dispatch setupCommand — una sola línea, por favor \(recibido con saltos\): encadena con && o ;$/);
+		}
+	});
+
+	it("termina en un conector (& | && \\) → error temprano (el shell lo daría por incompleto y el setup moriría en timeout)", () => {
+		for (const [literal, tail] of [["npm ci &&", "&&"], ["npm ci |", "|"], ["npm ci &", "&"], ["npm ci \\", "\\"]]) {
+			expect(() => parseSetupMode({ setupCommand: literal, worktree: true })).toThrow(`herdr-tools: herdr_dispatch setupCommand ${JSON.stringify(literal)} — termina en "${tail}": el comando queda incompleto y no se puede certificar su fin`);
+		}
 	});
 
 	it("sin worktree y omitido → none (cero regresión: nada que ejecutar)", () => {
@@ -259,8 +273,8 @@ describe("createSetupRunner contra el fake: sentinel en el panel raíz", () => {
 		fake.on("pane.wait_for_output", () => ({ error: { code: "timeout", message: "timed out waiting for output match" } }));
 		const err = await createSetupRunner({ client: client(fake) }).run({ paneId: created.paneId, command: "npm ci", timeoutMs: 1_000 }).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(SetupError);
-		expect((err as SetupError)).toMatchObject({ command: "npm ci", why: "no terminó en 1000 ms (panel w3:p1)" });
-		expect((err as Error).message).toBe("herdr-tools: setup \"npm ci\" — no terminó en 1000 ms (panel w3:p1); última salida del panel:\n❯ npm ci && printf '__HERDR_SETUP_%s__\\n\' OK || printf \'__HERDR_SETUP_%s__\\n\' FAIL\ninstalando… 47%\n❯");
+		expect((err as SetupError)).toMatchObject({ command: "npm ci", why: "no terminó en 1.0 s (panel w3:p1)" });
+		expect((err as Error).message).toBe("herdr-tools: setup \"npm ci\" — no terminó en 1.0 s (panel w3:p1); última salida del panel:\n❯ npm ci && printf '__HERDR_SETUP_%s__\\n\' OK || printf \'__HERDR_SETUP_%s__\\n\' FAIL\ninstalando… 47%\n❯");
 	});
 
 	it("la cola de salida se corta a ~2000 chars por el final", async () => {

@@ -52,13 +52,14 @@ const LOCKFILE_NAMES = LOCKFILE_COMMANDS.map((entry) => entry.file).filter((file
  * text → literal, run by the pane's shell (surrounding whitespace and a trailing `;`
  * dropped: `cmd ; && printf …` is a syntax error in every shell). Empty → error; a
  * literal without worktree → error (running it in the real directory is an effect
- * nobody asked for).
+ * nobody asked for); one with line breaks or ending in a connector (`&`, `|`, `\`) →
+ * error too: the pane types ONE complete line, and only its end can be certified.
  */
 export function parseSetupMode(input: { setupCommand: string | undefined; worktree: boolean }): SetupMode {
 	const { setupCommand, worktree } = input;
-	if (setupCommand === SETUP_NONE) return { kind: "none" };
 	if (setupCommand === undefined) return worktree ? { kind: "auto" } : { kind: "none" };
 	const command = setupCommand.trim();
+	if (command === SETUP_NONE) return { kind: "none" };
 	if (command === "") {
 		throw HerdrToolsError.validation("herdr_dispatch setupCommand", `vacío: usa "${SETUP_NONE}" para desactivar el setup o da un comando real`);
 	}
@@ -66,7 +67,15 @@ export function parseSetupMode(input: { setupCommand: string | undefined; worktr
 		throw HerdrToolsError.validation(`herdr_dispatch setupCommand ${JSON.stringify(setupCommand)}`, "solo aplica con worktree:true (ejecutarlo en el directorio real es un efecto no pedido)");
 	}
 	if (command === SETUP_AUTO) return { kind: "auto" };
-	return { kind: "literal", command: command.replace(/(?:\s*;)+$/, "") };
+	if (/[\r\n]/.test(command)) {
+		throw HerdrToolsError.validation("herdr_dispatch setupCommand", "una sola línea, por favor (recibido con saltos): encadena con && o ;");
+	}
+	const literal = command.replace(/(?:\s*;)+$/, "");
+	const open = literal.match(/(&&|\|\||[&|\\])$/)?.[1];
+	if (open !== undefined) {
+		throw HerdrToolsError.validation(`herdr_dispatch setupCommand ${JSON.stringify(setupCommand)}`, `termina en "${open}": el comando queda incompleto y no se puede certificar su fin`);
+	}
+	return { kind: "literal", command: literal };
 }
 
 /** Pure (plus the filesystem): the first known lockfile by priority, or undefined. */
@@ -103,18 +112,24 @@ export const SETUP_LINES = 40;
 export const SETUP_OUTPUT_TAIL_CHARS = 2_000;
 /** A queue wait of at least this long is said in the setup note (spec: "si la cola fue ≥1 s"). */
 export const QUEUE_NOTE_MIN_MS = 1_000;
-/** Shorter than this reads as milliseconds in the setup note. */
+/** Shorter than this reads as milliseconds in the setup note; from a minute on, in minutes. */
 const ONE_SECOND_MS = 1_000;
+const ONE_MINUTE_MS = 60 * ONE_SECOND_MS;
 
+/** What the typed command prints last (spec §5.3): the shell's printf wraps it into the sentinel — never typed whole. */
+const OUTCOME_OK = "OK";
+const OUTCOME_FAIL = "FAIL";
+const SENTINEL_FAIL = `__HERDR_SETUP_${OUTCOME_FAIL}__`;
 /** The sentinel's final line, alone on its line: OK or FAIL, optional trailing whitespace. Rust regex (herdr's). */
-export const SETUP_SENTINEL_RE = "^__HERDR_SETUP_(OK|FAIL)__\\s*$";
-const SENTINEL_FAIL_RE = /^__HERDR_SETUP_FAIL__\s*$/;
+export const SETUP_SENTINEL_RE = `^__HERDR_SETUP_(${OUTCOME_OK}|${OUTCOME_FAIL})__\\s*$`;
+/** The same in JS, for the line herdr matched: a FAIL decides the setup. */
+const SENTINEL_FAIL_RE = new RegExp(`^${SENTINEL_FAIL}\\s*$`);
 /** herdr's error code when `pane.wait_for_output` saw no match before `timeout_ms` (verified live, #37 and #38). */
 export const WAIT_TIMEOUT_CODE = "timeout";
 
 /** The line typed into the root pane: the command, then the sentinel — portable `a && b || c`. */
 export function setupCommandLine(command: string): string {
-	return `${command} && printf '__HERDR_SETUP_%s__\\n' OK || printf '__HERDR_SETUP_%s__\\n' FAIL`;
+	return `${command} && printf '__HERDR_SETUP_%s__\\n' ${OUTCOME_OK} || printf '__HERDR_SETUP_%s__\\n' ${OUTCOME_FAIL}`;
 }
 
 export interface SetupTiming {
@@ -133,7 +148,9 @@ export function setupNote(timing: SetupTiming): string {
 }
 
 function formatDuration(ms: number): string {
-	return ms < ONE_SECOND_MS ? `${Math.max(0, Math.round(ms))} ms` : `${(ms / ONE_SECOND_MS).toFixed(1)} s`;
+	if (ms < ONE_SECOND_MS) return `${Math.max(0, Math.round(ms))} ms`;
+	if (ms < ONE_MINUTE_MS) return `${(ms / ONE_SECOND_MS).toFixed(1)} s`;
+	return `${(ms / ONE_MINUTE_MS).toFixed(1)} min`;
 }
 
 /**
@@ -207,8 +224,6 @@ async function runInPane(client: HerdrClient, opts: { paneId: string; command: s
 	throw new SetupError(command, `falló en el panel ${paneId} (${SENTINEL_FAIL})`, `salida del panel:\n${tail(matched.read.text)}`);
 }
 
-const SENTINEL_FAIL = "__HERDR_SETUP_FAIL__";
-
 /** The last sentinel line of a pane read (null `matched_line`: decide on the text anyway). */
 function lastSentinelOf(text: string): string {
 	const re = new RegExp(SETUP_SENTINEL_RE);
@@ -220,7 +235,7 @@ async function timedOut(client: HerdrClient, ctx: { paneId: string; command: str
 		.readPane(ctx.paneId, { rawLines: SETUP_LINES, source: "recent" })
 		.then((read) => `última salida del panel:\n${tail(read.text)}`, (err: unknown) => `sin lectura del panel: ${withoutPrefix(err)}`)
 		.catch(() => "sin lectura del panel");
-	return new SetupError(ctx.command, `no terminó en ${ctx.timeoutMs} ms (panel ${ctx.paneId})`, output);
+	return new SetupError(ctx.command, `no terminó en ${formatDuration(ctx.timeoutMs)} (panel ${ctx.paneId})`, output);
 }
 
 /** The end of the pane's output, about `SETUP_OUTPUT_TAIL_CHARS`, cut at a line start when it can. */

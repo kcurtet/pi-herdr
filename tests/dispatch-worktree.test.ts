@@ -195,7 +195,7 @@ describe("herdr_dispatch con worktree: setup", () => {
 		expect(of(fake, "pane.send_text")).toEqual([{ pane_id: "w3:p1", text: `npm ci && printf '__HERDR_SETUP_%s__\\n' OK || printf '__HERDR_SETUP_%s__\\n' FAIL` }]);
 		expect(r.registry.get("uno-dos-tres")?.setupCommand).toBe("npm ci");
 		expect(result.text).toMatch(/Setup OK \(npm ci, 0 ms\)\. Recibirás el resultado como evento/);
-		expect(result.text).toContain(`uno-dos-tres vive en el workspace w3 (worktree ${join(base, ".hd-worktrees", "uno-dos-tres")}, rama hd/uno-dos-tres; la topology "tab" pedida se ignora con worktree).`);
+		expect(result.text).toContain(`uno-dos-tres vive en el workspace w3 (worktree ${join(base, ".hd-worktrees", "uno-dos-tres")}, rama hd/uno-dos-tres).`);
 	});
 
 	it("dos despachos con worktree a la vez: sus setups van uno tras otro (el segundo no se teclea hasta que el primero acaba) y sin espera no hay nota", async () => {
@@ -275,6 +275,20 @@ describe("herdr_dispatch con worktree: validaciones antes de cualquier efecto", 
 		});
 	}
 
+	it("el directorio del worktree ya existe → error temprano y el name NO queda reservado (un despacho posterior con ese name vale)", async () => {
+		fake = await startFakeHerdr({ worktreesOnDisk: true });
+		const { repo, base } = tmpRepo();
+		const left = join(base, ".hd-worktrees", "ocupado");
+		mkdirSync(left, { recursive: true });
+		const r = rig(fake);
+		await expect(r.run({ task: "x y z", cwd: repo, worktree: true, setupCommand: "none", name: "ocupado" })).rejects.toThrow(/ya existe \(despacho previo sin limpiar\)/);
+		expect(r.registry.liveNames()).toEqual(new Set());
+		rmSync(left, { recursive: true });
+		const result = await r.run({ task: "x y z", cwd: repo, worktree: true, setupCommand: "none", name: "ocupado" });
+		expect(result.agent).toBe("ocupado");
+		expect(of(fake, "worktree.create")).toHaveLength(1);
+	});
+
 	it("setupCommand \"none\" sin worktree → vale (no hay nada que ejecutar)", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
@@ -341,6 +355,25 @@ describe("herdr_dispatch con worktree: rollback", () => {
 		expect(r.registry.live()).toEqual([]);
 	});
 
+	it("el workspace desaparece durante el setup (cerrado a mano) → rollback: se dice que ya no existía, nada queda registrado como vivo, el name se libera", async () => {
+		fake = await startFakeHerdr({ worktreesOnDisk: true });
+		const { repo, base } = tmpRepo(["package-lock.json"]);
+		const r = rig(fake);
+		fake.scriptSetup("w3:p1", "FAIL", "boom");
+		const gone = { error: { code: "workspace_not_found", message: "no such workspace 'w3'" } };
+		fake.on("worktree.remove", () => gone);
+		fake.on("workspace.close", () => gone);
+		const err = await r.run({ task: "uno dos tres", cwd: repo, worktree: true }).catch((e: unknown) => e);
+		const message = err instanceof Error ? err.message : String(err);
+		const dir = join(base, ".hd-worktrees", "uno-dos-tres");
+		expect(message).toContain(`worktree ${dir} NO se pudo limpiar: su workspace ya no existe en herdr`);
+		expect(message).toContain("; workspace w3 ya no existe en herdr (¿cerrado a mano?); salida del panel:\n");
+		expect(message).not.toContain("TAMBIÉN falló");
+		expect(existsSync(dir)).toBe(true);
+		expect(r.registry.live()).toEqual([]);
+		expect(r.registry.liveNames()).toEqual(new Set());
+	});
+
 	it("setup que no termina (timeout) → error con la última salida del panel y rollback", async () => {
 		fake = await startFakeHerdr({ worktreesOnDisk: true });
 		const { repo, base } = tmpRepo(["package-lock.json"]);
@@ -350,7 +383,7 @@ describe("herdr_dispatch con worktree: rollback", () => {
 		const err = await r.run({ task: "uno dos tres", cwd: repo, worktree: true }).catch((e: unknown) => e);
 		const dir = join(base, ".hd-worktrees", "uno-dos-tres");
 		expect(err instanceof Error ? err.message : String(err)).toBe(
-			`herdr-tools: herdr_dispatch setup "npm ci" — no terminó en 600000 ms (panel w3:p1); worktree ${dir} y rama hd/uno-dos-tres eliminados; última salida del panel:\n❯ npm ci && printf '__HERDR_SETUP_%s__\\n' OK || printf '__HERDR_SETUP_%s__\\n' FAIL\ninstalando… 47%\n❯`,
+			`herdr-tools: herdr_dispatch setup "npm ci" — no terminó en 10.0 min (panel w3:p1); worktree ${dir} y rama hd/uno-dos-tres eliminados; última salida del panel:\n❯ npm ci && printf '__HERDR_SETUP_%s__\\n' OK || printf '__HERDR_SETUP_%s__\\n' FAIL\ninstalando… 47%\n❯`,
 		);
 		expect(of(fake, "worktree.remove")).toEqual([{ workspace_id: "w3" }]);
 		expect(existsSync(dir)).toBe(false);

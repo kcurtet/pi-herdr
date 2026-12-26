@@ -162,6 +162,21 @@ describe("cleanupWorktree: conservador, con git real y el fake en disco", () => 
 		expect(existsSync(dir)).toBe(true);
 	});
 
+	it("el workspace ya no existe en herdr (workspace_not_found: cerrado a mano, herdr reiniciado) → nada se fuerza; la nota dice que NO se pudo limpiar y cómo borrarlo a mano (no lo llama \"conservado\")", async () => {
+		fake = await startFakeHerdr({ worktreesOnDisk: true });
+		fake.on("worktree.remove", () => ({ error: { code: "workspace_not_found", message: "no such workspace 'w3'" } }));
+		const repo = tmpRepo();
+		const { client, record, dir, branch } = await opened(fake, repo, "fantasma");
+		const result = await cleanupWorktree({ client, git: gitRunner }, record);
+		expect(result).toEqual({
+			removed: false,
+			kept: undefined,
+			notes: [`worktree ${dir} NO se pudo limpiar: su workspace ya no existe en herdr (herdr worktree.remove: workspace_not_found — no such workspace 'w3') — bórralo a mano: git worktree remove ${dir} && git branch -d ${branch}`],
+		});
+		expect(existsSync(dir)).toBe(true);
+		expect(hasBranch(repo, branch)).toBe(true);
+	});
+
 	it("el worktree ya no está en disco (borrado a mano) → no se puede leer su estado: se conserva la rama y la nota lo dice", async () => {
 		fake = await startFakeHerdr({ worktreesOnDisk: true });
 		const repo = tmpRepo();

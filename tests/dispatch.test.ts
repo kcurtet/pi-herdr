@@ -468,6 +468,7 @@ describe("planDispatch (pure) and herdr_close", () => {
 			name: undefined,
 			cwd: "/tmp",
 			topology: "tab",
+			topologyGiven: false,
 			kind: "pi",
 			keepOpen: false,
 			worktree: false,

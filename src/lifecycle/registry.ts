@@ -64,7 +64,8 @@ export type CloseOutcome =
 	/** `notes`: what became of the dispatch's worktree (#38) — only when there was one to clean up. */
 	| { name: string; outcome: "closed"; topology: Topology; targetId: string; notes?: string[] }
 	| { name: string; outcome: "already-closed" }
-	| { name: string; outcome: "close-failed"; error: string }
+	/** `notes`: what became of the worktree (#38) before the close was tried — only when there was one. */
+	| { name: string; outcome: "close-failed"; error: string; notes?: string[] }
 	| { name: string; outcome: "unknown"; live: string[] };
 
 export class DispatchRegistry {

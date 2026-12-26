@@ -3,7 +3,7 @@
  * and their closes. Every result is checked on its `type` like the reads.
  * `focus:false` always: the orchestrator never steals the human's focus.
  */
-import { HerdrToolsError } from "../errors.ts";
+import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
 import { isRecord, peek, type Topology } from "../herdr-types.ts";
 import type { Transport } from "../transport/socket.ts";
 
@@ -77,6 +77,14 @@ export async function closeTopology(
 	if (target.topology === "tab") return client.closeTab(target.targetId);
 	if (target.topology === "pane") return client.closePane(target.targetId);
 	return client.closeWorkspace(target.targetId);
+}
+
+/** herdr's codes when the tab / pane / workspace to close is already gone (closed by hand, herdr restarted). */
+export const TARGET_NOT_FOUND: ReadonlySet<string> = new Set(["pane_not_found", "tab_not_found", "workspace_not_found"]);
+
+/** Whether a failed close means "nothing left to close" rather than "still open". */
+export function targetAlreadyGone(err: unknown): boolean {
+	return err instanceof HerdrMethodError && TARGET_NOT_FOUND.has(err.code);
 }
 
 /** Closes answer `{type:"ok"}`; anything else is surfaced, never assumed closed. */

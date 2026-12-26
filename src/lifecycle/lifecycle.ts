@@ -28,7 +28,7 @@
  * close), running its pending worktree cleanup exactly once.
  */
 import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
-import { closeTopology } from "../client/topology.ts";
+import { closeTopology, targetAlreadyGone } from "../client/topology.ts";
 import { HerdrUnavailableError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, AgentStatus } from "../herdr-types.ts";
 import { lastCleanLines, rawWindowFor, READ_DEFAULT_LINES } from "../readclean.ts";
@@ -36,7 +36,7 @@ import { type CloseOutcome, type DispatchRecord, DispatchRegistry } from "./regi
 import { blockedNotice, goneNotice, KEEP_OPEN_NOTE, NO_OUTPUT, settledNotice, unreadableOutput, watchBlockedNotice, WATCH_KEEP_NOTE, watchGoneNotice } from "./notify.ts";
 import { diffSnapshot, isSettleCandidate, type LastStatus, type Transition } from "./transitions.ts";
 import { type Watch, watchHeader, WatchList } from "./watch.ts";
-import { type WorktreeCleanup } from "./worktree.ts";
+import { guardedCleanup, type WorktreeCleanup } from "./worktree.ts";
 
 export type DispatchNotification =
 	| { kind: "settled"; agent: string; state: AgentStatus; keepOpen: boolean; content: string }
@@ -206,11 +206,7 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 	/** The record's worktree cleanup; never throws — a failure is a note, the dispatch still closes. */
 	async function cleanupWorktreeOf(rec: DispatchRecord): Promise<WorktreeCleanup> {
 		if (!rec.worktree || !deps.cleanupWorktree) return nothingToClean;
-		try {
-			return await deps.cleanupWorktree(rec);
-		} catch (err) {
-			return { removed: false, notes: [`⚠ cleanup del worktree ${rec.worktree.dir} falló: ${withoutPrefix(err)}`] };
-		}
+		return guardedCleanup(rec, deps.cleanupWorktree);
 	}
 
 	async function watchAll(inputs: WatchInput[]): Promise<void> {
@@ -358,11 +354,9 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		const notes: string[] = [];
 		const output = await readSettleOutput(rec.agent, rec.paneId);
 		if (!rec.keepOpen) {
-			try {
-				notes.push(...await endDispatch(rec));
-			} catch (err) {
-				notes.push(`⚠ close de ${rec.topology} ${rec.targetId} falló: ${withoutPrefix(err)} — el despacho sigue vivo: ciérralo con herdr_close`);
-			}
+			const end = await endDispatch(rec);
+			notes.push(...end.notes);
+			if (end.closeError) notes.push(`⚠ close de ${rec.topology} ${rec.targetId} falló: ${end.closeError} — el despacho sigue vivo: ciérralo con herdr_close`);
 		} else {
 			notes.push(KEEP_OPEN_NOTE);
 		}
@@ -394,31 +388,42 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		}
 	}
 
+	/** How ending a dispatch went: the notes either way; `closeError` only when its topology stayed open (it then stays live). */
+	interface DispatchEnd {
+		notes: string[];
+		closeError?: string;
+	}
+
 	/**
 	 * Ends a live dispatch that is not `keepOpen`: its worktree first (kept or removed, never
-	 * forced), then its topology — skipped when the removal already closed the workspace. A
-	 * failed close leaves it live. Resolves with the notes (what became of the worktree).
+	 * forced), then its topology — skipped when the removal already closed the workspace, and
+	 * moot when herdr no longer knows it (closed by hand). A failed close leaves it live and is
+	 * said (`closeError`), never thrown: what became of the worktree travels with it either way.
 	 */
-	async function endDispatch(rec: DispatchRecord): Promise<string[]> {
+	async function endDispatch(rec: DispatchRecord): Promise<DispatchEnd> {
 		const cleanup = await cleanupWorktreeOf(rec);
-		if (!cleanup.removed) await closeTopology(client, rec);
+		const notes = [...cleanup.notes];
+		if (!cleanup.removed) {
+			try {
+				await closeTopology(client, rec);
+			} catch (err) {
+				if (!targetAlreadyGone(err)) return { notes, closeError: withoutPrefix(err) };
+				notes.push(`${rec.topology} ${rec.targetId} ya no existe en herdr (¿cerrado a mano?)`);
+			}
+		}
 		registry.markClosed(rec.agent);
-		return cleanup.notes;
+		return { notes };
 	}
 
 	async function close(name: string): Promise<CloseOutcome> {
 		const rec = registry.get(name);
 		if (!rec) return { name, outcome: "unknown", live: registry.live().map((r) => r.agent) };
 		if (rec.status === "closed") return { name, outcome: "already-closed" };
-		let notes: string[] = [];
-		try {
-			notes = await endDispatch(rec);
-		} catch (err) {
-			return { name, outcome: "close-failed", error: withoutPrefix(err) };
-		}
+		const end = await endDispatch(rec);
+		if (end.closeError) return { name, outcome: "close-failed", error: end.closeError, ...(end.notes.length > 0 ? { notes: end.notes } : {}) };
 		last.delete(rec.paneId);
 		void deps.onWatchedChanged?.();
-		return { name, outcome: "closed", topology: rec.topology, targetId: rec.targetId, ...(notes.length > 0 ? { notes } : {}) };
+		return { name, outcome: "closed", topology: rec.topology, targetId: rec.targetId, ...(end.notes.length > 0 ? { notes: end.notes } : {}) };
 	}
 
 	async function closeAll(): Promise<CloseOutcome[]> {

@@ -25,14 +25,14 @@
  * closed, and the error says what happened to each.
  */
 import { AGENT_BLOCKED, AGENT_READY_WAIT_MS, type HerdrClient } from "../client/herdr.ts";
-import { type CreatedTopology, closeTopology } from "../client/topology.ts";
+import { type CreatedTopology, closeTopology, targetAlreadyGone } from "../client/topology.ts";
 import { HerdrMethodError, HerdrToolsError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
 import { peek, type AgentInfo, type Topology } from "../herdr-types.ts";
 import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
 import { type DispatchRecord, type DispatchRegistry, targetFor } from "../lifecycle/registry.ts";
 import { parseSetupMode, resolveSetupCommand, setupNote, SetupError, type SetupMode, type SetupRunner, type SetupTiming } from "../lifecycle/setup.ts";
 import { hasWorktree } from "../client/worktree.ts";
-import { branchFor, repoRootOf, type WorktreeCleanup, worktreePathFor } from "../lifecycle/worktree.ts";
+import { branchFor, guardedCleanup, repoRootOf, type WorktreeCleanup, worktreePathFor } from "../lifecycle/worktree.ts";
 import type { GitRunner } from "../lifecycle/git.ts";
 import { assertHerdrEnv } from "../transport/resolve.ts";
 import type { InvalidationFeed } from "../state/feed.ts";
@@ -151,6 +151,8 @@ interface Plan {
 	cwd: string;
 	/** The requested topology: what gets created without a worktree; with one, only what the response says was ignored. */
 	topology: Topology;
+	/** Whether a topology was asked for (param or config): with a worktree, only then does the response say it was ignored. */
+	topologyGiven: boolean;
 	kind: string;
 	keepOpen: boolean;
 	/** Native worktree (#38): param > config > builtin. */
@@ -182,9 +184,10 @@ export async function dispatch(client: HerdrClient, args: DispatchArgs, env: Dis
 	const snapshot = await client.snapshot();
 	const name = resolveAgentName({ task: plan.task, explicit: plan.name, taken: liveNames(snapshot.agents, env.registry), taskId });
 	// Reserved in the SAME synchronous block: a concurrent dispatch now sees it as taken.
-	env.registry.reserveName(name);
-	// A directory left behind by an earlier dispatch of that name is never reused.
+	// A directory left behind by an earlier dispatch of that name is never reused (said before the name is taken).
 	if (worktree) assertWorktreePathAbsent(worktreePathFor(worktree.repoRoot, name));
+	// Reserved in the SAME synchronous block: a concurrent dispatch now sees it as taken.
+	env.registry.reserveName(name);
 	// 3. Topology, then the agent; a failure after the topology exists is rolled back.
 	let created: CreatedTopology;
 	try {
@@ -194,7 +197,8 @@ export async function dispatch(client: HerdrClient, args: DispatchArgs, env: Dis
 		throw err;
 	}
 	// A worktree dispatch closes as a workspace (its own), and the agent's cwd is the checkout.
-	const worktreeRef = hasWorktree(created) ? { repo: worktree?.repoRoot ?? "", dir: created.worktree.path, branch: created.worktree.branch } : undefined;
+	// The branch is the one that was asked for, not herdr's echo: the cleanup matches it against `git branch --merged`.
+	const worktreeRef = worktree && hasWorktree(created) ? { repo: worktree.repoRoot, dir: created.worktree.path, branch: branchFor(name) } : undefined;
 	const record: Omit<DispatchRecord, "status"> = {
 		agent: name,
 		taskId,
@@ -237,6 +241,7 @@ export async function dispatch(client: HerdrClient, args: DispatchArgs, env: Dis
 		agent: name,
 		taskId,
 		topology: plan.topology,
+		topologyGiven: plan.topologyGiven,
 		target: record.targetId,
 		paneId: created.paneId,
 		keepOpen: plan.keepOpen,
@@ -290,7 +295,9 @@ export function planDispatch(args: DispatchArgs, env: DispatchEnv, defaults: Dis
 	const worktree = parseWorktree(merged.worktree);
 	// What the setup would run is validated here (empty, or without a worktree): the lockfile itself is read in `dispatch`.
 	const setup = parseSetupMode({ setupCommand: args.setupCommand, worktree });
-	const topology = merged.topology === undefined || merged.topology === "" ? "tab" : isTopology(merged.topology) ? merged.topology : invalidTopology(merged.topology);
+	// Asked for by the param or the config (the builtin default is not a request).
+	const topologyGiven = (args.topology !== undefined && args.topology !== "") || defaults.topology !== undefined;
+	const topology = !topologyGiven ? "tab" : isTopology(merged.topology) ? merged.topology : invalidTopology(merged.topology);
 	// With a worktree the agent lives in its own workspace: nothing anchors to this session's.
 	if (!worktree && topology === "tab" && !env.env.HERDR_WORKSPACE_ID) {
 		throw HerdrToolsError.validation("herdr_dispatch topology tab", "HERDR_WORKSPACE_ID ausente — no se puede anclar la tab a la workspace de esta sesión");
@@ -324,7 +331,7 @@ export function planDispatch(args: DispatchArgs, env: DispatchEnv, defaults: Dis
 			: [];
 	// Pi flags set in the CONFIG with another kind: the file never breaks a dispatch (config.ts), so they are only reported.
 	const ignoredConfigFlags = kind === DEFAULT_KIND ? [] : CONFIG_FLAG_KEYS.filter((key) => defaults[key] !== undefined);
-	return { task, title: taskTitle(task), name, cwd, topology, kind, keepOpen: merged.keepOpen === true, worktree, setup, piArgs, ignoredConfigFlags };
+	return { task, title: taskTitle(task), name, cwd, topology, topologyGiven, kind, keepOpen: merged.keepOpen === true, worktree, setup, piArgs, ignoredConfigFlags };
 }
 
 /** Empty or absent = the builtin (false); anything but a boolean is refused by name. */
@@ -476,19 +483,25 @@ async function rollback(client: HerdrClient, ctx: { record: Omit<DispatchRecord,
 	const notes: string[] = [];
 	let workspaceGone = false;
 	if (record.worktree) {
-		const cleanup = await env.cleanup({ ...record, status: "live" });
+		const cleanup = await guardedCleanup(record, (rec) => env.cleanup({ ...rec, status: "live" }));
 		notes.push(...cleanup.notes);
 		workspaceGone = cleanup.removed;
 	}
 	if (!workspaceGone) {
 		const story = () => storyOf(cause, notes);
+		const where = `${record.topology} ${record.targetId}`;
 		try {
 			await closeTopology(client, record);
-			notes.push(record.worktree ? `${record.topology} ${record.targetId} cerrado (el worktree sigue en disco)` : `${record.topology} ${record.targetId} cerrado`);
+			notes.push(record.worktree ? `${where} cerrado (el worktree sigue en disco)` : `${where} cerrado`);
 		} catch (closeErr) {
-			registry.add({ ...record, status: "live" });
-			const failed = story();
-			return HerdrToolsError.validation(what, `${failed.head}; y el close de ${record.topology} ${record.targetId} TAMBIÉN falló: ${withoutPrefix(closeErr)} — el despacho queda registrado como vivo: ciérralo con herdr_close${failed.tail}`);
+			if (targetAlreadyGone(closeErr)) {
+				// Closed by hand (or herdr restarted): nothing left to close — the dispatch just ends.
+				notes.push(`${where} ya no existe en herdr (¿cerrado a mano?)`);
+			} else {
+				registry.add({ ...record, status: "live" });
+				const failed = story();
+				return HerdrToolsError.validation(what, `${failed.head}; y el close de ${where} TAMBIÉN falló: ${withoutPrefix(closeErr)} — el despacho queda registrado como vivo: ciérralo con herdr_close${failed.tail}`);
+			}
 		}
 	}
 	registry.releaseName(record.agent);
@@ -525,8 +538,9 @@ async function feedNoteAfterDispatch(feed: InvalidationFeed): Promise<string | u
 export function dispatchReport(r: {
 	agent: string;
 	taskId: string;
-	/** The requested topology: created as is without a worktree, named as ignored with one. */
+	/** The requested topology: created as is without a worktree; named as ignored with one, when one was asked for. */
 	topology: Topology;
+	topologyGiven: boolean;
 	target: string;
 	paneId: string;
 	keepOpen: boolean;
@@ -537,7 +551,8 @@ export function dispatchReport(r: {
 }): string {
 	const parts = [`Despachado ${r.agent} en ${r.paneId} (task ${r.taskId}${r.worktree ? ` · worktree ${r.worktree.dir}` : ` · ${r.topology} ${r.target}`}${r.keepOpen ? " · keepOpen" : ""}).`];
 	if (r.worktree) {
-		parts.push(`${r.agent} vive en el workspace ${r.target} (worktree ${r.worktree.dir}, rama ${r.worktree.branch}; la topology "${r.topology}" pedida se ignora con worktree).`);
+		const ignored = r.topologyGiven ? `; la topology "${r.topology}" pedida se ignora con worktree` : "";
+		parts.push(`${r.agent} vive en el workspace ${r.target} (worktree ${r.worktree.dir}, rama ${r.worktree.branch}${ignored}).`);
 	}
 	if (r.setupNote) parts.push(r.setupNote);
 	if (r.initialBlocked) {
