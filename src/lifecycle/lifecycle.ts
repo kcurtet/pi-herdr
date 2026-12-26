@@ -69,8 +69,8 @@ export interface DispatchLifecycle {
 	closeAll(): Promise<CloseOutcome[]>;
 	/** Panes with a live dispatch (the per-pane status subscriptions). */
 	watchedPaneIds(): string[];
-	/** `herdr_watch` (#35): starts watching a pane this session did not dispatch; same baseline as a dispatch. */
-	watch(input: WatchInput): void;
+	/** `herdr_watch` (#35): starts watching a pane this session did not dispatch; same baseline as a dispatch — and an agent already blocked notifies at once. */
+	watch(input: WatchInput): Promise<void>;
 	/** `herdr_unwatch` (#35): ends the watch on that agent name or pane_id; resolves with the watch that ended. */
 	unwatch(target: string): Watch | undefined;
 	/** `session_shutdown` (#35): watchers are memory only — released, nothing to close. */
@@ -104,11 +104,14 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		if (initial.agent_status === "blocked") deps.emit({ kind: "blocked", agent: record.agent, content: blockedNotice(record.agent) });
 	}
 
-	function watch(input: WatchInput): void {
-		const { watch, initial } = input;
-		watches.add(watch);
-		last.set(watch.paneId, initial);
+	async function watch(input: WatchInput): Promise<void> {
+		const entry = input.watch;
+		const initial = input.initial;
+		watches.add(entry);
+		last.set(entry.paneId, initial);
 		void deps.onWatchedChanged?.();
+		// Like a dispatch registered blocked: the notice is the point of watching, so it is not held back.
+		if (initial === "blocked") await notifyWatchBlocked(entry);
 	}
 
 	/** Ends a watch: its baseline goes with it, the subscription set shrinks. */
@@ -184,9 +187,10 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		}
 		const to = transition.to;
 		// Anti-blip (spec §6.3): a settle that closes something, or that a watch would report, is verified first.
+		// Verified through the pane's agent: a dispatch's name, else the watched agent's (its pane when unnamed).
 		const settling = isSettleCandidate(transition);
 		if (settling && (records.some((r) => !r.keepOpen) || watch)) {
-			const verified = await verify(records[0]?.agent ?? watch!.agent ?? watch!.paneId);
+			const verified = await verify(records[0]?.agent ?? watch?.agent ?? transition.paneId);
 			if (verified === undefined) return; // herdr unreachable: leave `last` as is, the next refresh retries
 			if (verified.working) {
 				last.set(transition.paneId, "working");

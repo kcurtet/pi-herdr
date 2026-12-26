@@ -314,7 +314,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"`targets` = nombres de agente o pane_ids (w1:p2), tal como salen en herdr_status; los que no existen se nombran en la respuesta junto a los disponibles, y los que existen se vigilan igualmente. " +
 			"Con `keep` (default false) se deja de vigilar tras el primer settle; con `keep:true` se avisa en cada settle. " +
 			"Un despacho de esta sesión (herdr_dispatch ya te avisa) y tu propio panel son error. " +
-			"Un agente que ya está working avisa cuando asienta.",
+			"Un agente que ya está working avisa cuando asienta; si ya está blocked, avisa en el acto.",
 		promptSnippet: "que te avisen de un agente de herdr que no despachaste (settled / blocked / gone)",
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
 		parameters: WatchParams,

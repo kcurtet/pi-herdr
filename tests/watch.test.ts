@@ -255,6 +255,83 @@ describe("herdr_watch", () => {
 		await expect(watch(h.client, { targets: ["w1:p1"] }, watchDeps(h))).rejects.toThrow(error);
 		expect(h.lifecycle.watches()).toEqual([]);
 	});
+
+	it("anti-blip (#34) applies to watches: the snapshot says idle but `agent.get` still says working → suppressed, still watched; the real settle arrives later", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		await watch(h.client, { targets: ["beta"] }, watchDeps(h));
+		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
+		await h.settled();
+		fake.setStatus("w2:p1", "working");
+		await h.settled();
+		// herdr answers agent.get with "working" while the snapshot already said idle
+		fake.on("agent.get", () => ({ result: { type: "agent_info", agent: { pane_id: "w2:p1", agent_status: "working", name: "beta" } } }));
+		fake.setStatus("w2:p1", "idle");
+		await h.settled();
+		expect(h.notes).toEqual([]);
+		expect(h.lifecycle.watches().map((w) => w.paneId)).toEqual(["w2:p1"]);
+		// herdr tells the truth again: the next settle goes through
+		fake.on("agent.get", () => ({ result: { type: "agent_info", agent: { pane_id: "w2:p1", agent_status: "idle", name: "beta" } } }));
+		fake.setStatus("w2:p1", "working");
+		await h.settled();
+		fake.setStatus("w2:p1", "idle");
+		await h.until(1);
+		expect(h.notes[0]?.kind).toBe("settled");
+	});
+
+	it("an agent that is already blocked when watched notifies at once, with its last clean lines (nothing closed)", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		fake.setStatus("w2:p1", "blocked"); // blocked before anybody watched it
+		const result = await watch(h.client, { targets: ["beta"] }, watchDeps(h));
+		expect(result.text).toBe("Vigilando pi nyx (beta, w2:p1)");
+		expect(h.notes.map((n) => n.kind)).toEqual(["blocked"]);
+		expect(h.notes[0]?.content).toBe("[pi nyx] blocked — el agente espera aprobación o input de un humano. Decídelo en su pane (visible en herdr); no se cerrará solo.\n\nlisto\nsin warnings");
+		expect(closeRequests(fake)).toEqual([]);
+		expect(h.lifecycle.watches().map((w) => w.paneId)).toEqual(["w2:p1"]);
+	});
+
+	const invalid: [string, Record<string, unknown>, RegExp][] = [
+		["sin targets", {}, /^herdr-tools: herdr_watch targets — vacío — pasa nombres de agentes o pane_ids \(w1:p2\)$/],
+		["targets vacío", { targets: [] }, /^herdr-tools: herdr_watch targets — vacío — pasa nombres de agentes o pane_ids \(w1:p2\)$/],
+		["keep no booleano", { targets: ["beta"], keep: "yes" }, /^herdr-tools: herdr_watch keep — debe ser true o false \(recibido "yes"\)$/],
+		["label no texto", { targets: ["beta"], label: 42 }, /^herdr-tools: herdr_watch label — debe ser un texto \(recibido 42\)$/],
+		["label en blanco", { targets: ["beta"], label: "   " }, /^herdr-tools: herdr_watch label — vacío — pasa un texto o omítelo para usar el del agente$/],
+	];
+	for (const [name, args, error] of invalid) {
+		it(`${name} → error claro, NADA vigilado y el snapshot ni se pide`, async () => {
+			fake = await startFakeHerdr();
+			const h = harness(fake);
+			await expect(watch(h.client, args, watchDeps(h))).rejects.toThrow(error);
+			expect(h.lifecycle.watches()).toEqual([]);
+			expect(fake.requests.some((r) => r.method === "session.snapshot")).toBe(false);
+		});
+	}
+
+	it("an unnamed agent is watched by its pane_id and its notices use the default label `<kind> <basename(cwd)>`", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		const result = await watch(h.client, { targets: ["w2:p2"] }, watchDeps(h));
+		expect(result.text).toBe("Vigilando claude nyx (w2:p2)");
+		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p2"), "the status subscription of the watched pane");
+		await h.settled();
+		fake.setStatus("w2:p2", "working");
+		await h.settled();
+		fake.setStatus("w2:p2", "idle");
+		const [n] = await h.until(1);
+		expect(n?.content).toBe("[claude nyx] settled (idle)\n\ndone");
+	});
+
+	it("the same pane named twice (by name and by pane_id) is ONE watch", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		const result = await watch(h.client, { targets: ["beta", "w2:p1"] }, watchDeps(h));
+		expect(result.text).toBe("Vigilando pi nyx (beta, w2:p1)");
+		expect(result.watching).toHaveLength(1);
+		expect(h.lifecycle.watches()).toHaveLength(1);
+	});
 });
 
 describe("herdr_unwatch", () => {

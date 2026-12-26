@@ -64,13 +64,25 @@ export function watchName(watch: Watch): string {
 }
 
 export async function watch(client: HerdrClient, args: WatchArgs, env: WatchEnv): Promise<WatchResult> {
+	// Spec §4: outside herdr every tool fails with `sin herdr`, before any other validation.
+	await client.ensureAvailable();
 	const targets = (args.targets ?? []).map((t) => t.trim()).filter((t) => t !== "");
+	if (targets.length === 0) throw HerdrToolsError.validation("herdr_watch targets", "vacío — pasa nombres de agentes o pane_ids (w1:p2)");
+	if (args.keep !== undefined && typeof args.keep !== "boolean") {
+		throw HerdrToolsError.validation("herdr_watch keep", `debe ser true o false (recibido ${JSON.stringify(args.keep)})`);
+	}
+	if (args.label !== undefined && typeof args.label !== "string") {
+		throw HerdrToolsError.validation("herdr_watch label", `debe ser un texto (recibido ${JSON.stringify(args.label)})`);
+	}
+	const givenLabel = args.label?.trim();
+	if (args.label !== undefined && !givenLabel) throw HerdrToolsError.validation("herdr_watch label", "vacío — pasa un texto o omítelo para usar el del agente");
 	const keep = args.keep === true;
 	// Decided on the snapshot BEFORE a watch is added (spec §6.3): the only effect of this call is
 	// the watches themselves, so a refused target refuses the whole call — even mixed with foreign ones.
 	const snapshot = await client.snapshot();
 	/** A foreign agent to watch, with the label its notifications will use. */
 	const resolved: { agent: AgentInfo; label: string; keep: boolean }[] = [];
+	const panes = new Set<string>();
 	const notFound: string[] = [];
 	const refused: string[] = [];
 	for (const target of targets) {
@@ -79,18 +91,22 @@ export async function watch(client: HerdrClient, args: WatchArgs, env: WatchEnv)
 			notFound.push(target);
 			continue;
 		}
+		// One watch per pane: a pane named twice (by name and by pane_id) is watched once.
+		if (panes.has(agent.pane_id)) continue;
+		panes.add(agent.pane_id);
 		const named = agent.name ? `${agent.name} (${agent.pane_id})` : agent.pane_id;
 		// Own = a live dispatch on that pane, or a name taken by one (a dispatch in flight reserves it before registering).
 		const own = (!!agent.name && env.registry.liveNames().has(agent.name)) || env.registry.byPane(agent.pane_id).length > 0;
 		if (own) refused.push(`${named} es un despacho de esta sesión: ya recibes sus eventos (settled/blocked/gone)`);
 		else if (agent.pane_id === env.env.HERDR_PANE_ID) refused.push(`${named} es tu propio panel: vigilarte a ti mismo te haría recibir tus propios settles como eventos`);
-		else resolved.push({ agent, label: args.label?.trim() || defaultWatchLabel(agent), keep });
+		else resolved.push({ agent, label: givenLabel || defaultWatchLabel(agent), keep });
 	}
 	if (refused.length > 0) throw HerdrToolsError.validation("herdr_watch targets", `${refused.join("; ")}; vigila solo agentes ajenos`);
-	const watching: Watched[] = resolved.map(({ agent, label, keep }) => {
-		env.lifecycle.watch({ watch: { paneId: agent.pane_id, agent: agent.name ?? undefined, label, keep }, initial: agent.agent_status });
-		return { label, agent: agent.name ?? null, paneId: agent.pane_id, keep };
-	});
+	const watching: Watched[] = [];
+	for (const { agent, label, keep } of resolved) {
+		await env.lifecycle.watch({ watch: { paneId: agent.pane_id, agent: agent.name ?? undefined, label, keep }, initial: agent.agent_status });
+		watching.push({ label, agent: agent.name ?? null, paneId: agent.pane_id, keep });
+	}
 	const available = `Disponibles: ${describeAgents(snapshot.agents)}`;
 	if (watching.length === 0) throw HerdrToolsError.validation("herdr_watch targets", `no encontrados: ${notFound.join(", ")}. ${available}`);
 	const lines = watching.map((w) => watchingLine({ name: w.agent }, w.paneId, w.label, w.keep));
