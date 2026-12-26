@@ -6,7 +6,10 @@
  * The "session file" here is an array the store appends to; the next session
  * start reads that same array, exactly as `sessionManager.getBranch()` would.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { HerdrUnavailableError } from "../src/errors.ts";
 import { socketTransport, type Transport } from "../src/transport/socket.ts";
@@ -27,6 +30,11 @@ afterEach(async () => {
 });
 
 const IN_HERDR = { HERDR_ENV: "1", HERDR_SOCKET_PATH: "x", HERDR_PANE_ID: "w1:p1", HERDR_WORKSPACE_ID: "w1" };
+
+/** A temporary pi agent dir per test (as #39's dispatch tests): the dispatch reads the config there and injects nothing real. */
+const AGENT_DIR = mkdtempSync(join(tmpdir(), "herdr-resume-"));
+afterAll(() => rmSync(AGENT_DIR, { recursive: true, force: true }));
+const AGENT: { agentDir: string; selfExtension: string } = { agentDir: AGENT_DIR, selfExtension: join(AGENT_DIR, "nowhere", "index.ts") };
 
 /** Polls `check` every 10 ms until it holds (≤ 2 s): an observable condition, never a fixed sleep. */
 async function waitUntil(check: () => boolean, what: string): Promise<void> {
@@ -112,7 +120,7 @@ function session(
 				branch: file.entries,
 				notice: (kind, content) => void notices.push({ kind, content }),
 			}),
-		run: (args) => dispatch(client, args, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: socketPath }, cwd: "/tmp", registry, lifecycle, feed }),
+		run: (args) => dispatch(client, args, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: socketPath }, cwd: "/tmp", ...AGENT, registry, lifecycle, feed }),
 		async until(count) {
 			const deadline = Date.now() + 2000;
 			while (notes.length < count) {

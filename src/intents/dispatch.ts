@@ -9,22 +9,25 @@
  * closed, and when that close fails too the error names BOTH failures and the
  * dispatch stays registered as live — `herdr_close` can close it — because a tab
  * left open silently is worse than a long message.
+ *
+ * How the child pi starts (#39, spec §4.2) comes from param > config > builtin:
+ * the config is read again on every dispatch (`loadConfig`), merged key by key
+ * (`mergeInput`) and turned into argv (`buildPiArgs`) before anything is created.
  */
 import { AGENT_BLOCKED, AGENT_READY_WAIT_MS, type HerdrClient } from "../client/herdr.ts";
 import { type CreatedTopology, closeTopology } from "../client/topology.ts";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-
 import { HerdrMethodError, HerdrToolsError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
 import { peek, type AgentInfo, type Topology } from "../herdr-types.ts";
 import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
 import { type DispatchRecord, type DispatchRegistry, targetFor } from "../lifecycle/registry.ts";
 import { assertHerdrEnv } from "../transport/resolve.ts";
 import type { InvalidationFeed } from "../state/feed.ts";
+import { isTopology, loadConfig, mergeInput, TOPOLOGIES, type DispatchDefaults } from "../config.ts";
 import { assertValidName, resolveAgentName } from "./names.ts";
 import { assertDirectory, effectiveTask, taskTitle } from "./task.ts";
+import { buildPiArgs } from "../piargs.ts";
+import { effectiveTiers } from "../tiers.ts";
 
-export const DISPATCH_TOPOLOGIES = ["tab", "pane", "workspace"] as const;
 
 /**
  * `tab.create` / `pane.split` / `workspace.create` answer before the pane's shell
@@ -46,28 +49,18 @@ export const PANE_READY_WAIT_MS = 15_000;
  */
 export const READY_POLL_MS = 250;
 
-/**
- * pi argv for a dispatched child until the flags are parameters (#39): the
- * spec §4.2 builtins — no skills, no extensions, no context files — plus the
- * herdr state integration when it is installed (exact states for the watcher).
- */
-export function piDefaultArgs(env: Record<string, string | undefined>): string[] {
-	const piHome = env.PI_HOME ?? (env.HOME ? join(env.HOME, ".pi", "agent") : undefined);
-	const stateExt = piHome ? join(piHome, "extensions", "herdr-agent-state.ts") : undefined;
-	const args = ["--no-skills", "--no-extensions"];
-	if (stateExt && existsSync(stateExt)) args.push("-e", stateExt);
-	args.push("--no-context-files");
-	return args;
-}
-
 /** Safety net around `agent.prompt`: `agent_not_ready` sends nothing (verified live); retried until accepted. */
 export const AGENT_NOT_READY_CODE = "agent_not_ready";
 export const PROMPT_RETRY_MS = 300;
 export const PROMPT_WAIT_MS = 60_000;
 export const DEFAULT_KIND = "pi";
 
-/** Pi CLI flags: built in #39 (and worktree/setup in #38). Accepted nowhere yet, so they are refused honestly. */
-export const PI_FLAG_KEYS = ["skills", "extensions", "contextFiles", "appendSystemPrompt", "tier", "model", "thinking", "worktree", "setupCommand"] as const;
+/** Params that become flags of the pi CLI (spec §4.2, built in #39): refused with kind ≠ pi. */
+export const PI_FLAG_KEYS = ["skills", "extensions", "contextFiles", "appendSystemPrompt", "tier", "model", "thinking"] as const;
+/** Params of the worktree ticket (#38): accepted nowhere yet, so they are refused honestly. */
+export const PENDING_KEYS = ["worktree", "setupCommand"] as const;
+/** Config keys that are pi CLI flags: meaningless for any other kind, hence only reported there. */
+const CONFIG_FLAG_KEYS = ["skills", "extensions", "contextFiles", "appendSystemPrompt"] as const;
 
 export interface DispatchArgs {
 	task?: string;
@@ -77,6 +70,17 @@ export interface DispatchArgs {
 	topology?: string;
 	kind?: string;
 	keepOpen?: boolean;
+	/** Pi CLI flags (#39): each one, when given, wins over the config (§8) and the builtin. */
+	skills?: boolean | string[];
+	extensions?: boolean | string[];
+	contextFiles?: boolean;
+	appendSystemPrompt?: string;
+	tier?: string;
+	model?: string;
+	thinking?: string;
+	/** Refused until the worktree ticket (#38) builds them. */
+	worktree?: boolean;
+	setupCommand?: string;
 }
 
 export interface DispatchEnv {
@@ -87,6 +91,10 @@ export interface DispatchEnv {
 	registry: DispatchRegistry;
 	lifecycle: DispatchLifecycle;
 	feed: InvalidationFeed;
+	/** pi's agent dir of this session (`getAgentDir()`): the config file, the skills/extensions a list names, the state integration. */
+	agentDir: string;
+	/** This extension's entry file as it was loaded: injected into the child so it gets the herdr tools. */
+	selfExtension: string;
 	/** How long `agent.start` is retried while the pane's shell is not up yet (tests shorten it). */
 	paneReadyWaitMs?: number;
 	/** How long `agent.prompt` is retried while the agent is still booting (tests shorten it). */
@@ -107,6 +115,8 @@ export interface DispatchResult {
 	workspaceId: string;
 	keepOpen: boolean;
 	initialBlocked: boolean;
+	/** What the config file had to say (unknown keys, migration…): shown once per session by the glue. */
+	configWarnings: string[];
 	text: string;
 }
 
@@ -118,11 +128,16 @@ interface Plan {
 	topology: Topology;
 	kind: string;
 	keepOpen: boolean;
+	/** The child's argv (`agent.start {args}`): the pi flags for kind pi, nothing for any other agent. */
+	piArgs: string[];
+	/** Config keys that would have been pi flags, ignored because the agent is not a pi: reported, never fatal. */
+	ignoredConfigFlags: string[];
 }
 
 export async function dispatch(client: HerdrClient, args: DispatchArgs, env: DispatchEnv): Promise<DispatchResult> {
-	// 1. Everything that can fail without touching herdr (spec §4.2).
-	const plan = planDispatch(args, env);
+	// 1. Everything that can fail without touching herdr (spec §4.2): the config is read again now.
+	const config = loadConfig({ agentDir: env.agentDir });
+	const plan = planDispatch(args, env, config.defaults);
 	// 2. Task id reserved synchronously, before the first await that follows a side effect.
 	const taskId = env.registry.reserveTaskId();
 	const snapshot = await client.snapshot();
@@ -151,7 +166,7 @@ export async function dispatch(client: HerdrClient, args: DispatchArgs, env: Dis
 		kind: plan.kind,
 		title: plan.title,
 	};
-	const piArgs = plan.kind === DEFAULT_KIND ? piDefaultArgs(env.env) : [];
+	const piArgs = plan.piArgs;
 	let started: AgentInfo | undefined;
 	let initial: AgentInfo;
 	let initialBlocked = false;
@@ -171,17 +186,23 @@ export async function dispatch(client: HerdrClient, args: DispatchArgs, env: Dis
 	env.lifecycle.register({ record, initial });
 	const feedNote = await feedNoteAfterDispatch(env.feed);
 	const text = dispatchReport({ agent: name, taskId, topology: plan.topology, target: record.targetId, paneId: created.paneId, keepOpen: plan.keepOpen, initialBlocked, feedNote });
-	return { agent: name, taskId, paneId: created.paneId, tabId: created.tabId, workspaceId: created.workspaceId, keepOpen: plan.keepOpen, initialBlocked, text };
+	const ignored = plan.ignoredConfigFlags.length > 0 ? [`${plan.ignoredConfigFlags.join("/")} del config ignoradas: solo aplican a kind "pi" y el config fija kind "${plan.kind}"`] : [];
+	return { agent: name, taskId, paneId: created.paneId, tabId: created.tabId, workspaceId: created.workspaceId, keepOpen: plan.keepOpen, initialBlocked, configWarnings: [...config.warnings, ...ignored], text };
 }
 
-/** Pure (plus reading the task file and the cwd): no herdr call, no effect. */
-export function planDispatch(args: DispatchArgs, env: DispatchEnv): Plan {
+/**
+ * Pure (plus reading the task file, the cwd and the config's resources): no herdr call, no effect.
+ * `defaults` = the config file's valid keys (spec §8); every param wins over it.
+ */
+export function planDispatch(args: DispatchArgs, env: DispatchEnv, defaults: DispatchDefaults = {}): Plan {
 	// Spec §4: outside herdr every tool fails with `sin herdr`, before any other validation.
 	assertHerdrEnv(env.env);
 	const task = effectiveTask(args, { cwd: env.cwd, home: env.env.HOME });
-	const kind = typeof args.kind === "string" && args.kind.trim() !== "" ? args.kind.trim() : DEFAULT_KIND;
+	const merged = mergeInput(args, defaults);
+	const kind = parseKind(merged.kind);
 	assertNoPiFlags(args, kind);
-	const topology = parseTopology(args.topology);
+	assertNotPending(args);
+	const topology = merged.topology === undefined || merged.topology === "" ? "tab" : isTopology(merged.topology) ? merged.topology : invalidTopology(merged.topology);
 	if (topology === "tab" && !env.env.HERDR_WORKSPACE_ID) {
 		throw HerdrToolsError.validation("herdr_dispatch topology tab", "HERDR_WORKSPACE_ID ausente — no se puede anclar la tab a la workspace de esta sesión");
 	}
@@ -190,30 +211,62 @@ export function planDispatch(args: DispatchArgs, env: DispatchEnv): Plan {
 	}
 	const cwd = args.cwd?.trim() || env.cwd;
 	assertDirectory(cwd);
-	if (args.keepOpen !== undefined && typeof args.keepOpen !== "boolean") {
-		throw HerdrToolsError.validation("herdr_dispatch keepOpen", `debe ser true o false (recibido ${JSON.stringify(args.keepOpen)})`);
+	if (merged.keepOpen !== undefined && typeof merged.keepOpen !== "boolean") {
+		throw HerdrToolsError.validation("herdr_dispatch keepOpen", `debe ser true o false (recibido ${JSON.stringify(merged.keepOpen)})`);
 	}
 	// An invalid explicit name fails here, before the snapshot: it never touches herdr.
 	const name = args.name?.trim() ? assertValidName(args.name.trim()) : undefined;
-	return { task, title: taskTitle(task), name, cwd, topology, kind, keepOpen: args.keepOpen === true };
+	// The child's argv, validated and resolved (names → paths) before anything is created.
+	const piArgs =
+		kind === DEFAULT_KIND
+			? buildPiArgs(
+				{
+					skills: merged.skills,
+					extensions: merged.extensions,
+					contextFiles: merged.contextFiles,
+					appendSystemPrompt: merged.appendSystemPrompt,
+					tier: args.tier,
+					model: args.model,
+					thinking: args.thinking,
+					tiers: effectiveTiers(defaults.tiers),
+				},
+				{ agentDir: env.agentDir, home: env.env.HOME, cwd: env.cwd, selfExtension: env.selfExtension },
+			).args
+			: [];
+	// Pi flags set in the CONFIG with another kind: the file never breaks a dispatch (config.ts), so they are only reported.
+	const ignoredConfigFlags = kind === DEFAULT_KIND ? [] : CONFIG_FLAG_KEYS.filter((key) => defaults[key] !== undefined);
+	return { task, title: taskTitle(task), name, cwd, topology, kind, keepOpen: merged.keepOpen === true, piArgs, ignoredConfigFlags };
+}
+
+function invalidTopology(value: unknown): never {
+	throw HerdrToolsError.validation(`herdr_dispatch topology "${String(value)}"`, `debe ser uno de ${TOPOLOGIES.join("|")}`);
+}
+
+/** Empty or absent = pi; anything but a string is refused by name. */
+function parseKind(value: unknown): string {
+	if (value === undefined || value === "") return DEFAULT_KIND;
+	if (typeof value !== "string") throw HerdrToolsError.validation("herdr_dispatch kind", `debe ser un nombre de agente (recibido ${JSON.stringify(value)})`);
+	return value.trim() || DEFAULT_KIND;
 }
 
 function assertNoPiFlags(args: DispatchArgs, kind: string): void {
-	const present = PI_FLAG_KEYS.filter((key) => (args as Record<string, unknown>)[key] !== undefined);
+	const present = PI_FLAG_KEYS.filter((key) => args[key] !== undefined);
 	if (present.length === 0) return;
-	const why =
-		kind === DEFAULT_KIND
-			? "aún no están disponibles en esta versión de la extensión (llegan con los tickets de flags de pi y worktree); quítalos"
-			: `solo aplican a kind "pi" (pedido: "${kind}"): son flags de la CLI de pi. Quita esos params o usa kind pi`;
-	throw HerdrToolsError.validation(`herdr_dispatch ${present.join("/")}`, why);
+	if (kind !== DEFAULT_KIND) {
+		throw HerdrToolsError.validation(
+			`herdr_dispatch ${present.join("/")}`,
+			`solo aplican a kind "pi" (pedido: "${kind}"): son flags de la CLI de pi. Quita esos params o usa kind pi`,
+		);
+	}
 }
 
-function parseTopology(value: string | undefined): Topology {
-	if (value === undefined || value === null || value === "") return "tab";
-	const v = String(value);
-	if ((DISPATCH_TOPOLOGIES as readonly string[]).includes(v)) return v as Topology;
-	throw HerdrToolsError.validation(`herdr_dispatch topology "${v}"`, `debe ser uno de ${DISPATCH_TOPOLOGIES.join("|")}`);
+function assertNotPending(args: DispatchArgs): void {
+	const present = PENDING_KEYS.filter((key) => args[key] !== undefined);
+	if (present.length === 0) return;
+	throw HerdrToolsError.validation(`herdr_dispatch ${present.join("/")}`, "aún no están disponibles en esta versión de la extensión (llegan con el ticket de worktree); quítalos");
 }
+
+
 
 function liveNames(agents: AgentInfo[], registry: DispatchRegistry): Set<string> {
 	const taken = new Set<string>();

@@ -23,9 +23,24 @@
  * sent to the LLM; `session_start` rebuilds it from the branch and reconciles
  * it with herdr before subscribing (`startSession`, src/lifecycle/start.ts).
  */
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionCommandContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { createClient, type HerdrClient } from "./src/client/herdr.ts";
+import {
+	allConfigKeys,
+	configCompletions,
+	configPaths,
+	configValueOptions,
+	formatConfigStatus,
+	formatValue,
+	loadConfig,
+	parseConfigKey,
+	parseConfigValue,
+	readRawConfig,
+	saveConfig,
+	withConfigValue,
+	withoutConfigKey,
+} from "./src/config.ts";
 import type { EventTransport } from "./src/transport/events.ts";
 import type { Transport } from "./src/transport/socket.ts";
 import { withoutPrefix } from "./src/errors.ts";
@@ -40,6 +55,7 @@ import { DISPATCH_CLOSE_TYPE, DISPATCH_RECORD_TYPE } from "./src/lifecycle/persi
 import { DispatchRegistry } from "./src/lifecycle/registry.ts";
 import { startSession } from "./src/lifecycle/start.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription } from "./src/state/feed.ts";
+import { listExtensionNames, listSkillNames } from "./src/piargs.ts";
 
 const StatusParams = Type.Object(
 	{
@@ -108,6 +124,39 @@ const DispatchParams = Type.Object(
 					"false (default): al asentar el agente se cierra su tab/pane/workspace y el despacho queda cerrado. true: el pane queda abierto para más rondas y se te notifica cada settle; ciérralo con herdr_close.",
 			}),
 		),
+		skills: Type.Optional(
+			Type.Union([Type.Boolean(), Type.Array(Type.String(), { minItems: 1 })], {
+				description:
+					"Solo kind pi. false (default): `--no-skills`. true: pi hereda sus skills nativamente. Lista de nombres o paths: solo esas (`--no-skills --skill …`), resueltas a paths ANTES de crear nada (un nombre inexistente es error).",
+			}),
+		),
+		extensions: Type.Optional(
+			Type.Union([Type.Boolean(), Type.Array(Type.String(), { minItems: 1 })], {
+				description:
+					"Solo kind pi. false (default): `--no-extensions`. true: pi hereda sus extensiones. Lista de nombres, `owner/repo` o paths: solo esas. Con false o lista siempre se inyectan la integración de estado de herdr y esta misma extensión: el hijo puede usar las tools herdr.",
+			}),
+		),
+		contextFiles: Type.Optional(
+			Type.Boolean({
+				description: "Solo kind pi. false (default): `--no-context-files` (el encargo lleva el contexto). true: pi descubre AGENTS.md/CLAUDE.md nativamente.",
+			}),
+		),
+		appendSystemPrompt: Type.Optional(
+			Type.String({ description: "Solo kind pi. Texto o path que pi añade al system prompt del agente (`--append-system-prompt`; si el path existe, su contenido)." }),
+		),
+		tier: Type.Optional(
+			Type.Union([Type.Literal("frontier"), Type.Literal("standard"), Type.Literal("fast")], {
+				description:
+					"Solo kind pi. Nivel del agente: frontier = thinking high (arquitectura, research), standard = sin flags (ejecución), fast = thinking low (tareas mecánicas). El model/thinking de cada tier se configura en herdr-tools.json (`/herdr`); `model`/`thinking` explícitos ganan campo a campo.",
+			}),
+		),
+		model: Type.Optional(Type.String({ description: "Solo kind pi. `provider/id` explícito (gana al model del tier)." })),
+		thinking: Type.Optional(
+			Type.Union(
+				[Type.Literal("off"), Type.Literal("minimal"), Type.Literal("low"), Type.Literal("medium"), Type.Literal("high"), Type.Literal("xhigh"), Type.Literal("max")],
+				{ description: "Solo kind pi. Nivel de thinking explícito (gana al thinking del tier)." },
+			),
+		),
 	},
 	{ $id: "HerdrDispatchParams" },
 );
@@ -146,6 +195,10 @@ export interface HerdrToolsDeps {
 	env: Record<string, string | undefined>;
 	/** The orchestrator's cwd (default cwd of dispatched agents, base of relative taskRef paths). */
 	cwd?: string;
+	/** pi's agent dir (default: pi's own `getAgentDir()`): the config file, the skills/extensions a list names, the state integration. */
+	agentDir?: string;
+	/** This extension's entry file as it was loaded (default: this very file): injected into every dispatched pi. */
+	selfExtension?: string;
 	/** Wire seams (live demos, tests): default to the unix socket at `env.HERDR_SOCKET_PATH`. */
 	transport?: Transport;
 	events?: EventTransport;
@@ -165,6 +218,13 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	const env = inject.env ?? process.env;
 	const home = env.HOME;
 	const cwd = inject.cwd ?? process.cwd();
+	// pi's own notion of its config dir (`--agent-dir` / PI_CODING_AGENT_DIR aware; today ~/.pi/agent). The
+	// child inherits the environment, so it resolves the same resources.
+	const agentDir = inject.agentDir ?? getAgentDir();
+	// Where this extension was loaded from (verified under pi's jiti loader and under node): the path handed
+	// to the child with `-e`, so it gets the herdr tools too.
+	const selfExtension = inject.selfExtension ?? import.meta.filename;
+	const piResources = { agentDir, home, cwd, selfExtension };
 	const client: HerdrClient = createClient({ env, transport: inject.transport, events: inject.events });
 	// Durable through the session (spec §6.1): custom entries never reach the LLM. A store
 	// failure must not fail the dispatch or the close it describes — reported, that is all.
@@ -206,6 +266,16 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		pi.sendMessage({ customType: "herdr-tools-error", content, display: true });
 	}
 
+	/** What the config file has to say (unknown keys, migration…) is shown once per session, never as a turn. */
+	const shownConfigWarnings = new Set<string>();
+	function warnConfig(warnings: string[]): void {
+		for (const w of warnings) {
+			if (shownConfigWarnings.has(w)) continue;
+			shownConfigWarnings.add(w);
+			warn(`herdr-tools: config con problemas — ${w}`);
+		}
+	}
+
 	/** After a successful tool call: the tool's result always stands; a refused subscription is a warning. */
 	async function rearmFeed(): Promise<void> {
 		try {
@@ -216,6 +286,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
+		// Config warnings (#39): once per session, whatever herdr is up or not.
+		warnConfig(loadConfig({ agentDir }).warnings);
 		// Registry → ping → snapshot/reconcile → global subscription (spec §6.1). The notices are
 		// visible without a turn; a dispatch found done/blocked by the reconcile gets its event
 		// (with turn) like any lifecycle event. The start never throws.
@@ -298,12 +370,13 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Devuelve ids (agente, pane, task) y vuelve enseguida: el RESULTADO NO está en la respuesta — llega como mensaje que dispara tu turno: `settled (idle|done)` con su salida limpia, `blocked` (espera a un humano; nunca se cierra solo) o `gone` (su pane desapareció). " +
 			"Sin keepOpen, al asentar se cierra solo su tab/pane/workspace; con keepOpen:true queda abierto y se te notifica cada settle (ciérralo con herdr_close). " +
 			"Valida todo antes de crear nada; si agent.start o el prompt inicial fallan, deshace la topología creada. " +
-			"Flags de la CLI de pi (skills/extensions/tier/model/…) y worktree aún no están disponibles: con kind ≠ pi son error.",
+			"Cómo arranca el pi hijo se controla con skills, extensions, contextFiles, appendSystemPrompt y tier/model/thinking, con defaults configurables en `/herdr`; con kind ≠ pi son error. worktree aún no está disponible.",
 		promptSnippet: "despachar un agente pi en herdr con un encargo (el resultado llega como evento)",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: DispatchParams,
 		async execute(_id, params) {
-			const result = await dispatch(client, params, { env, cwd, registry, lifecycle, feed });
+			const result = await dispatch(client, params, { env, cwd, agentDir, selfExtension, registry, lifecycle, feed });
+			warnConfig(result.configWarnings);
 			return { content: [{ type: "text", text: result.text }], details: dispatchDetails(result) };
 		},
 	});
@@ -359,6 +432,70 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			const text = await unwatch(client, params, { lifecycle });
 			await rearmFeed();
 			return { content: [{ type: "text", text }], details: { targets: params.targets ?? null } };
+		},
+	});
+
+	// /herdr (spec §8): the dispatch defaults — see them, set one, reset one or all. Pure logic in config.ts.
+	const { path: configPath } = configPaths(agentDir);
+	const resourceNames = () => ({ skillNames: listSkillNames(piResources), extensionNames: listExtensionNames(piResources) });
+	pi.registerCommand("herdr", {
+		description: "Defaults de herdr_dispatch: ver la config efectiva, fijar una key (/herdr config <key> <valor>) o volver a builtin (/herdr config reset [key])",
+		getArgumentCompletions: (argumentPrefix) => configCompletions(argumentPrefix, resourceNames()),
+		handler: async (args, ctx: ExtensionCommandContext) => {
+			const notify = (message: string, type: "info" | "error"): void => ctx.ui.notify(message, type);
+			// A user command reports a failed write (§10) instead of throwing a raw EACCES out of the handler.
+			const persist = (contents: object): boolean => {
+				try {
+					saveConfig(configPath, contents);
+					return true;
+				} catch (err) {
+					notify(`herdr-tools: no se pudo escribir ${configPath} — ${err instanceof Error ? err.message : String(err)}`, "error");
+					return false;
+				}
+			};
+			const parts = args.trim().split(/\s+/).filter(Boolean);
+			if (parts.length === 0 || (parts.length === 1 && parts[0] === "config")) {
+				notify(formatConfigStatus(loadConfig({ agentDir })), "info");
+				return;
+			}
+			if (parts[0] !== "config") {
+				notify(`herdr-tools: subcomando desconocido "${parts[0]}" (config)`, "error");
+				return;
+			}
+			if (parts[1] === "reset") {
+				const key = parts[2];
+				if (key === undefined) {
+					// A total reset empties the file on purpose (spec: "reset sin argumentos → vuelve a builtin").
+					if (persist({})) notify("herdr-tools: config vaciada (todo builtin) — afecta al siguiente despacho", "info");
+					return;
+				}
+				const parsed = parseConfigKey(key);
+				if (!parsed) {
+					notify(`herdr-tools: key desconocida "${key}" (${allConfigKeys().join(", ")})`, "error");
+					return;
+				}
+				if (persist(withoutConfigKey(readRawConfig(configPath), parsed))) notify(`herdr-tools: ${key} vuelto a builtin — afecta al siguiente despacho`, "info");
+				return;
+			}
+			const key = parseConfigKey(parts[1] ?? "");
+			if (!key) {
+				notify(`herdr-tools: key desconocida "${parts[1]}" (${allConfigKeys().join(", ")})`, "error");
+				return;
+			}
+			const raw = parts.slice(2).join(" ");
+			if (!raw) {
+				const options = configValueOptions(key, resourceNames());
+				notify(`herdr-tools: falta el valor de ${key.key} — ${options.length > 0 ? options.join(" | ") : "texto libre"}`, "error");
+				return;
+			}
+			const value = parseConfigValue(key, raw);
+			if (!value.ok) {
+				notify(`herdr-tools: valor "${raw}" no válido para ${key.key} — ${value.why}`, "error");
+				return;
+			}
+			if (persist(withConfigValue(readRawConfig(configPath), key, value.value))) {
+				notify(`herdr-tools: ${key.key} = ${formatValue(value.value)} (config) — afecta al siguiente despacho`, "info");
+			}
 		},
 	});
 }
