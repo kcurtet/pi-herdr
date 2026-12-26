@@ -11,6 +11,7 @@ import type { HerdrClient } from "../client/herdr.ts";
 import { basename } from "node:path";
 import { HerdrToolsError } from "../errors.ts";
 import type { AgentInfo } from "../herdr-types.ts";
+import { describeAgents } from "./format.ts";
 import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
 import type { Watch } from "../lifecycle/watch.ts";
 import type { DispatchRegistry } from "../lifecycle/registry.ts";
@@ -64,16 +65,26 @@ export function watchName(watch: Watch): string {
 export async function watch(client: HerdrClient, args: WatchArgs, env: WatchEnv): Promise<WatchResult> {
 	const targets = (args.targets ?? []).map((t) => t.trim()).filter((t) => t !== "");
 	const keep = args.keep === true;
+	// Decided on the snapshot BEFORE a watch is added (spec §6.3): the effect is only ever the watches themselves.
 	const snapshot = await client.snapshot();
 	const watching: Watched[] = [];
+	const notFound: string[] = [];
 	for (const target of targets) {
 		const agent = snapshot.agents.find((a) => a.name === target) ?? snapshot.agents.find((a) => a.pane_id === target);
-		if (!agent) continue;
+		if (!agent) {
+			notFound.push(target);
+			continue;
+		}
 		const label = args.label?.trim() || defaultWatchLabel(agent);
 		env.lifecycle.watch({ watch: { paneId: agent.pane_id, agent: agent.name ?? undefined, label, keep }, initial: agent.agent_status });
 		watching.push({ label, agent: agent.name ?? null, paneId: agent.pane_id, keep });
 	}
-	return { text: watching.map((w) => watchingLine({ name: w.agent }, w.paneId, w.label, w.keep)).join("\n"), watching, notFound: [] };
+	const available = `Disponibles: ${describeAgents(snapshot.agents)}`;
+	if (watching.length === 0) throw HerdrToolsError.validation("herdr_watch targets", `no encontrados: ${notFound.join(", ")}. ${available}`);
+	const lines = watching.map((w) => watchingLine({ name: w.agent }, w.paneId, w.label, w.keep));
+	// Some were watched: that happened, so the answer says it and names the rest instead of throwing.
+	if (notFound.length > 0) lines.push(`No encontrados: ${notFound.join(", ")}. ${available}`);
+	return { text: lines.join("\n"), watching, notFound };
 }
 
 /** `herdr_unwatch`: what the watch intents need is just the lifecycle that owns the watches. */

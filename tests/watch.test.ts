@@ -194,6 +194,25 @@ describe("herdr_watch", () => {
 		expect(n?.content).toBe("[pi nyx] gone — agente ausente. La vigilancia termina.");
 		expect(h.lifecycle.watches()).toEqual([]);
 	});
+
+	it("no target matches an agent → error naming them and the available agents; nothing is watched", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		const available = "Disponibles: alpha (w1:p1, pi, working), beta (w2:p1, pi, idle), w2:p2 (claude, done, sin nombre)";
+		await expect(watch(h.client, { targets: ["ghost", "w9:p9"] }, watchDeps(h))).rejects.toThrow(`herdr-tools: herdr_watch targets — no encontrados: ghost, w9:p9. ${available}`);
+		// a pane that exists but carries no agent is not watchable either
+		await expect(watch(h.client, { targets: ["w1:p2"] }, watchDeps(h))).rejects.toThrow(`herdr-tools: herdr_watch targets — no encontrados: w1:p2. ${available}`);
+		expect(h.lifecycle.watches()).toEqual([]);
+	});
+
+	it("mixed: the targets that exist are watched, and the answer names the ones that do not plus the available agents (there was an effect: no throw)", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		const result = await watch(h.client, { targets: ["beta", "ghost"] }, watchDeps(h));
+		expect(result.text).toBe("Vigilando pi nyx (beta, w2:p1)\nNo encontrados: ghost. Disponibles: alpha (w1:p1, pi, working), beta (w2:p1, pi, idle), w2:p2 (claude, done, sin nombre)");
+		expect(result.notFound).toEqual(["ghost"]);
+		expect(h.lifecycle.watches().map((w) => w.paneId)).toEqual(["w2:p1"]);
+	});
 });
 
 describe("herdr_unwatch", () => {
