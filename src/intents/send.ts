@@ -82,10 +82,15 @@ export async function send(client: HerdrClient, args: SendArgs, env: SendEnv): P
 	const state = await client.getAgent(target);
 	const queueIt = (why: string): SendResult => {
 		env.lifecycle.queue({ message: { paneId, target, label, text, reason: why }, status: state.agent_status });
+		const ignored: Note[] = args.interrupt === true ? [noEscNote(label, state.agent_status)] : [];
 		return {
 			...base,
 			outcome: "queued",
-			text: [note(queuedText(receiver, state.agent_status, why)), ...(watched() ? [] : [warnNote(`${label} no está vigilado por esta sesión: no recibirás evento; la cola se entrega en la próxima llamada a herdr_send/herdr_ask que lo encuentre libre (herdr_watch para que se entregue en el acto)`)])].map(render).join(" "),
+			text: [
+				note(queuedText(receiver, state.agent_status, why)),
+				...ignored,
+				...(watched() ? [] : [warnNote(`${label} no está vigilado por esta sesión: no recibirás evento; la cola se entrega en la próxima llamada a herdr_send/herdr_ask que lo encuentre libre (herdr_watch para que se entregue en el acto)`)]),
+			].map(render).join(" "),
 		};
 	};
 	if (!promptable(state)) return queueIt(state.agent_status === "blocked" ? "blocked" : "arrancando");
@@ -97,8 +102,8 @@ export async function send(client: HerdrClient, args: SendArgs, env: SendEnv): P
 		throw err;
 	}
 	const notes: Note[] = [];
-	if (args.interrupt === true) notes.push(...(await interrupt(client, env, { paneId, target, label, state: state.agent_status })));
-	if (!watched()) notes.push(warnNote(`${label} no está vigilado por esta sesión: no recibirás eventos de él (herdr_watch para recibir su settled/blocked).`));
+	if (!watched() && (state.agent_status !== "working" || args.interrupt !== true)) notes.push(warnNote(`${label} no está vigilado por esta sesión: no recibirás eventos de él (herdr_watch para recibir su settled/blocked).`));
+	if (args.interrupt === true) notes.push(...(await interrupt(client, env, { paneId, target, label, state: state.agent_status, watched: watched() })));
 	return { ...base, outcome: "delivered", text: [note(deliveredText(receiver, state.agent_status)), ...notes].map(render).join(" ") };
 }
 
@@ -138,17 +143,20 @@ function queuedText(receiver: Receiver, state: AgentStatus, why: string): string
  * inside. The esc failing does not undo the prompt (said); a receiver that is not working gets no esc
  * at all (said too).
  */
-async function interrupt(client: HerdrClient, env: SendEnv, ctx: { paneId: string; target: string; label: string; state: AgentStatus }): Promise<Note[]> {
+/** Why no `esc` went to that receiver: it is not working, and an esc would only clear its editor. */
+function noEscNote(label: string, state: AgentStatus): Note {
+	return note(`interrupt ignorado: ${label} está ${state}, no working — a un receptor idle/done/blocked nunca se le envía esc (herdr lo acepta igual y su pi borraría el editor).`);
+}
+
+async function interrupt(client: HerdrClient, env: SendEnv, ctx: { paneId: string; target: string; label: string; state: AgentStatus; watched: boolean }): Promise<Note[]> {
 	const { paneId, target, label, state } = ctx;
-	if (state !== "working") {
-		return [note(`interrupt ignorado: ${label} está ${state}, no working — a un receptor idle/done/blocked nunca se le envía esc (herdr lo acepta igual y su pi borraría el editor).`)];
-	}
+	if (state !== "working") return [noEscNote(label, state)];
 	try {
 		await client.sendAgentKeys(target, ["esc"]);
 	} catch (err) {
 		return [warnNote(`el esc NO se envió (${withoutPrefix(err)}): el mensaje sí quedó dentro, como steering — no hay gracia armada.`)];
 	}
-	if (env.lifecycle.armInterrupt(paneId)) {
+	if (ctx.watched && env.lifecycle.armInterrupt(paneId)) {
 		return [note(`esc enviado: aborta la tool call en curso; si en ${INTERRUPT_GRACE_MS / 1000} s no retoma la ronda encolada recibirás \`interrupted\`.`)];
 	}
 	return [warnNote(`esc enviado: aborta la tool call en curso, pero ${label} no está vigilado por esta sesión: no recibirás \`interrupted\` — compruébalo con herdr_read.`)];

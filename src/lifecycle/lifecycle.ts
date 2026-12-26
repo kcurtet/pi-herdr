@@ -445,6 +445,9 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 			if (watch && !isCurrent(watch)) return;
 			if (verified.working) {
 				last.set(transition.paneId, "working");
+				// Inside a grace this is the receiver working again: the queued round was taken (an abort that
+				// settles never reads as working), so no later settle of this turn is an `interrupted`.
+				graces.delete(transition.paneId);
 				return;
 			}
 		}

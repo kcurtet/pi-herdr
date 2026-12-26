@@ -96,6 +96,8 @@ export interface FakeHerdr {
 	after(method: string, hook: (req: FakeRequest, reply: FakeReply) => void): void;
 	/** The next call of `method` answers this error, then the default behavior resumes. */
 	failOnce(method: string, failure: FakeFailure): void;
+	/** The next call of `method` answers this RESULT (a scripted state herdr would report), then the default behavior resumes. */
+	answerOnce(method: string, reply: { result: unknown }): void;
 	/** `agent.read` / `pane.read` of that target/pane answers this error until cleared with `undefined`. */
 	setReadFailure(target: string, failure: FakeFailure | undefined): void;
 	/** Changes an agent's status in the snapshot AND pushes `pane_agent_status_changed` (what herdr does). */
@@ -254,6 +256,8 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		reads: opts.reads ?? defaultReads(),
 		readFailures: new Map<string, FakeFailure>(),
 		failOnce: new Map<string, FakeFailure>(),
+		/** Scripted results: one call of that method answers this, then the default resumes. */
+		answerOnce: new Map<string, { result: unknown }>(),
 		/** workspace_id → the worktree it was opened for. */
 		worktrees: new Map<string, { path: string; branch: string; repoRoot: string }>(),
 	};
@@ -844,6 +848,15 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			sock.end(`${JSON.stringify({ id: req.id, error: once })}\n`);
 			return;
 		}
+		const scripted = state.answerOnce.get(req.method);
+		if (scripted) {
+			state.answerOnce.delete(req.method);
+			void Promise.resolve(scripted).then((reply) => {
+				afters.get(req.method)?.(req, reply);
+				sock.end(`${JSON.stringify({ id: req.id, ...reply })}\n`);
+			});
+			return;
+		}
 		void Promise.resolve(handler(req)).then((reply) => {
 			typedIntoPane(req);
 			afters.get(req.method)?.(req, reply);
@@ -908,6 +921,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		reads: () => state.reads,
 		after: (method, hook) => void afters.set(method, hook),
 		failOnce: (method, failure) => void state.failOnce.set(method, failure),
+		answerOnce: (method, reply) => void state.answerOnce.set(method, reply),
 		setReadFailure: (target, failure) => void (failure ? state.readFailures.set(target, failure) : state.readFailures.delete(target)),
 		setStatus,
 		removePane: (paneId) => {

@@ -231,6 +231,135 @@ describe("herdr_send: cola por receptor", () => {
 	});
 });
 
+describe("herdr_send: interrupt", () => {
+	it("receptor working (despacho propio SIN keepOpen): prompt y luego esc; el abort asienta sin retomar → `interrupted`, el tab NO se cierra y el despacho sigue vivo hasta su siguiente settle", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		const r = rig(server);
+		const d = await dispatched(r, "t-int");
+		await working(r, d.paneId);
+		const out = await send(r.client, { to: "t-int", text: "cambio de plan", interrupt: true }, { env: r.env, lifecycle: r.lifecycle });
+		expect(out.outcome).toBe("delivered");
+		expect(out.text).toMatch(/^Enviado a t-int \([^)]+, working\): entregado — entra como steering: .*\(ojo, verificado en vivo: sustituye la consigna que ese turno aún tenía pendiente\)\. esc enviado: aborta la tool call en curso; si en 5 s no retoma la ronda encolada recibirás `interrupted`\.$/);
+		expect(keys(server)).toEqual([{ target: "t-int", keys: ["esc"] }]);
+		expect(server.requests.filter((r) => r.method === "agent.prompt").at(-1)?.params.text).toBe("[Mensaje de alpha w1:p1] cambio de plan");
+		// The abort settles the turn (verified live: ~700 ms) without the queued message.
+		server.setStatus(d.paneId, "done");
+		await r.settled();
+		expect(r.notes.map((n) => n.kind)).toEqual(["interrupted"]);
+		expect(r.notes[0]?.content).toBe(
+			"[t-int] interrupted — el abort asentó el turno sin retomar; el despacho sigue vivo. Verificado en vivo: el mensaje encolado queda en el editor del receptor, sin enviar — un enter (herdr_keys) lo envía como turno nuevo, o edítalo en su pane.",
+		);
+		expect(server.requests.some((r) => r.method === "tab.close")).toBe(false);
+		expect(r.registry.get("t-int")?.status).toBe("live");
+		// Its next turn settles like any other.
+		await working(r, d.paneId);
+		server.setStatus(d.paneId, "done");
+		await r.settled();
+		expect(r.notes.map((n) => n.kind)).toEqual(["interrupted", "settled"]);
+		expect(server.requests.filter((r) => r.method === "tab.close").map((r) => r.params.tab_id)).toEqual([d.tabId]);
+	});
+
+	it("si tras el esc el receptor vuelve a working dentro de la gracia (el settle del abort se verifica como working), la gracia se anula: el settle posterior es un settle normal", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		const r = rig(server);
+		const d = await dispatched(r, "t-resume");
+		await working(r, d.paneId);
+		await send(r.client, { to: "t-resume", text: "¿sigues?", interrupt: true }, { env: r.env, lifecycle: r.lifecycle });
+		// The abort's `done` arrives, but by then herdr sees the receiver working again (the queued round started).
+		const agent = await r.client.getAgent("t-resume");
+		server.answerOnce("agent.get", { result: { type: "agent_info", agent: { ...agent, agent_status: "working" } } });
+		server.setStatus(d.paneId, "done");
+		await r.settled();
+		expect(r.notes).toEqual([]);
+		server.setStatus(d.paneId, "idle");
+		await r.settled();
+		expect(r.notes.map((n) => n.kind)).toEqual(["settled"]);
+		expect(server.requests.filter((r) => r.method === "tab.close")).toHaveLength(1);
+	});
+
+	it("con la gracia vencida (reloj inyectado) el settle ya no es `interrupted`: se cierra normalmente", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		let now = 1_000_000;
+		const r = rig(server, { now: () => now });
+		const d = await dispatched(r, "t-late");
+		await working(r, d.paneId);
+		await send(r.client, { to: "t-late", text: "otro", interrupt: true }, { env: r.env, lifecycle: r.lifecycle });
+		now += 6_000;
+		server.setStatus(d.paneId, "done");
+		await r.settled();
+		expect(r.notes.map((n) => n.kind)).toEqual(["settled"]);
+	});
+
+	it("receptor idle o blocked: jamás se envía esc y la respuesta lo dice (idle: entregado; blocked: en cola)", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		const r = rig(server);
+		const idle = await send(r.client, { to: "beta", text: "a", interrupt: true }, { env: r.env, lifecycle: r.lifecycle });
+		expect(idle.outcome).toBe("delivered");
+		expect(idle.text).toMatch(
+			/ entregado — lo procesa como turno nuevo\. ⚠ beta no está vigilado por esta sesión: no recibirás eventos de él \(herdr_watch para recibir su settled\/blocked\)\. interrupt ignorado: beta está idle, no working — a un receptor idle\/done\/blocked nunca se le envía esc /,
+		);
+		server.setStatus("w2:p1", "blocked");
+		const blocked = await send(r.client, { to: "beta", text: "b", interrupt: true }, { env: r.env, lifecycle: r.lifecycle });
+		expect(blocked.outcome).toBe("queued");
+		expect(blocked.text).toMatch(/^Enviado a beta \(w2:p1, blocked\): en cola — .*se entrega en cuanto pase a idle\|working\. interrupt ignorado: beta está blocked, no working/);
+		expect(keys(server)).toEqual([]);
+	});
+
+	it("si el esc falla, el prompt sí quedó dentro: la respuesta lo dice y no se arma gracia", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		server.failOnce("agent.send_keys", { code: "invalid_key", message: "unsupported key esc" });
+		const r = rig(server);
+		const d = await dispatched(r, "t-esc");
+		await working(r, d.paneId);
+		const out = await send(r.client, { to: "t-esc", text: "x", interrupt: true }, { env: r.env, lifecycle: r.lifecycle });
+		expect(out.text).toMatch(/entregado — entra como steering: .*\. ⚠ el esc NO se envió \(herdr agent\.send_keys: invalid_key — unsupported key esc\): el mensaje sí quedó dentro, como steering — no hay gracia armada\.$/);
+		server.setStatus(d.paneId, "done");
+		await r.settled();
+		expect(r.notes.map((n) => n.kind)).toEqual(["settled"]);
+	});
+
+	it("a un receptor working sin vigía el esc se envía igual, pero la respuesta avisa de que no llegará `interrupted`", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		const r = rig(server);
+		server.setStatus("w2:p1", "working");
+		const out = await send(r.client, { to: "beta", text: "x", interrupt: true }, { env: r.env, lifecycle: r.lifecycle });
+		expect(keys(server)).toEqual([{ target: "beta", keys: ["esc"] }]);
+		expect(out.text).toMatch(
+			/\. ⚠ esc enviado: aborta la tool call en curso, pero beta no está vigilado por esta sesión: no recibirás `interrupted` — compruébalo con herdr_read\.$/,
+		);
+	});
+});
+
+/** A dispatched agent, registered with the lifecycle like `herdr_dispatch` does: its tab in the fake's workspace w1. */
+async function dispatched(r: Rig, name: string): Promise<{ paneId: string; tabId: string }> {
+	const created = await r.client.createTab({ cwd: "/tmp", label: name, workspaceId: "w1" });
+	const initial = await r.client.startAgent({ name, kind: "pi", paneId: created.paneId, args: [], timeoutMs: 60_000 });
+	r.lifecycle.register({
+		record: { agent: name, taskId: `hd-${name}`, topology: "tab", targetId: created.tabId, paneId: created.paneId, tabId: created.tabId, workspaceId: "w1", cwd: "/tmp", keepOpen: false, createdAt: 0, kind: "pi", title: "x" },
+		initial,
+	});
+	await r.settled();
+	return { paneId: created.paneId, tabId: created.tabId };
+}
+
+/** The pane starts a turn and the lifecycle has seen it working. */
+async function working(r: Rig, paneId: string): Promise<void> {
+	if (!fake) throw new Error("fake not started");
+	fake.setStatus(paneId, "working");
+	await r.settled();
+}
+
+/** The `agent.send_keys` / `pane.send_keys` the fake received. */
+function keys(server: FakeHerdr): { target?: string; keys: string[] }[] {
+	return server.requests.filter((r) => r.method === "agent.send_keys" || r.method === "pane.send_keys").map((r) => ({ target: r.params.target === undefined ? undefined : String(r.params.target), keys: Array.isArray(r.params.keys) ? r.params.keys.map(String) : [] }));
+}
+
 /** An agent whose launch is still pending (verified live, #34): `interactive_ready` false, not promptable yet. */
 function launching(paneId: string): SessionSnapshot {
 	const patch = <T extends { pane_id: string; launch_pending?: boolean; interactive_ready?: boolean }>(a: T): T => (a.pane_id === paneId ? { ...a, launch_pending: true, interactive_ready: false } : a);
