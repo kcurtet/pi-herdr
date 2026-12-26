@@ -37,7 +37,7 @@ function harness(server: FakeHerdr, opts: { reconnectDelaysMs?: number[] } = {})
 	const registry = new DispatchRegistry();
 	const notes: DispatchNotification[] = [];
 	const errors: unknown[] = [];
-	const lifecycle = createLifecycle({ client, registry, emit: (n) => notes.push(n), onError: (e) => errors.push(e), settleLines: 20 });
+	const lifecycle = createLifecycle({ client, registry, emit: (n) => notes.push(n), onError: (e) => errors.push(e), settleLines: 20, onWatchedChanged: () => feed.refresh() });
 	/** The last snapshot re-read the feed asked for (and everything it triggered), awaited by `settled()`. */
 	let pending: Promise<void> | undefined;
 	const feed = createInvalidationFeed({
@@ -51,7 +51,6 @@ function harness(server: FakeHerdr, opts: { reconnectDelaysMs?: number[] } = {})
 		reconnectDelaysMs: opts.reconnectDelaysMs ?? [5, 5, 5],
 	});
 	feeds.push(feed);
-	lifecycle.attach(feed);
 	return {
 		client,
 		registry,

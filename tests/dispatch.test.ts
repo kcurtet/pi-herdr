@@ -43,7 +43,7 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, op
 	const client = createClient({ env: herdrEnv });
 	const registry = new DispatchRegistry();
 	const notes: DispatchNotification[] = [];
-	const lifecycle = createLifecycle({ client, registry, emit: (n) => notes.push(n), settleLines: 20 });
+	const lifecycle = createLifecycle({ client, registry, emit: (n) => notes.push(n), settleLines: 20, onWatchedChanged: () => feed.refresh() });
 	const feed = createInvalidationFeed({
 		client,
 		subscriptions: () => [...GLOBAL_SUBSCRIPTIONS, ...lifecycle.watchedPaneIds().map(statusSubscription)],
@@ -51,7 +51,6 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, op
 		debounceMs: 10,
 		reconnectDelaysMs: [5, 5, 5],
 	});
-	lifecycle.attach(feed);
 	feeds.push(feed);
 	return {
 		client,

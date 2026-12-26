@@ -146,6 +146,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			);
 		},
 		onError: (err) => warn(`herdr-tools: vigilancia de despachos con problemas — ${withoutPrefix(err)}`),
+		// The feed is created next and this closure only runs on a later tool call or event.
+		onWatchedChanged: () => feed.refresh(),
 	});
 	const feed = createInvalidationFeed({
 		client,
@@ -155,7 +157,6 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		// A line the protocol does not promise: the stream stays up, the line is only reported.
 		onNotice: (reason) => warn(`herdr-tools: línea inesperada en la suscripción de eventos (ignorada) — ${reason}`),
 	});
-	lifecycle.attach(feed);
 
 	// Visible warning without a turn. In pi 1.12.0 `runner.emit` captures a throw from
 	// a handler and forwards it to `emitError` — it never reaches the user as a message —

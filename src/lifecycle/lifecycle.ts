@@ -19,7 +19,6 @@ import { HerdrUnavailableError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, AgentStatus } from "../herdr-types.ts";
 import { READ_DEFAULT_LINES } from "../readclean.ts";
 import { lastCleanLines, rawWindowFor } from "../readclean.ts";
-import type { InvalidationFeed } from "../state/feed.ts";
 import { type CloseOutcome, type DispatchRecord, DispatchRegistry } from "./registry.ts";
 import { blockedNotice, goneNotice, KEEP_OPEN_NOTE, NO_OUTPUT, settledNotice, unreadableOutput } from "./notify.ts";
 import { diffSnapshot, isSettleCandidate, type LastStatus, type Transition } from "./transitions.ts";
@@ -38,6 +37,8 @@ export interface LifecycleDeps {
 	onError?: (err: unknown) => void;
 	/** Settle output: clean lines of the agent's last turn. */
 	settleLines?: number;
+	/** The watched set changed (a dispatch registered, closed or gone): the caller refreshes its subscription. */
+	onWatchedChanged?: () => void | Promise<void>;
 }
 
 export interface RegisterInput {
@@ -57,14 +58,12 @@ export interface DispatchLifecycle {
 	closeAll(): Promise<CloseOutcome[]>;
 	/** Panes with a live dispatch (the per-pane status subscriptions). */
 	watchedPaneIds(): string[];
-	attach(feed: InvalidationFeed): void;
 }
 
 export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 	const { client, registry } = deps;
 	const last: LastStatus = new Map();
 	const settleLines = deps.settleLines ?? READ_DEFAULT_LINES;
-	let feed: InvalidationFeed | undefined;
 	let refreshing = false;
 	let dirty = false;
 
@@ -75,7 +74,7 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 	function register({ record, initial }: RegisterInput): void {
 		registry.add({ ...record, status: "live" });
 		last.set(record.paneId, initial.agent_status);
-		feed?.refresh();
+		void deps.onWatchedChanged?.();
 		if (initial.agent_status === "blocked") deps.emit({ kind: "blocked", agent: record.agent, content: blockedNotice(record.agent) });
 	}
 
@@ -120,7 +119,7 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 				registry.markClosed(rec.agent);
 				deps.emit({ kind: "gone", agent: rec.agent, content: goneNotice(rec.agent, transition.reason) });
 			}
-			feed?.refresh();
+			void deps.onWatchedChanged?.();
 			return;
 		}
 		const to = transition.to;
@@ -171,7 +170,7 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 			notes.push(KEEP_OPEN_NOTE);
 		}
 		deps.emit({ kind: "settled", agent: rec.agent, state, keepOpen: rec.keepOpen, content: settledNotice(rec.agent, state, { output, notes }) });
-		feed?.refresh();
+		void deps.onWatchedChanged?.();
 	}
 
 	async function readSettleOutput(rec: DispatchRecord): Promise<string> {
@@ -197,7 +196,7 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		}
 		registry.markClosed(name);
 		last.delete(rec.paneId);
-		feed?.refresh();
+		void deps.onWatchedChanged?.();
 		return { name, outcome: "closed", topology: rec.topology, targetId: rec.targetId };
 	}
 
@@ -219,8 +218,5 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		close,
 		closeAll,
 		watchedPaneIds,
-		attach(f) {
-			feed = f;
-		},
 	};
 }
