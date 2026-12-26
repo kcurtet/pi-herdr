@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { openPanel, type OpenResult } from "../src/intents/open.ts";
 import { runCommand, type RunResult } from "../src/intents/run.ts";
+import { sendKeys, validateKey } from "../src/intents/keys.ts";
 import { OwnedRegistry } from "../src/lifecycle/owned.ts";
 import { isRecord } from "../src/herdr-types.ts";
 import { CHROME_READ, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
@@ -20,6 +21,7 @@ interface Rig {
 	env: Record<string, string | undefined>;
 	open(args: Record<string, unknown>): Promise<OpenResult>;
 	run(args: Record<string, unknown>): Promise<RunResult>;
+	keys(args: Record<string, unknown>): Promise<string>;
 	/** Injected clock: `now` is bumped by `tickMs` on every call. */
 	setClock(startMs: number, tickMs: number): void;
 }
@@ -36,6 +38,7 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}): R
 		env: herdrEnv,
 		open: (args) => openPanel(client, args, { env: herdrEnv, cwd: "/tmp", owned }),
 		run: (args) => runCommand(client, args, { env: herdrEnv, cwd: "/tmp", owned, now }),
+		keys: (args) => sendKeys(client, args, { env: herdrEnv }),
 		setClock: (startMs, tickMs) => {
 			clock.now = startMs;
 			clock.tick = tickMs;
@@ -213,3 +216,67 @@ describe("herdr_run", () => {
 		expect(calls(fake, "pane.close")).toEqual([{ pane_id: "w1:p3" }]);
 	});
 });
+
+describe("herdr_keys", () => {
+	it("target = pane_id → pane.send_keys {pane_id, keys} con la sintaxis verificada (ctrl+c, no ctrl-c)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const text = await r.keys({ target: "w2:p1", keys: ["ctrl+c", "up", "enter"] });
+		expect(calls(fake, "pane.send_keys")).toEqual([{ pane_id: "w2:p1", keys: ["ctrl+c", "up", "enter"] }]);
+		expect(calls(fake, "agent.send_keys")).toEqual([]);
+		expect(text).toBe("Teclas enviadas a w2:p1: ctrl+c, up, enter");
+	});
+
+	it("target = nombre de agente → agent.send_keys {target, keys}", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const text = await r.keys({ target: "alpha", keys: ["esc"] });
+		expect(calls(fake, "agent.send_keys")).toEqual([{ target: "alpha", keys: ["esc"] }]);
+		expect(text).toBe("Teclas enviadas a alpha: esc");
+	});
+
+	it("tecla inválida → error que lista la sintaxis válida, ANTES de llamar a herdr", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await expect(r.keys({ target: "w1:p2", keys: ["ctrl-c"] })).rejects.toThrow(/^herdr-tools: herdr_keys keys — "ctrl-c" no es una tecla válida — /);
+		await expect(r.keys({ target: "w1:p2", keys: ["texto crudo"] })).rejects.toThrow(/herdr_keys keys — "texto crudo" no es una tecla válida/);
+		await expect(r.keys({ target: "w1:p2", keys: ["<Esc>"] })).rejects.toThrow(/"\<Esc\>" no es una tecla válida/);
+		expect(calls(fake, "pane.send_keys")).toEqual([]);
+		// What the error teaches: the verified grammar.
+		const message = await messageOf(r.keys({ target: "w1:p2", keys: ["pageup"] }));
+		expect(message).toMatch(/nombres: enter, return, esc, escape, tab, backspace, bs, space, up, down, left, right, minus, plus, comma, period, semicolon, slash, backslash, quote, f1\.\.f99/);
+		expect(message).toMatch(/mod\+…\+base con mod ctrl\|control\|shift\|alt\|super\|meta\|cmd \(ctrl\+c, shift\+tab, alt\+x\)/);
+		expect(message).toMatch(/sin guiones: ctrl-c NO vale, es ctrl\+c/);
+	});
+
+	it("la gramática validada en cliente: nombres, f-teclas, un carácter, mod+base, C-c; no home/pageup/espacio", () => {
+		for (const ok of ["enter", "ESCAPE", "f12", "h", "ñ", "+", "ctrl+c", "control+c", "C-c", "shift+tab", "ctrl+shift+enter", "alt+1", "ctrl+."]) {
+			expect(validateKey(ok), ok).toBeUndefined();
+		}
+		for (const bad of ["ctrl-c", "pageup", "home", "hi", "a b", " ", "ctrl+", "ctrl+control", "ctrl+,", "M-x", "<Esc>"]) {
+			expect(validateKey(bad), bad).toBeDefined();
+		}
+	});
+
+	it("panel inexistente / agente desconocido → error que lista los paneles y agentes; el propio panel → error", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await expect(r.keys({ target: "w9:p9", keys: ["enter"] })).rejects.toThrow(/^herdr-tools: herdr_keys target "w9:p9" — no existe; paneles sin agente: w1:p2; agentes: /);
+		await expect(r.keys({ target: "nobody", keys: ["enter"] })).rejects.toThrow(/herdr_keys target "nobody" — no existe; paneles sin agente: w1:p2; agentes: /);
+		await expect(r.keys({ target: "w1:p2", keys: ["enter"] })).rejects.toThrow(/herdr_keys target — es tu propio panel \(w1:p2\): no te envías teclas a ti mismo/);
+		await expect(r.keys({ target: "w1:p2", keys: [] })).rejects.toThrow(/herdr_keys keys — vacío/);
+		// Only the two lookups that herdr refused were sent; nothing reached a pane.
+		expect(calls(fake, "pane.send_keys")).toEqual([{ pane_id: "w9:p9", keys: ["enter"] }]);
+		expect(calls(fake, "agent.send_keys")).toEqual([{ target: "nobody", keys: ["enter"] }]);
+	});
+});
+
+/** Message of the error `promise` rejects with ("" when it resolves): for assertions on an error's text. */
+async function messageOf(promise: Promise<unknown>): Promise<string> {
+	try {
+		await promise;
+		return "";
+	} catch (err) {
+		return err instanceof Error ? err.message : String(err);
+	}
+}
