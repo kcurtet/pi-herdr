@@ -20,8 +20,6 @@ import { createSetupRunner } from "../src/lifecycle/setup.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription, type InvalidationFeed } from "../src/state/feed.ts";
 import type { AgentInfo, SessionSnapshot } from "../src/herdr-types.ts";
 import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
-import { setTimeout as delay } from "node:timers/promises";
-void delay;
 
 let fake: FakeHerdr | undefined;
 const feeds: InvalidationFeed[] = [];
@@ -376,10 +374,127 @@ async function waitUntil(check: () => boolean, what = "condition"): Promise<void
 	}
 }
 
+/** What the receiver's pane shows once it answered: an earlier turn, the echo of the question (wrapped or not), its answer, TUI chrome. */
+function paneAfterQuestion(echo: string, answer: string): string {
+	return [" turno anterior", ` ${echo}`, ...answer.split("\n").map((l) => ` ${l}`), ` ${"─".repeat(80)}`, " ~/dev/nyx (main)", " ↑44k ↓19k R655k CH98.3% $0.318 4.8%/1.0M (auto)   (zai) glm-5.4 •", " high"].join("\n");
+}
+
+const QUESTION = "[Pregunta de alpha w1:p1 — responde brevemente ahora; tu respuesta se entrega a alpha] ¿Capital de Portugal?";
+
+/** Waits until the fake received a request of that method (the ask is in flight). */
+async function requested(server: FakeHerdr, method: string, count = 1): Promise<void> {
+	await waitUntil(() => server.requests.filter((r) => r.method === method).length >= count, method);
+}
+
 describe("herdr_ask", () => {
 	it("constantes con nombre: timeout y líneas por defecto", () => {
 		expect(ASK_TIMEOUT_MS).toBe(120_000);
 		expect(ASK_LINES).toBe(40);
+	});
+
+	it("receptor idle: agent.prompt CON wait (server-side) hasta idle|done|blocked; la respuesta es su turno limpio tras el eco de la pregunta", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		server.setReads({ ...server.reads(), "w2:p1": paneAfterQuestion(QUESTION, "Lisboa") });
+		const r = rig(server);
+		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?" }, { env: r.env, lifecycle: r.lifecycle });
+		await requested(server, "agent.prompt");
+		server.setStatus("w2:p1", "working");
+		server.setStatus("w2:p1", "done");
+		const out = await pending;
+		expect(prompts(server)).toEqual([{ target: "beta", text: QUESTION, wait: { until: ["idle", "done", "blocked"], timeout_ms: ASK_TIMEOUT_MS } }]);
+		expect(out).toMatchObject({ outcome: "answered", target: "beta", paneId: "w2:p1", state: "done" });
+		expect(out.text).toBe("Respuesta de beta (w2:p1, done):\n\nLisboa");
+	});
+
+	it("el eco plegado por el ancho del pane se reconstruye: la respuesta empieza tras la última línea del eco", async () => {
+		const wrapped = "[Pregunta de alpha w1:p1 — responde brevemente ahora; tu respuesta se entrega a alpha] ¿Cuál es la capital de\n Portugal? Responde solo con la palabra.";
+		const server = await startFakeHerdr();
+		fake = server;
+		server.setReads({ ...server.reads(), "w2:p1": paneAfterQuestion(wrapped, "The user asks…\n Lisboa") });
+		const r = rig(server);
+		const pending = ask(r.client, { to: "beta", text: "¿Cuál es la capital de Portugal? Responde solo con la palabra." }, { env: r.env, lifecycle: r.lifecycle });
+		await requested(server, "agent.prompt");
+		server.setStatus("w2:p1", "done");
+		const out = await pending;
+		expect(out.text).toBe("Respuesta de beta (w2:p1, done):\n\nThe user asks…\nLisboa");
+	});
+
+	it("receptor working: la pregunta entra como steering (agent.prompt sin wait) y agent.wait {until, timeout} hasta su asentamiento", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		server.setReads({ ...server.reads(), "w2:p1": paneAfterQuestion(QUESTION, "4") });
+		const r = rig(server);
+		server.setStatus("w2:p1", "working");
+		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?", timeoutMs: 5_000 }, { env: r.env, lifecycle: r.lifecycle });
+		await requested(server, "agent.wait");
+		expect(prompts(server)).toEqual([{ target: "beta", text: QUESTION, wait: undefined }]);
+		expect(server.requests.find((q) => q.method === "agent.wait")?.params).toEqual({ target: "beta", until: ["idle", "done", "blocked"], timeout_ms: 5_000 });
+		server.setStatus("w2:p1", "done");
+		const out = await pending;
+		expect(out).toMatchObject({ outcome: "answered", state: "done" });
+		expect(out.text).toBe("Respuesta de beta (w2:p1, done):\n\n4");
+	});
+
+	it("receptor ya blocked → error inmediato (no se pregunta ni se encola) con sus últimas líneas", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		const r = rig(server);
+		server.setStatus("w2:p1", "blocked");
+		const err = await ask(r.client, { to: "beta", text: "¿?" }, { env: r.env, lifecycle: r.lifecycle }).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(HerdrToolsError);
+		expect((err as HerdrToolsError).message).toBe("herdr-tools: herdr_ask to \"beta\" — está blocked (espera aprobación o input de un humano): no se pregunta ni se encola. Sus últimas líneas:\nlisto\nsin warnings");
+		expect(prompts(server)).toEqual([]);
+	});
+
+	it("se bloquea mientras espera → resultado `blocked` con las últimas líneas", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		const r = rig(server);
+		server.setStatus("w2:p1", "working");
+		const pending = ask(r.client, { to: "beta", text: "¿?" }, { env: r.env, lifecycle: r.lifecycle });
+		await requested(server, "agent.wait");
+		server.setStatus("w2:p1", "blocked");
+		const out = await pending;
+		expect(out).toMatchObject({ outcome: "blocked", state: "blocked" });
+		expect(out.text).toBe("beta (w2:p1, blocked) está blocked — no respondió: espera aprobación o input de un humano en su pane. Sus últimas líneas:\n\nlisto\nsin warnings");
+	});
+
+	it("timeout: resultado `timeout` con el estado actual y las últimas líneas, sin quedar preguntas en vuelo (otra al mismo receptor entra)", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		const r = rig(server);
+		server.setStatus("w2:p1", "working");
+		const out = await ask(r.client, { to: "beta", text: "tarda", timeoutMs: 60 }, { env: r.env, lifecycle: r.lifecycle });
+		expect(out).toMatchObject({ outcome: "timeout", state: "working" });
+		expect(out.text).toBe("beta (w2:p1, working) no asentó en 60 ms (estado actual: working). Sus últimas líneas:\n\nlisto\nsin warnings\n\nLa pregunta sigue en su turno; no queda ninguna pregunta en vuelo.");
+		const again = ask(r.client, { to: "beta", text: "otra", timeoutMs: 60 }, { env: r.env, lifecycle: r.lifecycle });
+		await expect(again).resolves.toMatchObject({ outcome: "timeout" });
+	});
+
+	it("máximo UNA pregunta en vuelo por receptor: otra al mismo (por nombre o por pane_id) mientras → error inmediato", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		const r = rig(server);
+		server.setStatus("w2:p1", "working");
+		const first = ask(r.client, { to: "beta", text: "uno", timeoutMs: 5_000 }, { env: r.env, lifecycle: r.lifecycle });
+		await requested(server, "agent.wait");
+		const second = await ask(r.client, { to: "w2:p1", text: "dos" }, { env: r.env, lifecycle: r.lifecycle }).catch((e: unknown) => e);
+		expect((second as HerdrToolsError).message).toBe('herdr-tools: herdr_ask to "w2:p1" — ya hay una pregunta en vuelo para ese receptor (beta): espera su respuesta');
+		expect(prompts(server)).toHaveLength(1);
+		server.setStatus("w2:p1", "done");
+		await expect(first).resolves.toMatchObject({ outcome: "answered" });
+	});
+
+	it("timeoutMs fuera de rango o lines negativos → error de validación sin tocar herdr", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		const r = rig(server);
+		const err = await ask(r.client, { to: "beta", text: "x", timeoutMs: 300_001 }, { env: r.env, lifecycle: r.lifecycle }).catch((e: unknown) => e);
+		expect((err as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_ask timeoutMs — debe ser un entero entre 1 y 300000/);
+		const err2 = await ask(r.client, { to: "beta", text: "x", lines: -1 }, { env: r.env, lifecycle: r.lifecycle }).catch((e: unknown) => e);
+		expect((err2 as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_ask lines — debe ser un entero ≥ 0/);
+		expect(prompts(server)).toEqual([]);
 	});
 });
 

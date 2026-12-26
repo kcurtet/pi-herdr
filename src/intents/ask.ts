@@ -1,13 +1,29 @@
 /**
  * `herdr_ask({to, text, timeoutMs?, lines?})` (spec §4, §7): ask another agent and
- * get its answer. Honest contract: it is not RPC — the question is typed into the
- * receiver's pane and the answer is its LAST TURN, approximated by its last clean
- * lines after the echo of the question.
+ * get its answer. Honest contract — it is not RPC: the framed question is typed into
+ * the receiver's pane and the answer is its LAST TURN, approximated by its last clean
+ * lines after the echo of the question. The timeout only cuts deadlocks.
+ *
+ *   - receiver already `blocked` → error at once (no queue: nobody would answer);
+ *   - `working` → the question enters as steering (`agent.prompt` without wait) and
+ *     `agent.wait {until:[idle,done,blocked]}` rides its settlement;
+ *   - `idle|done` → `agent.prompt {wait:{until:[idle,done,blocked], timeout_ms}}`,
+ *     server-side (verified live: it answers the agent as it is when the wait is over);
+ *   - then one `agent.get` (the authority) and a clean read: `answered` | `blocked`
+ *     (it got blocked while waiting) | `timeout` (its state and last lines).
+ *
+ * At most ONE question in flight per receiver (memory): another to the same one,
+ * by name or by pane_id, is an error at once.
  */
-import type { HerdrClient } from "../client/herdr.ts";
-import { HerdrToolsError } from "../errors.ts";
+import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
+import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
+import type { AgentStatus } from "../herdr-types.ts";
 import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
-import { resolveReceiver } from "./receiver.ts";
+import { cleanAgentRead, rawWindowFor } from "../readclean.ts";
+import { parseLines, WORKING_MARKER } from "./format.ts";
+import { QUESTION_FRAME_PREFIX, questionFrame } from "./identity.ts";
+import { describeState, resolveReceiver, type Receiver } from "./receiver.ts";
+import { senderOf } from "./send.ts";
 
 /** Default wait for an answer (a question should be brief; the timeout only cuts deadlocks). */
 export const ASK_TIMEOUT_MS = 120_000;
@@ -15,6 +31,10 @@ export const ASK_TIMEOUT_MS = 120_000;
 export const ASK_TIMEOUT_MAX_MS = 300_000;
 /** Clean lines of the answer returned by default. */
 export const ASK_LINES = 40;
+/** What an ask waits for: the receiver settles, or it gets blocked. */
+export const ASK_UNTIL: AgentStatus[] = ["idle", "done", "blocked"];
+/** herdr's codes for "the wait is over without an answer": the caller's deadline, or a receiver that never started working. */
+const NO_ANSWER = new Set(["timeout", "agent_prompt_stalled"]);
 
 export interface AskArgs {
 	to?: string;
@@ -29,12 +49,126 @@ export interface AskEnv {
 	lifecycle: DispatchLifecycle;
 }
 
-export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Promise<void> {
+export interface AskResult {
+	outcome: "answered" | "blocked" | "timeout";
+	target: string;
+	paneId: string;
+	/** The receiver's state when the ask ended (`agent.get`). */
+	state: AgentStatus;
+	/** What the model reads. */
+	text: string;
+	/** The answer alone (answered), else the last lines shown. */
+	answer: string;
+}
+
+/** Receivers with a question in flight, by pane. Memory only: a restart forgets them, like the queue. */
+const inFlight = new Set<string>();
+
+export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Promise<AskResult> {
 	// Spec §4: outside herdr every tool fails with `sin herdr`, before any other validation.
 	await client.ensureAvailable();
 	const to = (args.to ?? "").trim();
 	const what = `herdr_ask to "${to}"`;
 	if (!to) throw HerdrToolsError.validation("herdr_ask to", "vacío — pasa un nombre de agente o un pane_id (w1:p2)");
+	if (typeof args.text !== "string" || args.text.trim() === "") throw HerdrToolsError.validation("herdr_ask text", "vacío — pasa la pregunta");
+	const timeoutMs = parseTimeout(args.timeoutMs);
+	const lines = parseLines(args.lines, ASK_LINES, "herdr_ask lines");
 	const snapshot = await client.snapshot();
-	resolveReceiver(snapshot, to, "herdr_ask", env.env);
+	const receiver = resolveReceiver(snapshot, to, "herdr_ask", env.env);
+	const question = questionFrame(senderOf(snapshot, env.env, what), args.text.trim());
+	const { paneId, target } = { paneId: receiver.agent.pane_id, target: receiver.target };
+	if (inFlight.has(paneId)) throw HerdrToolsError.validation(what, `ya hay una pregunta en vuelo para ese receptor (${receiver.label}): espera su respuesta`);
+	inFlight.add(paneId);
+	try {
+		// What waited for this receiver goes first, in order, if it is free now.
+		await env.lifecycle.deliverQueued(paneId);
+		const before = await client.getAgent(target);
+		const shown = (): Promise<string> => lastLines(client, receiver, lines);
+		if (before.agent_status === "blocked") {
+			throw HerdrToolsError.validation(what, `está blocked (espera aprobación o input de un humano): no se pregunta ni se encola. Sus últimas líneas:\n${await shown()}`);
+		}
+		if (before.launch_pending === true || before.interactive_ready === false) {
+			throw HerdrToolsError.validation(what, "está arrancando (aún no acepta prompts): pregunta en unos segundos");
+		}
+		// herdr's word when the wait ended without an answer (the deadline, or a receiver that never started).
+		let noAnswer: string | undefined;
+		try {
+			if (before.agent_status === "working") {
+				await client.promptAgent({ target, text: question });
+				await client.waitAgent({ target, until: ASK_UNTIL, timeoutMs });
+			} else {
+				await client.promptAgent({ target, text: question, wait: { until: ASK_UNTIL, timeoutMs } });
+			}
+		} catch (err) {
+			if (err instanceof HerdrMethodError && NO_ANSWER.has(err.code)) noAnswer = err.code;
+			else throw err;
+		}
+		// The authority after the wait: what herdr says now (a wait answer is never acted upon).
+		const state = await currentState(client, before.agent_status, target);
+		const last = await shown();
+		const base = { target, paneId, state, answer: last };
+		if (state === "blocked") {
+			return { ...base, outcome: "blocked", text: `${describeState(receiver, state)} está blocked — no respondió: espera aprobación o input de un humano en su pane. Sus últimas líneas:\n\n${last}` };
+		}
+		if (noAnswer !== undefined) {
+			return { ...base, outcome: "timeout", text: `${describeState(receiver, state)} no asentó en ${timeoutMs} ms (estado actual: ${state}). Sus últimas líneas:\n\n${last}\n\nLa pregunta sigue en su turno; no queda ninguna pregunta en vuelo.` };
+		}
+		const answer = turnAfter(last, question);
+		return { ...base, outcome: "answered", answer, text: `Respuesta de ${describeState(receiver, state)}:\n\n${answer}` };
+	} finally {
+		inFlight.delete(paneId);
+	}
+}
+
+/** `timeoutMs`: integer 1..ASK_TIMEOUT_MAX_MS; omitted = ASK_TIMEOUT_MS. */
+function parseTimeout(raw: unknown): number {
+	if (raw === undefined || raw === null) return ASK_TIMEOUT_MS;
+	if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1 || raw > ASK_TIMEOUT_MAX_MS) {
+		throw HerdrToolsError.validation("herdr_ask timeoutMs", `debe ser un entero entre 1 y ${ASK_TIMEOUT_MAX_MS} (recibido ${typeof raw === "object" ? JSON.stringify(raw) : String(raw)})`);
+	}
+	return raw;
+}
+
+/** The receiver's state after the wait; herdr refusing (it just vanished) keeps the state the ask started from. */
+async function currentState(client: HerdrClient, fallback: AgentStatus, target: string): Promise<AgentStatus> {
+	try {
+		return (await client.getAgent(target)).agent_status;
+	} catch {
+		return fallback;
+	}
+}
+
+/** The receiver's last `lines` clean lines: its history, or its visible screen while it works (behind the marker). */
+async function lastLines(client: HerdrClient, receiver: Receiver, lines: number): Promise<string> {
+	const rawLines = rawWindowFor(lines);
+	const read = await readWithWorkingFallback(client, { rawLines, paneId: receiver.agent.pane_id }, () => client.readAgent(receiver.target, { rawLines }));
+	const kept = cleanAgentRead(read.text)
+		.split("\n")
+		.map((l) => l.trimStart())
+		.slice(-lines);
+	while (kept.length > 0 && kept[0].trim() === "") kept.shift();
+	if (kept.length === 0) return "(sin salida capturada)";
+	return [...(read.kind === "visible" ? [WORKING_MARKER] : []), ...kept].join("\n");
+}
+
+/**
+ * The answer: what the receiver printed AFTER the echo of the question. The echo is found by the
+ * frame and rebuilt line by line against the question itself, so a frame the pane wrapped is
+ * consumed whole. No echo in the window (or one that cannot be rebuilt): the whole read is the
+ * best approximation — the contract says "last turn", not "exact turn".
+ */
+export function turnAfter(shown: string, question: string): string {
+	const lines = shown.split("\n");
+	if (lines[0] === WORKING_MARKER) lines.shift();
+	const squash = (s: string): string => s.replace(/\s+/g, " ").trim();
+	const want = squash(question);
+	const at = lines.findLastIndex((l) => l.trimStart().startsWith(QUESTION_FRAME_PREFIX));
+	if (at < 0) return lines.join("\n");
+	let got = "";
+	for (let i = at; i < lines.length; i++) {
+		got = squash([got, lines[i]].join(" "));
+		if (got === want) return lines.slice(i + 1).join("\n");
+		if (!want.startsWith(got)) break;
+	}
+	return lines.slice(at + 1).join("\n");
 }

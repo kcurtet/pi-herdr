@@ -185,7 +185,7 @@ describe("agent.start / agent.prompt against the fake server", () => {
 		expect(fake.requests[3]?.params).toEqual({ target: "t-uno", text: "¿2+2?", wait: { until: ["idle", "done", "blocked"], timeout_ms: 5_000 } });
 	});
 
-	it("promptAgent with wait: the deadline first → HerdrMethodError timeout; an agent already in `until` answers at once", async () => {
+	it("promptAgent with wait: the deadline first → HerdrMethodError timeout; the wait observes changes after the submission", async () => {
 		fake = await startFakeHerdr();
 		const c = client(fake);
 		const { paneId } = await c.createTab({ cwd: "/tmp", label: "x", workspaceId: "w1" });
@@ -194,7 +194,10 @@ describe("agent.start / agent.prompt against the fake server", () => {
 		const err = await c.promptAgent({ target: "t-uno", text: "tarda", wait: { until: ["idle", "done", "blocked"], timeoutMs: 40 } }).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrMethodError);
 		expect((err as HerdrMethodError).code).toBe("timeout");
-		expect(await c.promptAgent({ target: "t-uno", text: "ya", wait: { until: ["working"], timeoutMs: 5_000 } })).toMatchObject({ agent_status: "working" });
+		const settled = c.promptAgent({ target: "t-uno", text: "ya", wait: { until: ["idle", "done", "blocked"], timeoutMs: 5_000 } });
+		await new Promise((r) => setTimeout(r, 20));
+		fake.setStatus(paneId, "idle");
+		expect(await settled).toMatchObject({ agent_status: "idle" });
 	});
 
 	it("a blocked agent → HerdrMethodError agent_blocked (nothing was sent)", async () => {

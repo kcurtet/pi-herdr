@@ -570,9 +570,11 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		}
 		// With `wait` (#40) the live server holds the request until the agent reaches one of `until` and
 		// answers the agent as it is THEN; the caller's deadline first is the ERROR `timeout`.
+		// Unlike `agent.wait`, the wait of a prompt only observes changes AFTER the submission: a receiver
+		// already in `until` (idle) does not match at once — the turn it starts does.
 		const wait = isRecord(params.wait) ? params.wait : undefined;
-		if (!wait || statusesOf(wait.until).includes(found.agent_status)) return { result: { type: "agent_prompted", agent: found } };
-		return new Promise((resolve) => holdUntil(statusesOf(wait.until), wait.timeout_ms, resolve));
+		if (!wait) return { result: { type: "agent_prompted", agent: found } };
+		return new Promise((resolve) => holdUntil(statusesOf(wait.until), wait.timeout_ms, resolve, prompted));
 	}
 
 	/** The agent statuses of a wait's `until` (anything else in the list is not a status the server knows). */
@@ -586,11 +588,11 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 	 * answered by `pushStatus`, or by their own deadline (ERROR `timeout`). Like the live server, an
 	 * agent already in `until` never gets here.
 	 */
-	const waiters: { until: AgentStatus[]; settle: (reply: FakeReply) => void }[] = [];
+	const waiters: { until: AgentStatus[]; settle: (reply: FakeReply) => void; reply: (info: AgentInfo) => FakeReply }[] = [];
 	/** Deadlines of the held requests: cleared with the server so no test outlives them. */
 	const deadlines = new Set<ReturnType<typeof setTimeout>>();
-	function holdUntil(until: AgentStatus[], timeoutMs: unknown, settle: (reply: FakeReply) => void): void {
-		const waiter = { until, settle };
+	function holdUntil(until: AgentStatus[], timeoutMs: unknown, settle: (reply: FakeReply) => void, reply: (info: AgentInfo) => FakeReply): void {
+		const waiter = { until, settle, reply };
 		if (typeof timeoutMs === "number") {
 			const timer = setTimeout(() => {
 				deadlines.delete(timer);
@@ -610,7 +612,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		const found = state.snapshot.agents.find((a) => a.pane_id === req.params.target || a.name === req.params.target);
 		if (!found) return Promise.resolve({ error: { code: "agent_not_found", message: `agent target ${String(req.params.target)} not found` } });
 		if (until.includes(found.agent_status)) return matched(found);
-		return new Promise((resolve) => holdUntil(until, req.params.timeout_ms, resolve));
+		return new Promise((resolve) => holdUntil(until, req.params.timeout_ms, resolve, matched));
 	}
 	/** `agent.prompt` with a wait answers the agent as it is when the wait is over (verified live, #40). */
 	function prompted(info: AgentInfo): FakeReply {
@@ -637,7 +639,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 	function pushStatus(info: AgentInfo): void {
 		const ready = waiters.filter((w) => w.until.includes(info.agent_status));
 		for (const w of ready) waiters.splice(waiters.indexOf(w), 1);
-		for (const w of ready) w.settle(prompted(info));
+		for (const w of ready) w.settle(w.reply(info));
 		push("pane_agent_status_changed", {
 			type: "pane_agent_status_changed",
 			pane_id: info.pane_id,
