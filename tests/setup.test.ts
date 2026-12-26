@@ -205,7 +205,8 @@ describe("createSetupQueue: mutex en proceso (reloj inyectado, sin sleeps)", () 
 		const second = serialize(async () => {
 			events.push("segundo:entra");
 		});
-		await new Promise((r) => setTimeout(r, 20));
+		// Every microtask queued so far runs before a macrotask: the second is chained on the first, which has not finished
+		await new Promise<void>((resolve) => setImmediate(resolve));
 		expect(events).toEqual(["primero:entra"]);
 		release!();
 		await Promise.all([first, second]);
@@ -254,7 +255,7 @@ describe("createSetupQueue: mutex en proceso (reloj inyectado, sin sleeps)", () 
 });
 
 describe("createSetupRunner contra el fake: sentinel en el panel raíz", () => {
-	it("OK: send_text con la línea del sentinel + enter, luego wait_for_output regex anclado + wait_for_output regex anclado; devuelve comando y tiempos; la cola no cuenta sin espera", async () => {
+	it("OK: send_text con la línea del sentinel + enter, luego wait_for_output con la regex anclada; devuelve comando y tiempos; la cola no cuenta sin espera", async () => {
 		fake = await startFakeHerdr();
 		const created = await client(fake).createWorktree({ cwd: "/repo", branch: "hd/x", path: "/.hd-worktrees/x", label: "x" });
 		fake.scriptSetup(created.paneId, "OK", "added 3 packages");
