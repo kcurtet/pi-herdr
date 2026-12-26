@@ -36,7 +36,7 @@ import { READ_DEFAULT_LINES } from "./src/readclean.ts";
 import { unwatch, watch } from "./src/intents/watch.ts";
 import { STATUS_DEFAULT_LINES, STATUS_MAX_AGENT_READS, status } from "./src/intents/status.ts";
 import { createLifecycle, type LifecycleNotification } from "./src/lifecycle/lifecycle.ts";
-import { CLOSE_TYPE, RECORD_TYPE } from "./src/lifecycle/persist.ts";
+import { DISPATCH_CLOSE_TYPE, DISPATCH_RECORD_TYPE } from "./src/lifecycle/persist.ts";
 import { DispatchRegistry } from "./src/lifecycle/registry.ts";
 import { startSession } from "./src/lifecycle/start.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription } from "./src/state/feed.ts";
@@ -154,7 +154,12 @@ export interface HerdrToolsDeps {
 /** Seam for tests: pi calls the default export with one argument. */
 export type HerdrToolsInject = Partial<HerdrToolsDeps>;
 
-export const NOTIFICATION_TYPE = "herdr-dispatch";
+/**
+ * `customType` of a dispatch's notifications (settled / blocked / gone): a pi custom MESSAGE,
+ * it reaches the LLM and triggers turns. Not to be confused with the session ENTRY of the same
+ * name, `DISPATCH_RECORD_TYPE` (persist.ts): that one holds the record and never reaches the LLM.
+ */
+export const DISPATCH_NOTE_TYPE = "herdr-dispatch";
 
 export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrToolsInject = {}) {
 	const env = inject.env ?? process.env;
@@ -164,8 +169,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	// Durable through the session (spec §6.1): custom entries never reach the LLM. A store
 	// failure must not fail the dispatch or the close it describes — reported, that is all.
 	const registry = new DispatchRegistry({
-		appendOpened: (record) => persist(RECORD_TYPE, record),
-		appendClosed: (agent) => persist(CLOSE_TYPE, { agent }),
+		appendOpened: (record) => persist(DISPATCH_RECORD_TYPE, record),
+		appendClosed: (agent) => persist(DISPATCH_CLOSE_TYPE, { agent }),
 	});
 	function persist(customType: string, data: unknown): void {
 		try {
@@ -178,7 +183,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		client,
 		registry,
 		emit: (n: LifecycleNotification) => {
-			pi.sendMessage({ customType: NOTIFICATION_TYPE, content: n.content, display: true, details: notificationDetails(n) }, { triggerTurn: true });
+			pi.sendMessage({ customType: DISPATCH_NOTE_TYPE, content: n.content, display: true, details: notificationDetails(n) }, { triggerTurn: true });
 		},
 		onError: (err) => warn(`herdr-tools: vigilancia de despachos con problemas — ${withoutPrefix(err)}`),
 		// The feed is created next and this closure only runs on a later tool call or event.

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import extension, { NOTIFICATION_TYPE } from "../index.ts";
+import extension, { DISPATCH_NOTE_TYPE } from "../index.ts";
 import { HerdrUnavailableError } from "../src/errors.ts";
 import { socketTransport, type Transport } from "../src/transport/socket.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
@@ -239,7 +239,7 @@ describe("extension glue: dispatch lifecycle end to end", () => {
 		await new Promise((r) => setTimeout(r, 120));
 		fake.setStatus("w1:p3", "done");
 		await until(() => f.sent.length === 1);
-		expect(f.sent[0]?.message).toEqual({ customType: NOTIFICATION_TYPE, content: "[responde-solo] settled (done)\n\nOK", display: true, details: { agent: "responde-solo", kind: "settled", state: "done", keepOpen: false } });
+		expect(f.sent[0]?.message).toEqual({ customType: DISPATCH_NOTE_TYPE, content: "[responde-solo] settled (done)\n\nOK", display: true, details: { agent: "responde-solo", kind: "settled", state: "done", keepOpen: false } });
 		expect(f.sent[0]?.options).toEqual({ triggerTurn: true });
 		expect(fake.requests.filter((r) => r.method === "tab.close").map((r) => r.params)).toEqual([{ tab_id: "w1:t2" }]);
 
@@ -365,7 +365,7 @@ describe("extension glue: the registry travels in the session (#36)", () => {
 
 		fake!.setStatus(paneId, "done");
 		await until(() => second.sent.length === 2);
-		expect(second.sent[1]?.message).toEqual({ customType: NOTIFICATION_TYPE, content: `[${agent}] settled (done)\n\nOK`, display: true, details: { agent, kind: "settled", state: "done", keepOpen: false } });
+		expect(second.sent[1]?.message).toEqual({ customType: DISPATCH_NOTE_TYPE, content: `[${agent}] settled (done)\n\nOK`, display: true, details: { agent, kind: "settled", state: "done", keepOpen: false } });
 		expect(second.sent[1]?.options).toEqual({ triggerTurn: true });
 		expect(fake!.requests.filter((r) => r.method === "tab.close").map((r) => r.params)).toEqual([{ tab_id: tabId }]);
 		expect(second.appendEntry).toHaveBeenCalledTimes(1);
@@ -440,7 +440,7 @@ describe("extension glue: the registry travels in the session (#36)", () => {
 		await new Promise((r) => setTimeout(r, 120));
 		fake!.setStatus("w2:p1", "done");
 		await until(() => f.sent.length === 2);
-		expect(f.sent[1]?.message).toMatchObject({ customType: NOTIFICATION_TYPE, details: { agent: "beta", kind: "settled", state: "done", keepOpen: false } });
+		expect(f.sent[1]?.message).toMatchObject({ customType: DISPATCH_NOTE_TYPE, details: { agent: "beta", kind: "settled", state: "done", keepOpen: false } });
 		expect(f.sent[1]?.options).toEqual({ triggerTurn: true });
 		expect(fake!.requests.filter((r) => r.method === "tab.close").map((r) => r.params)).toEqual([{ tab_id: "w2:t1" }]);
 		expect(f.appendEntry.mock.calls).toEqual([["herdr-dispatch", expect.objectContaining({ agent: "beta", tabId: "w2:t1", workspaceId: "w2", title: "arregla el ticket 9" })], ["herdr-dispatch-close", { agent: "beta" }]]);

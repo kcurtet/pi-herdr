@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { dispatch, type DispatchArgs, type DispatchResult } from "../src/intents/dispatch.ts";
 import { createLifecycle, type DispatchLifecycle, type LifecycleNotification } from "../src/lifecycle/lifecycle.ts";
-import { CLOSE_TYPE, RECORD_TYPE, restoreRegistry } from "../src/lifecycle/persist.ts";
+import { DISPATCH_CLOSE_TYPE, DISPATCH_RECORD_TYPE, restoreRegistry } from "../src/lifecycle/persist.ts";
 import { DispatchRegistry, targetFor, type DispatchRecord, type RegistryStore } from "../src/lifecycle/registry.ts";
 import { startSession, type NoticeKind } from "../src/lifecycle/start.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription, type InvalidationFeed } from "../src/state/feed.ts";
@@ -38,8 +38,8 @@ function sessionFile(seed: Entry[] = []) {
 	// The record is kept BY REFERENCE, like pi's in-memory entry: a store that received the live
 	// object would see it flip to `closed` later and the open entry would no longer say `live`.
 	const store: RegistryStore = {
-		appendOpened: (record) => void entries.push({ type: "custom", customType: RECORD_TYPE, data: record }),
-		appendClosed: (agent) => void entries.push({ type: "custom", customType: CLOSE_TYPE, data: { agent } }),
+		appendOpened: (record) => void entries.push({ type: "custom", customType: DISPATCH_RECORD_TYPE, data: record }),
+		appendClosed: (agent) => void entries.push({ type: "custom", customType: DISPATCH_CLOSE_TYPE, data: { agent } }),
 	};
 	return { entries, store };
 }
@@ -118,8 +118,8 @@ function session(
 	};
 }
 
-const opened = (file: ReturnType<typeof sessionFile>) => file.entries.filter((e) => e.customType === RECORD_TYPE);
-const closed = (file: ReturnType<typeof sessionFile>) => file.entries.filter((e) => e.customType === CLOSE_TYPE);
+const opened = (file: ReturnType<typeof sessionFile>) => file.entries.filter((e) => e.customType === DISPATCH_RECORD_TYPE);
+const closed = (file: ReturnType<typeof sessionFile>) => file.entries.filter((e) => e.customType === DISPATCH_CLOSE_TYPE);
 const closeCalls = (server: FakeHerdr) => server.requests.filter((r) => /^(tab|pane|workspace)\.close$/.test(r.method)).map((r) => r.method);
 
 describe("registry persistence: round trip", () => {
@@ -207,8 +207,8 @@ describe("resume: the second session start", () => {
 
 /** A dispatch of this session as a previous run wrote it: `beta`, in tab `w2:t1` of the sample snapshot. */
 const BETA: DispatchRecord = { agent: "beta", taskId: "hd-1", topology: "tab", targetId: "w2:t1", paneId: "w2:p1", tabId: "w2:t1", workspaceId: "w2", cwd: "/tmp", keepOpen: false, createdAt: 1, status: "live", kind: "pi", title: "hace algo" };
-const betaEntry = (overrides: Partial<DispatchRecord> = {}): Entry => ({ type: "custom", customType: RECORD_TYPE, data: { ...BETA, ...overrides } });
-const closeEntry = (agent: string): Entry => ({ type: "custom", customType: CLOSE_TYPE, data: { agent } });
+const betaEntry = (overrides: Partial<DispatchRecord> = {}): Entry => ({ type: "custom", customType: DISPATCH_RECORD_TYPE, data: { ...BETA, ...overrides } });
+const closeEntry = (agent: string): Entry => ({ type: "custom", customType: DISPATCH_CLOSE_TYPE, data: { agent } });
 const otherEntry = (customType: string, data: unknown): Entry => ({ type: "custom", customType, data });
 
 describe("reconcile: the agent is gone from herdr", () => {
@@ -400,15 +400,15 @@ describe("legacy sessions (written before the rewrite) are read the same", () =>
 
 	it("an entry of ours that holds no record is reported and skipped, never fatal", () => {
 		const r = restoreRegistry([
-			otherEntry(RECORD_TYPE, undefined),
-			otherEntry(RECORD_TYPE, "text"),
-			otherEntry(RECORD_TYPE, { ...BETA, paneId: "" }),
-			otherEntry(RECORD_TYPE, { ...BETA, topology: "grid" }),
-			otherEntry(RECORD_TYPE, { ...BETA, keepOpen: "yes" }),
-			otherEntry(RECORD_TYPE, { ...BETA, createdAt: "ayer" }),
-			otherEntry(RECORD_TYPE, { ...BETA, status: "zombie" }),
-			otherEntry(RECORD_TYPE, { ...BETA, worktree: { repo: "/repo", dir: "/repo/.hd-worktrees/beta" } }),
-			{ type: "custom", customType: CLOSE_TYPE, data: {} },
+			otherEntry(DISPATCH_RECORD_TYPE, undefined),
+			otherEntry(DISPATCH_RECORD_TYPE, "text"),
+			otherEntry(DISPATCH_RECORD_TYPE, { ...BETA, paneId: "" }),
+			otherEntry(DISPATCH_RECORD_TYPE, { ...BETA, topology: "grid" }),
+			otherEntry(DISPATCH_RECORD_TYPE, { ...BETA, keepOpen: "yes" }),
+			otherEntry(DISPATCH_RECORD_TYPE, { ...BETA, createdAt: "ayer" }),
+			otherEntry(DISPATCH_RECORD_TYPE, { ...BETA, status: "zombie" }),
+			otherEntry(DISPATCH_RECORD_TYPE, { ...BETA, worktree: { repo: "/repo", dir: "/repo/.hd-worktrees/beta" } }),
+			{ type: "custom", customType: DISPATCH_CLOSE_TYPE, data: {} },
 			otherEntry("dispatch-close", { agent: 7 }),
 		]);
 		expect(r.records).toEqual([{ ...BETA, worktree: undefined, setupCommand: undefined }]);
@@ -428,7 +428,7 @@ describe("legacy sessions (written before the rewrite) are read the same", () =>
 	it("the start reports the skipped entries in ONE visible notice and goes on with the records that could be read", async () => {
 		fake = await startFakeHerdr();
 		fake.setStatus("w2:p1", "working");
-		const file = sessionFile([betaEntry(), otherEntry(RECORD_TYPE, { agent: "roto" }), otherEntry("dispatch-record", { ...OLD_BETA, agent: "viejo", status: "closed" })]);
+		const file = sessionFile([betaEntry(), otherEntry(DISPATCH_RECORD_TYPE, { agent: "roto" }), otherEntry("dispatch-record", { ...OLD_BETA, agent: "viejo", status: "closed" })]);
 		const s = session(fake.socketPath, file);
 		await s.start();
 		expect(s.notices).toEqual([
@@ -455,7 +455,7 @@ describe("legacy sessions (written before the rewrite) are read the same", () =>
 		expect(n).toMatchObject({ kind: "settled", agent: "beta", state: "done", keepOpen: false });
 		expect(closeCalls(fake)).toEqual(["tab.close"]);
 		expect(closed(file)).toEqual([closeEntry("beta")]);
-		expect(opened(file)).toEqual([otherEntry(RECORD_TYPE, { ...OLD_BETA, piArgs: undefined, task: undefined, interruptGrace: undefined, tabId: "w2:t1", workspaceId: "w2", title: "arregla el ticket 9" })]);
+		expect(opened(file)).toEqual([otherEntry(DISPATCH_RECORD_TYPE, { ...OLD_BETA, piArgs: undefined, task: undefined, interruptGrace: undefined, tabId: "w2:t1", workspaceId: "w2", title: "arregla el ticket 9" })]);
 	});
 
 	it("task ids: restored hd-1 and hd-5 → the next dispatch is hd-6", () => {
@@ -472,7 +472,7 @@ describe("the agent lives elsewhere now", () => {
 		registry.adopt({ ...BETA, topology: "pane", targetId: "w2:p1" });
 		expect(registry.relocate("beta", { paneId: "w2:p2", tabId: "w2:t1", workspaceId: "w2" })).toEqual({ ...BETA, topology: "pane", targetId: "w2:p2", paneId: "w2:p2" });
 		expect(registry.relocate("beta", { paneId: "w2:p2", tabId: "w2:t1", workspaceId: "w2" })).toEqual({ ...BETA, topology: "pane", targetId: "w2:p2", paneId: "w2:p2" });
-		expect(opened(file)).toEqual([otherEntry(RECORD_TYPE, { ...BETA, topology: "pane", targetId: "w2:p2", paneId: "w2:p2" })]);
+		expect(opened(file)).toEqual([otherEntry(DISPATCH_RECORD_TYPE, { ...BETA, topology: "pane", targetId: "w2:p2", paneId: "w2:p2" })]);
 		expect(registry.relocate("nobody", { paneId: "w2:p2", tabId: "w2:t1", workspaceId: "w2" })).toBeUndefined();
 		expect(targetFor("tab", { paneId: "p", tabId: "t", workspaceId: "w" })).toBe("t");
 		expect(targetFor("pane", { paneId: "p", tabId: "t", workspaceId: "w" })).toBe("p");

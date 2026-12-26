@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import extension, { NOTIFICATION_TYPE } from "../index.ts";
+import extension, { DISPATCH_NOTE_TYPE } from "../index.ts";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { defaultWatchLabel, unwatch, watch } from "../src/intents/watch.ts";
 import { createLifecycle, type DispatchLifecycle, type LifecycleNotification } from "../src/lifecycle/lifecycle.ts";
@@ -641,7 +641,7 @@ describe("extension glue: herdr_watch / herdr_unwatch", () => {
 		fake.setStatus("w2:p1", "idle");
 		await until(() => f.sent.length === 1, "the settle message");
 		expect(f.sent[0]?.message).toEqual({
-			customType: NOTIFICATION_TYPE,
+			customType: DISPATCH_NOTE_TYPE,
 			content: "[pi nyx] settled (idle)\n\nlisto\nsin warnings",
 			display: true,
 			details: { watch: true, label: "pi nyx", agent: "beta", paneId: "w2:p1", kind: "settled", state: "idle", keep: false },

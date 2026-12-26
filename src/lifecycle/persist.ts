@@ -19,8 +19,8 @@
 import { isRecord, type Topology } from "../herdr-types.ts";
 import type { DispatchRecord, WorktreeRef } from "./registry.ts";
 
-export const RECORD_TYPE = "herdr-dispatch";
-export const CLOSE_TYPE = "herdr-dispatch-close";
+export const DISPATCH_RECORD_TYPE = "herdr-dispatch";
+export const DISPATCH_CLOSE_TYPE = "herdr-dispatch-close";
 /** Written by the extension before the rewrite (main) and before its rename: read, never written. */
 export const LEGACY_RECORD_TYPES: readonly string[] = ["dispatch-record", "herdr-dispatch-record"];
 export const LEGACY_CLOSE_TYPES: readonly string[] = ["dispatch-close", "herdr-dispatch-close"];
@@ -39,8 +39,8 @@ export function restoreRegistry(entries: readonly unknown[]): RestoredRegistry {
 	const ignored: string[] = [];
 	for (const [index, raw] of entries.entries()) {
 		if (!isRecord(raw) || raw.type !== "custom" || typeof raw.customType !== "string") continue;
-		const ours = raw.customType === RECORD_TYPE || LEGACY_RECORD_TYPES.includes(raw.customType);
-		const close = raw.customType === CLOSE_TYPE || LEGACY_CLOSE_TYPES.includes(raw.customType);
+		const ours = raw.customType === DISPATCH_RECORD_TYPE || LEGACY_RECORD_TYPES.includes(raw.customType);
+		const close = raw.customType === DISPATCH_CLOSE_TYPE || LEGACY_CLOSE_TYPES.includes(raw.customType);
 		if (!ours && !close) continue;
 		const where = `entrada ${typeof raw.id === "string" ? raw.id : `#${index}`} (${raw.customType})`;
 		if (close) {
