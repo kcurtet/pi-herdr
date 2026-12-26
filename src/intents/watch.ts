@@ -13,7 +13,6 @@ import { HerdrToolsError } from "../errors.ts";
 import type { AgentInfo } from "../herdr-types.ts";
 import { describeAgents } from "./format.ts";
 import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
-import type { Watch } from "../lifecycle/watch.ts";
 import type { DispatchRegistry } from "../lifecycle/registry.ts";
 
 export interface WatchArgs {
@@ -52,15 +51,14 @@ export function defaultWatchLabel(agent: AgentInfo): string {
 	return `${agent.agent ?? "?"} ${basename(agent.cwd ?? "")}`;
 }
 
-/** `Vigilando <label> (<name>, <pane>)[, keep]`; an unnamed agent is addressed by its pane only. */
-export function watchingLine(agent: { name?: string | null }, paneId: string, label: string, keep: boolean): string {
-	const who = agent.name ? `${agent.name}, ${paneId}` : paneId;
-	return `Vigilando ${label} (${who})${keep ? ", keep" : ""}`;
+/** `<label> (<name>, <pane>)`: how a watch is named everywhere it is listed; an unnamed agent is addressed by its pane only. */
+export function watchName(w: { label: string; agent?: string | null; paneId: string }): string {
+	return `${w.label} (${w.agent ? `${w.agent}, ${w.paneId}` : w.paneId})`;
 }
 
-/** `<label> (<name>, <pane>)`: how a watch is named everywhere it is listed. */
-export function watchName(watch: Watch): string {
-	return `${watch.label} (${watch.agent ? `${watch.agent}, ${watch.paneId}` : watch.paneId})`;
+/** The `herdr_watch` answer for one target: `Vigilando <label> (<name>, <pane>)[, keep]`. */
+function watchingLine(w: Watched): string {
+	return `Vigilando ${watchName(w)}${w.keep ? ", keep" : ""}`;
 }
 
 export async function watch(client: HerdrClient, args: WatchArgs, env: WatchEnv): Promise<WatchResult> {
@@ -80,7 +78,7 @@ export async function watch(client: HerdrClient, args: WatchArgs, env: WatchEnv)
 	// Decided on the snapshot BEFORE a watch is added (spec §6.3): the only effect of this call is
 	// the watches themselves, so a refused target refuses the whole call — even mixed with foreign ones.
 	const snapshot = await client.snapshot();
-	/** A foreign agent to watch, with the label its notifications will use. */
+	// A foreign agent to watch, with the label its notifications will use.
 	const resolved: { agent: AgentInfo; label: string; keep: boolean }[] = [];
 	const panes = new Set<string>();
 	const notFound: string[] = [];
@@ -109,7 +107,7 @@ export async function watch(client: HerdrClient, args: WatchArgs, env: WatchEnv)
 	}
 	const available = `Disponibles: ${describeAgents(snapshot.agents)}`;
 	if (watching.length === 0) throw HerdrToolsError.validation("herdr_watch targets", `no encontrados: ${notFound.join(", ")}. ${available}`);
-	const lines = watching.map((w) => watchingLine({ name: w.agent }, w.paneId, w.label, w.keep));
+	const lines = watching.map(watchingLine);
 	// Some were watched: that happened, so the answer says it and names the rest instead of throwing.
 	if (notFound.length > 0) lines.push(`No encontrados: ${notFound.join(", ")}. ${available}`);
 	return { text: lines.join("\n"), watching, notFound };
