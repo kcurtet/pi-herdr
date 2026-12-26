@@ -27,6 +27,11 @@ export function goneNotice(name: string, reason: string): string {
 	return `[${name}] gone — ${reason}. El despacho queda cerrado.`;
 }
 
+/** A watcher's `gone` (#35): nothing of ours to close — only the watch ends. */
+export function watchGoneNotice(label: string, reason: string): string {
+	return `[${label}] gone — ${reason}. La vigilancia termina.`;
+}
+
 /** `[name] settled (idle|done)` + clean output + notes (keepOpen, failed close, …). */
 export function settledNotice(name: string, state: AgentStatus, opts: { output: string; notes: string[] }): string {
 	const lines = [`[${name}] settled (${state})`, "", opts.output];

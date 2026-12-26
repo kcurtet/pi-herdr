@@ -24,7 +24,7 @@ import { HerdrUnavailableError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, AgentStatus } from "../herdr-types.ts";
 import { lastCleanLines, rawWindowFor, READ_DEFAULT_LINES } from "../readclean.ts";
 import { type CloseOutcome, type DispatchRecord, DispatchRegistry } from "./registry.ts";
-import { blockedNotice, goneNotice, KEEP_OPEN_NOTE, NO_OUTPUT, settledNotice, unreadableOutput, WATCH_KEEP_NOTE, watchBlockedNotice } from "./notify.ts";
+import { blockedNotice, goneNotice, KEEP_OPEN_NOTE, NO_OUTPUT, settledNotice, unreadableOutput, watchBlockedNotice, WATCH_KEEP_NOTE, watchGoneNotice } from "./notify.ts";
 import { diffSnapshot, isSettleCandidate, type LastStatus, type Transition } from "./transitions.ts";
 import { type Watch, WatchList } from "./watch.ts";
 
@@ -174,6 +174,10 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 			for (const rec of records) {
 				registry.markClosed(rec.agent);
 				deps.emit({ kind: "gone", agent: rec.agent, content: goneNotice(rec.agent, transition.reason) });
+			}
+			if (watch) {
+				deps.emit({ kind: "gone", watch, content: watchGoneNotice(watch.label, transition.reason) });
+				removeWatch(watch);
 			}
 			void deps.onWatchedChanged?.();
 			return;

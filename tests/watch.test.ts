@@ -165,6 +165,35 @@ describe("herdr_watch", () => {
 		expect(h.notes[1]?.kind).toBe("settled");
 		expect(h.lifecycle.watches()).toEqual([]);
 	});
+
+	it("the pane closes by hand → `[label] gone — pane cerrado`, the watch ends, nothing is closed by us", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		await watch(h.client, { targets: ["beta"] }, watchDeps(h));
+		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
+		await h.settled();
+		fake.removePane("w2:p1");
+		const [n] = await h.until(1);
+		expect(n?.content).toBe("[pi nyx] gone — pane cerrado. La vigilancia termina.");
+		await h.settled();
+		expect(h.lifecycle.watches()).toEqual([]);
+		expect(closeRequests(fake)).toEqual([]);
+		expect(h.notes).toHaveLength(1);
+	});
+
+	it("the agent exits but the pane stays → `[label] gone — agente ausente`, the watch ends", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		await watch(h.client, { targets: ["beta"] }, watchDeps(h));
+		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
+		await h.settled();
+		fake.removeAgent("w2:p1");
+		const [n] = await h.until(1);
+		expect(n?.content).toBe("[pi nyx] gone — agente ausente. La vigilancia termina.");
+		expect(h.lifecycle.watches()).toEqual([]);
+	});
 });
 
 describe("herdr_unwatch", () => {
