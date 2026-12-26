@@ -13,6 +13,7 @@ import { createLifecycle, type LifecycleNotification } from "../src/lifecycle/li
 import { DispatchRegistry } from "../src/lifecycle/registry.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription, type InvalidationFeed } from "../src/state/feed.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+import { worktreeEnv } from "./worktree-env.ts";
 
 let fake: FakeHerdr | undefined;
 const feeds: InvalidationFeed[] = [];
@@ -66,7 +67,7 @@ function rig(server: FakeHerdr, agent: ReturnType<typeof agentHome> = agentHome(
 		reconnectDelaysMs: [5, 5, 5],
 	});
 	feeds.push(feed);
-	const dispatchEnv = { env, cwd: "/tmp", registry, lifecycle, feed, agentDir: agent.agentDir, selfExtension: agent.selfExtension };
+	const dispatchEnv = { env, cwd: "/tmp", registry, lifecycle, feed, agentDir: agent.agentDir, selfExtension: agent.selfExtension, ...worktreeEnv(client) };
 	return {
 		env,
 		agent,

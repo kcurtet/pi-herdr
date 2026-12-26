@@ -13,13 +13,27 @@
  * How the child pi starts (#39, spec §4.2) comes from param > config > builtin:
  * the config is read again on every dispatch (`loadConfig`), merged key by key
  * (`mergeInput`) and turned into argv (`buildPiArgs`) before anything is created.
+ *
+ * With `worktree: true` (#38, spec §5.3) the agent lives in a native worktree of
+ * herdr — its own workspace, the requested topology ignored — and everything
+ * happens in that workspace's root pane BEFORE the agent: the setup command
+ * (detected by lockfile or literal) typed there and awaited through its sentinel
+ * (`createSetupRunner`, one queue per process). What the setup will run is
+ * decided before anything is created (no lockfile → error, nothing created). A
+ * failure after the worktree exists rolls back conservatively: the worktree is
+ * cleaned up (`cleanupWorktree`: kept when dirty or unmerged) and the workspace
+ * closed, and the error says what happened to each.
  */
 import { AGENT_BLOCKED, AGENT_READY_WAIT_MS, type HerdrClient } from "../client/herdr.ts";
-import { type CreatedTopology, closeTopology } from "../client/topology.ts";
+import { type CreatedTopology, closeTopology, targetAlreadyGone } from "../client/topology.ts";
 import { HerdrMethodError, HerdrToolsError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
 import { peek, type AgentInfo, type Topology } from "../herdr-types.ts";
 import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
 import { type DispatchRecord, type DispatchRegistry, targetFor } from "../lifecycle/registry.ts";
+import { parseSetupMode, resolveSetupCommand, setupNote, SetupError, type SetupMode, type SetupRunner, type SetupTiming } from "../lifecycle/setup.ts";
+import { hasWorktree } from "../client/worktree.ts";
+import { branchFor, guardedCleanup, repoRootOf, type WorktreeCleanup, worktreePathFor } from "../lifecycle/worktree.ts";
+import type { GitRunner } from "../lifecycle/git.ts";
 import { assertHerdrEnv } from "../transport/resolve.ts";
 import type { InvalidationFeed } from "../state/feed.ts";
 import { isTopology, loadConfig, mergeInput, TOPOLOGIES, type DispatchDefaults } from "../config.ts";
@@ -27,6 +41,7 @@ import { assertValidName, resolveAgentName } from "./names.ts";
 import { assertDirectory, effectiveTask, taskTitle } from "./task.ts";
 import { buildPiArgs } from "../piargs.ts";
 import { effectiveTiers } from "../tiers.ts";
+import { existsSync } from "node:fs";
 
 
 /**
@@ -57,8 +72,6 @@ export const DEFAULT_KIND = "pi";
 
 /** Params that become flags of the pi CLI (spec §4.2, built in #39): refused with kind ≠ pi. */
 export const PI_FLAG_KEYS = ["skills", "extensions", "contextFiles", "appendSystemPrompt", "tier", "model", "thinking"] as const;
-/** Params of the worktree ticket (#38): accepted nowhere yet, so they are refused honestly. */
-export const PENDING_KEYS = ["worktree", "setupCommand"] as const;
 /** Config keys that are pi CLI flags: meaningless for any other kind, hence only reported there. */
 const CONFIG_FLAG_KEYS = ["skills", "extensions", "contextFiles", "appendSystemPrompt"] as const;
 
@@ -78,8 +91,9 @@ export interface DispatchArgs {
 	tier?: string;
 	model?: string;
 	thinking?: string;
-	/** Refused until the worktree ticket (#38) builds them. */
+	/** Native worktree of herdr (spec §5.3, #38): the agent works in its own workspace, on branch `hd/<name>`. */
 	worktree?: boolean;
+	/** Omitted / "auto" → detected by lockfile; "none" → no setup; any other text → run literally in the worktree. */
 	setupCommand?: string;
 }
 
@@ -105,6 +119,12 @@ export interface DispatchEnv {
 	paneReadyRetryMs?: number;
 	promptRetryMs?: number;
 	readyPollMs?: number;
+	/** git from this process (#38): the repository root of a worktree dispatch, and its cleanup. */
+	git: GitRunner;
+	/** The process-wide setup runner (#38): its queue serializes the setups of concurrent dispatches. */
+	setup: SetupRunner;
+	/** Conservative cleanup of a dispatch's worktree (#38, spec §5.4): used by the rollbacks; the lifecycle has its own. */
+	cleanup: (record: DispatchRecord) => Promise<WorktreeCleanup>;
 }
 
 export interface DispatchResult {
@@ -115,6 +135,10 @@ export interface DispatchResult {
 	workspaceId: string;
 	keepOpen: boolean;
 	initialBlocked: boolean;
+	/** With a worktree (#38): where it lives. */
+	worktree?: { repo: string; dir: string; branch: string };
+	/** The setup note of the response (`Setup OK (…)`, `Sin setup …`); with a worktree only. */
+	setupNote?: string;
 	/** What the config file had to say (unknown keys, migration…): shown once per session by the glue. */
 	configWarnings: string[];
 	text: string;
@@ -125,47 +149,74 @@ interface Plan {
 	title: string;
 	name: string | undefined;
 	cwd: string;
+	/** The requested topology: what gets created without a worktree; with one, only what the response says was ignored. */
 	topology: Topology;
+	/** Whether a topology was asked for (param or config): with a worktree, only then does the response say it was ignored. */
+	topologyGiven: boolean;
 	kind: string;
 	keepOpen: boolean;
+	/** Native worktree (#38): param > config > builtin. */
+	worktree: boolean;
+	/** How `setupCommand` reads (validated here, before anything): with a worktree, what the root pane runs before the agent. */
+	setup: SetupMode;
 	/** The child's argv (`agent.start {args}`): the pi flags for kind pi, nothing for any other agent. */
 	piArgs: string[];
 	/** Config keys that would have been pi flags, ignored because the agent is not a pi: reported, never fatal. */
 	ignoredConfigFlags: string[];
 }
 
+/** What a worktree dispatch resolved before anything was created (#38): the repository and the command its root pane will run. */
+interface WorktreePlan {
+	repoRoot: string;
+	/** `undefined` = no setup (`setupCommand: "none"`). */
+	setupCommand: string | undefined;
+}
+
 export async function dispatch(client: HerdrClient, args: DispatchArgs, env: DispatchEnv): Promise<DispatchResult> {
 	// 1. Everything that can fail without touching herdr (spec §4.2): the config is read again now.
 	const config = loadConfig({ agentDir: env.agentDir });
 	const plan = planDispatch(args, env, config.defaults);
+	// With a worktree, what the setup will run is decided here too (the lockfile lives in the repo): no
+	// lockfile with `auto` is an error before anything is created (spec: "sin crear nada").
+	const worktree = plan.worktree ? await worktreePlan(plan, env) : undefined;
 	// 2. Task id reserved synchronously, before the first await that follows a side effect.
 	const taskId = env.registry.reserveTaskId();
 	const snapshot = await client.snapshot();
 	const name = resolveAgentName({ task: plan.task, explicit: plan.name, taken: liveNames(snapshot.agents, env.registry), taskId });
 	// Reserved in the SAME synchronous block: a concurrent dispatch now sees it as taken.
+	// A directory left behind by an earlier dispatch of that name is never reused (said before the name is taken).
+	if (worktree) assertWorktreePathAbsent(worktreePathFor(worktree.repoRoot, name));
+	// Reserved in the SAME synchronous block: a concurrent dispatch now sees it as taken.
 	env.registry.reserveName(name);
 	// 3. Topology, then the agent; a failure after the topology exists is rolled back.
 	let created: CreatedTopology;
 	try {
-		created = await createTopology(client, plan, { name, env: env.env });
+		created = worktree ? await createWorktreeTopology(client, { repoRoot: worktree.repoRoot, name }) : await createTopology(client, plan, { name, env: env.env });
 	} catch (err) {
 		env.registry.releaseName(name);
 		throw err;
 	}
+	// A worktree dispatch closes as a workspace (its own), and the agent's cwd is the checkout.
+	// The branch is the one that was asked for, not herdr's echo: the cleanup matches it against `git branch --merged`.
+	const worktreeRef = worktree && hasWorktree(created) ? { repo: worktree.repoRoot, dir: created.worktree.path, branch: branchFor(name) } : undefined;
 	const record: Omit<DispatchRecord, "status"> = {
 		agent: name,
 		taskId,
-		topology: plan.topology,
-		targetId: targetFor(plan.topology, created),
+		topology: worktreeRef ? "workspace" : plan.topology,
+		targetId: worktreeRef ? created.workspaceId : targetFor(plan.topology, created),
 		paneId: created.paneId,
 		tabId: created.tabId,
 		workspaceId: created.workspaceId,
-		cwd: plan.cwd,
+		cwd: worktreeRef?.dir ?? plan.cwd,
 		keepOpen: plan.keepOpen,
 		createdAt: Date.now(),
 		kind: plan.kind,
 		title: plan.title,
+		...(worktreeRef ? { worktree: worktreeRef } : {}),
+		...(worktree?.setupCommand ? { setupCommand: worktree.setupCommand } : {}),
 	};
+	// The setup, if any, runs in the root pane BEFORE the agent (spec §5.3); its failure rolls the worktree back.
+	const timing = worktree?.setupCommand ? await runSetup(client, env, { record, command: worktree.setupCommand }) : undefined;
 	const piArgs = plan.piArgs;
 	let started: AgentInfo | undefined;
 	let initial: AgentInfo;
@@ -179,15 +230,55 @@ export async function dispatch(client: HerdrClient, args: DispatchArgs, env: Dis
 			initialBlocked = true;
 			initial = (await currentAgent(client, name)) ?? { ...started, agent_status: "blocked" };
 		} else {
-			throw await rollback(client, { record, cause: err, registry: env.registry });
+			throw await rollback(client, { record, cause: err, registry: env.registry }, env);
 		}
 	}
 	// 4. Watched from now on; the lifecycle notifies and (unless keepOpen) closes on settle.
 	env.lifecycle.register({ record, initial });
 	const feedNote = await feedNoteAfterDispatch(env.feed);
-	const text = dispatchReport({ agent: name, taskId, topology: plan.topology, target: record.targetId, paneId: created.paneId, keepOpen: plan.keepOpen, initialBlocked, feedNote });
+	const note = timing ? setupNote(timing) : worktree ? `Sin setup (setupCommand "none").` : undefined;
+	const text = dispatchReport({
+		agent: name,
+		taskId,
+		topology: plan.topology,
+		topologyGiven: plan.topologyGiven,
+		target: record.targetId,
+		paneId: created.paneId,
+		keepOpen: plan.keepOpen,
+		initialBlocked,
+		feedNote,
+		worktree: worktreeRef,
+		setupNote: note,
+	});
 	const ignored = plan.ignoredConfigFlags.length > 0 ? [`${plan.ignoredConfigFlags.join("/")} del config ignoradas: solo aplican a kind "pi" y el config fija kind "${plan.kind}"`] : [];
-	return { agent: name, taskId, paneId: created.paneId, tabId: created.tabId, workspaceId: created.workspaceId, keepOpen: plan.keepOpen, initialBlocked, configWarnings: [...config.warnings, ...ignored], text };
+	return {
+		agent: name,
+		taskId,
+		paneId: created.paneId,
+		tabId: created.tabId,
+		workspaceId: created.workspaceId,
+		keepOpen: plan.keepOpen,
+		initialBlocked,
+		configWarnings: [...config.warnings, ...ignored],
+		text,
+		...(worktreeRef ? { worktree: { repo: worktreeRef.repo, dir: worktreeRef.dir, branch: worktreeRef.branch } } : {}),
+		...(note ? { setupNote: note } : {}),
+	};
+}
+
+/** The repository of `cwd` and what its lockfile asks for (spec §5.3): read-only, before any effect. */
+async function worktreePlan(plan: Plan, env: DispatchEnv): Promise<WorktreePlan> {
+	const repoRoot = await repoRootOf(env.git, plan.cwd);
+	return { repoRoot, setupCommand: resolveSetupCommand(plan.setup, { repoRoot }) };
+}
+
+/** The setup in the root pane of the fresh worktree; a failure (FAIL sentinel, timeout, herdr) rolls the worktree back. */
+async function runSetup(client: HerdrClient, env: DispatchEnv, ctx: { record: Omit<DispatchRecord, "status">; command: string }): Promise<SetupTiming> {
+	try {
+		return await env.setup.run({ paneId: ctx.record.paneId, command: ctx.command });
+	} catch (err) {
+		throw await rollback(client, { record: ctx.record, cause: err, registry: env.registry }, env);
+	}
 }
 
 /**
@@ -201,12 +292,17 @@ export function planDispatch(args: DispatchArgs, env: DispatchEnv, defaults: Dis
 	const merged = mergeInput(args, defaults);
 	const kind = parseKind(merged.kind);
 	assertNoPiFlags(args, kind);
-	assertNotPending(args);
-	const topology = merged.topology === undefined || merged.topology === "" ? "tab" : isTopology(merged.topology) ? merged.topology : invalidTopology(merged.topology);
-	if (topology === "tab" && !env.env.HERDR_WORKSPACE_ID) {
+	const worktree = parseWorktree(merged.worktree);
+	// What the setup would run is validated here (empty, or without a worktree): the lockfile itself is read in `dispatch`.
+	const setup = parseSetupMode({ setupCommand: args.setupCommand, worktree });
+	// Asked for by the param or the config (the builtin default is not a request).
+	const topologyGiven = (args.topology !== undefined && args.topology !== "") || defaults.topology !== undefined;
+	const topology = !topologyGiven ? "tab" : isTopology(merged.topology) ? merged.topology : invalidTopology(merged.topology);
+	// With a worktree the agent lives in its own workspace: nothing anchors to this session's.
+	if (!worktree && topology === "tab" && !env.env.HERDR_WORKSPACE_ID) {
 		throw HerdrToolsError.validation("herdr_dispatch topology tab", "HERDR_WORKSPACE_ID ausente — no se puede anclar la tab a la workspace de esta sesión");
 	}
-	if (topology === "pane" && !env.env.HERDR_PANE_ID) {
+	if (!worktree && topology === "pane" && !env.env.HERDR_PANE_ID) {
 		throw HerdrToolsError.validation("herdr_dispatch topology pane", "HERDR_PANE_ID ausente — no se sabe de qué panel hacer el split");
 	}
 	const cwd = args.cwd?.trim() || env.cwd;
@@ -235,7 +331,14 @@ export function planDispatch(args: DispatchArgs, env: DispatchEnv, defaults: Dis
 			: [];
 	// Pi flags set in the CONFIG with another kind: the file never breaks a dispatch (config.ts), so they are only reported.
 	const ignoredConfigFlags = kind === DEFAULT_KIND ? [] : CONFIG_FLAG_KEYS.filter((key) => defaults[key] !== undefined);
-	return { task, title: taskTitle(task), name, cwd, topology, kind, keepOpen: merged.keepOpen === true, piArgs, ignoredConfigFlags };
+	return { task, title: taskTitle(task), name, cwd, topology, topologyGiven, kind, keepOpen: merged.keepOpen === true, worktree, setup, piArgs, ignoredConfigFlags };
+}
+
+/** Empty or absent = the builtin (false); anything but a boolean is refused by name. */
+function parseWorktree(value: unknown): boolean {
+	if (value === undefined || value === "") return false;
+	if (typeof value !== "boolean") throw HerdrToolsError.validation("herdr_dispatch worktree", `debe ser true o false (recibido ${JSON.stringify(value)})`);
+	return value;
 }
 
 function invalidTopology(value: unknown): never {
@@ -260,19 +363,22 @@ function assertNoPiFlags(args: DispatchArgs, kind: string): void {
 	}
 }
 
-function assertNotPending(args: DispatchArgs): void {
-	const present = PENDING_KEYS.filter((key) => args[key] !== undefined);
-	if (present.length === 0) return;
-	throw HerdrToolsError.validation(`herdr_dispatch ${present.join("/")}`, "aún no están disponibles en esta versión de la extensión (llegan con el ticket de worktree); quítalos");
+/** A worktree that was never cleaned up (a previous dispatch, a crash): the next one with that name refuses to reuse its directory. */
+function assertWorktreePathAbsent(path: string): void {
+	if (!existsSync(path)) return;
+	throw HerdrToolsError.validation("herdr_dispatch worktree", `el directorio ${path} ya existe (despacho previo sin limpiar); borralo o usa otro name`);
 }
-
-
 
 function liveNames(agents: AgentInfo[], registry: DispatchRegistry): Set<string> {
 	const taken = new Set<string>();
 	for (const a of agents) if (a.name) taken.add(a.name);
 	for (const n of registry.liveNames()) taken.add(n);
 	return taken;
+}
+
+/** The native worktree (#38): herdr opens the workspace, the checkout lives at `<repo>/../.hd-worktrees/<name>` on `hd/<name>`. */
+async function createWorktreeTopology(client: HerdrClient, plan: { repoRoot: string; name: string }): Promise<CreatedTopology> {
+	return client.createWorktree({ cwd: plan.repoRoot, branch: branchFor(plan.name), path: worktreePathFor(plan.repoRoot, plan.name), label: plan.name });
 }
 
 /** tab → in THIS session's workspace; pane → split of THIS session's pane; workspace → a new one labelled with the name. */
@@ -361,21 +467,61 @@ async function currentAgent(client: HerdrClient, name: string): Promise<AgentInf
 }
 
 /**
- * Close what was created; the error always names the original failure and, if so, the
- * failed close. When the close fails too, the dispatch stays registered as live (with its
- * target) so `herdr_close` / `session_shutdown` can close it; otherwise the name is released.
+ * Undo what was created; the error always names the original failure and, if so, the
+ * failed close. With a worktree (#38) the worktree is cleaned up first, conservatively:
+ * removed (which closes its workspace, agent inside included) or kept with its note —
+ * and the workspace closed only when it is still there. What happened to the worktree is
+ * said right after the failure's first line (before a setup's pane output). When the close
+ * fails too, the dispatch stays registered as live (with its target) so `herdr_close` /
+ * `session_shutdown` can close it; otherwise the name is released.
  */
-async function rollback(client: HerdrClient, ctx: { record: Omit<DispatchRecord, "status">; cause: unknown; registry: DispatchRegistry }): Promise<HerdrToolsError> {
+async function rollback(client: HerdrClient, ctx: { record: Omit<DispatchRecord, "status">; cause: unknown; registry: DispatchRegistry }, env: DispatchEnv): Promise<HerdrToolsError> {
 	const { record, cause, registry } = ctx;
-	const what = `herdr_dispatch rollback (${record.topology} ${record.targetId})`;
-	try {
-		await closeTopology(client, record);
-	} catch (closeErr) {
-		registry.add({ ...record, status: "live" });
-		return HerdrToolsError.validation(what, `${withoutPrefix(cause)}; y el close de ${record.topology} ${record.targetId} TAMBIÉN falló: ${withoutPrefix(closeErr)} — el despacho queda registrado como vivo: ciérralo con herdr_close`);
+	// A setup that did not succeed reads as the dispatch's own setup; anything else, as the rollback.
+	const setup = cause instanceof SetupError ? cause : undefined;
+	const what = setup ? `herdr_dispatch setup ${JSON.stringify(setup.command)}` : `herdr_dispatch rollback (${record.topology} ${record.targetId})`;
+	const notes: string[] = [];
+	let workspaceGone = false;
+	if (record.worktree) {
+		const cleanup = await guardedCleanup(record, (rec) => env.cleanup({ ...rec, status: "live" }));
+		notes.push(...cleanup.notes);
+		workspaceGone = cleanup.removed;
+	}
+	if (!workspaceGone) {
+		const story = () => storyOf(cause, notes);
+		const where = `${record.topology} ${record.targetId}`;
+		try {
+			await closeTopology(client, record);
+			notes.push(record.worktree ? `${where} cerrado (el worktree sigue en disco)` : `${where} cerrado`);
+		} catch (closeErr) {
+			if (targetAlreadyGone(closeErr)) {
+				// Closed by hand (or herdr restarted): nothing left to close — the dispatch just ends.
+				notes.push(`${where} ya no existe en herdr (¿cerrado a mano?)`);
+			} else {
+				registry.add({ ...record, status: "live" });
+				const failed = story();
+				return HerdrToolsError.validation(what, `${failed.head}; y el close de ${where} TAMBIÉN falló: ${withoutPrefix(closeErr)} — el despacho queda registrado como vivo: ciérralo con herdr_close${failed.tail}`);
+			}
+		}
 	}
 	registry.releaseName(record.agent);
-	return HerdrToolsError.validation(what, `${withoutPrefix(cause)}; ${record.topology} ${record.targetId} cerrado`);
+	const story = storyOf(cause, notes);
+	return HerdrToolsError.validation(what, `${story.head}${story.tail}`);
+}
+
+/** What the error says before the pane's output (`head`) and after it (`tail`, empty or `; <output>`): the output of a setup failure stays last. */
+interface FailureStory {
+	head: string;
+	tail: string;
+}
+
+/** The failure, then what was done to what it created, then — last — the pane's output. */
+function storyOf(cause: unknown, notes: string[]): FailureStory {
+	const setup = cause instanceof SetupError ? cause : undefined;
+	return {
+		head: [setup ? setup.why : withoutPrefix(cause), ...notes].join("; "),
+		tail: setup?.output ? `; ${setup.output}` : "",
+	};
 }
 
 /** The feed is re-armed after a successful tool call (spec §6.2): honest note when it could not. */
@@ -388,17 +534,27 @@ async function feedNoteAfterDispatch(feed: InvalidationFeed): Promise<string | u
 	}
 }
 
+/** The response (spec §5.2): where the agent lives, the setup note with a worktree, then how the result arrives. */
 export function dispatchReport(r: {
 	agent: string;
 	taskId: string;
+	/** The requested topology: created as is without a worktree; named as ignored with one, when one was asked for. */
 	topology: Topology;
+	topologyGiven: boolean;
 	target: string;
 	paneId: string;
 	keepOpen: boolean;
 	initialBlocked: boolean;
 	feedNote?: string;
+	worktree?: { repo: string; dir: string; branch: string };
+	setupNote?: string;
 }): string {
-	const parts = [`Despachado ${r.agent} en ${r.paneId} (task ${r.taskId} · ${r.topology} ${r.target}${r.keepOpen ? " · keepOpen" : ""}).`];
+	const parts = [`Despachado ${r.agent} en ${r.paneId} (task ${r.taskId}${r.worktree ? ` · worktree ${r.worktree.dir}` : ` · ${r.topology} ${r.target}`}${r.keepOpen ? " · keepOpen" : ""}).`];
+	if (r.worktree) {
+		const ignored = r.topologyGiven ? `; la topology "${r.topology}" pedida se ignora con worktree` : "";
+		parts.push(`${r.agent} vive en el workspace ${r.target} (worktree ${r.worktree.dir}, rama ${r.worktree.branch}${ignored}).`);
+	}
+	if (r.setupNote) parts.push(r.setupNote);
 	if (r.initialBlocked) {
 		parts.push("ATENCIÓN: el prompt inicial fue rechazado con agent_blocked — el agente espera aprobación o input en su pane; decídelo ahí. Recibirás sus eventos igualmente.");
 	} else {

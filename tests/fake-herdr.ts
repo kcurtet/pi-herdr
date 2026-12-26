@@ -12,8 +12,20 @@
  * snapshot update AND a `pane_agent_status_changed` push — the extension must
  * decide on the snapshot, never on the push.
  *
+ * #38 adds the native worktree: `worktree.create` opens a workspace of its own
+ * (like `workspace.create` plus the `worktree` info, the pane's cwd = the
+ * checkout path) and `worktree.remove` closes it (`worktree_removed`, never
+ * touching the branch). With `worktreesOnDisk` both run REAL git (`worktree add
+ * -b` / `worktree remove`), so the conservative cleanup can be tested against
+ * temporary repositories: a dirty checkout refuses the removal with
+ * `dirty_worktree_requires_force`, exactly like the live server (verified).
+ * `scriptSetup` models a setup command typed into a pane: once its line is sent,
+ * the pane "prints" the given sentinel line and `pane.wait_for_output` finds it
+ * through the normal matching (regex on the pane's recent output).
+ *
  * Tests NEVER talk to a real herdr.
  */
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -104,6 +116,17 @@ export interface FakeHerdr {
 	holdLaunch(opts?: { readyAfterMs?: number }): void;
 	/** Documented `events_lost`: an error reply with the subscription's id, then the connection closes. */
 	loseEvents(): void;
+	/**
+	 * Models a setup command typed into `paneId` (#38): from now on, every `pane.send_input` into that pane makes it
+	 * "print" `result`'s sentinel line (`OK` / `FAIL`), appended to what it already shows; `never` prints nothing
+	 * (the wait runs into its timeout). The output before the sentinel is `output` (default: nothing).
+	 */
+	scriptSetup(paneId: string, result: "OK" | "FAIL" | "never", output?: string): void;
+	/** Holds the `pane.wait_for_output` of that pane until `releaseSetup(paneId)`: a setup that is still running (a mutex test). */
+	holdSetup(paneId: string): void;
+	releaseSetup(paneId: string): void;
+	/** The worktree the fake created for a workspace: its checkout path, branch and repo root (on-disk mode or not). */
+	worktreeOf(workspaceId: string): { path: string; branch: string; repoRoot: string } | undefined;
 	close(): Promise<void>;
 }
 
@@ -112,6 +135,8 @@ export interface FakeHerdrOptions {
 	version?: string;
 	snapshot?: SessionSnapshot;
 	reads?: Record<string, string>;
+	/** `worktree.create` / `worktree.remove` run real git on the paths they are given (default: the snapshot only). */
+	worktreesOnDisk?: boolean;
 }
 
 /** Sample snapshot: two workspaces, three panes with agents (one unnamed), one bare pane. */
@@ -229,8 +254,13 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		reads: opts.reads ?? defaultReads(),
 		readFailures: new Map<string, FakeFailure>(),
 		failOnce: new Map<string, FakeFailure>(),
+		/** workspace_id → the worktree it was opened for. */
+		worktrees: new Map<string, { path: string; branch: string; repoRoot: string }>(),
 	};
 	const requests: FakeRequest[] = [];
+	const scriptedSetups = new Map<string, { sentinel: string | undefined; output: string }>();
+	/** Panes whose output wait is parked, with what answers it when released. */
+	const heldWaits = new Map<string, () => void>();
 	const subscribers = new Set<Subscriber>();
 	const subscriberIds = new Map<Socket, string>();
 	const handlers = new Map<string, FakeHandler>(defaultHandlers());
@@ -299,6 +329,8 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			["tab.create", (req) => createTab(req.params)],
 			["pane.split", (req) => splitPane(req.params)],
 			["workspace.create", (req) => createWorkspace(req.params)],
+			["worktree.create", (req) => createWorktree(req.params)],
+			["worktree.remove", (req) => removeWorktree(String(req.params.workspace_id), req.params.force === true)],
 			["tab.close", (req) => closeTab(String(req.params.tab_id))],
 			["pane.close", (req) => closePane(String(req.params.pane_id))],
 			["workspace.close", (req) => closeWorkspace(String(req.params.workspace_id))],
@@ -354,7 +386,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		return { result: { type: "pane_info", pane: newPane } };
 	}
 
-	function createWorkspace(params: Record<string, unknown>): FakeReply {
+	function openWorkspace(params: Record<string, unknown>): { workspace: WorkspaceInfo; tab: TabInfo; root_pane: PaneInfo } {
 		const workspaceId = nextId("w", state.snapshot.workspaces.map((w) => w.workspace_id));
 		const tabId = `${workspaceId}:t1`;
 		const paneId = `${workspaceId}:p1`;
@@ -377,7 +409,64 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		push("workspace_created", { type: "workspace_created", workspace: ws });
 		push("tab_created", { type: "tab_created", tab });
 		push("pane_created", { type: "pane_created", pane: newPane });
-		return { result: { type: "workspace_created", workspace: ws, tab, root_pane: newPane } };
+		return { workspace: ws, tab, root_pane: newPane };
+	}
+
+	function createWorkspace(params: Record<string, unknown>): FakeReply {
+		return { result: { type: "workspace_created", ...openWorkspace(params) } };
+	}
+
+	// ---- native worktree (#38; shapes and error codes verified live against herdr 0.9.5) ----
+
+	/** `git` without a shell: its stderr is herdr's error message when it refuses. */
+	function git(args: string[]): { code: number; stdout: string; stderr: string } {
+		try {
+			return { code: 0, stdout: execFileSync("git", args, { encoding: "utf8" }), stderr: "" };
+		} catch (err) {
+			const failed = err as { status?: number; stdout?: string; stderr?: string };
+			return { code: failed.status ?? 1, stdout: failed.stdout ?? "", stderr: failed.stderr ?? "" };
+		}
+	}
+
+	function createWorktree(params: Record<string, unknown>): FakeReply {
+		const cwd = String(params.cwd ?? "");
+		const path = String(params.path ?? "");
+		const branch = String(params.branch ?? "");
+		const repoRoot = opts.worktreesOnDisk ? git(["-C", cwd, "rev-parse", "--show-toplevel"]).stdout.trim() : cwd;
+		const repoName = repoRoot.split("/").filter(Boolean).at(-1) ?? "repo";
+		if (opts.worktreesOnDisk) {
+			const added = git(["-C", cwd, "worktree", "add", "-b", branch, path]);
+			if (added.code !== 0) return { error: { code: "worktree_create_failed", message: added.stderr.trim() } };
+		}
+		const created = openWorkspace({ ...params, cwd: path });
+		const { workspace, tab, root_pane } = created;
+		const info = { repo_key: `${repoRoot}/.git`, repo_name: repoName, repo_root: repoRoot, checkout_path: path, is_linked_worktree: true };
+		workspace.worktree = info;
+		state.worktrees.set(workspace.workspace_id, { path, branch, repoRoot });
+		push("worktree_created", { type: "worktree_created", workspace_id: workspace.workspace_id });
+		return {
+			result: {
+				type: "worktree_created",
+				workspace,
+				tab,
+				root_pane,
+				worktree: { path, branch, is_bare: false, is_detached: false, is_prunable: false, is_linked_worktree: true, open_workspace_id: workspace.workspace_id, label: repoName },
+			},
+		};
+	}
+
+	/** Closes the workspace like the live server does; on disk, git refuses a dirty checkout (never the branch). */
+	function removeWorktree(workspaceId: string, force: boolean): FakeReply {
+		const wt = state.worktrees.get(workspaceId);
+		if (!wt) return { error: { code: "workspace_not_found", message: `workspace ${workspaceId} not found` } };
+		if (opts.worktreesOnDisk) {
+			const removed = git(["-C", wt.repoRoot, "worktree", "remove", ...(force ? ["--force"] : []), wt.path]);
+			if (removed.code !== 0) return { error: { code: "dirty_worktree_requires_force", message: removed.stderr.trim() } };
+		}
+		const closed = closeWorkspace(workspaceId);
+		state.worktrees.delete(workspaceId);
+		push("worktree_removed", { type: "worktree_removed", workspace_id: workspaceId });
+		return { result: { type: "worktree_removed", workspace_id: workspaceId, path: wt.path, forced: force } };
 	}
 
 	function forgetPanes(panes: PaneInfo[]): void {
@@ -525,6 +614,32 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 
 	// ---- keys and output wait (#37; grammar and codes verified live against herdr 0.9.5) ----
 
+	/** Text typed into a pane (`pane.send_text`) and not yet submitted with Enter: the line a `pane.send_keys` submits. */
+	const typedLines = new Map<string, string>();
+
+	/**
+	 * A scripted setup (#38): the line typed into the pane (send_text + send_keys enter, or send_input) makes it
+	 * "print" its output and its sentinel line afterwards. Reads the pane as a terminal would show it: the line
+	 * after a `❯ ` prompt, then what the command printed, then the prompt again.
+	 */
+	function typedIntoPane(req: FakeRequest): void {
+		const paneId = String(req.params.pane_id ?? "");
+		if (req.method === "pane.send_text") {
+			typedLines.set(paneId, `${typedLines.get(paneId) ?? ""}${String(req.params.text ?? "")}`);
+			return;
+		}
+		const keys = Array.isArray(req.params.keys) ? req.params.keys.map(String) : [];
+		const submitted = keys.includes("enter") || keys.includes("return");
+		if (!submitted) return;
+		const typed = String(req.params.text ?? typedLines.get(paneId) ?? "").trim();
+		typedLines.delete(paneId);
+		const scripted = scriptedSetups.get(paneId);
+		if (!scripted) return;
+		const shown = (state.reads[paneId] ?? "").replace(/\n$/, "");
+		const output = [...scripted.output.split("\n"), ...(scripted.sentinel ? [scripted.sentinel] : [])].filter((line) => line !== "");
+		state.reads[paneId] = `${shown}\n❯ ${typed}\n${output.join("\n")}\n❯`;
+	}
+
 	const NAMED_KEYS = new Set(["enter", "return", "escape", "esc", "tab", "backspace", "bs", "space", "up", "down", "left", "right", "minus", "plus", "comma", "period", "semicolon", "slash", "backslash", "quote"]);
 	const MODIFIERS = new Set(["ctrl", "control", "shift", "alt", "super", "meta", "cmd"]);
 	const isFKey = (k: string) => /^f\d{1,3}$/.test(k);
@@ -560,9 +675,13 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		return bad === undefined ? ok({}) : invalidKey(bad);
 	}
 
-	function waitForOutput(req: FakeRequest): FakeReply {
+	function waitForOutput(req: FakeRequest): FakeReply | Promise<FakeReply> {
 		const paneId = String(req.params.pane_id);
 		if (!paneExists(paneId)) return paneNotFound(paneId);
+		if (heldWaits.has(paneId)) {
+			// Parked: matched when released, against the output the pane shows THEN
+			return new Promise<FakeReply>((resolve) => heldWaits.set(paneId, () => resolve(waitForOutput(req) as FakeReply)));
+		}
 		const match = req.params.match;
 		if (!isRecord(match) || typeof match.value !== "string") {
 			return { error: { code: "invalid_request", message: "invalid request: missing field `match`" } };
@@ -673,6 +792,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			return;
 		}
 		void Promise.resolve(handler(req)).then((reply) => {
+			typedIntoPane(req);
 			afters.get(req.method)?.(req, reply);
 			sock.end(`${JSON.stringify({ id: req.id, ...reply })}\n`);
 		});
@@ -766,6 +886,16 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			}
 			subscribers.clear();
 		},
+		scriptSetup: (paneId, result, output = "") => {
+			scriptedSetups.set(paneId, { sentinel: result === "never" ? undefined : `__HERDR_SETUP_${result}__`, output });
+		},
+		holdSetup: (paneId) => void heldWaits.set(paneId, () => {}),
+		releaseSetup: (paneId) => {
+			const release = heldWaits.get(paneId);
+			heldWaits.delete(paneId);
+			release?.();
+		},
+		worktreeOf: (workspaceId) => state.worktrees.get(workspaceId),
 		close: () =>
 			new Promise<void>((resolve) => {
 				for (const s of subscribers) s.sock.destroy();

@@ -9,7 +9,7 @@
  * failure (the line says what happened).
  */
 import type { HerdrClient } from "../client/herdr.ts";
-import { closeTopology } from "../client/topology.ts";
+import { closeTopology, TARGET_NOT_FOUND } from "../client/topology.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { describeAgents, describeAvailable } from "./format.ts";
 import type { AgentInfo, SessionSnapshot } from "../herdr-types.ts";
@@ -36,7 +36,7 @@ export interface CloseAllDeps extends CloseDeps {
 	env?: Record<string, string | undefined>;
 }
 
-const NOT_FOUND = new Set(["pane_not_found", "tab_not_found", "workspace_not_found", "agent_not_found"]);
+const NOT_FOUND = new Set([...TARGET_NOT_FOUND, "agent_not_found"]);
 
 /** Something herdr has right now, by id or label; `agents` = what lives in it (an agent per pane). */
 interface Found {
@@ -78,11 +78,11 @@ function naming(found: Found): string {
 export function renderClose(outcome: CloseOutcome): string {
 	switch (outcome.outcome) {
 		case "closed":
-			return `${outcome.name} cerrado (${outcome.topology} ${outcome.targetId})`;
+			return `${outcome.name} cerrado (${outcome.topology} ${outcome.targetId})${outcome.notes && outcome.notes.length > 0 ? ` — ${outcome.notes.join("; ")}` : ""}`;
 		case "already-closed":
 			return `${outcome.name} ya estaba cerrado`;
 		case "close-failed":
-			return `${outcome.name} NO cerrado — ${outcome.error}`;
+			return `${outcome.name} NO cerrado — ${outcome.error}${outcome.notes && outcome.notes.length > 0 ? ` — ${outcome.notes.join("; ")}` : ""}`;
 		case "unknown":
 			return `${outcome.name} no es un despacho de esta sesión (vivos: ${outcome.live.length > 0 ? outcome.live.join(", ") : "ninguno"})`;
 	}

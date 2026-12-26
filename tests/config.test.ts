@@ -208,15 +208,15 @@ describe("saveConfig: escritura atómica", () => {
 });
 
 describe("mergeInput: param > config > builtin, key a key", () => {
-	it("sin param ni config → builtin; con config → config; con param → param", () => {
-		expect(mergeInput({}, {})).toEqual({ skills: false, extensions: false, topology: "tab", kind: "pi", keepOpen: false, contextFiles: false, appendSystemPrompt: undefined });
-		expect(mergeInput({}, { topology: "pane", skills: ["a"], contextFiles: true, appendSystemPrompt: "x" })).toEqual({ skills: ["a"], extensions: false, topology: "pane", kind: "pi", keepOpen: false, contextFiles: true, appendSystemPrompt: "x" });
-		expect(mergeInput({ topology: "workspace", skills: true }, { topology: "pane", skills: ["a"], keepOpen: true })).toEqual({ skills: true, extensions: false, topology: "workspace", kind: "pi", keepOpen: true, contextFiles: false, appendSystemPrompt: undefined });
+	it("sin param ni config → builtin; con config → config; con param → param (worktree incluido, #38)", () => {
+		expect(mergeInput({}, {})).toEqual({ skills: false, extensions: false, topology: "tab", kind: "pi", keepOpen: false, worktree: false, contextFiles: false, appendSystemPrompt: undefined });
+		expect(mergeInput({}, { topology: "pane", skills: ["a"], contextFiles: true, appendSystemPrompt: "x" })).toEqual({ skills: ["a"], extensions: false, topology: "pane", kind: "pi", keepOpen: false, worktree: false, contextFiles: true, appendSystemPrompt: "x" });
+		expect(mergeInput({ topology: "workspace", skills: true }, { topology: "pane", skills: ["a"], keepOpen: true, worktree: true })).toEqual({ skills: true, extensions: false, topology: "workspace", kind: "pi", keepOpen: true, worktree: true, contextFiles: false, appendSystemPrompt: undefined });
 	});
 	it("`[]` y `false` explícitos cuentan como param (no caen al config)", () => {
 		expect(mergeInput({ skills: [], extensions: false }, { skills: ["a"], extensions: true })).toMatchObject({ skills: [], extensions: false });
 	});
-	it("las keys del builtin son las de la spec §8 (worktree viaja en el fichero, lo consume #38)", () => {
+	it("las keys del builtin son las de la spec §8", () => {
 		expect([...CONFIG_KEYS].sort()).toEqual(["appendSystemPrompt", "contextFiles", "extensions", "keepOpen", "kind", "skills", "tiers", "topology", "worktree"]);
 		expect(BUILTIN).toEqual({ skills: false, extensions: false, topology: "tab", kind: "pi", keepOpen: false, worktree: false, contextFiles: false, appendSystemPrompt: undefined });
 	});
@@ -313,7 +313,7 @@ describe("/herdr: texto de estado y completions", () => {
 				"  topology            pane (config)",
 				"  kind                pi (builtin)",
 				"  keepOpen            false (builtin)",
-				"  worktree            false (builtin) · sin efecto hasta #38",
+				"  worktree            false (builtin)",
 				"  contextFiles        false (builtin)",
 				"  appendSystemPrompt  (ausente) (builtin)",
 				"  tiers.frontier      model (ausente) (builtin) · thinking high (builtin)",

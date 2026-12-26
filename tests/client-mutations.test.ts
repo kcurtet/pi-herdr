@@ -81,6 +81,49 @@ describe("topology mutations against the fake server", () => {
 		expect(created).toEqual({ paneId: "w3:p1", tabId: "w3:t1", workspaceId: "w3" });
 	});
 
+	it("createWorktree (#38) sends {cwd, branch, path, label, focus:false} — no trust_repository — and answers the ids plus the worktree; the pane's cwd is the checkout", async () => {
+		fake = await startFakeHerdr();
+		const created = await client(fake).createWorktree({ cwd: "/repo", branch: "hd/t-uno", path: "/.hd-worktrees/t-uno", label: "t-uno" });
+		expect(fake.requests[1]).toEqual({ id: expect.any(String), method: "worktree.create", params: { cwd: "/repo", branch: "hd/t-uno", path: "/.hd-worktrees/t-uno", label: "t-uno", focus: false } });
+		expect(created).toEqual({
+			paneId: "w3:p1",
+			tabId: "w3:t1",
+			workspaceId: "w3",
+			worktree: { path: "/.hd-worktrees/t-uno", branch: "hd/t-uno" },
+		});
+		const snap = await client(fake).snapshot();
+		expect(snap.workspaces.find((w) => w.workspace_id === "w3")).toMatchObject({ label: "t-uno", worktree: { repo_root: "/repo", checkout_path: "/.hd-worktrees/t-uno", is_linked_worktree: true } });
+		expect(snap.panes.find((p) => p.pane_id === "w3:p1")).toMatchObject({ cwd: "/.hd-worktrees/t-uno" });
+	});
+
+	it("removeWorktree (#38) sends {workspace_id} without force and answers {workspaceId, path, forced:false}; the branch is nobody's business here; unknown workspace keeps its code", async () => {
+		fake = await startFakeHerdr();
+		const c = client(fake);
+		await c.createWorktree({ cwd: "/repo", branch: "hd/t-uno", path: "/.hd-worktrees/t-uno", label: "t-uno" });
+		expect(await c.removeWorktree("w3")).toEqual({ workspaceId: "w3", path: "/.hd-worktrees/t-uno", forced: false });
+		expect(fake.requests[2]?.params).toEqual({ workspace_id: "w3" });
+		expect((await c.snapshot()).workspaces.some((w) => w.workspace_id === "w3")).toBe(false);
+		const err = await c.removeWorktree("w3").catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(HerdrMethodError);
+		expect((err as HerdrMethodError)).toMatchObject({ method: "worktree.remove", code: "workspace_not_found" });
+	});
+
+	it("removeWorktree: herdr's refusal on a dirty checkout keeps its code (`dirty_worktree_requires_force`, verified live)", async () => {
+		fake = await startFakeHerdr();
+		fake.on("worktree.remove", () => ({ error: { code: "dirty_worktree_requires_force", message: "fatal: '/.hd-worktrees/t-uno' contains modified or untracked files, use --force to delete it" } }));
+		const err = await client(fake).removeWorktree("w3").catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(HerdrMethodError);
+		expect((err as HerdrMethodError).message).toBe("herdr-tools: herdr worktree.remove: dirty_worktree_requires_force — fatal: '/.hd-worktrees/t-uno' contains modified or untracked files, use --force to delete it");
+	});
+
+	it("a worktree answer of another shape is an explicit error", async () => {
+		fake = await startFakeHerdr();
+		fake.on("worktree.create", () => ({ result: { type: "workspace_created", workspace: { workspace_id: "w3" } } }));
+		await expect(client(fake).createWorktree({ cwd: "/repo", branch: "hd/x", path: "/.hd-worktrees/x", label: "x" })).rejects.toThrow(/herdr-tools: herdr worktree\.create — respuesta malformada \(esperado worktree_created\.workspace \+ tab \+ root_pane \+ worktree\)/);
+		fake.on("worktree.remove", () => ({ result: { type: "ok" } }));
+		await expect(client(fake).removeWorktree("w3")).rejects.toThrow(/herdr-tools: herdr worktree\.remove — respuesta malformada \(esperado worktree_removed\)/);
+	});
+
 	it("closeTab / closePane / closeWorkspace send the right id and expect {type:'ok'}; herdr errors travel with their code", async () => {
 		fake = await startFakeHerdr();
 		const c = client(fake);

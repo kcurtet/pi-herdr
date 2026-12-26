@@ -113,12 +113,12 @@ describe("extension glue", () => {
 		const dispatch = f.tools.get("herdr_dispatch")!;
 		expect(dispatch.parameters.$id).toBe("HerdrDispatchParams");
 		expect(dispatch.parameters.required).toBeUndefined();
-		expect(Object.keys(dispatch.parameters.properties).sort()).toEqual(["appendSystemPrompt", "contextFiles", "cwd", "extensions", "keepOpen", "kind", "model", "name", "skills", "task", "taskRef", "thinking", "tier", "topology"]);
+		expect(Object.keys(dispatch.parameters.properties).sort()).toEqual(["appendSystemPrompt", "contextFiles", "cwd", "extensions", "keepOpen", "kind", "model", "name", "setupCommand", "skills", "task", "taskRef", "thinking", "tier", "topology", "worktree"]);
 		expect(dispatch.description).toMatch(/`task` \(texto\) o `taskRef`/);
 		expect(dispatch.description).toMatch(/llega como mensaje que dispara tu turno/);
 		expect(dispatch.description).toMatch(/settled \(idle\|done\)/);
 		expect(dispatch.description).toMatch(/keepOpen/);
-		expect(dispatch.description).toMatch(/skills, extensions, contextFiles, appendSystemPrompt y tier\/model\/thinking/);
+		expect(dispatch.description).toMatch(/skills, extensions, contextFiles, appendSystemPrompt, worktree\/setupCommand y tier\/model\/thinking/);
 		expect(dispatch.description).toMatch(/`\/herdr`/);
 		const properties = dispatch.parameters.properties as Record<string, { description?: string; anyOf?: { const?: string; type?: string }[] }>;
 		expect(properties.tier?.anyOf?.map((v) => v.const)).toEqual(["frontier", "standard", "fast"]);
@@ -639,7 +639,7 @@ describe("extension glue: /herdr (config defaults)", () => {
 			"  topology            tab (builtin)",
 			"  kind                pi (builtin)",
 			"  keepOpen            false (builtin)",
-			"  worktree            false (builtin) · sin efecto hasta #38",
+			"  worktree            false (builtin)",
 			"  contextFiles        false (builtin)",
 			"  appendSystemPrompt  (ausente) (builtin)",
 			"  tiers.frontier      model (ausente) (builtin) · thinking high (builtin)",

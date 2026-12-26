@@ -24,6 +24,11 @@
  * record is an `appendEntry` (`herdr-dispatch` / `herdr-dispatch-close`), never
  * sent to the LLM; `session_start` rebuilds it from the branch and reconciles
  * it with herdr before subscribing (`startSession`, src/lifecycle/start.ts).
+ *
+ * Worktrees (#38): ONE setup runner per process (its queue serializes the setups
+ * of concurrent dispatches) and ONE conservative cleanup (git from this process,
+ * `worktree.remove` without force), shared by the dispatch rollbacks and the
+ * lifecycle (settle, gone, close, shutdown, reconcile).
  */
 import { type ExtensionAPI, type ExtensionCommandContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -56,9 +61,12 @@ import { READ_DEFAULT_LINES } from "./src/readclean.ts";
 import { unwatch, watch } from "./src/intents/watch.ts";
 import { STATUS_DEFAULT_LINES, STATUS_MAX_AGENT_READS, status } from "./src/intents/status.ts";
 import { createLifecycle, type LifecycleNotification } from "./src/lifecycle/lifecycle.ts";
+import { createSetupRunner } from "./src/lifecycle/setup.ts";
+import { cleanupWorktree } from "./src/lifecycle/worktree.ts";
+import { gitRunner } from "./src/lifecycle/git.ts";
 import { DISPATCH_CLOSE_TYPE, DISPATCH_RECORD_TYPE } from "./src/lifecycle/persist.ts";
 import { OwnedRegistry } from "./src/lifecycle/owned.ts";
-import { DispatchRegistry } from "./src/lifecycle/registry.ts";
+import { type DispatchRecord, DispatchRegistry } from "./src/lifecycle/registry.ts";
 import { startSession } from "./src/lifecycle/start.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription } from "./src/state/feed.ts";
 import { listExtensionNames, listSkillNames } from "./src/piargs.ts";
@@ -128,6 +136,18 @@ const DispatchParams = Type.Object(
 			Type.Boolean({
 				description:
 					"false (default): al asentar el agente se cierra su tab/pane/workspace y el despacho queda cerrado. true: el pane queda abierto para más rondas y se te notifica cada settle; ciérralo con herdr_close.",
+			}),
+		),
+		worktree: Type.Optional(
+			Type.Boolean({
+				description:
+					"true: el agente trabaja en un worktree git propio (rama hd/<name> en <repo>/../.hd-worktrees/<name>) dentro de un workspace de herdr solo para él; la topology se ignora y la respuesta lo dice. Requiere que cwd esté en un repo git. Al asentar se limpia sin perder trabajo: se elimina solo si no tiene cambios sin commitear y su rama está fusionada en HEAD; si no, se conserva y el evento lo dice.",
+			}),
+		),
+		setupCommand: Type.Optional(
+			Type.String({
+				description:
+					'Solo con worktree. Comando de preparación que corre en el panel del worktree ANTES de arrancar el agente. Omitido o "auto": se detecta por lockfile en la raíz del repo (pnpm-lock.yaml → pnpm install --frozen-lockfile, bun.lock/bun.lockb → bun install, yarn.lock → yarn install --immutable, uv.lock → uv sync --locked, package-lock.json → npm ci); sin lockfile conocido, error. "none": sin setup. Cualquier otro texto: comando literal, una sola línea, tal cual, en el shell interactivo del usuario (p. ej. fish: `npm ci && echo listo`). Máximo 10 min; los setups de despachos concurrentes van uno tras otro.',
 			}),
 		),
 		skills: Type.Optional(
@@ -305,6 +325,10 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			warn(`herdr-tools: el registro de despachos no se pudo guardar en la sesión — ${withoutPrefix(err)}; un resume no recordará este cambio`);
 		}
 	}
+	// #38: git from this process, one setup queue per process, one conservative cleanup for everybody.
+	const git = gitRunner;
+	const setup = createSetupRunner({ client });
+	const cleanup = (record: DispatchRecord) => cleanupWorktree({ client, git }, record);
 	const lifecycle = createLifecycle({
 		client,
 		registry,
@@ -314,6 +338,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		onError: (err) => warn(`herdr-tools: vigilancia de despachos con problemas — ${withoutPrefix(err)}`),
 		// The feed is created next and this closure only runs on a later tool call or event.
 		onWatchedChanged: () => feed.refresh(),
+		cleanupWorktree: cleanup,
 	});
 	const feed = createInvalidationFeed({
 		client,
@@ -435,13 +460,14 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"`name` opcional (por defecto slug de la task; colisión con un vivo → sufijo -2…-99; nombre explícito colisionado → error). " +
 			"Devuelve ids (agente, pane, task) y vuelve enseguida: el RESULTADO NO está en la respuesta — llega como mensaje que dispara tu turno: `settled (idle|done)` con su salida limpia, `blocked` (espera a un humano; nunca se cierra solo) o `gone` (su pane desapareció). " +
 			"Sin keepOpen, al asentar se cierra solo su tab/pane/workspace; con keepOpen:true queda abierto y se te notifica cada settle (ciérralo con herdr_close). " +
-			"Valida todo antes de crear nada; si agent.start o el prompt inicial fallan, deshace la topología creada. " +
-			"Cómo arranca el pi hijo se controla con skills, extensions, contextFiles, appendSystemPrompt y tier/model/thinking, con defaults configurables en `/herdr`; con kind ≠ pi son error. worktree aún no está disponible.",
+			"Valida todo antes de crear nada; si el setup, agent.start o el prompt inicial fallan, deshace lo creado (el worktree incluido, sin forzar nada). " +
+			"Cómo arranca el pi hijo se controla con skills, extensions, contextFiles, appendSystemPrompt, worktree/setupCommand y tier/model/thinking, con defaults configurables en `/herdr`; con kind ≠ pi son error. " +
+			"Con worktree:true el agente trabaja en un worktree git propio dentro de su workspace (rama hd/<name>), con su dependencia instalada por setupCommand (lockfile, \"none\" o literal) ANTES de arrancar; al asentar el worktree se elimina solo si está limpio y fusionado (si no, se conserva y el evento lo dice).",
 		promptSnippet: "despachar un agente pi en herdr con un encargo (el resultado llega como evento)",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: DispatchParams,
 		async execute(_id, params) {
-			const result = await dispatch(client, params, { env, cwd, agentDir, selfExtension, registry, lifecycle, feed });
+			const result = await dispatch(client, params, { env, cwd, agentDir, selfExtension, registry, lifecycle, feed, git, setup, cleanup });
 			warnConfig(result.configWarnings);
 			return { content: [{ type: "text", text: result.text }], details: dispatchDetails(result) };
 		},
@@ -632,5 +658,5 @@ function notificationDetails(n: LifecycleNotification): Record<string, unknown> 
 }
 
 function dispatchDetails(r: DispatchResult): Record<string, unknown> {
-	return { agent: r.agent, taskId: r.taskId, paneId: r.paneId, tabId: r.tabId, workspaceId: r.workspaceId, keepOpen: r.keepOpen, initialBlocked: r.initialBlocked };
+	return { agent: r.agent, taskId: r.taskId, paneId: r.paneId, tabId: r.tabId, workspaceId: r.workspaceId, keepOpen: r.keepOpen, initialBlocked: r.initialBlocked, ...(r.worktree ? { worktree: r.worktree } : {}), ...(r.setupNote ? { setupNote: r.setupNote } : {}) };
 }
