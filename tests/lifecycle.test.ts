@@ -181,7 +181,7 @@ describe("lifecycle: working → settle", () => {
 		await h.settled();
 		fake.setStatus(d.paneId, "idle");
 		const [n] = await h.until(1);
-		expect(n?.content).toBe("[t-uno] settled (idle)\n\nOK\n\n(keepOpen: el pane queda abierto — ciérralo con herdr_close; herdr_send llega en #40)");
+		expect(n?.content).toBe("[t-uno] settled (idle)\n\nOK\n\n(keepOpen: el pane queda abierto — para otra ronda usa herdr_send y recibirás otro settled; ciérralo con herdr_close)");
 		expect(fake.requests.some((r) => r.method === "tab.close")).toBe(false);
 		expect(h.registry.get(d.name)?.status).toBe("live");
 		// a second round settles again

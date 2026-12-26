@@ -311,7 +311,7 @@ describe("extension glue: dispatch lifecycle end to end", () => {
 		await new Promise((r) => setTimeout(r, 120));
 		fake.setStatus(aDetails.paneId, "done");
 		await until(() => f.sent.length === 1);
-		expect(f.sent[0]?.message.content).toBe("[keep-uno] settled (done)\n\nOK\n\n(keepOpen: el pane queda abierto — ciérralo con herdr_close; herdr_send llega en #40)");
+		expect(f.sent[0]?.message.content).toBe("[keep-uno] settled (done)\n\nOK\n\n(keepOpen: el pane queda abierto — para otra ronda usa herdr_send y recibirás otro settled; ciérralo con herdr_close)");
 		expect(fake.requests.some((r) => r.method === "tab.close")).toBe(false);
 
 		const closed = await f.tools.get("herdr_close")!.execute("c3", { targets: ["keep-uno"] });

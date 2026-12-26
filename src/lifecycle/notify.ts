@@ -8,7 +8,35 @@ import type { ReconcileReport } from "./lifecycle.ts";
 
 export const NO_OUTPUT = "(sin captura de salida — léelo con herdr_read si sigue vivo)";
 
-export const KEEP_OPEN_NOTE = "(keepOpen: el pane queda abierto — ciérralo con herdr_close; herdr_send llega en #40)";
+export const KEEP_OPEN_NOTE = "(keepOpen: el pane queda abierto — para otra ronda usa herdr_send y recibirás otro settled; ciérralo con herdr_close)";
+
+/**
+ * What the live probe of #40 showed (pi 1.12, herdr 0.9.5, 2/2): an `esc` that aborts the tool call in
+ * course settles the turn and the message typed before it is left in the receiver's EDITOR, unsent.
+ */
+export const INTERRUPTED_NOTE = "Verificado en vivo: el mensaje encolado queda en el editor del receptor, sin enviar — un enter (herdr_keys) lo envía como turno nuevo, o edítalo en su pane.";
+
+/** `[name] interrupted — …` (#40): the abort settled the turn without the queued message; the dispatch stays live. */
+export function interruptedNotice(name: string): string {
+	return `[${name}] interrupted — el abort asentó el turno sin retomar; el despacho sigue vivo. ${INTERRUPTED_NOTE}`;
+}
+
+/** A watcher's `interrupted` (#40): same story, the watch stays. */
+export function watchInterruptedNotice(label: string): string {
+	return `[${label}] interrupted — el abort asentó el turno sin retomar; sigue vigilado. ${INTERRUPTED_NOTE}`;
+}
+
+/** Turn-less (#40): what waited for the receiver was typed into its pane. `reasons`: why each message had to wait. */
+export function queuedDeliveredNotice(label: string, reasons: readonly string[]): string {
+	const why = [...new Set(reasons)].join(", ");
+	const what = reasons.length === 1 ? "mensaje en cola entregado" : `${reasons.length} mensajes en cola entregados`;
+	return `herdr-tools: [${label}] ${what} (esperaba: ${why})`;
+}
+
+/** #40: the receiver vanished with messages still waiting for it. */
+export function droppedNotice(label: string, count: number, reason: string): string {
+	return `[${label}] gone — ${count} ${count === 1 ? "mensaje" : "mensajes"} en cola sin entregar: descartados (${reason}).`;
+}
 
 /** A watcher's settle with `keep: true` (#35): nothing to close, but the model must know it keeps arriving. */
 export const WATCH_KEEP_NOTE = "(keep: sigue vigilado — recibirás cada settle; herdr_unwatch para dejar de vigilar)";
