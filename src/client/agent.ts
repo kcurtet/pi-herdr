@@ -123,6 +123,14 @@ export async function promptAgent(transport: Transport, opts: PromptAgentOptions
 	return parseAgentInfo(result, "agent.prompt", "agent_prompted");
 }
 
+/** `agent.send_keys {target, keys: string[]}` — keys go to the agent's pane; an unknown target is `agent_not_found`, a bad key `invalid_key` (verified live). */
+export async function sendAgentKeys(transport: Transport, target: string, keys: string[]): Promise<void> {
+	const result: unknown = await transport.request("agent.send_keys", { target, keys });
+	if (!isRecord(result) || result.type !== "ok") {
+		throw HerdrToolsError.validation("herdr agent.send_keys", `respuesta malformada (esperado ok): ${peek(result)}`);
+	}
+}
+
 function parseAgentInfo(result: unknown, method: string, expectedType: string): AgentInfo {
 	if (!isRecord(result) || result.type !== expectedType || !isRecord(result.agent) || typeof result.agent.pane_id !== "string" || typeof result.agent.agent_status !== "string") {
 		throw HerdrToolsError.validation(`herdr ${method}`, `respuesta malformada (esperado ${expectedType}.agent con pane_id y agent_status): ${peek(result)}`);

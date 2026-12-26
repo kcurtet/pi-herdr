@@ -115,6 +115,21 @@ export type PaneReadResult = {
 	truncated: boolean;
 };
 
+/** `match` of `pane.wait_for_output` (schema `OutputMatch`, a oneOf): `glob` is refused by the live server with `invalid_request` (verified). */
+export type OutputMatch = { type: "substring" | "regex"; value: string };
+
+/** Result of `pane.wait_for_output` when a line matched (schema `output_matched`). Verified live: on timeout herdr answers the ERROR `code:"timeout"` instead — there is no result without `matched_line`. */
+export type OutputMatched = {
+	type: "output_matched";
+	pane_id: string;
+	revision: number;
+	matched_line: string | null;
+	read: PaneReadResult;
+};
+
+/** `keys` of `pane.send_keys` / `agent.send_keys`: an ARRAY (a bare string is `invalid_request`), each key in the syntax `KEY_SYNTAX` describes (verified live, #37). */
+export type SendKeysParams = { keys: string[] };
+
 export type ServerCapabilities = {
 	live_handoff: boolean;
 	detached_server_daemon?: boolean;

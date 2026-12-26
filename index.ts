@@ -14,6 +14,8 @@
  * so a feed that could not subscribe — or died — starts over with the next
  * tool that works.
  *
+ * Panes without an agent that the model opens (#37: herdr_open, herdr_run's own) live in the `OwnedRegistry`: what herdr_close may close without `force`.
+ *
  * Lifecycle notifications (#34) are the ONLY messages with `triggerTurn: true`:
  * a dispatched agent's settle/blocked/gone must start a turn of an idle
  * orchestrator. Warnings never do.
@@ -44,7 +46,10 @@ import {
 import type { EventTransport } from "./src/transport/events.ts";
 import type { Transport } from "./src/transport/socket.ts";
 import { withoutPrefix } from "./src/errors.ts";
-import { closeDispatches, renderClose } from "./src/intents/close.ts";
+import { closeTargets, renderClose } from "./src/intents/close.ts";
+import { sendKeys } from "./src/intents/keys.ts";
+import { openPanel } from "./src/intents/open.ts";
+import { runCommand } from "./src/intents/run.ts";
 import { dispatch, type DispatchResult } from "./src/intents/dispatch.ts";
 import { readAgentOutput } from "./src/intents/read.ts";
 import { READ_DEFAULT_LINES } from "./src/readclean.ts";
@@ -52,6 +57,7 @@ import { unwatch, watch } from "./src/intents/watch.ts";
 import { STATUS_DEFAULT_LINES, STATUS_MAX_AGENT_READS, status } from "./src/intents/status.ts";
 import { createLifecycle, type LifecycleNotification } from "./src/lifecycle/lifecycle.ts";
 import { DISPATCH_CLOSE_TYPE, DISPATCH_RECORD_TYPE } from "./src/lifecycle/persist.ts";
+import { OwnedRegistry } from "./src/lifecycle/owned.ts";
 import { DispatchRegistry } from "./src/lifecycle/registry.ts";
 import { startSession } from "./src/lifecycle/start.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription } from "./src/state/feed.ts";
@@ -161,9 +167,67 @@ const DispatchParams = Type.Object(
 	{ $id: "HerdrDispatchParams" },
 );
 
+const OpenParams = Type.Object(
+	{
+		cwd: Type.Optional(Type.String({ description: "Directorio del panel (default: tu cwd). Debe existir." })),
+		label: Type.Optional(Type.String({ description: "Label del tab o workspace (default: basename del cwd). Un pane no lleva label." })),
+		topology: Type.Optional(
+			Type.Union([Type.Literal("tab"), Type.Literal("pane"), Type.Literal("workspace")], {
+				description: "tab (default; tab nueva en la workspace de esta sesión) | pane (split a la derecha del panel de esta sesión) | workspace (nueva).",
+			}),
+		),
+		direction: Type.Optional(Type.Union([Type.Literal("right"), Type.Literal("down")], { description: "Solo con topology pane (default right)." })),
+	},
+	{ $id: "HerdrOpenParams" },
+);
+
+const RunParams = Type.Object(
+	{
+		command: Type.String({ description: "Comando que se teclea en el panel (tal cual, con enter al final)." }),
+		pane: Type.Optional(
+			Type.String({
+				description: "pane_id (w1:p2) de un panel existente donde ejecutarlo (no se crea ni se cierra nada). Omitido: se abre un pane propio (split a la derecha del panel de esta sesión).",
+			}),
+		),
+		cwd: Type.Optional(Type.String({ description: "Solo sin pane: directorio del pane propio (default: tu cwd)." })),
+		waitOutput: Type.Optional(
+			Type.Object(
+				{
+					match: Type.Optional(Type.String({ description: "Substring que debe aparecer en una línea de salida (excluyente con regex)." })),
+					regex: Type.Optional(Type.String({ description: "Expresión regular (sintaxis Rust regex) que debe casar una línea entera por anywhere-match (excluyente con match)." })),
+					timeoutMs: Type.Optional(Type.Integer({ minimum: 0, description: "Cuánto esperar como máximo (default 600000 = 10 min; máximo 600000)." })),
+					lines: Type.Optional(Type.Integer({ minimum: 1, description: "Líneas de salida limpia que devuelve y ventana de búsqueda (default 40; mínimo 1)." })),
+				},
+				{ description: "Esperar una línea de la salida: exactamente uno de match o regex. Sin waitOutput la llamada es fire-and-forget." },
+			),
+		),
+		keep: Type.Optional(Type.Boolean({ description: "Solo sin pane: true conserva el pane propio al terminar (default: se cierra solo tras la espera o el timeout)." })),
+	},
+	{ $id: "HerdrRunParams" },
+);
+
+const KeysParams = Type.Object(
+	{
+		target: Type.String({ description: "Nombre de agente o pane_id (w1:p2), tal como salen en herdr_status." }),
+		keys: Type.Array(Type.String(), {
+			minItems: 1,
+			description:
+				"Teclas en la sintaxis de herdr (verificado): nombres enter, return, esc, escape, tab, backspace, space, up, down, left, right, minus, plus…, f1..f99; un carácter (h, 7, +); mod+…+base con ctrl|control|shift|alt|super|meta|cmd (ctrl+c, shift+tab, alt+x); C-c = ctrl+c. SIN guiones: ctrl-c no vale, es ctrl+c. home/end/insert/delete/pageup no existen. Para texto usa herdr_run.",
+		}),
+	},
+	{ $id: "HerdrKeysParams" },
+);
+
 const CloseParams = Type.Object(
 	{
-		targets: Type.Array(Type.String(), { description: "Nombres de agentes despachados por esta sesión (o sus pane_ids)." }),
+		targets: Type.Array(Type.String(), {
+			description: "Agentes despachados por esta sesión (nombre o pane_id) o paneles/tabs/workspaces por id o label: los creados por esta sesión (herdr_dispatch/open/run) se cierran sin más; cualquier otro requiere force.",
+		}),
+		force: Type.Optional(
+			Type.Boolean({
+				description: "Cierra también lo que esta sesión NO creó y lo que tiene un agente vivo dentro. Sin force, la respuesta dice qué hay vivo ahí y no cierra nada ajeno.",
+			}),
+		),
 	},
 	{ $id: "HerdrCloseParams" },
 );
@@ -228,6 +292,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	const client: HerdrClient = createClient({ env, transport: inject.transport, events: inject.events });
 	// Durable through the session (spec §6.1): custom entries never reach the LLM. A store
 	// failure must not fail the dispatch or the close it describes — reported, that is all.
+	// Panes without an agent that this session opened (#37): herdr_open's and herdr_run's own. Memory only.
+	const owned = new OwnedRegistry();
 	const registry = new DispatchRegistry({
 		appendOpened: (record) => persist(DISPATCH_RECORD_TYPE, record),
 		appendClosed: (agent) => persist(DISPATCH_CLOSE_TYPE, { agent }),
@@ -336,7 +402,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
 		parameters: StatusParams,
 		async execute(_id, params) {
-			const text = await status(client, params, { home, watches: lifecycle.watches() });
+			const text = await status(client, params, { home, watches: lifecycle.watches(), owned: owned.live() });
 			await rearmFeed();
 			return { content: [{ type: "text", text }], details: { scope: params.scope ?? null, lines: params.lines ?? STATUS_DEFAULT_LINES } };
 		},
@@ -385,16 +451,73 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		name: "herdr_close",
 		label: "Herdr Close",
 		description:
-			"Cierra despachos de esta sesión (agentes lanzados con herdr_dispatch) por nombre o pane_id: cierra su tab/pane/workspace y marca el despacho como cerrado. " +
-			"Idempotente y una línea por objetivo (cerrado / ya estaba cerrado / NO cerrado con el motivo / no es un despacho de esta sesión). " +
-			"Un despacho bloqueado (blocked) se puede cerrar así. Cerrar paneles que esta sesión no despachó llega en otro ticket.",
-		promptSnippet: "cerrar agentes despachados por esta sesión",
+			"Cierra lo que esta sesión creó — agentes lanzados con herdr_dispatch (nombre o pane_id), paneles/tabs/workspaces de herdr_open y los panes propios conservados de herdr_run — por id o label, sin más. " +
+			"Cualquier otra cosa (abierta a mano, por otro pi, despacho de otra sesión) solo con force:true: sin force la respuesta NO la cierra y te dice qué hay vivo ahí (agentes o un shell sin agente). " +
+			"Un agente blocked se puede cerrar así. Tu propio panel nunca se cierra. Idempotente, una línea por objetivo (cerrado / NO cerrado con el motivo / no existe con lo disponible).",
+		promptSnippet: "cerrar agentes despachados, paneles o tabs de esta sesión (o ajenos con force)",
 		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
 		parameters: CloseParams,
 		async execute(_id, params) {
-			const text = await closeDispatches({ client, lifecycle, registry }, params);
+			const text = await closeTargets({ client, lifecycle, registry, owned, env }, params);
 			await rearmFeed();
-			return { content: [{ type: "text", text }], details: { targets: params.targets } };
+			return { content: [{ type: "text", text }], details: { targets: params.targets, force: params.force === true } };
+		},
+	});
+
+	pi.registerTool({
+		name: "herdr_open",
+		label: "Herdr Open",
+		description:
+			"Abre un workspace, tab o panel VACÍO (sin agente) en herdr sin robar el foco: tab (default; en la workspace de esta sesión), pane (split a la derecha o abajo del panel de esta sesión) o workspace nueva. " +
+			"`cwd` default tu cwd (debe existir); `label` default basename del cwd. Devuelve sus ids (workspaceId, tabId, paneId): úsalos con herdr_run({pane}) o herdr_keys. " +
+			"Lo abierto queda registrado como de esta sesión: ciérralo con herdr_close (sin force).",
+		promptSnippet: "abrir un tab, panel o workspace vacío en herdr sin quitar el foco",
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+		parameters: OpenParams,
+		async execute(_id, params) {
+			const result = await openPanel(client, params, { env, cwd, owned });
+			await rearmFeed();
+			return { content: [{ type: "text", text: result.text }], details: { workspaceId: result.workspaceId, tabId: result.tabId, paneId: result.paneId, topology: result.topology, label: result.label } };
+		},
+	});
+
+	pi.registerTool({
+		name: "herdr_run",
+		label: "Herdr Run",
+		description:
+			"Ejecuta un comando en un panel de herdr (uno dado con `pane`, que debe existir y no se cierra; u otro nuevo, un split a la derecha del panel de esta sesión, que se cierra solo al terminar salvo `keep:true`). " +
+			"Sin `waitOutput`: lo teclea con enter y vuelve enseguida (fire-and-forget; el pane propio queda abierto, ciérralo con herdr_close). " +
+			"Con `waitOutput` (exactamente uno de `match` = substring o `regex`): espera hasta `timeoutMs` (default 600000) a que una línea de su salida coincida y devuelve la línea y las últimas `lines` limpias (default 40). " +
+			"Si se agota el tiempo NO es un error: la respuesta dice TIMEOUT, cuánto esperó y la salida hasta ese momento (el comando puede seguir corriendo). " +
+			"Ojo (verificado en real): la línea del comando tecleado (`❯ echo FIN`) también es salida reciente — un `match` que aparezca en el propio comando coincide al instante; usa una regex anclada (`^FIN$`) o un texto que no esté en el comando. " +
+			"Valida todo antes de teclear nada (comando vacío, match+regex a la vez, regex inválida, pane inexistente con los paneles disponibles).",
+		promptSnippet: "ejecutar un comando en un panel de herdr y (opcionalmente) esperar una línea de su salida",
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+		parameters: RunParams,
+		async execute(_id, params) {
+			const result = await runCommand(client, params, { env, cwd, owned });
+			await rearmFeed();
+			return {
+				content: [{ type: "text", text: result.text }],
+				details: { paneId: result.paneId, own: result.own, closed: result.closed, timedOut: result.timedOut, waitedMs: result.waitedMs, matchedLine: result.matchedLine },
+			};
+		},
+	});
+
+	pi.registerTool({
+		name: "herdr_keys",
+		label: "Herdr Keys",
+		description:
+			"Envía pulsaciones de tecla a un panel (por pane_id w1:p2) o a un agente (por nombre): `keys` en la sintaxis de herdr — nombres (enter, esc, up, down, tab, backspace, space, f1…), un carácter (h, 7, +) o mod+…+base (ctrl+c, shift+tab, alt+x, C-c). " +
+			"SIN guiones: `ctrl-c` no vale, es `ctrl+c`; home/end/insert/delete/pageup no existen. Para texto o comandos usa herdr_run. " +
+			"Una tecla inválida o un objetivo inexistente es error con la lista de teclas o paneles válidos; tu propio panel es error.",
+		promptSnippet: "enviar teclas (enter, esc, ctrl+c, flechas…) a un panel o agente de herdr",
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+		parameters: KeysParams,
+		async execute(_id, params) {
+			const text = await sendKeys(client, params, { env });
+			await rearmFeed();
+			return { content: [{ type: "text", text }], details: { target: params.target, keys: params.keys } };
 		},
 	});
 

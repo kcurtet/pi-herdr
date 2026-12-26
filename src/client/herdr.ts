@@ -16,6 +16,7 @@ import {
 	listAgents,
 	promptAgent,
 	readAgent,
+	sendAgentKeys,
 	startAgent,
 	waitAgent,
 	type AgentReadOptions,
@@ -23,11 +24,11 @@ import {
 	type StartAgentOptions,
 	type WaitAgentOptions,
 } from "./agent.ts";
-import { readPane, type PaneReadOptions } from "./pane.ts";
+import { readPane, sendKeys, sendText, waitForOutput, type PaneReadOptions, type WaitOutputOptions } from "./pane.ts";
 import { fetchSnapshot } from "./session.ts";
 import { closeTarget, createTab, createWorkspace, splitPane, type CreateTabOptions, type CreateWorkspaceOptions, type CreatedTopology, type SplitPaneOptions } from "./topology.ts";
 import { HerdrMethodError, HerdrScreenUnreadableError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
-import type { AgentInfo, EventEnvelope, PaneReadResult, Pong, SessionSnapshot, Subscription } from "../herdr-types.ts";
+import type { AgentInfo, EventEnvelope, OutputMatched, PaneReadResult, Pong, SessionSnapshot, Subscription } from "../herdr-types.ts";
 
 export interface HerdrClient {
 	/** Resolves with the pong, or throws `HerdrUnavailableError` (HERDR_ENV ausente · socket inaccesible · protocolo ≠ 22). */
@@ -47,6 +48,14 @@ export interface HerdrClient {
 	closeTab(tabId: string): Promise<void>;
 	closePane(paneId: string): Promise<void>;
 	closeWorkspace(workspaceId: string): Promise<void>;
+	/** Types literal text into a pane — no Enter (verified live). */
+	sendText(paneId: string, text: string): Promise<void>;
+	/** Key presses to a pane (`keys` is always an array on the wire). */
+	sendKeys(paneId: string, keys: string[]): Promise<void>;
+	/** Key presses to a named agent (`agent.send_keys`). */
+	sendAgentKeys(target: string, keys: string[]): Promise<void>;
+	/** Waits ≤ `timeoutMs` for a line; rejects with `HerdrMethodError` code `timeout` when none matched. */
+	waitForOutput(paneId: string, opts: WaitOutputOptions): Promise<OutputMatched>;
 	/**
 	 * Launches the agent. `timeoutMs` travels as `timeout_ms` for compatibility only: the live
 	 * server (0.9.5) answers at once with `launch_pending: true` and never waits; readiness is
@@ -77,12 +86,20 @@ export const AGENT_READY_WAIT_MS = 60_000;
  * a caller may ask for is the schema's `timeout_ms` maximum, and the wire must outlive it.
  */
 export const SLOW_REQUEST_TIMEOUT_MS = 300_000;
+/** Longest wait `herdr_run` asks herdr for (spec §4.1 default 600000 ms = 10 min, also the cap). */
+export const RUN_WAIT_MAX_MS = 600_000;
+/** Default wait of `herdr_run` when `waitOutput.timeoutMs` is omitted. */
+export const RUN_WAIT_DEFAULT_MS = 600_000;
+/** Wire deadline of `pane.wait_for_output`: the longest wait plus a control command's margin. */
+export const RUN_WAIT_WIRE_TIMEOUT_MS = RUN_WAIT_MAX_MS + 15_000;
 
 export function createClient(deps: HerdrClientDeps): HerdrClient {
 	const { env } = deps;
 	const transport = deps.transport ?? socketTransport({ socketPath: env.HERDR_SOCKET_PATH });
 	// Same socket, longer deadline: the agent launch calls (`agent.start`, `agent.wait`) go through it.
 	const slowTransport = deps.transport ?? socketTransport({ socketPath: env.HERDR_SOCKET_PATH, timeoutMs: SLOW_REQUEST_TIMEOUT_MS });
+	// Same socket, the longest deadline: `pane.wait_for_output` holds the connection until a line matches or the wait is over.
+	const waitTransport = deps.transport ?? socketTransport({ socketPath: env.HERDR_SOCKET_PATH, timeoutMs: RUN_WAIT_WIRE_TIMEOUT_MS });
 	const events = deps.events ?? socketEventTransport({ socketPath: env.HERDR_SOCKET_PATH });
 	let pong: Pong | undefined;
 
@@ -118,6 +135,10 @@ export function createClient(deps: HerdrClientDeps): HerdrClient {
 		closeTab: (tabId) => guarded(() => closeTarget(transport, { topology: "tab", id: tabId })),
 		closePane: (paneId) => guarded(() => closeTarget(transport, { topology: "pane", id: paneId })),
 		closeWorkspace: (workspaceId) => guarded(() => closeTarget(transport, { topology: "workspace", id: workspaceId })),
+		sendText: (paneId, text) => guarded(() => sendText(transport, paneId, text)),
+		sendKeys: (paneId, keys) => guarded(() => sendKeys(transport, paneId, keys)),
+		sendAgentKeys: (target, keys) => guarded(() => sendAgentKeys(transport, target, keys)),
+		waitForOutput: (paneId, opts) => guarded(() => waitForOutput(waitTransport, paneId, opts)),
 		startAgent: (opts) => guarded(() => startAgent(slowTransport, opts)),
 		promptAgent: (opts) => guarded(() => promptAgent(transport, opts)),
 		waitAgent: (opts) => guarded(() => waitAgent(slowTransport, opts)),

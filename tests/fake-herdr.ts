@@ -21,6 +21,7 @@ import { join } from "node:path";
 
 import {
 	EXPECTED_PROTOCOL,
+	isRecord,
 	type AgentInfo,
 	type AgentStatus,
 	type PaneInfo,
@@ -77,6 +78,10 @@ export interface FakeHerdr {
 	setSnapshot(snapshot: SessionSnapshot): void;
 	/** Swap the texts served by `agent.read` / `pane.read` (keyed by target / pane_id). */
 	setReads(reads: Record<string, string>): void;
+	/** The texts served right now by `agent.read` / `pane.read` (to extend them without losing the defaults). */
+	reads(): Record<string, string>;
+	/** Runs after every reply of `method` (e.g. to script what a pane that was just created "prints"). */
+	after(method: string, hook: (req: FakeRequest, reply: FakeReply) => void): void;
 	/** The next call of `method` answers this error, then the default behavior resumes. */
 	failOnce(method: string, failure: FakeFailure): void;
 	/** `agent.read` / `pane.read` of that target/pane answers this error until cleared with `undefined`. */
@@ -229,6 +234,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 	const subscribers = new Set<Subscriber>();
 	const subscriberIds = new Map<Socket, string>();
 	const handlers = new Map<string, FakeHandler>(defaultHandlers());
+	const afters = new Map<string, (req: FakeRequest, reply: FakeReply) => void>();
 	let responder: FakeResponder = jsonLineResponder;
 
 	function defaultHandlers(): [string, FakeHandler][] {
@@ -299,6 +305,11 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			["agent.start", (req) => startAgent(req.params)],
 			["agent.prompt", (req) => promptAgent(req.params)],
 			["agent.wait", (req) => waitAgent(req)],
+			["pane.send_text", (req) => (paneExists(req.params.pane_id) ? ok({ pane_id: req.params.pane_id, text: req.params.text }) : paneNotFound(req.params.pane_id))],
+			["pane.send_keys", (req) => sendKeys("pane", req)],
+			["pane.send_input", (req) => sendKeys("pane", { ...req, params: { ...req.params, keys: req.params.keys ?? [] } })],
+			["agent.send_keys", (req) => sendKeys("agent", req)],
+			["pane.wait_for_output", (req) => waitForOutput(req)],
 		];
 	}
 
@@ -512,6 +523,73 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		pushStatus(info);
 	}
 
+	// ---- keys and output wait (#37; grammar and codes verified live against herdr 0.9.5) ----
+
+	const NAMED_KEYS = new Set(["enter", "return", "escape", "esc", "tab", "backspace", "bs", "space", "up", "down", "left", "right", "minus", "plus", "comma", "period", "semicolon", "slash", "backslash", "quote"]);
+	const MODIFIERS = new Set(["ctrl", "control", "shift", "alt", "super", "meta", "cmd"]);
+	const isFKey = (k: string) => /^f\d{1,3}$/.test(k);
+	const isChar = (k: string) => [...k].length === 1 && !/\s/.test(k);
+
+	/** What herdr accepts as one key: a name, a function key, `C-c`, one character, or `mod+…+base` (`ctrl+c` yes, `ctrl-c` no). */
+	function validKey(key: unknown): boolean {
+		if (typeof key !== "string") return false;
+		const k = key.toLowerCase();
+		if (k === "c-c" || isChar(k) || NAMED_KEYS.has(k) || isFKey(k)) return true;
+		const at = k.lastIndexOf("+");
+		if (at <= 0) return false;
+		const base = k.slice(at + 1);
+		const mods = k.slice(0, at).split("+");
+		const baseOk = base === "," ? false : isChar(base) || NAMED_KEYS.has(base) || isFKey(base);
+		return mods.every((m) => MODIFIERS.has(m)) && baseOk;
+	}
+
+	const ok = (extra: Record<string, unknown>) => ({ result: { type: "ok", ...extra } });
+	const invalidKey = (key: unknown) => ({ error: { code: "invalid_key", message: `unsupported key ${String(key)}` } });
+	const paneNotFound = (paneId: unknown) => ({ error: { code: "pane_not_found", message: `pane ${String(paneId)} not found` } });
+	const paneExists = (paneId: unknown) => state.snapshot.panes.some((p) => p.pane_id === paneId);
+
+	function sendKeys(kind: "pane" | "agent", req: FakeRequest): FakeReply {
+		const keys = req.params.keys;
+		if (kind === "pane" && !paneExists(req.params.pane_id)) return paneNotFound(req.params.pane_id);
+		if (kind === "agent") {
+			const target = String(req.params.target);
+			if (!state.snapshot.agents.some((a) => a.pane_id === target || a.name === target)) return { error: { code: "agent_not_found", message: `agent target ${target} not found` } };
+		}
+		if (!Array.isArray(keys)) return { error: { code: "invalid_request", message: `invalid request: invalid type: ${JSON.stringify(keys)}, expected a sequence` } };
+		const bad = keys.find((k) => !validKey(k));
+		return bad === undefined ? ok({}) : invalidKey(bad);
+	}
+
+	function waitForOutput(req: FakeRequest): FakeReply {
+		const paneId = String(req.params.pane_id);
+		if (!paneExists(paneId)) return paneNotFound(paneId);
+		const match = req.params.match;
+		if (!isRecord(match) || typeof match.value !== "string") {
+			return { error: { code: "invalid_request", message: "invalid request: missing field `match`" } };
+		}
+		const { type, value } = match;
+		const lines = typeof req.params.lines === "number" ? req.params.lines : undefined;
+		const text = state.reads[paneId] ?? "";
+		const window = lines === undefined ? text.split("\n") : text.split("\n").slice(-lines);
+		let test: (line: string) => boolean;
+		if (type === "substring") test = (line) => line.includes(value);
+		else if (type === "regex") {
+			let re: RegExp;
+			try {
+				re = new RegExp(value);
+			} catch (err) {
+				return { error: { code: "invalid_regex", message: `regex parse error: ${err instanceof Error ? err.message : String(err)}` } };
+			}
+			test = (line) => re.test(line);
+		} else {
+			return { error: { code: "invalid_request", message: `invalid request: unknown variant \`${String(type)}\`, expected \`substring\` or \`regex\`` } };
+		}
+		const found = window.find(test);
+		// Verified live: no match before the deadline is the ERROR `timeout`, never a result without `matched_line`.
+		if (found === undefined) return { error: { code: "timeout", message: "timed out waiting for output match" } };
+		return { result: { type: "output_matched", pane_id: paneId, revision: 0, matched_line: found, read: readResult(paneId, text, req.params).read } };
+	}
+
 	// ---- subscriptions ----
 
 	/** `tab_closed` → `tab.closed`: the subscription names are dotted, the pushed kinds underscored. */
@@ -594,7 +672,10 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			sock.end(`${JSON.stringify({ id: req.id, error: once })}\n`);
 			return;
 		}
-		void Promise.resolve(handler(req)).then((reply) => sock.end(`${JSON.stringify({ id: req.id, ...reply })}\n`));
+		void Promise.resolve(handler(req)).then((reply) => {
+			afters.get(req.method)?.(req, reply);
+			sock.end(`${JSON.stringify({ id: req.id, ...reply })}\n`);
+		});
 	}
 
 	/** Every accepted socket, from the moment it is accepted — `close()` must not wait on any of them. */
@@ -651,6 +732,8 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		setResponder: (r) => void (responder = r),
 		setSnapshot: (snapshot) => void (state.snapshot = snapshot),
 		setReads: (reads) => void (state.reads = reads),
+		reads: () => state.reads,
+		after: (method, hook) => void afters.set(method, hook),
 		failOnce: (method, failure) => void state.failOnce.set(method, failure),
 		setReadFailure: (target, failure) => void (failure ? state.readFailures.set(target, failure) : state.readFailures.delete(target)),
 		setStatus,

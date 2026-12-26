@@ -30,6 +30,8 @@ export interface StatusEnv {
 	home?: string;
 	/** The session's watches (#35): those agents are marked `(vigilado[, keep])`. */
 	watches?: readonly { paneId: string; keep: boolean }[];
+	/** Panes this session opened without an agent (#37): marked `(abierto por esta sesión)` / `(run de esta sesión)`. */
+	owned?: readonly { paneId: string; kind: "opening" | "run" }[];
 }
 
 type View = { kind: "all" } | { kind: "workspace"; id: string } | { kind: "tab"; id: string } | { kind: "pane"; id: string };
@@ -153,7 +155,8 @@ function renderPane(
 	const outPad = " ".repeat(outIndent);
 	const agent = agentsByPane(snapshot).get(pane.pane_id);
 	if (!agent) {
-		const head = `${pad}${barePaneLine(pane, env.home)}`;
+		const own = env.owned?.find((o) => o.paneId === pane.pane_id);
+		const head = `${pad}${barePaneLine(pane, env.home)}${own ? (own.kind === "run" ? " (run de esta sesión)" : " (abierto por esta sesión)") : ""}`;
 		return detail ? [head, `${pad}  ${locationLine(snapshot, pane)} · focused: ${pane.focused ? "sí" : "no"}`] : [head];
 	}
 	const watch = env.watches?.find((w) => w.paneId === pane.pane_id);
