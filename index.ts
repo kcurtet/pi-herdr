@@ -216,8 +216,9 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
-		// Registry → ping → snapshot/reconcile → global subscription (spec §6.1). Nothing here
-		// triggers a turn: the notices are visible and the start never throws.
+		// Registry → ping → snapshot/reconcile → global subscription (spec §6.1). The notices are
+		// visible without a turn; a dispatch found done/blocked by the reconcile gets its event
+		// (with turn) like any lifecycle event. The start never throws.
 		await startSession({
 			client,
 			registry,

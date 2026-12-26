@@ -47,8 +47,10 @@ export type LifecycleNotification = DispatchNotification | WatchNotification;
 
 /** What one `reconcile` did to the live records it found. */
 export interface ReconcileReport {
-	/** Watched again, with the status herdr reports right now (it is the baseline). */
+	/** Still watched when the reconcile is over, with the status herdr reports right now (it is the baseline). */
 	rewatched: { agent: string; status: AgentStatus }[];
+	/** Found `done` — it settled while this session was not running — and settled now, like any settle. */
+	settled: { agent: string; state: AgentStatus }[];
 	/** Closed here: the agent is gone from herdr. Nothing was closed by call. `notes`: the worktree cleanup's. */
 	absent: { agent: string; notes: string[] }[];
 }
@@ -89,8 +91,8 @@ export interface DispatchLifecycle {
 	closeAll(): Promise<CloseOutcome[]>;
 	/**
 	 * `session_start` with live records restored (spec §6.1): one snapshot, then each live
-	 * record is either watched again where its agent is now, or closed because the agent is
-	 * gone. Rejects when the snapshot cannot be read: nothing was decided, everything stays live.
+	 * record is settled (it is already `done`), watched again where its agent is now, or closed
+	 * because the agent is gone. Rejects when the snapshot cannot be read: nothing was decided.
 	 */
 	reconcile(): Promise<ReconcileReport>;
 	/** Panes with a live dispatch or a watch (the per-pane status subscriptions). */
@@ -142,7 +144,7 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 
 	async function reconcile(): Promise<ReconcileReport> {
 		const snapshot = await client.snapshot();
-		const report: ReconcileReport = { rewatched: [], absent: [] };
+		const report: ReconcileReport = { rewatched: [], settled: [], absent: [] };
 		for (const rec of registry.live()) {
 			// Already watched in this runtime (its pane has a baseline): a second reconcile changes nothing.
 			if (last.has(rec.paneId)) continue;
@@ -156,11 +158,38 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 				continue;
 			}
 			const where = registry.relocate(rec.agent, { paneId: agent.pane_id, tabId: agent.tab_id, workspaceId: agent.workspace_id }) ?? rec;
-			// A blocked agent is reported in the start's summary, not as a turn-triggering event: nothing is triggered at session start.
-			takeBaseline(where.paneId, where.agent, agent, { notifyBlocked: false });
+			if (agent.agent_status === "done") {
+				// `done` = settled now; `working` = not settled (unverifiable, or working after all): the feed settles it on its next read.
+				const baselined = await settleOnReturn(where);
+				if (baselined === "done") report.settled.push({ agent: where.agent, state: "done" });
+				// Still live afterwards (kept open, a failed close, working after all): watched, on that baseline.
+				if (registry.get(where.agent)?.status === "live") report.rewatched.push({ agent: where.agent, status: baselined });
+				continue;
+			}
+			// `blocked` gets the blocked notice of the normal flow; `working` and `idle` are just the baseline.
+			takeBaseline(where.paneId, where.agent, agent, { notifyBlocked: true });
 			report.rewatched.push({ agent: where.agent, status: agent.agent_status });
 		}
 		return report;
+	}
+
+	/**
+	 * Found `done` when the session comes back (ruling on #36): the settle this session never
+	 * saw, delivered now by the rules of `handle` — verified first when it will close something.
+	 * Not settled, and re-armed on `working` (the feed's next read settles it), when herdr cannot
+	 * verify it or the agent is working after all. Resolves with the baseline taken.
+	 */
+	async function settleOnReturn(rec: DispatchRecord): Promise<"done" | "working"> {
+		if (!rec.keepOpen) {
+			const verified = await verify(rec.agent);
+			if (verified?.working !== false) {
+				last.set(rec.paneId, "working");
+				return "working";
+			}
+		}
+		last.set(rec.paneId, "done");
+		await settle(rec, "done");
+		return "done";
 	}
 
 	async function cleanupWorktreeOf(rec: DispatchRecord): Promise<string[]> {

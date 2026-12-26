@@ -4,13 +4,16 @@
  *   registry   rebuilt from the session branch (`pi.appendEntry` entries);
  *   ping       no herdr: one visible notice, the tools stay registered, the live
  *              records stay live and unwatched;
- *   reconcile  ONE snapshot: every live record is watched again where its agent
- *              is now, or closed because the agent is gone; a snapshot that
- *              cannot be read leaves everything live and says so;
+ *   reconcile  ONE snapshot: every live record settles (already `done`), is
+ *              watched again where its agent is now, or is closed because the
+ *              agent is gone; a snapshot that cannot be read leaves everything
+ *              live and says so;
  *   subscribe  the global feed (§6.2).
  *
- * Every notice here is visible without a turn: a session start never triggers
- * an LLM response (index.ts decides how a notice reaches pi).
+ * Every NOTICE here is visible without a turn. The reconcile itself may deliver
+ * lifecycle events — a dispatch found `done` settles now, one found `blocked`
+ * is said now — and those trigger a turn like any lifecycle event (index.ts
+ * decides how each kind reaches pi).
  */
 import type { HerdrClient } from "../client/herdr.ts";
 import { HerdrUnavailableError, withoutPrefix } from "../errors.ts";

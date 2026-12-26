@@ -14,7 +14,7 @@ import { DISPATCH_CLOSE_TYPE, DISPATCH_RECORD_TYPE, restoreRegistry } from "../s
 import { DispatchRegistry, targetFor, type DispatchRecord, type RegistryStore } from "../src/lifecycle/registry.ts";
 import { startSession, type NoticeKind } from "../src/lifecycle/start.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription, type InvalidationFeed } from "../src/state/feed.ts";
-import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 
 let fake: FakeHerdr | undefined;
 const feeds: InvalidationFeed[] = [];
@@ -500,78 +500,141 @@ describe("the agent lives elsewhere now", () => {
 	});
 });
 
-describe("how the agent is when the session comes back", () => {
-	it("blocked: said in the summary, NOT as a turn-triggering event; the round settles later", async () => {
+describe("how the agent is when the session comes back (ruling D1)", () => {
+	it("done: it finished while pi was not running → settled AT ONCE like any settle (output, notification, tab closed, record closed, close entry)", async () => {
+		fake = await startFakeHerdr();
+		fake.setStatus("w2:p1", "done");
+		const file = sessionFile([betaEntry()]);
+		const s = session(fake.socketPath, file);
+		const before = fake.requests.length;
+		await s.start();
+		expect(s.notes).toEqual([{ kind: "settled", agent: "beta", state: "done", keepOpen: false, content: "[beta] settled (done)\n\nlisto\nsin warnings" }]);
+		expect(s.notices).toEqual([{ kind: "info", content: "herdr-tools: asentados al volver (ya habían terminado): beta (done)." }]);
+		// the settle is verified like any other that closes something: agent.get before the close
+		expect(fake.requests.slice(before).map((r) => r.method)).toEqual(["ping", "session.snapshot", "agent.get", "agent.read", "tab.close", "events.subscribe"]);
+		expect(fake.requests.find((r) => r.method === "tab.close")?.params).toEqual({ tab_id: "w2:t1" });
+		expect(s.registry.get("beta")?.status).toBe("closed");
+		expect(closed(file)).toEqual([closeEntry("beta")]);
+		await s.settled();
+		expect(s.notes).toHaveLength(1); // and never again
+	});
+
+	it("done + keepOpen: settled at once with the keepOpen note, nothing closed, still watched on `done` — done → idle is NOT a second settle; the next round is", async () => {
+		fake = await startFakeHerdr();
+		fake.setStatus("w2:p1", "done");
+		const file = sessionFile([betaEntry({ keepOpen: true })]);
+		const s = session(fake.socketPath, file);
+		await s.start();
+		expect(s.notes.map((n) => n.kind)).toEqual(["settled"]);
+		expect(s.notes[0]?.content).toBe("[beta] settled (done)\n\nlisto\nsin warnings\n\n(keepOpen: el pane queda abierto — ciérralo con herdr_close; herdr_send llega en #40)");
+		expect(s.notices).toEqual([{ kind: "info", content: "herdr-tools: asentados al volver (ya habían terminado): beta (done). herdr-tools: vigilancia re-armada para: beta (done)." }]);
+		expect(closeCalls(fake)).toEqual([]);
+		expect(s.registry.get("beta")?.status).toBe("live");
+		expect(s.lifecycle.watchedPaneIds()).toEqual(["w2:p1"]);
+		await s.settled();
+		fake.setStatus("w2:p1", "idle"); // viewed later
+		await s.settled();
+		expect(s.notes).toHaveLength(1);
+		fake.setStatus("w2:p1", "working");
+		await s.settled();
+		fake.setStatus("w2:p1", "done");
+		await s.until(2);
+		await s.settled();
+		expect(s.notes.map((n) => n.kind)).toEqual(["settled", "settled"]);
+		expect(closeCalls(fake)).toEqual([]);
+	});
+
+	it("idle: re-armed and waits — nothing to settle, nothing new to read; the summary says so; the next round settles", async () => {
+		fake = await startFakeHerdr();
+		const file = sessionFile([betaEntry()]); // beta is idle in the sample snapshot
+		const s = session(fake.socketPath, file);
+		await s.start();
+		expect(s.notices).toEqual([{ kind: "info", content: "herdr-tools: vigilancia re-armada para: beta (idle). beta está idle: no recibirás otro settled de él hasta que vuelva a trabajar." }]);
+		await s.settled();
+		expect(s.notes).toEqual([]);
+		expect(closeCalls(fake)).toEqual([]);
+		expect(s.lifecycle.watchedPaneIds()).toEqual(["w2:p1"]);
+		fake.setStatus("w2:p1", "working");
+		await s.settled();
+		fake.setStatus("w2:p1", "done");
+		const [n] = await s.until(1);
+		await s.settled();
+		expect(n).toMatchObject({ kind: "settled", agent: "beta", state: "done" });
+		expect(closeCalls(fake)).toEqual(["tab.close"]);
+	});
+
+	it("blocked: the blocked notice of the normal flow (turn-triggering), taken as the baseline; the round settles later", async () => {
 		fake = await startFakeHerdr();
 		fake.setStatus("w2:p1", "blocked");
 		const file = sessionFile([betaEntry()]);
 		const s = session(fake.socketPath, file);
 		await s.start();
+		expect(s.notes).toEqual([{ kind: "blocked", agent: "beta", content: "[beta] blocked — el agente espera aprobación o input de un humano. Decídelo en su pane (visible en herdr); no se cerrará solo." }]);
 		expect(s.notices).toEqual([{ kind: "info", content: "herdr-tools: vigilancia re-armada para: beta (blocked)." }]);
-		expect(s.notes).toEqual([]);
 		await s.settled();
 		fake.setStatus("w2:p1", "working");
 		await s.settled();
 		fake.setStatus("w2:p1", "done");
-		const [n] = await s.until(1);
+		await s.until(2);
 		await s.settled();
-		expect(n).toMatchObject({ kind: "settled", agent: "beta", state: "done" });
+		expect(s.notes[1]).toMatchObject({ kind: "settled", agent: "beta", state: "done" });
 		expect(closeCalls(fake)).toEqual(["tab.close"]);
 	});
 
-	it("done: that is the baseline, not a settle (§6.3 — only from a seen working); the summary tells the orchestrator what to do; the next round settles", async () => {
+	it("done in the snapshot but working when verified (a blip, or a human typed in its pane) → nothing settles, it is re-armed on working and settles once later", async () => {
 		fake = await startFakeHerdr();
 		fake.setStatus("w2:p1", "done");
 		const file = sessionFile([betaEntry()]);
 		const s = session(fake.socketPath, file);
+		fake.on("agent.get", () => ({ result: { type: "agent_info", agent: { pane_id: "w2:p1", agent_status: "working", name: "beta" } } }));
 		await s.start();
+		expect(s.notes).toEqual([]);
+		expect(closeCalls(fake)).toEqual([]);
+		expect(closed(file)).toEqual([]);
+		expect(s.notices).toEqual([{ kind: "info", content: "herdr-tools: vigilancia re-armada para: beta (working)." }]);
+		expect(s.lifecycle.watchedPaneIds()).toEqual(["w2:p1"]);
+		await s.settled();
+		fake.on("agent.get", (req) => ({ result: { type: "agent_info", agent: { pane_id: "w2:p1", agent_status: "done", name: "beta" } } }));
+		fake.setStatus("w2:p1", "done");
+		await s.until(1);
+		await s.settled();
+		expect(s.notes.map((n) => n.kind)).toEqual(["settled"]);
+		expect(closeCalls(fake)).toEqual(["tab.close"]);
+	});
+
+	it("a done one whose close fails stays live and the notification says so (the settle's own rule)", async () => {
+		fake = await startFakeHerdr();
+		fake.setStatus("w2:p1", "done");
+		fake.failOnce("tab.close", { code: "internal_error", message: "boom" });
+		const file = sessionFile([betaEntry()]);
+		const s = session(fake.socketPath, file);
+		await s.start();
+		expect(s.notes[0]?.content).toMatch(/\n\n⚠ close de tab w2:t1 falló: herdr tab\.close: internal_error — boom — el despacho sigue vivo: ciérralo con herdr_close$/);
+		expect(s.registry.get("beta")?.status).toBe("live");
+		expect(closed(file)).toEqual([]);
+	});
+
+	it("several at once: one summary — closed, settled, re-armed, and the idle hint for the idle one only", async () => {
+		fake = await startFakeHerdr();
+		const snapshot = sampleSnapshot();
+		snapshot.agents = snapshot.agents.map((a) => (a.pane_id === "w2:p2" ? { ...a, name: "largo", agent_status: "idle" } : a.pane_id === "w2:p1" ? { ...a, name: "corto" } : a));
+		snapshot.panes = snapshot.panes.map((p) => (p.pane_id === "w2:p2" ? { ...p, agent_status: "idle" } : p));
+		fake.setSnapshot(snapshot);
+		fake.setStatus("w2:p1", "done");
+		const file = sessionFile([
+			betaEntry({ agent: "corto", keepOpen: true }),
+			betaEntry({ agent: "fantasma", paneId: "w9:p9", tabId: "w9:t9", targetId: "w9:t9", workspaceId: "w9", taskId: "hd-2" }),
+			betaEntry({ agent: "largo", paneId: "w2:p2", tabId: "w2:t1", targetId: "w2:t1", taskId: "hd-3" }),
+		]);
+		const s = session(fake.socketPath, file);
+		await s.start();
+		expect(s.notes.map((n) => (n.kind === "settled" && "agent" in n ? [n.kind, n.agent] : n.kind))).toEqual([["settled", "corto"]]);
+		expect(closeCalls(fake)).toEqual([]);
 		expect(s.notices).toEqual([
 			{
 				kind: "info",
 				content:
-					"herdr-tools: vigilancia re-armada para: beta (done). beta ya está idle|done sin que esta sesión lo viera: no recibirás otro settled de él hasta que vuelva a trabajar — lee su salida con herdr_read y ciérralo con herdr_close.",
-			},
-		]);
-		await s.settled();
-		expect(s.notes).toEqual([]);
-		expect(closeCalls(fake)).toEqual([]);
-		expect(s.registry.get("beta")?.status).toBe("live");
-		fake.setStatus("w2:p1", "working");
-		await s.settled();
-		fake.setStatus("w2:p1", "done");
-		const [n] = await s.until(1);
-		await s.settled();
-		expect(n).toMatchObject({ kind: "settled", agent: "beta", state: "done" });
-		expect(closeCalls(fake)).toEqual(["tab.close"]);
-	});
-
-	it("keepOpen: settles with its note, nothing closed, stays live; herdr_close closes it", async () => {
-		fake = await startFakeHerdr();
-		const file = sessionFile([betaEntry({ keepOpen: true })]);
-		const s = session(fake.socketPath, file);
-		await s.start();
-		await s.settled();
-		fake.setStatus("w2:p1", "working");
-		await s.settled();
-		fake.setStatus("w2:p1", "idle");
-		const [n] = await s.until(1);
-		expect(n?.content).toBe("[beta] settled (idle)\n\nlisto\nsin warnings\n\n(keepOpen: el pane queda abierto — ciérralo con herdr_close; herdr_send llega en #40)");
-		await s.settled();
-		expect(closeCalls(fake)).toEqual([]);
-		expect(s.registry.get("beta")?.status).toBe("live");
-		expect(await s.lifecycle.close("beta")).toEqual({ name: "beta", outcome: "closed", topology: "tab", targetId: "w2:t1" });
-	});
-
-	it("several at once: one summary naming what was re-armed and what was closed", async () => {
-		fake = await startFakeHerdr();
-		fake.setStatus("w2:p1", "working");
-		const file = sessionFile([betaEntry(), betaEntry({ agent: "fantasma", paneId: "w9:p9", tabId: "w9:t9", targetId: "w9:t9", workspaceId: "w9", taskId: "hd-2" })]);
-		const s = session(fake.socketPath, file);
-		await s.start();
-		expect(s.notices).toEqual([
-			{
-				kind: "info",
-				content: "herdr-tools: despachos cerrados al arrancar porque su agente ya no está en herdr: fantasma. herdr-tools: vigilancia re-armada para: beta (working).",
+					"herdr-tools: despachos cerrados al arrancar porque su agente ya no está en herdr: fantasma. herdr-tools: asentados al volver (ya habían terminado): corto (done). herdr-tools: vigilancia re-armada para: corto (done), largo (idle). largo está idle: no recibirás otro settled de él hasta que vuelva a trabajar.",
 			},
 		]);
 		s.feed.stop();

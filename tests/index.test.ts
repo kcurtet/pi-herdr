@@ -430,7 +430,7 @@ describe("extension glue: the registry travels in the session (#36)", () => {
 				message: {
 					customType: "herdr-tools-info",
 					content:
-						"herdr-tools: vigilancia re-armada para: beta (idle). beta ya está idle|done sin que esta sesión lo viera: no recibirás otro settled de él hasta que vuelva a trabajar — lee su salida con herdr_read y ciérralo con herdr_close.",
+						"herdr-tools: vigilancia re-armada para: beta (idle). beta está idle: no recibirás otro settled de él hasta que vuelva a trabajar.",
 					display: true,
 				},
 				options: undefined,

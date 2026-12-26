@@ -48,8 +48,9 @@ export function unreadableOutput(reason: string): string {
 /**
  * The visible, turn-less summary of a session start that found live dispatches (spec §6.1).
  * Silent material: nothing to say. Says plainly what a resumed orchestrator must know —
- * which dispatches are watched again and how they are right now, which ones herdr no
- * longer has — including that an agent that already settled will not settle again.
+ * which dispatches herdr no longer has, which ones settled while this session was not
+ * running (they got their `settled` all the same), which ones are watched again and how they
+ * are right now. Only an `idle` one gets a hint: it will not settle again until it works.
  */
 export function resumedNotice(report: ReconcileReport): string | undefined {
 	const parts: string[] = [];
@@ -57,14 +58,15 @@ export function resumedNotice(report: ReconcileReport): string | undefined {
 		const closed = report.absent.map((r) => (r.notes.length > 0 ? `${r.agent} (${r.notes.join("; ")})` : r.agent));
 		parts.push(`herdr-tools: despachos cerrados al arrancar porque su agente ya no está en herdr: ${closed.join(", ")}.`);
 	}
+	if (report.settled.length > 0) {
+		parts.push(`herdr-tools: asentados al volver (ya habían terminado): ${report.settled.map((r) => `${r.agent} (${r.state})`).join(", ")}.`);
+	}
 	if (report.rewatched.length > 0) {
 		parts.push(`herdr-tools: vigilancia re-armada para: ${report.rewatched.map((r) => `${r.agent} (${r.status})`).join(", ")}.`);
-		const settled = report.rewatched.filter((r) => r.status === "idle" || r.status === "done").map((r) => r.agent);
-		if (settled.length > 0) {
-			const many = settled.length > 1;
-			parts.push(
-				`${settled.join(", ")} ya ${many ? "están" : "está"} idle|done sin que esta sesión lo viera: no recibirás otro settled de ${many ? "ellos" : "él"} hasta que ${many ? "vuelvan" : "vuelva"} a trabajar — lee su salida con herdr_read y ciérra${many ? "los" : "lo"} con herdr_close.`,
-			);
+		const idle = report.rewatched.filter((r) => r.status === "idle").map((r) => r.agent);
+		if (idle.length > 0) {
+			const many = idle.length > 1;
+			parts.push(`${idle.join(", ")} ${many ? "están" : "está"} idle: no recibirás otro settled de ${many ? "ellos" : "él"} hasta que ${many ? "vuelvan" : "vuelva"} a trabajar.`);
 		}
 	}
 	return parts.length > 0 ? parts.join(" ") : undefined;
