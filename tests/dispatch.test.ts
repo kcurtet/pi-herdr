@@ -1,0 +1,303 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createClient, type HerdrClient } from "../src/client/herdr.ts";
+import { HerdrToolsError } from "../src/errors.ts";
+import { closeDispatches } from "../src/intents/close.ts";
+import { dispatch, planDispatch } from "../src/intents/dispatch.ts";
+import { slugify, withSuffix } from "../src/intents/names.ts";
+import { createLifecycle, type DispatchNotification } from "../src/lifecycle/lifecycle.ts";
+import { DispatchRegistry } from "../src/lifecycle/registry.ts";
+import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription } from "../src/state/feed.ts";
+import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+
+let fake: FakeHerdr | undefined;
+afterEach(async () => {
+	await fake?.close();
+	fake = undefined;
+});
+
+const IN_HERDR = { HERDR_ENV: "1", HERDR_SOCKET_PATH: "x", HERDR_PANE_ID: "w1:p1", HERDR_WORKSPACE_ID: "w1" };
+
+interface Rig {
+	client: HerdrClient;
+	registry: DispatchRegistry;
+	notes: DispatchNotification[];
+	/** Env the dispatch intent receives; `env.HERDR_SOCKET_PATH` is set per test. */
+	env: Record<string, string | undefined>;
+	run(args: Record<string, unknown>): ReturnType<typeof dispatch>;
+	plan(args: Record<string, unknown>): ReturnType<typeof planDispatch>;
+	close(args: { targets?: string[] }): Promise<string>;
+	until(count: number): Promise<void>;
+	settled(ms?: number): Promise<void>;
+}
+
+function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}): Rig {
+	const herdrEnv = { ...IN_HERDR, ...env, HERDR_SOCKET_PATH: server.socketPath };
+	const client = createClient({ env: herdrEnv });
+	const registry = new DispatchRegistry();
+	const notes: DispatchNotification[] = [];
+	const lifecycle = createLifecycle({ client, registry, emit: (n) => notes.push(n), settleLines: 20 });
+	const feed = createInvalidationFeed({
+		client,
+		subscriptions: () => [...GLOBAL_SUBSCRIPTIONS, ...lifecycle.watchedPaneIds().map(statusSubscription)],
+		onInvalidate: () => void lifecycle.invalidate(),
+		debounceMs: 10,
+		reconnectDelaysMs: [5, 5, 5],
+	});
+	lifecycle.attach(feed);
+	return {
+		client,
+		registry,
+		notes,
+		env: herdrEnv,
+		run: (args) => dispatch(client, args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed }),
+		plan: (args) => planDispatch(args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed }),
+		close: (args) => closeDispatches(client, lifecycle, registry, args),
+		async until(count) {
+			const deadline = Date.now() + 2000;
+			while (notes.length < count) {
+				if (Date.now() > deadline) throw new Error(`timeout: ${notes.length}/${count}`);
+				await new Promise((r) => setTimeout(r, 10));
+			}
+		},
+		settled: (ms = 150) => new Promise((r) => setTimeout(r, ms)),
+	};
+}
+
+const creationCalls = (server: FakeHerdr) => server.requests.filter((r) => /create|split|start|prompt/.test(r.method)).map((r) => r.method);
+
+describe("herdr_dispatch: tracer bullet (tab)", () => {
+	it("tab.create → agent.start → agent.prompt, registered and watched; working → done → tab closed + settled notification with the clean output", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ task: "responde solo OK" });
+		expect(result).toMatchObject({ agent: "responde-solo", taskId: "hd-1", keepOpen: false, initialBlocked: false, workspaceId: "w1" });
+		expect(result.text).toBe(`Despachado responde-solo en ${result.paneId} (task hd-1 · tab ${result.tabId}). Recibirás el resultado como evento; sigue con tu trabajo.`);
+		expect(fake.requests.slice(0, 6).map((q) => q.method)).toEqual([
+			"ping",
+			"session.snapshot", // name collision check
+			"tab.create",
+			"agent.start",
+			"agent.prompt",
+			"events.subscribe", // the feed re-arms after a successful tool call, now with this pane's status
+		]);
+		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "responde-solo", workspace_id: "w1", focus: false });
+		expect(fake.requests[3]?.params).toEqual({ name: "responde-solo", kind: "pi", pane_id: result.paneId, args: [] });
+		expect(fake.requests[4]?.params).toEqual({ target: "responde-solo", text: "responde solo OK" });
+		expect(r.registry.get("responde-solo")).toMatchObject({ status: "live", topology: "tab", targetId: result.tabId, paneId: result.paneId, title: "responde solo OK" });
+		await r.settled();
+		expect(fake.subscriptions[0]).toEqual(expect.arrayContaining([{ type: "pane.agent_status_changed", pane_id: result.paneId }]));
+
+		fake.setStatus(result.paneId, "working");
+		await r.settled();
+		fake.setStatus(result.paneId, "done");
+		await r.until(1);
+		expect(r.notes[0]?.content).toBe("[responde-solo] settled (done)\n\nOK");
+		expect(fake.requests.filter((q) => q.method === "tab.close").map((q) => q.params)).toEqual([{ tab_id: result.tabId }]);
+		expect(r.registry.get("responde-solo")?.status).toBe("closed");
+	});
+});
+
+describe("herdr_dispatch: topologies", () => {
+	it("topology pane → pane.split right of THIS session's pane (HERDR_PANE_ID)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake, { HERDR_PANE_ID: "w1:p2" });
+		const result = await r.run({ task: "pane test", topology: "pane" });
+		expect(fake.requests[2]).toEqual({ id: expect.any(String), method: "pane.split", params: { direction: "right", cwd: "/tmp", target_pane_id: "w1:p2", focus: false } });
+		expect(result).toMatchObject({ agent: "pane-test", tabId: "w1:t1", workspaceId: "w1" });
+		expect(r.registry.get("pane-test")).toMatchObject({ topology: "pane", targetId: result.paneId });
+		fake.setStatus(result.paneId, "working");
+		await r.settled();
+		fake.setStatus(result.paneId, "done");
+		await r.until(1);
+		expect(fake.requests.filter((q) => q.method === "pane.close").map((q) => q.params)).toEqual([{ pane_id: result.paneId }]);
+	});
+
+	it("topology workspace → workspace.create with label = name; the whole workspace closes on settle", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ task: "ws test", topology: "workspace", name: "t-ws" });
+		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "t-ws", focus: false });
+		expect(result).toMatchObject({ agent: "t-ws", workspaceId: "w3", tabId: "w3:t1", paneId: "w3:p1" });
+		fake.setStatus(result.paneId, "working");
+		await r.settled();
+		fake.setStatus(result.paneId, "done");
+		await r.until(1);
+		expect(fake.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: "w3" }]);
+	});
+
+	it("keepOpen: true → the note in the response, nothing closed on settle, herdr_close closes it", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ task: "keep test", keepOpen: true });
+		expect(result.text).toBe(
+			`Despachado keep-test en ${result.paneId} (task hd-1 · tab ${result.tabId} · keepOpen). Recibirás el resultado como evento; sigue con tu trabajo. keepOpen: el pane queda abierto tras cada settle; ciérralo con herdr_close.`,
+		);
+		await r.settled();
+		fake.setStatus(result.paneId, "working");
+		await r.settled();
+		fake.setStatus(result.paneId, "done");
+		await r.until(1);
+		expect(fake.requests.some((q) => q.method === "tab.close")).toBe(false);
+		expect(r.registry.get("keep-test")?.status).toBe("live");
+		expect(await r.close({ targets: ["keep-test"] })).toBe(`keep-test cerrado (tab ${result.tabId})`);
+		expect(await r.close({ targets: ["keep-test", "nobody"] })).toBe("keep-test ya estaba cerrado\nnobody no es un despacho de esta sesión (vivos: ninguno)");
+	});
+});
+
+describe("herdr_dispatch: validations before any effect", () => {
+	const cases: [string, Record<string, unknown>, RegExp][] = [
+		["sin task ni taskRef", {}, /herdr-tools: herdr_dispatch task — hace falta `task` \(texto del encargo\) o `taskRef` \(path al fichero del encargo\)/],
+		["taskRef ilegible", { taskRef: "/nonexistent/task.md" }, /herdr-tools: herdr_dispatch taskRef — ilegible \(\/nonexistent\/task\.md\): ENOENT/],
+		["taskRef vacío", { taskRef: "EMPTY.md" }, /herdr-tools: herdr_dispatch taskRef — vacío \(.*EMPTY\.md\) — el encargo no puede quedar vacío/],
+		["nombre inválido", { task: "x y z", name: "Bad Name" }, /herdr-tools: herdr_dispatch name "Bad Name" — inválido \(debe de cumplir \^\[a-z\]\[a-z0-9_-\]\{0,31\}\$/],
+		["kind ≠ pi con flags de pi", { task: "x y z", kind: "claude", skills: true }, /herdr-tools: herdr_dispatch skills — solo aplican a kind "pi" \(pedido: "claude"\): son flags de la CLI de pi\. Quita esos params o usa kind pi/],
+		["kind ≠ pi con varios flags", { task: "x y z", kind: "codex", model: "a/b", thinking: "high" }, /herdr-tools: herdr_dispatch model\/thinking — solo aplican a kind "pi"/],
+		["flags de pi con kind pi aún no disponibles (honesto)", { task: "x y z", tier: "fast" }, /herdr-tools: herdr_dispatch tier — aún no están disponibles en esta versión de la extensión/],
+		["topology inválida", { task: "x y z", topology: "window" }, /herdr-tools: herdr_dispatch topology "window" — debe ser uno de tab\|pane\|workspace/],
+		["cwd inexistente", { task: "x y z", cwd: "/nonexistent/dir" }, /herdr-tools: herdr_dispatch cwd — \/nonexistent\/dir no es un directorio existente/],
+		["keepOpen no booleano", { task: "x y z", keepOpen: "yes" }, /herdr-tools: herdr_dispatch keepOpen — debe ser true o false \(recibido "yes"\)/],
+		["topology tab sin HERDR_WORKSPACE_ID", { task: "x y z" }, /herdr-tools: herdr_dispatch topology tab — HERDR_WORKSPACE_ID ausente/],
+		["topology pane sin HERDR_PANE_ID", { task: "x y z", topology: "pane" }, /herdr-tools: herdr_dispatch topology pane — HERDR_PANE_ID ausente/],
+	];
+
+	// The two taskRef cases read files relative to the orchestrator's cwd (/tmp here).
+	writeFileSync(join(tmpdir(), "EMPTY.md"), "  \n");
+	rmSync(join(tmpdir(), "nonexistent"), { recursive: true, force: true });
+
+	for (const [name, args, error] of cases) {
+		it(`${name} → error claro y NADA creado`, async () => {
+			fake = await startFakeHerdr();
+			const env = name.includes("HERDR_") ? { HERDR_WORKSPACE_ID: undefined, HERDR_PANE_ID: undefined } : {};
+			const r = rig(fake, env);
+			await expect(r.run(args)).rejects.toThrow(error);
+			expect(creationCalls(fake)).toEqual([]);
+			expect(fake.requests.map((q) => q.method)).not.toContain("session.snapshot");
+		});
+	}
+
+	it("taskRef: the file is the task, `task` is appended as «notas de esta vez»; `~` expands", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "taskref-"));
+		writeFileSync(join(dir, "encargo.md"), "## Encargo: prueba\n\n★ Objetivo — responde OK.\n");
+		fake = await startFakeHerdr();
+		const r = rig(fake, { HOME: dir });
+		const result = await r.run({ taskRef: "~/encargo.md", task: "notas de hoy" });
+		expect(fake.requests[4]?.params).toEqual({
+			target: "encargo-prueba-objetivo",
+			text: "## Encargo: prueba\n\n★ Objetivo — responde OK.\n\n## Notas de esta vez\nnotas de hoy",
+		});
+		expect(result.agent).toBe("encargo-prueba-objetivo");
+		rmSync(dir, { recursive: true, force: true });
+	});
+});
+
+describe("herdr_dispatch: names", () => {
+	it("slug: 3 primeras palabras ≥3 chars sin stopwords, máx 32, prefijo t- si arranca por dígito", () => {
+		expect(slugify("Revisa el login con cuidado y arregla")).toBe("revisa-login-cuidado");
+		expect(slugify("the login flow for the app")).toBe("login-flow-app");
+		expect(slugify("Añadir Ñandú")).toBe("anadir-nandu");
+		expect(slugify("321 cosas")).toBe("t-321-cosas");
+		expect(slugify("3 cosas")).toBe("cosas"); // a 1-char digit is not a word
+		expect(slugify("un ý")).toBe("");
+		expect(slugify("a".repeat(40))).toBe("a".repeat(32)); // máx 32
+		expect(withSuffix("abcdefghij", "-99")).toBe("abcdefghij-99");
+		expect(withSuffix("x".repeat(32), "-2")).toBe("x".repeat(30) + "-2");
+	});
+
+	it("slug por defecto que colisiona con un vivo → sufijo -2 (hasta -99)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		// sample snapshot has `beta` live
+		const a = await r.run({ task: "beta" });
+		expect(a.agent).toBe("beta-2");
+		const b = await r.run({ task: "beta" });
+		expect(b.agent).toBe("beta-3"); // beta-2 is this session's own live dispatch
+	});
+
+	it("slug agotado hasta -99 → error con sugerencia de name explícito, sin crear nada", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		for (let i = 2; i <= 99; i++) await r.run({ task: "gamma", name: `gamma-${i}` });
+		await r.run({ task: "gamma", name: "gamma" });
+		await expect(r.run({ task: "gamma" })).rejects.toThrow(/herdr-tools: herdr_dispatch name "gamma" — sin nombre libre tras 98 colisiones; pasa un `name` explícito/);
+	});
+
+	it("nombre explícito colisionado → error con sugerencia -2, sin crear nada", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await expect(r.run({ task: "x y z", name: "beta" })).rejects.toThrow(/herdr-tools: herdr_dispatch name "beta" — ya existe un agente vivo con ese nombre; prueba "beta-2"/);
+		expect(creationCalls(fake)).toEqual([]);
+	});
+
+	it("task sin palabras útiles → fallback task-hd-<n>", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ task: "un ý" });
+		expect(result.agent).toBe("task-hd-1");
+	});
+
+	it("dos dispatch concurrentes → task ids distintos (reserva síncrona)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const [a, b, c] = await Promise.all([r.run({ task: "uno dos tres" }), r.run({ task: "cuatro cinco seis" }), r.run({ task: "siete ocho nueve" })]);
+		expect(new Set([a.taskId, b.taskId, c.taskId])).toEqual(new Set(["hd-1", "hd-2", "hd-3"]));
+	});
+});
+
+describe("herdr_dispatch: rollback", () => {
+	it("agent.start falla → la tab se cierra y el error reporta el fallo y el rollback", async () => {
+		fake = await startFakeHerdr();
+		fake.failOnce("agent.start", { code: "agent_start_failed", message: "pane is not at a shell prompt" });
+		const r = rig(fake);
+		await expect(r.run({ task: "x y z" })).rejects.toThrow(
+			/^herdr-tools: herdr_dispatch rollback \(tab w1:t2\) — herdr agent\.start: agent_start_failed — pane is not at a shell prompt; tab w1:t2 cerrado$/,
+		);
+		expect(fake.requests.filter((q) => q.method === "tab.close").map((q) => q.params)).toEqual([{ tab_id: "w1:t2" }]);
+		expect(r.registry.live()).toEqual([]);
+	});
+
+	it("agent.prompt falla → rollback; si el close TAMBIÉN falla, el error menciona ambos", async () => {
+		fake = await startFakeHerdr();
+		fake.failOnce("agent.prompt", { code: "prompt_failed", message: "could not type" });
+		fake.failOnce("pane.close", { code: "internal_error", message: "boom" });
+		const r = rig(fake);
+		await expect(r.run({ task: "x y z", topology: "pane" })).rejects.toThrow(
+			/^herdr-tools: herdr_dispatch rollback \(pane w1:p3\) — herdr agent\.prompt: prompt_failed — could not type; y el close de pane w1:p3 TAMBIÉN falló: herdr pane\.close: internal_error — boom — revisa el pane a mano$/,
+		);
+		expect(r.registry.live()).toEqual([]);
+	});
+
+	it("prompt inicial rechazado (agent_blocked) → aviso explícito, despacho registrado como vivo, nada cerrado", async () => {
+		fake = await startFakeHerdr();
+		fake.on("agent.prompt", () => ({ error: { code: "agent_blocked", message: "agent t-uno is blocked (waiting for approval or input); prompt not sent" } }));
+		fake.on("agent.get", (req) => ({ result: { type: "agent_info", agent: { pane_id: "w1:p3", name: req.params.target, agent: "pi", agent_status: "blocked" } } }));
+		const r = rig(fake);
+		const result = await r.run({ task: "uno dos tres" });
+		expect(result.initialBlocked).toBe(true);
+		expect(result.text).toBe(
+			`Despachado uno-dos-tres en w1:p3 (task hd-1 · tab w1:t2). ATENCIÓN: el prompt inicial fue rechazado con agent_blocked — el agente espera aprobación o input en su pane; decídelo ahí. Recibirás sus eventos igualmente.`,
+		);
+		expect(r.registry.get("uno-dos-tres")?.status).toBe("live");
+		expect(fake.requests.some((q) => q.method === "tab.close")).toBe(false);
+		expect(r.notes.map((n) => n.kind)).toEqual(["blocked"]); // la notificación blocked ya se emitió
+	});
+});
+
+describe("planDispatch (pure) and herdr_close", () => {
+	it("plan: defaults (tab, pi, keepOpen false, cwd = orchestrator)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		expect(r.plan({ task: "hola mundo" })).toEqual({ task: "hola mundo", title: "hola mundo", name: undefined, cwd: "/tmp", topology: "tab", kind: "pi", keepOpen: false });
+		expect(r.plan({ task: "hola mundo", name: " ok-name " })?.name).toBe("ok-name");
+	});
+
+	it("herdr_close sin targets → error; por pane_id resuelve al agente", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await expect(r.close({})).rejects.toThrow(/herdr-tools: herdr_close targets — vacío/);
+		const result = await r.run({ task: "close test", keepOpen: true });
+		expect(await r.close({ targets: [result.paneId] })).toBe(`close-test cerrado (tab ${result.tabId})`);
+	});
+});

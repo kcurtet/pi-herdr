@@ -105,9 +105,11 @@ export function createInvalidationFeed(opts: FeedOptions): InvalidationFeed {
 		const promise = new Promise<void>((resolve, reject) => {
 			handshake = { resolve, reject };
 		});
+		// Superseded (the set changed while connecting): the newer connection carries the
+		// outcome; this waiter must not hang, so it resolves without touching the state.
 		conn.started.then(
 			() => {
-				if (current?.conn !== conn) return;
+				if (current?.conn !== conn) return handshake.resolve();
 				attempt = 0;
 				state = "subscribed";
 				// Whatever happened while disconnected is caught by a fresh read.
@@ -115,7 +117,7 @@ export function createInvalidationFeed(opts: FeedOptions): InvalidationFeed {
 				handshake.resolve();
 			},
 			(err: unknown) => {
-				if (current?.conn !== conn) return;
+				if (current?.conn !== conn) return handshake.resolve();
 				handshake.reject(err);
 				scheduleReconnect();
 			},

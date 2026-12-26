@@ -1,0 +1,228 @@
+/**
+ * `herdr_dispatch` — launch an agent with a task in ONE call (spec §5):
+ * validate → resolve name → create topology → `agent.start` → `agent.prompt` →
+ * register with the lifecycle → return. The result arrives as a notification.
+ *
+ * Validations happen before any effect. Failures of `agent.start` / `agent.prompt`
+ * roll back conservatively: the created topology is closed, and when that close
+ * fails too the error names BOTH failures — a tab left open silently is worse
+ * than a long message.
+ */
+import { AGENT_BLOCKED, type HerdrClient } from "../client/herdr.ts";
+import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
+import type { AgentInfo, Topology } from "../herdr-types.ts";
+import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
+import type { DispatchRegistry } from "../lifecycle/registry.ts";
+import { assertHerdrEnv } from "../transport/resolve.ts";
+import type { InvalidationFeed } from "../state/feed.ts";
+import { assertValidName, resolveAgentName } from "./names.ts";
+import { assertDirectory, effectiveTask, taskTitle } from "./task.ts";
+
+export const DISPATCH_TOPOLOGIES = ["tab", "pane", "workspace"] as const;
+export const DEFAULT_KIND = "pi";
+
+/** Pi CLI flags: built in #39 (and worktree/setup in #38). Accepted nowhere yet, so they are refused honestly. */
+export const PI_FLAG_KEYS = ["skills", "extensions", "contextFiles", "appendSystemPrompt", "tier", "model", "thinking", "worktree", "setupCommand"] as const;
+
+export interface DispatchArgs {
+	task?: string;
+	taskRef?: string;
+	name?: string;
+	cwd?: string;
+	topology?: string;
+	kind?: string;
+	keepOpen?: boolean;
+}
+
+export interface DispatchEnv {
+	/** This pi's environment: HERDR_PANE_ID / HERDR_WORKSPACE_ID anchor the topology. */
+	env: Record<string, string | undefined>;
+	/** The orchestrator's cwd (default for the agent). */
+	cwd: string;
+	registry: DispatchRegistry;
+	lifecycle: DispatchLifecycle;
+	feed: InvalidationFeed;
+}
+
+export interface DispatchResult {
+	agent: string;
+	taskId: string;
+	paneId: string;
+	tabId: string;
+	workspaceId: string;
+	keepOpen: boolean;
+	initialBlocked: boolean;
+	text: string;
+}
+
+interface Plan {
+	task: string;
+	title: string;
+	name: string | undefined;
+	cwd: string;
+	topology: Topology;
+	kind: string;
+	keepOpen: boolean;
+}
+
+export async function dispatch(client: HerdrClient, args: DispatchArgs, env: DispatchEnv): Promise<DispatchResult> {
+	// 1. Everything that can fail without touching herdr (spec §4.2).
+	const plan = planDispatch(args, env);
+	// 2. Task id reserved synchronously, before the first await that follows a side effect.
+	const taskId = env.registry.reserveTaskId();
+	const snapshot = await client.snapshot();
+	const name = resolveAgentName({ task: plan.task, explicit: plan.name, taken: liveNames(snapshot.agents, env.registry), taskId });
+	// 3. Topology, then the agent; a failure after the topology exists is rolled back.
+	const created = await createTopology(client, plan, { name, env: env.env });
+	let started: AgentInfo | undefined;
+	let initial: AgentInfo;
+	let initialBlocked = false;
+	try {
+		started = await client.startAgent({ name, kind: plan.kind, paneId: created.paneId, args: [] });
+		initial = await client.promptAgent({ target: name, text: plan.task });
+	} catch (err) {
+		if (err instanceof HerdrMethodError && err.code === AGENT_BLOCKED && started) {
+			initialBlocked = true;
+			initial = (await currentAgent(client, name)) ?? { ...started, agent_status: "blocked" };
+		} else {
+			throw await rollback(client, plan.topology, created, err);
+		}
+	}
+	// 4. Watched from now on; the lifecycle notifies and (unless keepOpen) closes on settle.
+	env.lifecycle.register({
+		record: {
+			agent: name,
+			taskId,
+			topology: plan.topology,
+			targetId: targetOf(plan.topology, created),
+			paneId: created.paneId,
+			tabId: created.tabId,
+			workspaceId: created.workspaceId,
+			cwd: plan.cwd,
+			keepOpen: plan.keepOpen,
+			createdAt: Date.now(),
+			kind: plan.kind,
+			title: plan.title,
+		},
+		initial,
+	});
+	const feedNote = await feedNoteAfterDispatch(env.feed);
+	const text = dispatchReport({ agent: name, taskId, topology: plan.topology, target: targetOf(plan.topology, created), paneId: created.paneId, keepOpen: plan.keepOpen, initialBlocked, feedNote });
+	return { agent: name, taskId, paneId: created.paneId, tabId: created.tabId, workspaceId: created.workspaceId, keepOpen: plan.keepOpen, initialBlocked, text };
+}
+
+/** Pure (plus reading the task file and the cwd): no herdr call, no effect. */
+export function planDispatch(args: DispatchArgs, env: DispatchEnv): Plan {
+	// Spec §4: outside herdr every tool fails with `sin herdr`, before any other validation.
+	assertHerdrEnv(env.env);
+	const task = effectiveTask(args, { cwd: env.cwd, home: env.env.HOME });
+	const kind = typeof args.kind === "string" && args.kind.trim() !== "" ? args.kind.trim() : DEFAULT_KIND;
+	assertNoPiFlags(args, kind);
+	const topology = parseTopology(args.topology);
+	if (topology === "tab" && !env.env.HERDR_WORKSPACE_ID) {
+		throw HerdrToolsError.validation("herdr_dispatch topology tab", "HERDR_WORKSPACE_ID ausente — no se puede anclar la tab a la workspace de esta sesión");
+	}
+	if (topology === "pane" && !env.env.HERDR_PANE_ID) {
+		throw HerdrToolsError.validation("herdr_dispatch topology pane", "HERDR_PANE_ID ausente — no se sabe de qué panel hacer el split");
+	}
+	const cwd = args.cwd?.trim() || env.cwd;
+	assertDirectory(cwd);
+	if (args.keepOpen !== undefined && typeof args.keepOpen !== "boolean") {
+		throw HerdrToolsError.validation("herdr_dispatch keepOpen", `debe ser true o false (recibido ${JSON.stringify(args.keepOpen)})`);
+	}
+	// An invalid explicit name fails here, before the snapshot: it never touches herdr.
+	const name = args.name?.trim() ? assertValidName(args.name.trim()) : undefined;
+	return { task, title: taskTitle(task), name, cwd, topology, kind, keepOpen: args.keepOpen === true };
+}
+
+function assertNoPiFlags(args: DispatchArgs, kind: string): void {
+	const present = PI_FLAG_KEYS.filter((key) => (args as Record<string, unknown>)[key] !== undefined);
+	if (present.length === 0) return;
+	const why =
+		kind === DEFAULT_KIND
+			? "aún no están disponibles en esta versión de la extensión (llegan con los tickets de flags de pi y worktree); quítalos"
+			: `solo aplican a kind "pi" (pedido: "${kind}"): son flags de la CLI de pi. Quita esos params o usa kind pi`;
+	throw HerdrToolsError.validation(`herdr_dispatch ${present.join("/")}`, why);
+}
+
+function parseTopology(value: string | undefined): Topology {
+	if (value === undefined || value === null || value === "") return "tab";
+	const v = String(value);
+	if ((DISPATCH_TOPOLOGIES as readonly string[]).includes(v)) return v as Topology;
+	throw HerdrToolsError.validation(`herdr_dispatch topology "${v}"`, `debe ser uno de ${DISPATCH_TOPOLOGIES.join("|")}`);
+}
+
+function liveNames(agents: AgentInfo[], registry: DispatchRegistry): Set<string> {
+	const taken = new Set<string>();
+	for (const a of agents) if (a.name) taken.add(a.name);
+	for (const n of registry.liveNames()) taken.add(n);
+	return taken;
+}
+
+/** tab → in THIS session's workspace; pane → split of THIS session's pane; workspace → a new one labelled with the name. */
+async function createTopology(
+	client: HerdrClient,
+	plan: Plan,
+	opts: { name: string; env: Record<string, string | undefined> },
+): Promise<{ paneId: string; tabId: string; workspaceId: string }> {
+	if (plan.topology === "pane") return client.splitPane({ cwd: plan.cwd, targetPaneId: opts.env.HERDR_PANE_ID ?? "" });
+	if (plan.topology === "workspace") return client.createWorkspace({ cwd: plan.cwd, label: opts.name });
+	return client.createTab({ cwd: plan.cwd, label: opts.name, workspaceId: opts.env.HERDR_WORKSPACE_ID ?? "" });
+}
+
+function targetOf(topology: Topology, created: { paneId: string; tabId: string; workspaceId: string }): string {
+	return topology === "tab" ? created.tabId : topology === "pane" ? created.paneId : created.workspaceId;
+}
+
+async function currentAgent(client: HerdrClient, name: string): Promise<AgentInfo | undefined> {
+	try {
+		return await client.getAgent(name);
+	} catch {
+		return undefined;
+	}
+}
+
+/** Close what was created; the error always names the original failure and, if so, the failed close. */
+async function rollback(client: HerdrClient, topology: Topology, created: { paneId: string; tabId: string; workspaceId: string }, cause: unknown): Promise<HerdrToolsError> {
+	const targetId = targetOf(topology, created);
+	const what = `herdr_dispatch rollback (${topology} ${targetId})`;
+	try {
+		if (topology === "tab") await client.closeTab(created.tabId);
+		else if (topology === "pane") await client.closePane(created.paneId);
+		else await client.closeWorkspace(created.workspaceId);
+	} catch (closeErr) {
+		return HerdrToolsError.validation(what, `${withoutPrefix(cause)}; y el close de ${topology} ${targetId} TAMBIÉN falló: ${withoutPrefix(closeErr)} — revisa el pane a mano`);
+	}
+	return HerdrToolsError.validation(what, `${withoutPrefix(cause)}; ${topology} ${targetId} cerrado`);
+}
+
+/** The feed is re-armed after a successful tool call (spec §6.2): honest note when it could not. */
+async function feedNoteAfterDispatch(feed: InvalidationFeed): Promise<string | undefined> {
+	try {
+		await feed.ensureRunning();
+		return undefined;
+	} catch (err) {
+		return `suscripción de eventos caída (${withoutPrefix(err)}): los eventos pueden no llegar hasta que se reconecte; se reintenta en la próxima tool call`;
+	}
+}
+
+export function dispatchReport(r: {
+	agent: string;
+	taskId: string;
+	topology: Topology;
+	target: string;
+	paneId: string;
+	keepOpen: boolean;
+	initialBlocked: boolean;
+	feedNote?: string;
+}): string {
+	const parts = [`Despachado ${r.agent} en ${r.paneId} (task ${r.taskId} · ${r.topology} ${r.target}${r.keepOpen ? " · keepOpen" : ""}).`];
+	if (r.initialBlocked) {
+		parts.push("ATENCIÓN: el prompt inicial fue rechazado con agent_blocked — el agente espera aprobación o input en su pane; decídelo ahí. Recibirás sus eventos igualmente.");
+	} else {
+		parts.push("Recibirás el resultado como evento; sigue con tu trabajo.");
+	}
+	if (r.keepOpen) parts.push("keepOpen: el pane queda abierto tras cada settle; ciérralo con herdr_close.");
+	if (r.feedNote) parts.push(`⚠ ${r.feedNote}`);
+	return parts.join(" ");
+}
