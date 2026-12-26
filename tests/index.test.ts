@@ -1,9 +1,10 @@
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import extension, { NOTIFICATION_TYPE } from "../index.ts";
+import { allConfigKeys } from "../src/config.ts";
 import { HerdrUnavailableError } from "../src/errors.ts";
 import { socketTransport, type Transport } from "../src/transport/socket.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
@@ -25,20 +26,30 @@ interface Sent {
 
 type Handler = (event: unknown, ctx: unknown) => Promise<void> | void;
 
+export interface RegisteredCommand {
+	name: string;
+	description: string;
+	handler: (args: string, ctx: unknown) => Promise<void>;
+	getArgumentCompletions?: (argumentPrefix: string) => { value: string; label: string }[] | null;
+}
+
 /** Structural stand-in for the pi API surface this extension uses. */
 function fakePi() {
 	const tools = new Map<string, Registered>();
+	const commands = new Map<string, RegisteredCommand>();
 	const handlers = new Map<string, Handler>();
 	const sent: { message: Sent; options: { triggerTurn?: boolean } | undefined }[] = [];
 	const sendMessage = vi.fn((message: Sent, options?: { triggerTurn?: boolean }) => void sent.push({ message, options }));
 	const pi = {
 		registerTool: (tool: Registered) => void tools.set(tool.name, tool),
+		registerCommand: (name: string, options: Omit<RegisteredCommand, "name">) => void commands.set(name, { name, ...options }),
 		on: (event: string, handler: Handler) => void handlers.set(event, handler),
 		sendMessage,
 	};
 	return {
 		pi: pi as unknown as ExtensionAPI,
 		tools,
+		commands,
 		sent,
 		sendMessage,
 		async emit(event: "session_start" | "session_shutdown"): Promise<void> {
@@ -108,6 +119,8 @@ describe("extension glue", () => {
 		expect(properties.skills?.anyOf?.map((v) => v.type)).toEqual(["boolean", "array"]);
 		expect(properties.skills).toMatchObject({ anyOf: [{ type: "boolean" }, { type: "array" }] });
 		expect(properties.extensions?.description).toMatch(/integración de estado de herdr y esta misma extensión/);
+		expect([...f.commands.keys()]).toEqual(["herdr"]);
+		expect(f.commands.get("herdr")?.description).toMatch(/herdr_dispatch/);
 		const close = f.tools.get("herdr_close")!;
 		expect(close.parameters.$id).toBe("HerdrCloseParams");
 		expect(close.parameters.required).toEqual(["targets"]);
@@ -319,5 +332,133 @@ describe("extension glue: dispatch lifecycle end to end", () => {
 		expect(fake.requests.filter((r) => r.method === "tab.close")).toHaveLength(1);
 		await f.emit("session_shutdown");
 		expect(fake.requests.filter((r) => r.method === "tab.close")).toHaveLength(1);
+	});
+});
+
+describe("extension glue: /herdr (config defaults)", () => {
+	const CONFIG_PATH = join(AGENT_DIR, "extensions-config", "herdr-tools.json");
+	afterEach(() => rmSync(join(AGENT_DIR, "extensions-config"), { recursive: true, force: true }));
+
+	/** Runs `/herdr <args>` against a fresh extension instance and returns what it notified. */
+	async function herdr(args: string, env: Record<string, string> = {}): Promise<{ notices: [string, string][]; f: ReturnType<typeof fakePi> }> {
+		const f = fakePi();
+		extension(f.pi, { env: { HOME: "/home/kx", ...env }, ...AGENT });
+		const notices: [string, string][] = [];
+		await f.commands.get("herdr")!.handler(args, { ui: { notify: (message: string, type: string) => notices.push([type, message]) } });
+		return { notices, f };
+	}
+
+	it("/herdr sin args → la config efectiva con su origen, el path del fichero y los comandos (notify info)", async () => {
+		const { notices } = await herdr("");
+		expect(notices).toHaveLength(1);
+		const [type, text] = notices[0]!;
+		expect(type).toBe("info");
+		expect(text.split("\n")).toEqual([
+			"herdr-tools — defaults de herdr_dispatch (param de la tool > config > builtin):",
+			"  skills              false (builtin)",
+			"  extensions          false (builtin)",
+			"  topology            tab (builtin)",
+			"  kind                pi (builtin)",
+			"  keepOpen            false (builtin)",
+			"  worktree            false (builtin)",
+			"  contextFiles        false (builtin)",
+			"  appendSystemPrompt  (ausente) (builtin)",
+			"  tiers.frontier      model (ausente) (builtin) · thinking high (builtin)",
+			"  tiers.standard      model (ausente) (builtin) · thinking (ausente) (builtin)",
+			"  tiers.fast          model (ausente) (builtin) · thinking low (builtin)",
+			"",
+			`  fichero             ${CONFIG_PATH}`,
+			"",
+			"Comandos:",
+			"  /herdr config <key> <valor>    e.g. /herdr config topology pane · /herdr config skills a,b · /herdr config tiers.fast.model provider/id",
+			"  /herdr config reset [key]      vuelve a builtin (todo, si no hay key)",
+		]);
+	});
+
+	it("fijar una key válida → persistida en el fichero y el SIGUIENTE despacho la usa (topology pane → pane.split); un topology explícito gana", async () => {
+		const set = await herdr("config topology pane");
+		expect(set.notices).toEqual([["info", "herdr-tools: topology = pane (config) — afecta al siguiente despacho"]]);
+		expect(JSON.parse(readFileSync(CONFIG_PATH, "utf8"))).toEqual({ topology: "pane" });
+		// the same session sees it right away: the config is read on every dispatch
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake);
+		await f.emit("session_start");
+		const result = await f.tools.get("herdr_dispatch")!.execute("c1", { task: "uno dos tres" });
+		expect(fake.requests.find((r) => r.method === "pane.split")?.params).toEqual({ direction: "right", cwd: "/tmp", target_pane_id: "w1:p1", focus: false });
+		expect(fake.requests.some((r) => r.method === "tab.create")).toBe(false);
+		expect((result.details as { tabId: string }).tabId).toBe("w1:t1");
+		const explicit = await f.tools.get("herdr_dispatch")!.execute("c2", { task: "cuatro cinco seis", topology: "tab" });
+		expect((explicit.details as { tabId: string }).tabId).toBe("w1:t2");
+		const shown = await herdr("");
+		expect(shown.notices[0]?.[1]).toContain("  topology            pane (config)");
+		await f.emit("session_shutdown");
+	});
+
+	it("key anidada (tiers.fast.model) → escrita como objeto y usada por tier fast; una lista (skills a,b) → array", async () => {
+		await herdr("config tiers.fast.model zai/glm-5.3-flash");
+		await herdr("config skills triage, writing-specs");
+		expect(JSON.parse(readFileSync(CONFIG_PATH, "utf8"))).toEqual({ tiers: { fast: { model: "zai/glm-5.3-flash" } }, skills: ["triage", "writing-specs"] });
+		const shown = await herdr("");
+		expect(shown.notices[0]?.[1]).toContain("  tiers.fast          model zai/glm-5.3-flash (config) · thinking low (builtin)");
+		expect(shown.notices[0]?.[1]).toContain("  skills              [triage, writing-specs] (config)");
+	});
+
+	it("key inválida → error con las válidas; valor inválido → error con las opciones; falta el valor → error con las opciones; nada escrito", async () => {
+		const badKey = await herdr("config backend herdr");
+		expect(badKey.notices).toEqual([["error", `herdr-tools: key desconocida "backend" (${allConfigKeys().join(", ")})`]]);
+		const badValue = await herdr("config topology window");
+		expect(badValue.notices).toEqual([["error", "herdr-tools: valor \"window\" no válido para topology — debe ser uno de tab|pane|workspace"]]);
+		const noValue = await herdr("config keepOpen");
+		expect(noValue.notices).toEqual([["error", "herdr-tools: falta el valor de keepOpen — true | false"]]);
+		const badSub = await herdr("reset topology");
+		expect(badSub.notices).toEqual([["error", 'herdr-tools: subcomando desconocido "reset" (config)']]);
+		const badTierKey = await herdr("config tiers.turbo.model x");
+		expect(badTierKey.notices[0]?.[1]).toMatch(/^herdr-tools: key desconocida "tiers\.turbo\.model" \(/);
+		expect(existsSync(CONFIG_PATH)).toBe(false); // nothing was written
+	});
+
+	it("reset con key → solo esa key vuelve a builtin; reset sin key → fichero vaciado (todo builtin)", async () => {
+		await herdr("config topology pane");
+		await herdr("config keepOpen true");
+		await herdr("config tiers.fast.thinking off");
+		expect(JSON.parse(readFileSync(CONFIG_PATH, "utf8"))).toEqual({ topology: "pane", keepOpen: true, tiers: { fast: { thinking: "off" } } });
+		const resetOne = await herdr("config reset topology");
+		expect(resetOne.notices).toEqual([["info", "herdr-tools: topology vuelto a builtin — afecta al siguiente despacho"]]);
+		expect(JSON.parse(readFileSync(CONFIG_PATH, "utf8"))).toEqual({ keepOpen: true, tiers: { fast: { thinking: "off" } } });
+		const resetLeaf = await herdr("config reset tiers.fast.thinking");
+		expect(JSON.parse(readFileSync(CONFIG_PATH, "utf8"))).toEqual({ keepOpen: true }); // the empty fast/tiers objects are pruned
+		const resetAll = await herdr("config reset");
+		expect(resetAll.notices).toEqual([["info", "herdr-tools: config vaciada (todo builtin) — afecta al siguiente despacho"]]);
+		expect(JSON.parse(readFileSync(CONFIG_PATH, "utf8"))).toEqual({});
+		const shown = await herdr("");
+		expect(shown.notices[0]?.[1]).toContain("  topology            tab (builtin)");
+	});
+
+	it("config con problemas: aviso visible UNA vez por sesión (sin turno), al arrancar; un despacho posterior no lo repite; la config rota se ignora", async () => {
+		mkdirSync(join(AGENT_DIR, "extensions-config"), { recursive: true });
+		writeFileSync(CONFIG_PATH, JSON.stringify({ topology: "pane", backend: "auto" }));
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake);
+		await f.emit("session_start");
+		expect(f.sent.map((s) => s.message.content)).toEqual(["herdr-tools: config con problemas — backend: clave desconocida — se ignora"]);
+		expect(f.sent[0]?.message.display).toBe(true);
+		expect(f.sent[0]?.options?.triggerTurn).not.toBe(true);
+		await f.tools.get("herdr_dispatch")!.execute("c1", { task: "uno dos tres" });
+		expect(fake.requests.some((r) => r.method === "pane.split")).toBe(true); // the valid key applies
+		expect(f.sent).toHaveLength(1); // not repeated
+		await f.emit("session_shutdown");
+	});
+
+	it("completions cableadas: subcomando, keys, reset, valores (topology / kind / thinking / nombres instalados)", () => {
+		const f = fakePi();
+		extension(f.pi, { env: {}, ...AGENT });
+		const complete = (prefix: string) => f.commands.get("herdr")!.getArgumentCompletions!(prefix)?.map((c) => c.value) ?? null;
+		expect(complete("")).toEqual(["config "]);
+		expect(complete("config ")).toEqual(expect.arrayContaining(["reset ", "topology ", "tiers.fast.model "]));
+		expect(complete("config topology ")).toEqual(["tab", "pane", "workspace"]);
+		expect(complete("config kind ")).toEqual(["pi", "claude", "codex", "gemini", "cursor"]);
+		expect(complete("config tiers.fast.thinking ")).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+		expect(complete("config reset ")).toEqual(allConfigKeys());
+		expect(complete("config reset topology ")).toBeNull();
 	});
 });

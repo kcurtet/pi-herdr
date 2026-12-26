@@ -18,9 +18,24 @@
  * a dispatched agent's settle/blocked/gone must start a turn of an idle
  * orchestrator. Warnings never do.
  */
-import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionCommandContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { createClient, type HerdrClient } from "./src/client/herdr.ts";
+import {
+	allConfigKeys,
+	configCompletions,
+	configPaths,
+	configValueOptions,
+	formatConfigStatus,
+	formatValue,
+	loadConfig,
+	parseConfigKey,
+	parseConfigValue,
+	readRawConfig,
+	saveConfig,
+	withConfigValue,
+	withoutConfigKey,
+} from "./src/config.ts";
 import type { EventTransport } from "./src/transport/events.ts";
 import type { Transport } from "./src/transport/socket.ts";
 import { HerdrUnavailableError, withoutPrefix } from "./src/errors.ts";
@@ -33,6 +48,7 @@ import { STATUS_DEFAULT_LINES, STATUS_MAX_AGENT_READS, status } from "./src/inte
 import { createLifecycle, type LifecycleNotification } from "./src/lifecycle/lifecycle.ts";
 import { DispatchRegistry } from "./src/lifecycle/registry.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription } from "./src/state/feed.ts";
+import { listExtensionNames, listSkillNames } from "./src/piargs.ts";
 
 const StatusParams = Type.Object(
 	{
@@ -226,6 +242,16 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		pi.sendMessage({ customType: "herdr-tools-error", content, display: true });
 	}
 
+	/** What the config file has to say (unknown keys, migration…) is shown once per session, never as a turn. */
+	const shownConfigWarnings = new Set<string>();
+	function warnConfig(warnings: string[]): void {
+		for (const w of warnings) {
+			if (shownConfigWarnings.has(w)) continue;
+			shownConfigWarnings.add(w);
+			warn(`herdr-tools: config con problemas — ${w}`);
+		}
+	}
+
 	/** After a successful tool call: the tool's result always stands; a refused subscription is a warning. */
 	async function rearmFeed(): Promise<void> {
 		try {
@@ -236,6 +262,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	}
 
 	pi.on("session_start", async () => {
+		warnConfig(loadConfig({ agentDir }).warnings);
 		try {
 			await client.ensureAvailable();
 		} catch (err) {
@@ -327,6 +354,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		parameters: DispatchParams,
 		async execute(_id, params) {
 			const result = await dispatch(client, params, { env, cwd, agentDir, selfExtension, registry, lifecycle, feed });
+			warnConfig(result.configWarnings);
 			return { content: [{ type: "text", text: result.text }], details: dispatchDetails(result) };
 		},
 	});
@@ -385,6 +413,59 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		},
 	});
 
+	// /herdr (spec §8): the dispatch defaults — see them, set one, reset one or all. Pure logic in config.ts.
+	const { path: configPath } = configPaths(agentDir);
+	const resourceNames = () => ({ skillNames: listSkillNames(piResources), extensionNames: listExtensionNames(piResources) });
+	pi.registerCommand("herdr", {
+		description: "Defaults de herdr_dispatch: ver la config efectiva, fijar una key (/herdr config <key> <valor>) o volver a builtin (/herdr config reset [key])",
+		getArgumentCompletions: (argumentPrefix) => configCompletions(argumentPrefix, resourceNames()),
+		handler: async (args, ctx: ExtensionCommandContext) => {
+			const notify = (message: string, type: "info" | "error"): void => ctx.ui.notify(message, type);
+			const parts = args.trim().split(/\s+/).filter(Boolean);
+			if (parts.length === 0 || (parts.length === 1 && parts[0] === "config")) {
+				notify(formatConfigStatus(loadConfig({ agentDir })), "info");
+				return;
+			}
+			if (parts[0] !== "config") {
+				notify(`herdr-tools: subcomando desconocido "${parts[0]}" (config)`, "error");
+				return;
+			}
+			if (parts[1] === "reset") {
+				const key = parts[2];
+				if (key === undefined) {
+					saveConfig(configPath, {});
+					notify("herdr-tools: config vaciada (todo builtin) — afecta al siguiente despacho", "info");
+					return;
+				}
+				const parsed = parseConfigKey(key);
+				if (!parsed) {
+					notify(`herdr-tools: key desconocida "${key}" (${allConfigKeys().join(", ")})`, "error");
+					return;
+				}
+				saveConfig(configPath, withoutConfigKey(readRawConfig(configPath), parsed));
+				notify(`herdr-tools: ${key} vuelto a builtin — afecta al siguiente despacho`, "info");
+				return;
+			}
+			const key = parseConfigKey(parts[1] ?? "");
+			if (!key) {
+				notify(`herdr-tools: key desconocida "${parts[1]}" (${allConfigKeys().join(", ")})`, "error");
+				return;
+			}
+			const raw = parts.slice(2).join(" ");
+			if (!raw) {
+				const options = configValueOptions(key, resourceNames());
+				notify(`herdr-tools: falta el valor de ${key.key} — ${options.length > 0 ? options.join(" | ") : "texto libre"}`, "error");
+				return;
+			}
+			const value = parseConfigValue(key, raw);
+			if (!value.ok) {
+				notify(`herdr-tools: valor "${raw}" no válido para ${key.key} — ${value.why}`, "error");
+				return;
+			}
+			saveConfig(configPath, withConfigValue(readRawConfig(configPath), key, value.value));
+			notify(`herdr-tools: ${key.key} = ${formatValue(value.value)} (config) — afecta al siguiente despacho`, "info");
+		},
+	});
 }
 
 /** What a notification carries besides its text: a dispatch's agent and state, or the watch it belongs to (#35). */
