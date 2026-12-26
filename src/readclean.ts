@@ -43,8 +43,10 @@ const SIGNALS: RegExp[] = [
 	/\bmonth:\d+\/\d+/, // month:1000/1000 (statusline custom: ventana de uso)
 ];
 
-/** Etiqueta exacta del TUI de pi, siempre chrome (fixtures vivos 0.9.5). */
-const UI_LABEL = /^Thinking blocks: (?:hidden|shown)$/;
+/** Etiquetas exactas del TUI de pi, siempre chrome (fixtures vivos 0.9.5):
+ * "Thinking blocks: hidden|shown" y el placeholder "Thinking..." de un bloque de
+ * razonamiento colapsado (visto en la salida de settle de un pi despachado). */
+const UI_LABEL = /^(?:Thinking blocks: (?:hidden|shown)|Thinking(?:\.\.\.|…))$/;
 
 /** Radio (líneas) en el que buscar una marca que avale el chrome. */
 const CHROME_RADIUS = 3;
