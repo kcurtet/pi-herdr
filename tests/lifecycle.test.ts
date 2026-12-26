@@ -62,6 +62,15 @@ function harness(server: FakeHerdr, opts: { reconnectDelaysMs?: number[] } = {})
 	};
 }
 
+/** Polls `check` every 10 ms until it holds (≤ 2 s): an observable condition, never a fixed sleep. */
+async function waitUntil(check: () => boolean, what = "condition"): Promise<void> {
+	const deadline = Date.now() + 2000;
+	while (!check()) {
+		if (Date.now() > deadline) throw new Error(`timeout waiting for ${what}`);
+		await new Promise((r) => setTimeout(r, 10));
+	}
+}
+
 /** Creates a tab in the fake, registers a dispatch on its pane like `herdr_dispatch` does. */
 async function dispatchedTab(h: Harness, opts: { name?: string; keepOpen?: boolean } = {}): Promise<{ name: string; paneId: string; tabId: string }> {
 	const name = opts.name ?? "t-uno";
@@ -313,6 +322,31 @@ describe("lifecycle: feed", () => {
 		fake.setStatus(d.paneId, "done");
 		await h.until(1);
 		expect(h.notes[0]?.kind).toBe("settled");
+	});
+
+	it("handshake rejected (a watched pane vanished while disconnected — herdr rejects the WHOLE request) → snapshot re-read, `gone`, resubscribed with the fresh set; the feed never dies", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake, { reconnectDelaysMs: [20, 20] });
+		await h.feed.start();
+		const d = await dispatchedTab(h);
+		await h.settled();
+		const subscribes = () => fake!.requests.filter((r) => r.method === "events.subscribe").length;
+		const before = subscribes();
+		fake.dropSubscriptions();
+		fake.removePane(d.paneId); // vanished while disconnected: no event reaches this session
+		await waitUntil(() => h.feed.state === "subscribed" && subscribes() >= before + 2, "the fresh subscription");
+		expect(h.notes.map((n) => n.kind)).toEqual(["gone"]);
+		expect(h.registry.get(d.name)?.status).toBe("closed");
+		expect(fake.subscriptions).toHaveLength(1);
+		expect(fake.subscriptions[0].some((s) => s.pane_id === d.paneId)).toBe(false);
+		expect(fake.requests.some((r) => r.method === "tab.close")).toBe(false); // gone never closes
+		// and the feed is alive for the remaining dispatches
+		const other = await dispatchedTab(h, { name: "t-dos" });
+		fake.setStatus(other.paneId, "working");
+		await h.settled();
+		fake.setStatus(other.paneId, "done");
+		await h.until(2);
+		expect(h.notes[1]?.kind).toBe("settled");
 	});
 
 	it("`events_lost` (error reply with the subscription id, then the connection closes — socket-api.mdx) → resubscribe + fresh read", async () => {

@@ -550,6 +550,14 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			}
 			subs.push(type === "pane.agent_status_changed" || PER_PANE_EVENT_KINDS.has(type) ? { type, pane_id: String(raw?.pane_id) } : { type });
 		}
+		// Docs (socket-api): "if any referenced pane does not exist, Herdr rejects the entire request" —
+		// the other entries are NOT subscribed; the client must refresh the pane list and retry.
+		const missing = subs.find((s) => s.pane_id !== undefined && !state.snapshot.panes.some((p) => p.pane_id === s.pane_id));
+		if (missing) {
+			reply({ error: { code: "not_found", message: "pane not found" } });
+			sock.end();
+			return;
+		}
 		reply({ result: { type: "subscription_started" } });
 		subscribers.add({ sock, subscriptions: subs });
 		subscriberIds.set(sock, req.id);

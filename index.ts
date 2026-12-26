@@ -145,9 +145,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	const feed = createInvalidationFeed({
 		client,
 		subscriptions: () => [...GLOBAL_SUBSCRIPTIONS, ...lifecycle.watchedPaneIds().map(statusSubscription)],
-		onInvalidate: () => {
-			lifecycle.invalidate().catch((err: unknown) => warn(`herdr-tools: vigilancia de despachos con problemas — ${withoutPrefix(err)}`));
-		},
+		// Returns the promise: the feed awaits it when recovering from a rejected handshake.
+		onInvalidate: () => lifecycle.invalidate().catch((err: unknown) => warn(`herdr-tools: vigilancia de despachos con problemas — ${withoutPrefix(err)}`)),
 	});
 	lifecycle.attach(feed);
 

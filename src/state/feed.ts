@@ -11,9 +11,12 @@
  * subscription set is rebuilt on every (re)connect and reconnected whenever it
  * changes (`refresh()` after a dispatch is registered or closed).
  *
- * A subscription that dies is reopened with a bounded backoff; when the attempts
- * are exhausted the feed is `dead` and stays quiet — no retry loop against a
- * herdr that does not answer. The next successful tool call calls
+ * A subscription that dies is reopened with a bounded backoff; a REJECTED handshake
+ * (a watched pane vanished while disconnected: herdr rejects the whole request)
+ * re-reads the snapshot FIRST — the lifecycle drops gone panes from the set — and
+ * then retries with the same backoff, so a stale set never kills the feed. When
+ * the attempts are exhausted the feed is `dead` and stays quiet — no retry loop
+ * against a herdr that does not answer. Every successful tool call calls
  * `ensureRunning()` and the feed starts over.
  */
 import type { HerdrClient } from "../client/herdr.ts";
@@ -48,8 +51,8 @@ export interface FeedOptions {
 	client: HerdrClient;
 	/** The subscription set right now (global kinds + one status entry per watched pane). */
 	subscriptions: () => Subscription[];
-	/** Debounced signal: read the snapshot again. */
-	onInvalidate: (signal: string) => void;
+	/** Debounced signal: read the snapshot again. May return a promise (awaited by the handshake-rejection recovery). */
+	onInvalidate: (signal: string) => void | Promise<void>;
 	debounceMs?: number;
 	reconnectDelaysMs?: number[];
 }
@@ -78,6 +81,8 @@ export function createInvalidationFeed(opts: FeedOptions): InvalidationFeed {
 	let attempt = 0;
 	let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 	let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+	/** A rejected handshake is being recovered (snapshot re-read in flight): `refresh()` must not open meanwhile. */
+	let recovering = false;
 
 	function invalidate(signal: string): void {
 		if (debounceTimer) return;
@@ -119,10 +124,30 @@ export function createInvalidationFeed(opts: FeedOptions): InvalidationFeed {
 			(err: unknown) => {
 				if (current?.conn !== conn) return handshake.resolve();
 				handshake.reject(err);
-				scheduleReconnect();
+				void resubscribeAfterRejection();
 			},
 		);
 		return promise;
+	}
+
+	/**
+	 * A rejected handshake may mean a stale set: a watched pane vanished while disconnected and
+	 * herdr rejects the WHOLE request, so retrying the same set would fail until `dead`. The
+	 * snapshot is re-read first (the lifecycle emits `gone` and drops the pane from the set), then
+	 * the normal backoff applies — a rejection for any other reason still exhausts its attempts.
+	 */
+	async function resubscribeAfterRejection(): Promise<void> {
+		recovering = true;
+		current = undefined;
+		state = "reconnecting";
+		try {
+			await opts.onInvalidate("handshake_rejected");
+		} catch {
+			// The lifecycle reports its own failures (onError); the retry goes on with the set it leaves.
+		} finally {
+			recovering = false;
+		}
+		scheduleReconnect();
 	}
 
 	/** Bounded backoff; a herdr that never answers leaves the feed `dead`, not looping. */
@@ -147,7 +172,7 @@ export function createInvalidationFeed(opts: FeedOptions): InvalidationFeed {
 		},
 		start: () => open(),
 		refresh() {
-			if (state === "idle" || state === "dead" || state === "stopped") return;
+			if (state === "idle" || state === "dead" || state === "stopped" || recovering) return;
 			if (current && current.key === JSON.stringify(opts.subscriptions())) return;
 			void open().catch(() => {});
 		},
