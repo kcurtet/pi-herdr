@@ -258,7 +258,10 @@ async function waitInteractive(client: HerdrClient, name: string, waitMs: number
 		const readiness = await readinessOf(client, name);
 		// Ready = herdr says so, or the agent is blocked at startup (alive, waiting for a human):
 		// then the prompt is refused with `agent_blocked` and the dispatch stays live (§5.1).
-		if (readiness.kind === "agent" && (readiness.agent.interactive_ready === true || readiness.agent.agent_status === "blocked")) return readiness.agent;
+		// A pending launch that reports `blocked` is NOT blocked for real: keep polling.
+		const agent = readiness.kind === "agent" ? readiness.agent : undefined;
+		const ready = agent?.interactive_ready === true || (agent?.agent_status === "blocked" && agent.launch_pending !== true);
+		if (agent && ready) return agent;
 		if (Date.now() + READY_POLL_MS > deadline) throw await notInteractive(client, name, waitMs, readiness);
 		await new Promise((resolve) => setTimeout(resolve, READY_POLL_MS));
 	}

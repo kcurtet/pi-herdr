@@ -310,6 +310,19 @@ describe("herdr_dispatch: rollback", () => {
 		expect(r.registry.live()).toEqual([]);
 	});
 
+	it("launch_pending + status blocked → NOT ready (a pending launch is not blocked for real): keeps polling until the deadline, zero prompts, rollback", async () => {
+		fake = await startFakeHerdr();
+		fake.holdLaunch(); // never clears launch_pending
+		fake.on("agent.get", (req) => ({ result: { type: "agent_info", agent: { pane_id: "w1:p3", name: req.params.target, agent: "pi", agent_status: "blocked", launch_pending: true, interactive_ready: false } } }));
+		const r = rig(fake, {}, { readyWaitMs: 300 });
+		await expect(r.run({ task: "uno dos tres" })).rejects.toThrow(
+			/^herdr-tools: herdr_dispatch rollback \(tab w1:t2\) — herdr_dispatch agent\.start — uno-dos-tres no quedó interactivo en 300 ms — agent\.get: agent_status=blocked launch_pending=true interactive_ready=false; agent\.explain:/,
+		);
+		expect(fake.requests.some((q) => q.method === "agent.prompt")).toBe(false);
+		expect(fake.requests.filter((q) => q.method === "agent.get").length).toBeGreaterThanOrEqual(2);
+		expect(r.registry.live()).toEqual([]);
+	});
+
 	it("agent.prompt → agent_not_ready (pi aún arrancando) → reintenta hasta que el agente está listo; agotado → rollback", async () => {
 		fake = await startFakeHerdr();
 		fake.failOnce("agent.prompt", { code: "agent_not_ready", message: "agent x is not an active named agent" });
