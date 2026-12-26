@@ -152,6 +152,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		subscriptions: () => [...GLOBAL_SUBSCRIPTIONS, ...lifecycle.watchedPaneIds().map(statusSubscription)],
 		// Returns the promise: the feed awaits it when recovering from a rejected handshake.
 		onInvalidate: () => lifecycle.invalidate().catch((err: unknown) => warn(`herdr-tools: vigilancia de despachos con problemas — ${withoutPrefix(err)}`)),
+		// A line the protocol does not promise: the stream stays up, the line is only reported.
+		onNotice: (reason) => warn(`herdr-tools: línea inesperada en la suscripción de eventos (ignorada) — ${reason}`),
 	});
 	lifecycle.attach(feed);
 

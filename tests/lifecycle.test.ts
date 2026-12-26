@@ -423,6 +423,36 @@ describe("lifecycle: feed", () => {
 		feed.stop();
 		expect(feed.state).toBe("stopped");
 	});
+
+	it("the backoff is earned back by STABILITY, not by a handshake: a herdr that accepts and dies at once spends its attempts; a subscription that lasts stableMs starts them over", async () => {
+		const conns: { kill: () => void }[] = [];
+		const events: EventTransport = {
+			open({ handlers }) {
+				conns.push({ kill: () => handlers.onClosed("herdr went away") });
+				return { started: Promise.resolve(), close: () => {} };
+			},
+		};
+		const client = createClient({ env: { ...IN_HERDR }, transport: { request: async () => ({ type: "pong", version: "0.9.5", protocol: 22 }) }, events });
+		const feed = createInvalidationFeed({ client, subscriptions: () => GLOBAL_SUBSCRIPTIONS, onInvalidate: () => {}, reconnectDelaysMs: [5, 5], stableMs: 100 });
+		await feed.start();
+		expect(feed.state).toBe("subscribed");
+		// Every handshake succeeds but no subscription lasts: the attempts add up.
+		for (let i = 0; i < 2; i++) {
+			conns.at(-1)!.kill();
+			await waitUntil(() => conns.length === i + 2, `reconnect ${i + 1}`);
+		}
+		expect(feed.state).toBe("subscribed");
+		// The only way to get the two attempts back is to stay up for stableMs (100 ms here).
+		await new Promise((r) => setTimeout(r, 150));
+		for (let i = 2; i < 4; i++) {
+			conns.at(-1)!.kill();
+			await waitUntil(() => conns.length === i + 2, `reconnect ${i + 1}`);
+		}
+		conns.at(-1)!.kill();
+		await waitUntil(() => feed.state === "dead", "dead once the earned-back attempts are spent");
+		expect(conns).toHaveLength(5); // 1 + 2 + 2: no attempt forgiven without stability, two earned back
+		feed.stop();
+	});
 });
 
 describe("lifecycle: close and shutdown", () => {

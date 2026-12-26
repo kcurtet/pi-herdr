@@ -17,7 +17,9 @@
  * then retries with the same backoff, so a stale set never kills the feed. When
  * the attempts are exhausted the feed is `dead` and stays quiet — no retry loop
  * against a herdr that does not answer. Every successful tool call calls
- * `ensureRunning()` and the feed starts over.
+ * `ensureRunning()` and the feed starts over. The attempts are also earned back
+ * by a subscription that stays up (`STABLE_SUBSCRIPTION_MS`) — never by a bare
+ * handshake, so a herdr that accepts and dies at once still runs out of attempts.
  */
 import type { HerdrClient } from "../client/herdr.ts";
 import type { Subscription } from "../herdr-types.ts";
@@ -27,6 +29,9 @@ export const INVALIDATE_DEBOUNCE_MS = 50;
 
 /** Reconnect backoff; after the last one the feed is dead until a tool call succeeds. */
 export const RECONNECT_DELAYS_MS = [250, 500, 1000, 2000];
+
+/** A subscription that stays up this long proves herdr is back: the backoff starts over. */
+export const STABLE_SUBSCRIPTION_MS = 30_000;
 
 /** Global kinds: everything that can add, move or remove a pane (spec §6.2). */
 export const GLOBAL_SUBSCRIPTIONS: Subscription[] = [
@@ -55,6 +60,10 @@ export interface FeedOptions {
 	onInvalidate: (signal: string) => void | Promise<void>;
 	debounceMs?: number;
 	reconnectDelaysMs?: number[];
+	/** How long a subscription must stay up before the backoff is earned back. */
+	stableMs?: number;
+	/** A line herdr pushed that the protocol does not promise: reported, never acted upon. */
+	onNotice?: (reason: string) => void;
 }
 
 export interface InvalidationFeed {
@@ -76,10 +85,12 @@ interface Handshake {
 export function createInvalidationFeed(opts: FeedOptions): InvalidationFeed {
 	const debounceMs = opts.debounceMs ?? INVALIDATE_DEBOUNCE_MS;
 	const delays = opts.reconnectDelaysMs ?? RECONNECT_DELAYS_MS;
+	const stableMs = opts.stableMs ?? STABLE_SUBSCRIPTION_MS;
 	let state: FeedState = "idle";
 	let current: { conn: ReturnType<HerdrClient["subscribe"]>; key: string } | undefined;
 	let attempt = 0;
 	let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+	let stableTimer: ReturnType<typeof setTimeout> | undefined;
 	let debounceTimer: ReturnType<typeof setTimeout> | undefined;
 	/** A rejected handshake is being recovered (snapshot re-read in flight): `refresh()` must not open meanwhile. */
 	let recovering = false;
@@ -104,6 +115,7 @@ export function createInvalidationFeed(opts: FeedOptions): InvalidationFeed {
 		const conn = opts.client.subscribe(subs, {
 			onEvent: (event) => invalidate(event.event),
 			onClosed: () => scheduleReconnect(),
+			onNotice: (reason) => opts.onNotice?.(reason),
 		});
 		current = { conn, key };
 		let handshake!: Handshake;
@@ -115,7 +127,11 @@ export function createInvalidationFeed(opts: FeedOptions): InvalidationFeed {
 		conn.started.then(
 			() => {
 				if (current?.conn !== conn) return handshake.resolve();
-				attempt = 0;
+				// Earned back by stability (cleared the moment the connection dies), not by this handshake.
+				stableTimer ??= setTimeout(() => {
+					attempt = 0;
+					stableTimer = undefined;
+				}, stableMs);
 				state = "subscribed";
 				// Whatever happened while disconnected is caught by a fresh read.
 				invalidate("subscription_started");
@@ -153,6 +169,8 @@ export function createInvalidationFeed(opts: FeedOptions): InvalidationFeed {
 	/** Bounded backoff; a herdr that never answers leaves the feed `dead`, not looping. */
 	function scheduleReconnect(): void {
 		if (state === "stopped" || reconnectTimer) return;
+		clearTimeout(stableTimer);
+		stableTimer = undefined;
 		current = undefined;
 		if (attempt >= delays.length) {
 			state = "dead";
@@ -192,8 +210,10 @@ export function createInvalidationFeed(opts: FeedOptions): InvalidationFeed {
 		stop() {
 			state = "stopped";
 			clearTimeout(reconnectTimer);
+			clearTimeout(stableTimer);
 			clearTimeout(debounceTimer);
 			reconnectTimer = undefined;
+			stableTimer = undefined;
 			debounceTimer = undefined;
 			current?.conn.close();
 			current = undefined;

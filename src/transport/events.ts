@@ -10,7 +10,10 @@
  *
  * After a successful handshake, the connection ending (herdr restarted, socket
  * dropped) fires `onClosed` exactly once. Reconnecting is the caller's policy
- * (src/state): this module only reports.
+ * (src/state): this module only reports. A line the protocol does not promise
+ * (not JSON, unknown shape) fails the handshake if it comes first; after it,
+ * the line is skipped and reported through `onNotice` — one weird line never
+ * kills a working stream.
  *
  * Verified live (herdr 0.9.5): a `pane.agent_status_changed` subscription without
  * `pane_id` is refused with `invalid_request — missing field `pane_id``; generic
@@ -20,7 +23,7 @@
 import { createConnection, type Socket } from "node:net";
 
 import { HerdrMethodError, HerdrToolsError, HerdrUnavailableError } from "../errors.ts";
-import { isRecord, peek, type EventEnvelope, type Subscription } from "../herdr-types.ts";
+import { isRecord, PEEK_CHARS, peek, type EventEnvelope, type Subscription } from "../herdr-types.ts";
 
 /** Handshake timeout: a herdr that does not answer `subscription_started` in time is not there. */
 export const SUBSCRIBE_TIMEOUT_MS = 15_000;
@@ -35,6 +38,8 @@ export interface EventStreamHandlers {
 	onEvent(event: EventEnvelope): void;
 	/** The connection ended after the handshake (never after our own `close()`). */
 	onClosed(reason: string): void;
+	/** A line the protocol does not promise, skipped: reported, never guessed at. */
+	onNotice?(reason: string): void;
 }
 
 export interface EventConnection {
@@ -121,11 +126,12 @@ function openStream(opts: StreamOptions): EventConnection {
 	}
 
 	function consume(line: string): void {
+		if (line.trim() === "") return;
 		let parsed: unknown;
 		try {
 			parsed = JSON.parse(line);
 		} catch {
-			return drop(`línea no es JSON: ${line.slice(0, 120)}`);
+			return notPromised(`línea no es JSON: ${line.slice(0, PEEK_CHARS)}`);
 		}
 		if (isRecord(parsed) && parsed.id === id) {
 			// Documented shape of `events_lost` (socket-api.mdx): an error reply with OUR id on the
@@ -144,11 +150,17 @@ function openStream(opts: StreamOptions): EventConnection {
 			return;
 		}
 		const event = parseEvent(parsed);
-		if (!event) return drop(`línea no reconocida: ${peek(parsed)}`);
+		if (!event) return notPromised(`línea no reconocida: ${peek(parsed)}`);
 		if (streaming) opts.handlers.onEvent(event);
 	}
 
-	/** A line the protocol does not promise: fail the handshake or end the stream, never guess. */
+	/** A line the protocol does not promise: fails the handshake if it comes first, else a notice. */
+	function notPromised(reason: string): void {
+		if (!handshakeDone) drop(reason);
+		else opts.handlers.onNotice?.(reason);
+	}
+
+	/** `events_lost` or a malformed handshake reply: the stream ends (the caller resubscribes). */
 	function drop(reason: string): void {
 		if (!handshakeDone) finishHandshake(HerdrToolsError.validation(METHOD_LABEL, reason));
 		else {

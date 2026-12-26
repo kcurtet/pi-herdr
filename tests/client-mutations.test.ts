@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { HerdrMethodError } from "../src/errors.ts";
@@ -209,5 +213,48 @@ describe("subscription connection (events.subscribe on a long-lived connection)"
 			handlers: { onEvent: () => {}, onClosed: () => {} },
 		});
 		await expect(conn.started).rejects.toThrow(/^herdr-tools: sin herdr \(socket .* inaccesible — ENOENT\)/);
+	});
+
+	it("after the handshake: empty lines, non-JSON and unknown lines are ignored (non-JSON/unknown reported as notices) — the stream stays up", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "herdr-raw-"));
+		const socketPath = join(dir, "herdr.sock");
+		const server: Server = createServer((sock) => {
+			let buffer = "";
+			sock.on("data", (chunk) => {
+				buffer += chunk.toString("utf8");
+				const end = buffer.indexOf("\n");
+				if (end < 0) return;
+				const request = JSON.parse(buffer.slice(0, end));
+				sock.write(`${JSON.stringify({ id: request.id, result: { type: "subscription_started" } })}\n`);
+				sock.write("\n");
+				sock.write("garbage\n");
+				sock.write(`${JSON.stringify({ type: "something_else", data: { a: 1 } })}\n`);
+				sock.write(`${JSON.stringify({ event: "tab_closed", data: { tab_id: "w1:t9" } })}\n`);
+			});
+		});
+		await new Promise<void>((resolve) => server.listen(socketPath, () => resolve()));
+		const notices: string[] = [];
+		const events: string[] = [];
+		const closed: string[] = [];
+		try {
+			const conn = socketEventTransport({ socketPath }).open({
+				subscriptions: [{ type: "tab.closed" }],
+				handlers: {
+					onEvent: (event) => events.push(event.event),
+					onClosed: (reason) => closed.push(reason),
+					onNotice: (reason) => notices.push(reason),
+				},
+			});
+			await conn.started;
+			const deadline = Date.now() + 2000;
+			while (events.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+			conn.close();
+			expect(events).toEqual(["tab_closed"]);
+			expect(notices).toEqual([`línea no es JSON: ${"garbage".slice(0, 80)}`, 'línea no reconocida: {"type":"something_else","data":{"a":1}}']);
+			expect(closed).toEqual([]);
+		} finally {
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
