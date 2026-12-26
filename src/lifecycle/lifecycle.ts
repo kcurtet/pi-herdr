@@ -26,28 +26,60 @@
  * either watches the agent again where it is now or — the agent is gone from
  * herdr — closes the record without a close call (there is nothing left to
  * close), running its pending worktree cleanup exactly once.
+ *
+ * Messaging (#40, spec §7) rides the same transitions. Messages herdr could not
+ * type (a blocked or launching receiver) wait in a queue per pane, and the pane
+ * is followed like any other: its next `idle|working` types them, in order — or
+ * the pane vanishes and they are dropped, which is said. An `interrupt: true`
+ * arms a grace: a settle inside it means the abort ended the turn without the
+ * queued message (`interrupted`, nothing closes), a new `working` — or a settle
+ * that verification finds still working — means the receiver took it.
  */
 import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
 import { closeTopology, targetAlreadyGone } from "../client/topology.ts";
-import { HerdrUnavailableError, withoutPrefix } from "../errors.ts";
+import { HerdrMethodError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, AgentStatus } from "../herdr-types.ts";
 import { lastCleanLines, rawWindowFor, READ_DEFAULT_LINES } from "../readclean.ts";
 import { type CloseOutcome, type DispatchRecord, DispatchRegistry } from "./registry.ts";
-import { blockedNotice, goneNotice, KEEP_OPEN_NOTE, NO_OUTPUT, settledNotice, unreadableOutput, watchBlockedNotice, WATCH_KEEP_NOTE, watchGoneNotice } from "./notify.ts";
+import { blockedNotice, droppedNotice, goneNotice, interruptedNotice, KEEP_OPEN_NOTE, NO_OUTPUT, queuedDeliveredNotice, settledNotice, unreadableOutput, watchBlockedNotice, WATCH_KEEP_NOTE, watchGoneNotice, watchInterruptedNotice } from "./notify.ts";
 import { diffSnapshot, isSettleCandidate, type LastStatus, type Transition } from "./transitions.ts";
 import { type Watch, watchHeader, WatchList } from "./watch.ts";
 import { guardedCleanup, type WorktreeCleanup } from "./worktree.ts";
+import { MessageQueue, type PendingMessage, type QueuedMessage } from "./queue.ts";
 
 export type DispatchNotification =
 	| { kind: "settled"; agent: string; state: AgentStatus; keepOpen: boolean; content: string }
 	| { kind: "blocked"; agent: string; content: string }
-	| { kind: "gone"; agent: string; content: string };
+	| { kind: "gone"; agent: string; content: string }
+	/** #40: an `interrupt: true` aborted the turn and it settled WITHOUT resuming the queued message; the dispatch stays live. */
+	| { kind: "interrupted"; agent: string; content: string };
 
 /** A watcher's notification (#35): the same kinds, addressed by its label; nothing of a dispatch's. */
-export type WatchNotification = { kind: "settled"; watch: Watch; state: AgentStatus; content: string } | { kind: "blocked" | "gone"; watch: Watch; content: string };
+export type WatchNotification = { kind: "settled"; watch: Watch; state: AgentStatus; content: string } | { kind: "blocked" | "gone" | "interrupted"; watch: Watch; content: string };
 
-/** Every notification the lifecycle emits: a dispatch's or a watcher's. */
-export type LifecycleNotification = DispatchNotification | WatchNotification;
+/** #40: a receiver that kept queued messages vanished — they are lost, and that is said. */
+export type DroppedNotification = { kind: "dropped"; agent: string; count: number; content: string };
+
+/** Every notification the lifecycle emits: a dispatch's, a watcher's, or the loss of queued messages. */
+export type LifecycleNotification = DispatchNotification | WatchNotification | DroppedNotification;
+
+/**
+ * How long an interrupted receiver has to show a new `working` before its settle counts as
+ * `interrupted` (#40, spec §7). The abort itself settles in well under a second (verified live);
+ * herdr's own `--wait` allows 5000 ms to observe `working` after a prompt.
+ */
+export const INTERRUPT_GRACE_MS = 5_000;
+
+/** herdr's codes for "this prompt was not typed": the message stays in the queue. */
+const NOT_FREE = new Set(["agent_blocked", "agent_not_ready"]);
+
+/** What became of a receiver's queued messages when delivery was tried. */
+export interface QueuedDelivery {
+	/** Typed into the receiver's pane, in order. */
+	delivered: QueuedMessage[];
+	/** Still waiting: herdr refused the first of them (`agent_blocked`, `agent_not_ready`) or could not be reached. */
+	stayed: QueuedMessage[];
+}
 
 /** What one `reconcile` did to the live records it found. */
 export interface ReconcileReport {
@@ -77,6 +109,14 @@ export interface LifecycleDeps {
 	 * agent gone — before anything is closed; `removed` means the workspace went with it.
 	 */
 	cleanupWorktree?: (record: DispatchRecord) => Promise<WorktreeCleanup>;
+	/** Messages waiting for a receiver that could not take them (#40); default: an empty in-memory queue. */
+	queue?: MessageQueue;
+	/** Turn-less notices (a queued message was delivered): shown to the user, never a turn. */
+	onNotice?: (content: string) => void;
+	/** The clock of the interrupt grace (#40); tests inject it. */
+	now?: () => number;
+	/** The interrupt grace (#40); tests shorten it. */
+	interruptGraceMs?: number;
 }
 
 export interface RegisterInput {
@@ -119,6 +159,25 @@ export interface DispatchLifecycle {
 	unwatchAll(): Watch[];
 	/** The watches, in the order they were added (herdr_status marks them). */
 	watches(): Watch[];
+	/**
+	 * `herdr_send` to a receiver that could not take the message (#40): it waits in the queue until the
+	 * receiver's next `idle|working` (watched from now on: delivery rides its transitions) — or the
+	 * next call that finds it free (`deliverQueued`). `status` is the state herdr just verified.
+	 */
+	queue(input: { message: PendingMessage; status: AgentStatus }): void;
+	/**
+	 * The receiver of an `interrupt: true` (#40): its next settle counts as `interrupted` unless a new
+	 * `working` shows up within the grace. Armed only when this session watches the pane (a dispatch
+	 * or a watch) — otherwise no event would ever come of it; the caller says so.
+	 */
+	armInterrupt(paneId: string): boolean;
+	/** Whether a dispatch or a watch of this session watches that pane. */
+	isWatched(paneId: string): boolean;
+	/**
+	 * Delivers what waits for that receiver, in order, while herdr accepts the prompts (#40): the
+	 * tool calls that just found it free use it, so a receiver nobody watches gets its queue too.
+	 */
+	deliverQueued(paneId: string): Promise<QueuedDelivery>;
 }
 
 export interface WatchInput {
@@ -129,6 +188,11 @@ export interface WatchInput {
 
 export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 	const { client, registry } = deps;
+	const queue = deps.queue ?? new MessageQueue();
+	const now = deps.now ?? Date.now;
+	const graceMs = deps.interruptGraceMs ?? INTERRUPT_GRACE_MS;
+	/** Panes with an interrupt grace armed (#40): when it ends. */
+	const graces = new Map<string, number>();
 	const last: LastStatus = new Map();
 	const watches = new WatchList();
 	const settleLines = deps.settleLines ?? READ_DEFAULT_LINES;
@@ -137,8 +201,67 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 	let cycle: Promise<void> | undefined;
 	let dirty = false;
 
+	/** Panes this session follows: live dispatches, watches, and receivers with queued messages (#40). */
 	function watchedPaneIds(): string[] {
-		return [...registry.live().map((r) => r.paneId), ...watches.all().map((w) => w.paneId)];
+		return [...registry.live().map((r) => r.paneId), ...watches.all().map((w) => w.paneId), ...queue.panes()];
+	}
+
+	function isWatched(paneId: string): boolean {
+		return watches.get(paneId) !== undefined || registry.byPane(paneId).length > 0;
+	}
+
+	/** A message the receiver could not take (#40): queued, the pane watched from its verified status. */
+	function queueMessage(input: { message: PendingMessage; status: AgentStatus }): void {
+		const { message, status } = input;
+		queue.add({ ...message, queuedAt: now() });
+		if (!last.has(message.paneId)) last.set(message.paneId, status);
+		void deps.onWatchedChanged?.();
+	}
+
+	function armInterrupt(paneId: string): boolean {
+		if (!isWatched(paneId)) return false;
+		graces.set(paneId, now() + graceMs);
+		return true;
+	}
+
+	/**
+	 * What waited for that pane is typed now, in order, until herdr refuses one: `agent_blocked` /
+	 * `agent_not_ready` keep the rest queued (the receiver is not free after all), any other refusal
+	 * means there is no receiver to wait for (the messages are dropped, and it is said). A herdr that
+	 * cannot be reached keeps everything for the next try.
+	 */
+	async function deliverQueued(paneId: string): Promise<QueuedDelivery> {
+		const waiting = queue.take(paneId);
+		if (waiting.length === 0) return { delivered: [], stayed: [] };
+		const delivered: QueuedMessage[] = [];
+		const stayed: QueuedMessage[] = [];
+		/** The refusal that stopped the delivery, if any. */
+		const stopped: { err: unknown }[] = [];
+		for (const message of waiting) {
+			try {
+				await client.promptAgent({ target: message.target, text: message.text });
+				delivered.push(message);
+			} catch (err) {
+				stayed.push(...waiting.slice(delivered.length));
+				stopped.push({ err });
+				break;
+			}
+		}
+		const rest = waiting.length - delivered.length;
+		if (stopped.length > 0) {
+			const err: unknown = stopped[0].err;
+			if (err instanceof HerdrMethodError && !NOT_FREE.has(err.code)) {
+				// No receiver behind the target any more (agent gone, pane closed by hand): nothing will ever take them.
+				stayed.length = 0;
+				deps.emit({ kind: "dropped", agent: waiting[0].label, count: rest, content: droppedNotice(waiting[0].label, rest, withoutPrefix(err)) });
+			} else if (!(err instanceof HerdrUnavailableError)) {
+				deps.onError?.(err);
+			}
+		}
+		queue.putBack(paneId, stayed);
+		if (delivered.length > 0) deps.onNotice?.(queuedDeliveredNotice(delivered[0].label, delivered.map((m) => m.reason)));
+		if (queue.pending(paneId).length === 0) void deps.onWatchedChanged?.();
+		return { delivered, stayed };
 	}
 
 	function register({ record, initial }: RegisterInput): void {
@@ -279,16 +402,25 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		}
 	}
 
+	/**
+	 * One transition of a followed pane. Order of what may apply: a pane that vanished (its queued
+	 * messages are lost), the grace of an interrupt (#40: a settle inside it is `interrupted`, a new
+	 * `working` cancels it), a settle, then the queue (#40: `idle|working` takes what waited) and `blocked`.
+	 */
 	async function handle(transition: Transition): Promise<void> {
 		const records = registry.byPane(transition.paneId);
 		// A pane is never both (herdr_watch refuses own dispatches): one of the two is empty.
 		const watch = watches.get(transition.paneId);
-		if (records.length === 0 && !watch) {
+		const waiting = queue.pending(transition.paneId);
+		if (records.length === 0 && !watch && waiting.length === 0) {
 			last.delete(transition.paneId);
 			return;
 		}
 		if (transition.kind === "gone") {
 			last.delete(transition.paneId);
+			graces.delete(transition.paneId);
+			const lost = queue.take(transition.paneId);
+			if (lost.length > 0) deps.emit({ kind: "dropped", agent: lost[0].label, count: lost.length, content: droppedNotice(lost[0].label, lost.length, transition.reason) });
 			for (const rec of records) {
 				// No close (the pane is gone), but its worktree is still on disk: cleaned up conservatively.
 				const cleanup = await cleanupWorktreeOf(rec);
@@ -303,10 +435,17 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 			return;
 		}
 		const to = transition.to;
-		// Anti-blip (spec §6.3): a settle that closes something, or that a watch would report, is verified first.
-		// Verified through the pane's agent: a dispatch's name, else the watched agent's (its pane when unnamed).
+		// The grace of an `interrupt: true` (#40): a new `working` means the receiver took the queued
+		// message and the turn counts from there; a settle inside the grace means the abort ended the
+		// turn without it.
+		const grace = graces.get(transition.paneId);
+		if (to === "working") graces.delete(transition.paneId);
+		const inGrace = grace !== undefined && now() < grace;
+		// Anti-blip (spec §6.3): a settle that closes something, that a watch would report, or that
+		// an interrupt's grace must judge, is verified first. Verified through the pane's agent: a
+		// dispatch's name, else the watched agent's (its pane when unnamed).
 		const settling = isSettleCandidate(transition);
-		if (settling && (records.some((r) => !r.keepOpen) || watch)) {
+		if (settling && (records.some((r) => !r.keepOpen) || watch || inGrace)) {
 			const verified = await verify(records[0]?.agent ?? watch?.agent ?? transition.paneId);
 			if (verified === undefined) return; // herdr unreachable: leave `last` as is, the next refresh retries
 			// Unwatched or re-watched while herdr answered: that baseline is no longer this watch's to write
@@ -314,15 +453,27 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 			if (watch && !isCurrent(watch)) return;
 			if (verified.working) {
 				last.set(transition.paneId, "working");
+				// Inside a grace this is the receiver working again: the queued round was taken (an abort that
+				// settles never reads as working), so no later settle of this turn is an `interrupted`.
+				graces.delete(transition.paneId);
 				return;
 			}
 		}
 		last.set(transition.paneId, to);
+		if (inGrace) {
+			// #40: the abort settled the turn and the queued message was not taken. Nothing closes: the
+			// dispatch stays live for its next turn, the watch stays too.
+			graces.delete(transition.paneId);
+			for (const rec of records) deps.emit({ kind: "interrupted", agent: rec.agent, content: interruptedNotice(rec.agent) });
+			if (watch) deps.emit({ kind: "interrupted", watch, content: watchInterruptedNotice(watchHeader(watch)) });
+			return;
+		}
 		if (settling) {
 			for (const rec of records) await settle(rec, to);
 			if (watch) await settleWatch(watch, to);
 			return;
 		}
+		if (waiting.length > 0 && (to === "idle" || to === "working")) await deliverQueued(transition.paneId);
 		if (to === "blocked") {
 			for (const rec of records) deps.emit({ kind: "blocked", agent: rec.agent, content: blockedNotice(rec.agent) });
 			if (watch) await notifyWatchBlocked(watch);
@@ -477,5 +628,9 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 			return all;
 		},
 		watches: () => watches.all(),
+		queue: queueMessage,
+		armInterrupt,
+		isWatched,
+		deliverQueued,
 	};
 }

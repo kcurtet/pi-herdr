@@ -105,18 +105,33 @@ export async function waitAgent(transport: Transport, opts: WaitAgentOptions): P
 	throw HerdrToolsError.validation("herdr agent.wait", `respuesta malformada (esperado wait_matched.event o agent_info.agent): ${peek(result)}`);
 }
 
+export interface PromptWait {
+	until: AgentStatus[];
+	timeoutMs: number;
+}
+
 export interface PromptAgentOptions {
 	target: string;
 	text: string;
+	/**
+	 * `wait` (#40): the server holds the request until the agent reaches one of `until` and answers the
+	 * agent as it is THEN (verified live); the deadline first is the error `timeout`. Must travel through
+	 * the slow transport (the caller decides).
+	 */
+	wait?: PromptWait;
 }
 
 /**
- * `agent.prompt {target, text}` without `wait` (the outcome arrives by notification).
+ * `agent.prompt {target, text}` — without `wait` the outcome arrives by notification.
  * A blocked agent makes herdr answer the `agent_blocked` error without sending:
  * it travels as `HerdrMethodError` for the caller to branch on.
  */
 export async function promptAgent(transport: Transport, opts: PromptAgentOptions): Promise<AgentInfo> {
-	const result: unknown = await transport.request("agent.prompt", { target: opts.target, text: opts.text });
+	const result: unknown = await transport.request("agent.prompt", {
+		target: opts.target,
+		text: opts.text,
+		...(opts.wait ? { wait: { until: opts.wait.until, timeout_ms: opts.wait.timeoutMs } } : {}),
+	});
 	if (!isRecord(result)) {
 		throw HerdrToolsError.validation("herdr agent.prompt", `respuesta malformada (esperado agent_prompted.agent): ${peek(result)}`);
 	}

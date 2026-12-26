@@ -94,10 +94,10 @@ async function until(check: () => boolean): Promise<void> {
 	}
 }
 
-const TOOL_NAMES = ["herdr_status", "herdr_read", "herdr_dispatch", "herdr_close", "herdr_open", "herdr_run", "herdr_keys", "herdr_watch", "herdr_unwatch"];
+const TOOL_NAMES = ["herdr_status", "herdr_read", "herdr_dispatch", "herdr_close", "herdr_open", "herdr_run", "herdr_keys", "herdr_send", "herdr_ask", "herdr_watch", "herdr_unwatch"];
 
 describe("extension glue", () => {
-	it("registers the nine tools with $id schemas and model-facing descriptions", () => {
+	it("registers the eleven tools with $id schemas and model-facing descriptions", () => {
 		const f = fakePi();
 		extension(f.pi, { env: {}, ...AGENT });
 		expect([...f.tools.keys()]).toEqual(TOOL_NAMES);
@@ -150,6 +150,25 @@ describe("extension glue", () => {
 		expect(keys.parameters.$id).toBe("HerdrKeysParams");
 		expect(keys.parameters.required).toEqual(["target", "keys"]);
 		expect(keys.description).toMatch(/ctrl\+c/);
+		const send = f.tools.get("herdr_send")!;
+		expect(send.parameters.$id).toBe("HerdrSendParams");
+		expect(send.parameters.required).toEqual(["to", "text"]);
+		expect(Object.keys(send.parameters.properties).sort()).toEqual(["interrupt", "text", "to"]);
+		// The honest contract, in the description: not RPC, what a working receiver does, what interrupt really does (verified live).
+		expect(send.description).toMatch(/SIN esperar respuesta/);
+		expect(send.description).toMatch(/\[Mensaje de /);
+		expect(send.description).toMatch(/sustituye la consigna/);
+		expect(send.description).toMatch(/jamás se le envía esc/);
+		expect(send.description).toMatch(/queda en el editor del receptor/);
+		expect(send.description).toMatch(/interrupted/);
+		const ask = f.tools.get("herdr_ask")!;
+		expect(ask.parameters.$id).toBe("HerdrAskParams");
+		expect(ask.parameters.required).toEqual(["to", "text"]);
+		expect(ask.parameters.properties.timeoutMs).toMatchObject({ minimum: 1, maximum: 300_000 });
+		expect(ask.description).toMatch(/NO es RPC/);
+		expect(ask.description).toMatch(/último turno/);
+		expect(ask.description).toMatch(/Máximo UNA pregunta en vuelo/);
+		expect(ask.description).toMatch(/corta cualquier interbloqueo/);
 	});
 
 	it("sin HERDR_ENV: session_start warns once (visible, no triggerTurn); tools still registered; calling them fails with the clear error", async () => {
@@ -162,15 +181,71 @@ describe("extension glue", () => {
 		expect(message.display).toBe(true);
 		expect(message.content).toMatch(/^herdr-tools: sin herdr \(HERDR_ENV ausente\)/);
 		expect(options?.triggerTurn).not.toBe(true);
-		expect(f.tools.size).toBe(9);
+		expect(f.tools.size).toBe(11);
 		await expect(f.tools.get("herdr_status")!.execute("c1", {})).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
 		await expect(f.tools.get("herdr_read")!.execute("c2", { target: "alpha" })).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
 		await expect(f.tools.get("herdr_dispatch")!.execute("c3", { task: "x y z" })).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
 		await expect(f.tools.get("herdr_close")!.execute("c4", { targets: ["x"] })).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
+		await expect(f.tools.get("herdr_send")!.execute("c5", { to: "beta", text: "hola" })).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
+		await expect(f.tools.get("herdr_ask")!.execute("c6", { to: "beta", text: "¿?" })).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
 		expect(f.sendMessage).toHaveBeenCalledTimes(1);
 		// shutdown without herdr: nothing to close, nothing thrown
 		await f.emit("session_shutdown");
 		expect(f.sendMessage).toHaveBeenCalledTimes(1);
+	});
+
+	it("herdr_send / herdr_ask through the glue: the framed text reaches the receiver, the answer is its turn; a queued message delivered later is a notice without turn", async () => {
+		fake = await startFakeHerdr();
+		const f = fakePi();
+		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, ...AGENT });
+		await f.emit("session_start");
+		const sent = await f.tools.get("herdr_send")!.execute("s1", { to: "beta", text: "para cuando" });
+		expect(sent.content).toEqual([{ type: "text", text: "Enviado a beta (w2:p1, idle): entregado — lo procesa como turno nuevo. ⚠ beta no está vigilado por esta sesión: no recibirás eventos de él (herdr_watch para recibir su settled/blocked)." }]);
+		expect(sent.details).toMatchObject({ to: "beta", outcome: "delivered", target: "beta", paneId: "w2:p1", sent: "[Mensaje de alpha w1:p1] para cuando" });
+		fake.setReads({
+			...fake.reads(),
+			"w2:p1": " [Pregunta de alpha w1:p1 — responde brevemente ahora; tu respuesta se entrega a alpha] ¿2+2?\n 4\n ~/dev/nyx (main)\n ↑44k ↓19k R655k CH98.3% $0.318 4.8%/1.0M (auto)   (zai) glm-5.4 •",
+		});
+		const asking = f.tools.get("herdr_ask")!.execute("a1", { to: "beta", text: "¿2+2?" });
+		await until(() => fake!.requests.some((r) => r.method === "agent.prompt" && r.params.wait !== undefined));
+		fake.setStatus("w2:p1", "working");
+		fake.setStatus("w2:p1", "done");
+		const answered = await asking;
+		expect(answered.content).toEqual([{ type: "text", text: "Respuesta de beta (w2:p1, done):\n\n4" }]);
+		expect(answered.details).toMatchObject({ to: "beta", outcome: "answered", state: "done", answer: "4" });
+		// A blocked receiver takes nothing now; the queue is delivered on its next working — a notice, never a turn.
+		fake.setStatus("w2:p1", "blocked");
+		const queued = await f.tools.get("herdr_send")!.execute("s2", { to: "beta", text: "cuando puedas" });
+		expect(queued.details).toMatchObject({ outcome: "queued" });
+		const before = f.sent.length;
+		fake.setStatus("w2:p1", "working");
+		await until(() => fake!.requests.filter((r) => r.method === "agent.prompt").length >= 3);
+		await until(() => f.sent.length > before);
+		expect(f.sent.slice(before).map((s) => [s.message.content, s.options?.triggerTurn])).toEqual([["herdr-tools: [beta] mensaje en cola entregado (esperaba: blocked)", undefined]]);
+	});
+
+	it("an `interrupted` of a dispatched agent is a turn-triggering message with its details; the dispatch stays live", async () => {
+		fake = await startFakeHerdr();
+		const f = fakePi();
+		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, ...AGENT });
+		await f.emit("session_start");
+		const dispatched = await f.tools.get("herdr_dispatch")!.execute("d1", { task: "responde solo OK", name: "t-int", keepOpen: true });
+		const paneId = String((dispatched.details as { paneId: string }).paneId);
+		await new Promise((r) => setTimeout(r, 60)); // the lifecycle baselined the new pane (its subscription is up)
+		fake.setStatus(paneId, "working");
+		await new Promise((r) => setTimeout(r, 60));
+		const sent = await f.tools.get("herdr_send")!.execute("s1", { to: "t-int", text: "cambio de plan", interrupt: true });
+		expect(sent.details).toMatchObject({ outcome: "delivered", target: "t-int", paneId });
+		expect(sent.content[0]?.text).toMatch(/esc enviado: aborta la tool call en curso/);
+		expect(fake.requests.filter((r) => r.method === "agent.send_keys")).toHaveLength(1);
+		const before = f.sent.length;
+		fake.setStatus(paneId, "done");
+		await until(() => f.sent.length > before);
+		const { message, options } = f.sent[before]!;
+		expect(message.customType).toBe(DISPATCH_NOTE_TYPE);
+		expect(message.content).toMatch(/^\[t-int\] interrupted — el abort asentó el turno sin retomar; el despacho sigue vivo\./);
+		expect(options?.triggerTurn).toBe(true);
+		expect(message.details).toMatchObject({ agent: "t-int", kind: "interrupted" });
 	});
 
 	it("protocol mismatch at startup → one warning naming both protocols, no subscription attempted", async () => {
@@ -179,7 +254,7 @@ describe("extension glue", () => {
 		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, ...AGENT });
 		await f.emit("session_start");
 		expect(f.sendMessage).toHaveBeenCalledTimes(1);
-		expect(f.sent[0]?.message.content).toBe("herdr-tools: sin herdr (protocolo 21 ≠ 22) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_run y herdr_keys devolverán este error.");
+		expect(f.sent[0]?.message.content).toBe("herdr-tools: sin herdr (protocolo 21 ≠ 22) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_run, herdr_keys, herdr_send y herdr_ask devolverán este error.");
 		expect(fake.requests.map((r) => r.method)).toEqual(["ping"]);
 	});
 
@@ -245,7 +320,7 @@ describe("extension glue", () => {
 		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/tmp", transport, ...AGENT });
 		await f.emit("session_start");
 		// herdr was not there at startup: one notice, no subscription attempted, the feed stays idle
-		expect(f.sent.map((s) => s.message.content)).toEqual(["herdr-tools: sin herdr (socket inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_run y herdr_keys devolverán este error."]);
+		expect(f.sent.map((s) => s.message.content)).toEqual(["herdr-tools: sin herdr (socket inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_run, herdr_keys, herdr_send y herdr_ask devolverán este error."]);
 		expect(fake.requests.some((r) => r.method === "events.subscribe")).toBe(false);
 		down = false;
 		fake.failOnce("events.subscribe", { code: "invalid_request", message: "nope" });
@@ -311,7 +386,7 @@ describe("extension glue: dispatch lifecycle end to end", () => {
 		await new Promise((r) => setTimeout(r, 120));
 		fake.setStatus(aDetails.paneId, "done");
 		await until(() => f.sent.length === 1);
-		expect(f.sent[0]?.message.content).toBe("[keep-uno] settled (done)\n\nOK\n\n(keepOpen: el pane queda abierto — ciérralo con herdr_close; herdr_send llega en #40)");
+		expect(f.sent[0]?.message.content).toBe("[keep-uno] settled (done)\n\nOK\n\n(keepOpen: el pane queda abierto — para otra ronda usa herdr_send y recibirás otro settled; ciérralo con herdr_close)");
 		expect(fake.requests.some((r) => r.method === "tab.close")).toBe(false);
 
 		const closed = await f.tools.get("herdr_close")!.execute("c3", { targets: ["keep-uno"] });

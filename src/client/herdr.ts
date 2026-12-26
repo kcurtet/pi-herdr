@@ -21,6 +21,7 @@ import {
 	waitAgent,
 	type AgentReadOptions,
 	type PromptAgentOptions,
+	type PromptWait,
 	type StartAgentOptions,
 	type WaitAgentOptions,
 } from "./agent.ts";
@@ -67,7 +68,11 @@ export interface HerdrClient {
 	 * `getAgent(...).interactive_ready`, polled by the caller.
 	 */
 	startAgent(opts: StartAgentOptions): Promise<AgentInfo>;
-	/** Rejects with `HerdrMethodError` code `agent_blocked` when the agent is blocked (nothing was sent). */
+	/**
+	 * Rejects with `HerdrMethodError` code `agent_blocked` when the agent is blocked (nothing was sent).
+	 * With `wait` (#40) the call holds until the agent reaches one of `until` (slow transport: the
+	 * wire must outlive the wait) and resolves with the agent as it is then; the deadline is code `timeout`.
+	 */
 	promptAgent(opts: PromptAgentOptions): Promise<AgentInfo>;
 	/** Waits (≤ `timeoutMs`) for one of `until`; resolves with the matching event. */
 	waitAgent(opts: WaitAgentOptions): Promise<EventEnvelope>;
@@ -147,7 +152,7 @@ export function createClient(deps: HerdrClientDeps): HerdrClient {
 		sendAgentKeys: (target, keys) => guarded(() => sendAgentKeys(transport, target, keys)),
 		waitForOutput: (paneId, opts) => guarded(() => waitForOutput(waitTransport, paneId, opts)),
 		startAgent: (opts) => guarded(() => startAgent(slowTransport, opts)),
-		promptAgent: (opts) => guarded(() => promptAgent(transport, opts)),
+		promptAgent: (opts) => guarded(() => promptAgent(opts.wait ? slowTransport : transport, opts)),
 		waitAgent: (opts) => guarded(() => waitAgent(slowTransport, opts)),
 		subscribe: (subscriptions, handlers) => events.open({ subscriptions, handlers }),
 	};

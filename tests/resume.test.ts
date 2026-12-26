@@ -353,7 +353,7 @@ describe("start without herdr", () => {
 		expect(s.notices).toEqual([
 			{
 				kind: "unavailable",
-				content: `herdr-tools: sin herdr (socket ${socketPath} inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_run y herdr_keys devolverán este error. Despachos de esta sesión que quedan vivos SIN vigilar: beta — ciérralos con herdr_close cuando herdr responda.`,
+				content: `herdr-tools: sin herdr (socket ${socketPath} inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_run, herdr_keys, herdr_send y herdr_ask devolverán este error. Despachos de esta sesión que quedan vivos SIN vigilar: beta — ciérralos con herdr_close cuando herdr responda.`,
 			},
 		]);
 		expect(s.registry.get("beta")?.status).toBe("live");
@@ -368,7 +368,7 @@ describe("start without herdr", () => {
 		const file = sessionFile([betaEntry({ agent: "pasado", status: "closed" })]);
 		const s = session({ socketPath, requests: [] }, file);
 		await s.start();
-		expect(s.notices).toEqual([{ kind: "unavailable", content: `herdr-tools: sin herdr (socket ${socketPath} inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_run y herdr_keys devolverán este error.` }]);
+		expect(s.notices).toEqual([{ kind: "unavailable", content: `herdr-tools: sin herdr (socket ${socketPath} inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_run, herdr_keys, herdr_send y herdr_ask devolverán este error.` }]);
 	});
 });
 
@@ -558,7 +558,7 @@ describe("how the agent is when the session comes back (ruling D1)", () => {
 		const s = session(fake, file);
 		await s.start();
 		expect(s.notes.map((n) => n.kind)).toEqual(["settled"]);
-		expect(s.notes[0]?.content).toBe("[beta] settled (done)\n\nlisto\nsin warnings\n\n(keepOpen: el pane queda abierto — ciérralo con herdr_close; herdr_send llega en #40)");
+		expect(s.notes[0]?.content).toBe("[beta] settled (done)\n\nlisto\nsin warnings\n\n(keepOpen: el pane queda abierto — para otra ronda usa herdr_send y recibirás otro settled; ciérralo con herdr_close)");
 		expect(s.notices).toEqual([{ kind: "info", content: "herdr-tools: asentados al volver (ya habían terminado): beta (done). vigilancia re-armada para: beta (done)." }]);
 		expect(closeCalls(fake)).toEqual([]);
 		expect(s.registry.get("beta")?.status).toBe("live");
