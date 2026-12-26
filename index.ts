@@ -229,10 +229,15 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		});
 	});
 
-	pi.on("session_shutdown", async () => {
+	pi.on("session_shutdown", async (event) => {
 		feed.stop();
 		// Watchers (#35) are memory only: released here, nothing to close for them.
 		lifecycle.unwatchAll();
+		// Dispatches close on `quit` and `new` only. `reload` / `resume` / `fork` leave them live: the next start of
+		// this session reconciles them (re-arms them, or closes what herdr no longer has). Towards ANOTHER session they
+		// stay orphaned on purpose: visible in herdr_status, not closable from there (`herdr_close` only closes this
+		// session's — the generic close arrives with #37); the session that dispatched them re-arms them if resumed.
+		if (event.reason !== "quit" && event.reason !== "new") return;
 		// Close everything live, idempotently; one failure never stops the rest and nothing is thrown
 		// (pi tears the runtime down right after this handler). Whatever could not be closed is
 		// reported: those panes stay open in herdr and nobody is watching them any more — and each

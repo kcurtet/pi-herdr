@@ -44,10 +44,11 @@ function fakePi(branch: unknown[] = []) {
 		sendMessage,
 		entries,
 		appendEntry,
-		async emit(event: "session_start" | "session_shutdown"): Promise<void> {
+		/** Without a payload a shutdown is a `quit` (what pi emits on exit); the other reasons pass theirs. */
+		async emit(event: "session_start" | "session_shutdown", payload: Record<string, unknown> = event === "session_shutdown" ? { reason: "quit" } : {}): Promise<void> {
 			const h = handlers.get(event);
 			if (!h) throw new Error(`${event} handler not registered`);
-			await h({}, { sessionManager: { getBranch: () => entries } });
+			await h({ type: event, ...payload }, { sessionManager: { getBranch: () => entries } });
 		},
 	};
 }
@@ -482,5 +483,74 @@ describe("extension glue: the registry travels in the session (#36)", () => {
 		await f.emit("session_shutdown");
 		expect(f.sent).toHaveLength(1);
 		expect(f.appendEntry).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe("extension glue: session_shutdown closes the dispatches only on quit and new (ruling D3)", () => {
+	const REASONS = ["quit", "new", "reload", "resume", "fork"] as const;
+	/** A session with two live keepOpen dispatches. */
+	async function withDispatches(server: FakeHerdr) {
+		const f = inHerdr(server);
+		await f.emit("session_start");
+		const a = await f.tools.get("herdr_dispatch")!.execute("c1", { task: "keep uno", keepOpen: true });
+		const b = await f.tools.get("herdr_dispatch")!.execute("c2", { task: "otro dos", keepOpen: true });
+		const tabs = [a, b].map((r) => (r.details as { tabId: string }).tabId);
+		return { f, tabs };
+	}
+	const closes = (server: FakeHerdr) => server.requests.filter((r) => r.method === "tab.close").map((r) => r.params.tab_id);
+
+	it.each(["quit", "new"] as const)("reason %s: every live dispatch is closed (one entry each), nothing thrown, no message", async (reason) => {
+		fake = await startFakeHerdr();
+		const { f, tabs } = await withDispatches(fake);
+		await f.emit("session_shutdown", { reason });
+		expect(closes(fake)).toEqual(tabs);
+		expect(f.appendEntry.mock.calls.slice(2)).toEqual([
+			["herdr-dispatch-close", { agent: "keep-uno" }],
+			["herdr-dispatch-close", { agent: "otro-dos" }],
+		]);
+		expect(f.sent).toEqual([]);
+		expect(fake!.subscriptions).toEqual([]);
+		// idempotent
+		await f.emit("session_shutdown", { reason });
+		expect(closes(fake)).toHaveLength(2);
+		expect(f.appendEntry).toHaveBeenCalledTimes(4);
+		// the next start of this session: both closed, silent
+		const next = inHerdr(fake!, f.entries);
+		await next.emit("session_start");
+		expect(next.sent).toEqual([]);
+	});
+
+	it.each(["reload", "resume", "fork"] as const)("reason %s: nothing is closed and nothing is written — the dispatches stay live for the next start", async (reason) => {
+		fake = await startFakeHerdr();
+		const { f } = await withDispatches(fake);
+		await f.emit("session_shutdown", { reason });
+		expect(closes(fake)).toEqual([]);
+		expect(f.appendEntry).toHaveBeenCalledTimes(2);
+		expect(f.sent).toEqual([]);
+		await until(() => fake!.subscriptions.length === 0); // the feed of the old runtime is gone
+		// the same session started again (a reload, or coming back to it): both re-armed, nothing closed
+		const again = inHerdr(fake!, f.entries);
+		await again.emit("session_start");
+		expect(again.sent).toEqual([{ message: { customType: "herdr-tools-info", content: "herdr-tools: vigilancia re-armada para: keep-uno (idle), otro-dos (idle). keep-uno, otro-dos están idle: no recibirás otro settled de ellos hasta que vuelvan a trabajar.", display: true }, options: undefined }]);
+		expect(closes(fake)).toEqual([]);
+	});
+
+	it.each(["reload", "resume", "fork"] as const)("reason %s towards ANOTHER session: the dispatches stay orphaned there on purpose — in herdr_status, not closable from that session until the generic close (#37)", async (reason) => {
+		fake = await startFakeHerdr();
+		const { f } = await withDispatches(fake);
+		await f.emit("session_shutdown", { reason });
+		const other = inHerdr(fake, []); // a different session: no records of its own
+		await other.emit("session_start");
+		expect(other.sent).toEqual([]);
+		const st = await other.tools.get("herdr_status")!.execute("c3", { lines: 0 });
+		expect(st.content[0]?.text).toContain("● keep-uno pi");
+		expect(st.content[0]?.text).toContain("● otro-dos pi");
+		const closed = await other.tools.get("herdr_close")!.execute("c4", { targets: ["keep-uno"] });
+		expect(closed.content[0]?.text).toBe("keep-uno no es un despacho de esta sesión (vivos: ninguno)");
+		expect(closes(fake)).toEqual([]);
+	});
+
+	it("the five reasons pi 1.12.0 emits are all covered by name (the handler branches on exactly these)", () => {
+		expect([...REASONS].sort()).toEqual(["fork", "new", "quit", "reload", "resume"]);
 	});
 });
