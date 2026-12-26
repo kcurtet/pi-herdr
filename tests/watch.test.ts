@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import extension, { NOTIFICATION_TYPE } from "../index.ts";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
-import { unwatch, watch } from "../src/intents/watch.ts";
+import { defaultWatchLabel, unwatch, watch } from "../src/intents/watch.ts";
 import { createLifecycle, type DispatchLifecycle, type LifecycleNotification } from "../src/lifecycle/lifecycle.ts";
 import { DispatchRegistry } from "../src/lifecycle/registry.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription, type InvalidationFeed } from "../src/state/feed.ts";
@@ -491,6 +491,10 @@ describe("herdr_watch", () => {
 		expect(subscribes()).toBe(base + 2);
 	});
 
+
+	it("default label without a cwd is the kind alone — no trailing space", () => {
+		expect(defaultWatchLabel({ ...sampleSnapshot().agents[1]!, cwd: null })).toBe("pi");
+	});
 });
 
 describe("herdr_unwatch", () => {
@@ -600,6 +604,7 @@ describe("extension glue: herdr_watch / herdr_unwatch", () => {
 		expect(w.parameters).toMatchObject({ $id: "HerdrWatchParams", required: ["targets"] });
 		expect(Object.keys(w.parameters.properties).sort()).toEqual(["keep", "label", "targets"]);
 		expect(w.description).toMatch(/settled \(idle\|done\)/);
+		expect(w.description).toMatch(/Si ya está idle\|done no avisa nada hasta que trabaje y asienta\./);
 		const u = f.tools.get("herdr_unwatch")!;
 		expect(u.parameters).toMatchObject({ $id: "HerdrUnwatchParams" });
 		expect(u.parameters.required).toBeUndefined();

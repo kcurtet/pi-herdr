@@ -46,9 +46,10 @@ export interface WatchResult {
 	notFound: string[];
 }
 
-/** `label` default (spec §6.3): the agent's kind and the name of its working directory. */
+/** `label` default (spec §6.3): the agent's kind and the name of its working directory (the kind alone without a cwd). */
 export function defaultWatchLabel(agent: AgentInfo): string {
-	return `${agent.agent ?? "?"} ${basename(agent.cwd ?? "")}`;
+	const dir = basename(agent.cwd ?? "").trim();
+	return dir ? `${agent.agent ?? "?"} ${dir}` : (agent.agent ?? "?");
 }
 
 /** `<label> (<name>, <pane>)`: how a watch is named everywhere it is listed; an unnamed agent is addressed by its pane only. */

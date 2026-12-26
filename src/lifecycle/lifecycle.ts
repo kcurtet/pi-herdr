@@ -48,7 +48,7 @@ export interface LifecycleDeps {
 	onError?: (err: unknown) => void;
 	/** Settle output: clean lines of the agent's last turn. */
 	settleLines?: number;
-	/** The watched set changed (a dispatch registered, closed or gone): the caller refreshes its subscription. */
+	/** The watched set changed (a dispatch registered, closed or gone; a watch added or ended): the caller refreshes its subscription — one call per change of the whole set. */
 	onWatchedChanged?: () => void | Promise<void>;
 }
 
@@ -67,7 +67,7 @@ export interface DispatchLifecycle {
 	close(name: string): Promise<CloseOutcome>;
 	/** `session_shutdown`: close everything live; one failure never stops the rest, never throws. */
 	closeAll(): Promise<CloseOutcome[]>;
-	/** Panes with a live dispatch (the per-pane status subscriptions). */
+	/** Panes with a live dispatch or a watch (the per-pane status subscriptions). */
 	watchedPaneIds(): string[];
 	/** `herdr_watch` (#35), one target: same baseline as a dispatch — and an agent already blocked notifies at once. */
 	watch(input: WatchInput): Promise<void>;
