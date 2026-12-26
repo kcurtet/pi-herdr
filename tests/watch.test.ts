@@ -631,8 +631,6 @@ describe("extension glue: herdr_watch / herdr_unwatch", () => {
 		});
 		expect(f.sent[0]?.options).toEqual({ triggerTurn: true });
 	});
-});
-
 
 	it("herdr_status marks the watched agents — `(vigilado)`, or `(vigilado, keep)` — and nothing else", async () => {
 		fake = await startFakeHerdr();
@@ -670,6 +668,7 @@ describe("extension glue: herdr_watch / herdr_unwatch", () => {
 		expect((await f.tools.get("herdr_unwatch")!.execute("c2", { targets: ["beta"] })).content[0]?.text).toBe("Sin vigilar: pi nyx (beta, w2:p1)");
 		expect(await status()).toContain("● beta pi w2:p1 idle ~/dev/nyx\n");
 	});
+});
 
 describe("extension glue: sin herdr", () => {
 	it("herdr_watch and herdr_unwatch fail with the clear `sin herdr` error like every tool (spec §4)", async () => {
