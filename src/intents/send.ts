@@ -72,7 +72,7 @@ export async function send(client: HerdrClient, args: SendArgs, env: SendEnv): P
 		throw HerdrToolsError.validation("herdr_send interrupt", `debe ser true o false (recibido ${JSON.stringify(args.interrupt)})`);
 	}
 	const snapshot = await client.snapshot();
-	const receiver = resolveReceiver(snapshot, to, "herdr_send", env.env);
+	const receiver = resolveReceiver(snapshot, { to, tool: "herdr_send", env: env.env });
 	const text = messageFrame(senderOf(snapshot, env.env, what), args.text.trim());
 	const { paneId, target, label } = { paneId: receiver.agent.pane_id, target: receiver.target, label: receiver.label };
 	const base = { target, paneId, sent: text };

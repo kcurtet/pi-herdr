@@ -574,7 +574,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		// already in `until` (idle) does not match at once — the turn it starts does.
 		const wait = isRecord(params.wait) ? params.wait : undefined;
 		if (!wait) return { result: { type: "agent_prompted", agent: found } };
-		return new Promise((resolve) => holdUntil(statusesOf(wait.until), wait.timeout_ms, resolve, prompted));
+		return new Promise((resolve) => holdUntil({ until: statusesOf(wait.until), timeoutMs: wait.timeout_ms, reply: prompted }, resolve));
 	}
 
 	/** The agent statuses of a wait's `until` (anything else in the list is not a status the server knows). */
@@ -591,8 +591,9 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 	const waiters: { until: AgentStatus[]; settle: (reply: FakeReply) => void; reply: (info: AgentInfo) => FakeReply }[] = [];
 	/** Deadlines of the held requests: cleared with the server so no test outlives them. */
 	const deadlines = new Set<ReturnType<typeof setTimeout>>();
-	function holdUntil(until: AgentStatus[], timeoutMs: unknown, settle: (reply: FakeReply) => void, reply: (info: AgentInfo) => FakeReply): void {
-		const waiter = { until, settle, reply };
+	function holdUntil(wait: { until: AgentStatus[]; timeoutMs: unknown; reply: (info: AgentInfo) => FakeReply }, settle: (reply: FakeReply) => void): void {
+		const { until, timeoutMs } = wait;
+		const waiter = { until, settle, reply: wait.reply };
 		if (typeof timeoutMs === "number") {
 			const timer = setTimeout(() => {
 				deadlines.delete(timer);
@@ -612,7 +613,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		const found = state.snapshot.agents.find((a) => a.pane_id === req.params.target || a.name === req.params.target);
 		if (!found) return Promise.resolve({ error: { code: "agent_not_found", message: `agent target ${String(req.params.target)} not found` } });
 		if (until.includes(found.agent_status)) return matched(found);
-		return new Promise((resolve) => holdUntil(until, req.params.timeout_ms, resolve, matched));
+		return new Promise((resolve) => holdUntil({ until, timeoutMs: req.params.timeout_ms, reply: matched }, resolve));
 	}
 	/** `agent.prompt` with a wait answers the agent as it is when the wait is over (verified live, #40). */
 	function prompted(info: AgentInfo): FakeReply {

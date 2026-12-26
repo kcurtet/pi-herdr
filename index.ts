@@ -53,6 +53,8 @@ import type { Transport } from "./src/transport/socket.ts";
 import { withoutPrefix } from "./src/errors.ts";
 import { closeTargets, renderClose } from "./src/intents/close.ts";
 import { sendKeys } from "./src/intents/keys.ts";
+import { ASK_LINES, ASK_TIMEOUT_MAX_MS, ASK_TIMEOUT_MS, ask } from "./src/intents/ask.ts";
+import { send } from "./src/intents/send.ts";
 import { openPanel } from "./src/intents/open.ts";
 import { runCommand } from "./src/intents/run.ts";
 import { dispatch, type DispatchResult } from "./src/intents/dispatch.ts";
@@ -238,6 +240,36 @@ const KeysParams = Type.Object(
 	{ $id: "HerdrKeysParams" },
 );
 
+const SendParams = Type.Object(
+	{
+		to: Type.String({ description: "Nombre de agente o pane_id (w1:p2) del receptor, tal como salen en herdr_status." }),
+		text: Type.String({ description: "El mensaje. Llega con la trama `[Mensaje de <tú> <tu pane>]` delante: el receptor sabe quién habla." }),
+		interrupt: Type.Optional(
+			Type.Boolean({
+				description:
+					"true: si el receptor está verificado working, el mensaje entra como steering y ADEMÁS se le envía `esc` (aborta la tool call en curso). A un receptor idle/done/blocked nunca se le envía esc. Verificado en vivo (pi 1.12): tras el abort el mensaje queda en el editor del receptor sin enviar y recibirás `[nombre] interrupted — …` (el despacho sigue vivo); un `enter` con herdr_keys lo envía como turno nuevo.",
+			}),
+		),
+	},
+	{ $id: "HerdrSendParams" },
+);
+
+const AskParams = Type.Object(
+	{
+		to: Type.String({ description: "Nombre de agente o pane_id (w1:p2) a quien preguntas, tal como salen en herdr_status." }),
+		text: Type.String({ description: "La pregunta, breve. Llega con la trama `[Pregunta de <tú> <tu pane> — responde brevemente ahora; tu respuesta se entrega a <tú>]` delante." }),
+		timeoutMs: Type.Optional(
+			Type.Integer({
+				minimum: 1,
+				maximum: ASK_TIMEOUT_MAX_MS,
+				description: `Cuánto esperar como máximo a que el receptor asiente (default ${ASK_TIMEOUT_MS}; máximo ${ASK_TIMEOUT_MAX_MS}). Al agotarse NO es un error: resultado timeout con su estado y últimas líneas.`,
+			}),
+		),
+		lines: Type.Optional(Type.Integer({ minimum: 0, description: `Últimas N líneas limpias de su respuesta (default ${ASK_LINES}).` })),
+	},
+	{ $id: "HerdrAskParams" },
+);
+
 const CloseParams = Type.Object(
 	{
 		targets: Type.Array(Type.String(), {
@@ -336,6 +368,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			pi.sendMessage({ customType: DISPATCH_NOTE_TYPE, content: n.content, display: true, details: notificationDetails(n) }, { triggerTurn: true });
 		},
 		onError: (err) => warn(`herdr-tools: vigilancia de despachos con problemas — ${withoutPrefix(err)}`),
+		// #40: a queued message that reached its receiver is worth showing, not worth a turn.
+		onNotice: (content) => warn(content),
 		// The feed is created next and this closure only runs on a later tool call or event.
 		onWatchedChanged: () => feed.refresh(),
 		cleanupWorktree: cleanup,
@@ -553,6 +587,47 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	});
 
 	pi.registerTool({
+		name: "herdr_send",
+		label: "Herdr Send",
+		description:
+			"Deja un mensaje a otro agente de herdr, SIN esperar respuesta: el texto se teclea en su panel con la trama `[Mensaje de <tú> <tu pane>]` delante. " +
+			"`to` = nombre de agente o pane_id (w1:p2), tal como salen en herdr_status; si no existe, el error lista los agentes. " +
+			"El estado del receptor se verifica antes de teclear: idle|done → turno nuevo; working → steering (lo procesa al terminar la tool call en curso, dentro de ese mismo turno — verificado en vivo: sustituye la consigna que ese turno aún tenía pendiente); " +
+			"blocked o arrancando → `queued`: se entrega en cuanto pase a idle|working (si no lo vigilas, en la próxima llamada a herdr_send/herdr_ask que lo encuentre libre). " +
+			"`interrupt: true` SOLO actúa si el receptor está verificado working: primero el mensaje, luego `esc` (aborta la tool call en curso) y 5 s de gracia; a un receptor idle/done/blocked jamás se le envía esc. " +
+			"Verificado en vivo (pi 1.12): tras el abort el mensaje queda en el editor del receptor sin enviar y recibirás `[nombre] interrupted — …` (el despacho sigue vivo); un `enter` con herdr_keys lo envía como turno nuevo. " +
+			"Si el receptor no es un despacho de esta sesión ni está vigilado (herdr_watch), no recibirás sus eventos y la respuesta lo dice. No es RPC: el otro decide qué hace con el mensaje.",
+		promptSnippet: "dejar un mensaje a otro agente de herdr sin esperar respuesta",
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+		parameters: SendParams,
+		async execute(_id, params) {
+			const result = await send(client, params, { env, lifecycle });
+			await rearmFeed();
+			return { content: [{ type: "text", text: result.text }], details: { to: params.to, outcome: result.outcome, target: result.target, paneId: result.paneId, sent: result.sent } };
+		},
+	});
+
+	pi.registerTool({
+		name: "herdr_ask",
+		label: "Herdr Ask",
+		description:
+			"Pregunta a otro agente de herdr y devuelve su respuesta: la pregunta se teclea en su panel con la trama `[Pregunta de <tú> <tu pane> — responde brevemente ahora; tu respuesta se entrega a <tú>]` delante. " +
+			"`to` = nombre de agente o pane_id (w1:p2), tal como salen en herdr_status; si no existe, el error lista los agentes. " +
+			"NO es RPC: la respuesta es el último turno del otro, aproximado por sus últimas `lines` líneas limpias (puede incluir su razonamiento). " +
+			"Receptor idle|done → prompt con espera server-side; working → la pregunta entra como steering y se responde en su próximo asentamiento (verificado: sustituye la consigna pendiente de ese turno). " +
+			"Resultados: la respuesta; `blocked` (se bloqueó esperando a un humano: sus últimas líneas); `timeout` (`timeoutMs`, corta cualquier interbloqueo: estado actual y últimas líneas; la pregunta sigue en su turno). " +
+			"Si YA está blocked → error inmediato, sin cola. Máximo UNA pregunta en vuelo por receptor: otra mientras, error inmediato.",
+		promptSnippet: "preguntar a otro agente de herdr y recibir su respuesta",
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+		parameters: AskParams,
+		async execute(_id, params) {
+			const result = await ask(client, params, { env, lifecycle });
+			await rearmFeed();
+			return { content: [{ type: "text", text: result.text }], details: { to: params.to, outcome: result.outcome, target: result.target, paneId: result.paneId, state: result.state, answer: result.answer } };
+		},
+	});
+
+	pi.registerTool({
 		name: "herdr_watch",
 		label: "Herdr Watch",
 		description:
@@ -656,6 +731,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 
 /** What a notification carries besides its text: a dispatch's agent and state, or the watch it belongs to (#35). */
 function notificationDetails(n: LifecycleNotification): Record<string, unknown> {
+	if (n.kind === "dropped") return { agent: n.agent, kind: n.kind, count: n.count };
 	if ("watch" in n) {
 		return { watch: true, label: n.watch.label, agent: n.watch.agent ?? null, paneId: n.watch.paneId, kind: n.kind, ...(n.kind === "settled" ? { state: n.state, keep: n.watch.keep } : {}) };
 	}

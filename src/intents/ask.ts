@@ -74,7 +74,7 @@ export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Prom
 	const timeoutMs = parseTimeout(args.timeoutMs);
 	const lines = parseLines(args.lines, ASK_LINES, "herdr_ask lines");
 	const snapshot = await client.snapshot();
-	const receiver = resolveReceiver(snapshot, to, "herdr_ask", env.env);
+	const receiver = resolveReceiver(snapshot, { to, tool: "herdr_ask", env: env.env });
 	const question = questionFrame(senderOf(snapshot, env.env, what), args.text.trim());
 	const { paneId, target } = { paneId: receiver.agent.pane_id, target: receiver.target };
 	if (inFlight.has(paneId)) throw HerdrToolsError.validation(what, `ya hay una pregunta en vuelo para ese receptor (${receiver.label}): espera su respuesta`);

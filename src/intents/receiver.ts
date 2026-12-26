@@ -16,8 +16,18 @@ export interface Receiver {
 	label: string;
 }
 
+export interface ReceiverQuery {
+	to: string;
+	/** The tool asking (`herdr_send`, `herdr_ask`): its errors are named after it. */
+	tool: string;
+	/** This pi's environment: its own pane is refused as a receiver. */
+	env: Record<string, string | undefined>;
+}
+
 /** The agent `to` names. Errors: this pi's own pane; a pane without an agent (a shell: nobody would read it); no such agent. */
-export function resolveReceiver(snapshot: SessionSnapshot, to: string, tool: string, env: Record<string, string | undefined>): Receiver {
+export function resolveReceiver(snapshot: SessionSnapshot, query: ReceiverQuery): Receiver {
+	const { to, tool } = query;
+	const env = query.env;
 	const what = `${tool} to "${to}"`;
 	const byName = snapshot.agents.find((a) => a.name === to);
 	const agent = byName ?? snapshot.agents.find((a) => a.pane_id === to);
