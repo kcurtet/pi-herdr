@@ -53,21 +53,23 @@ export function unreadableOutput(reason: string): string {
  * are right now. Only an `idle` one gets a hint: it will not settle again until it works.
  */
 export function resumedNotice(report: ReconcileReport): string | undefined {
-	const parts: string[] = [];
+	const sentences: string[] = [];
 	if (report.absent.length > 0) {
 		const closed = report.absent.map((r) => (r.notes.length > 0 ? `${r.agent} (${r.notes.join("; ")})` : r.agent));
-		parts.push(`herdr-tools: despachos cerrados al arrancar porque su agente ya no está en herdr: ${closed.join(", ")}.`);
+		sentences.push(`despachos cerrados al arrancar porque su agente ya no está en herdr: ${closed.join(", ")}.`);
 	}
 	if (report.settled.length > 0) {
-		parts.push(`herdr-tools: asentados al volver (ya habían terminado): ${report.settled.map((r) => `${r.agent} (${r.state})`).join(", ")}.`);
+		sentences.push(`asentados al volver (ya habían terminado): ${report.settled.map((r) => `${r.agent} (${r.state})`).join(", ")}.`);
 	}
 	if (report.rewatched.length > 0) {
-		parts.push(`herdr-tools: vigilancia re-armada para: ${report.rewatched.map((r) => `${r.agent} (${r.status})`).join(", ")}.`);
+		sentences.push(`vigilancia re-armada para: ${report.rewatched.map((r) => `${r.agent} (${r.status})`).join(", ")}.`);
 		const idle = report.rewatched.filter((r) => r.status === "idle").map((r) => r.agent);
 		if (idle.length > 0) {
 			const many = idle.length > 1;
-			parts.push(`${idle.join(", ")} ${many ? "están" : "está"} idle: no recibirás otro settled de ${many ? "ellos" : "él"} hasta que ${many ? "vuelvan" : "vuelva"} a trabajar.`);
+			sentences.push(`${idle.join(", ")} ${many ? "están" : "está"} idle: no recibirás otro settled de ${many ? "ellos" : "él"} hasta que ${many ? "vuelvan" : "vuelva"} a trabajar.`);
 		}
 	}
-	return parts.length > 0 ? parts.join(" ") : undefined;
+	if (sentences.length === 0) return undefined;
+	// ONE prefix for the whole notice, whatever it has to say (a sentence may start with an agent name: never capitalized).
+	return `herdr-tools: ${sentences.join(" ")}`;
 }
