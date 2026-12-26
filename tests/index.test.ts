@@ -22,26 +22,32 @@ interface Sent {
 
 type Handler = (event: unknown, ctx: unknown) => Promise<void> | void;
 
-/** Structural stand-in for the pi API surface this extension uses. */
-function fakePi() {
+/** Structural stand-in for the pi API surface this extension uses. `branch` seeds the session: what a previous run appended (a resume). */
+function fakePi(branch: unknown[] = []) {
 	const tools = new Map<string, Registered>();
 	const handlers = new Map<string, Handler>();
 	const sent: { message: Sent; options: { triggerTurn?: boolean } | undefined }[] = [];
 	const sendMessage = vi.fn((message: Sent, options?: { triggerTurn?: boolean }) => void sent.push({ message, options }));
+	/** The session file, in memory: `appendEntry` adds here (by reference, like pi's in-memory entry) and `getBranch()` reads it back. */
+	const entries: unknown[] = [...branch];
+	const appendEntry = vi.fn((customType: string, data?: unknown) => void entries.push({ type: "custom", customType, data }));
 	const pi = {
 		registerTool: (tool: Registered) => void tools.set(tool.name, tool),
 		on: (event: string, handler: Handler) => void handlers.set(event, handler),
 		sendMessage,
+		appendEntry,
 	};
 	return {
 		pi: pi as unknown as ExtensionAPI,
 		tools,
 		sent,
 		sendMessage,
+		entries,
+		appendEntry,
 		async emit(event: "session_start" | "session_shutdown"): Promise<void> {
 			const h = handlers.get(event);
 			if (!h) throw new Error(`${event} handler not registered`);
-			await h({}, {});
+			await h({}, { sessionManager: { getBranch: () => entries } });
 		},
 	};
 }
@@ -54,9 +60,9 @@ afterEach(async () => {
 
 const IN_HERDR = { HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1", HERDR_WORKSPACE_ID: "w1", HOME: "/home/kx" };
 
-function inHerdr(server: FakeHerdr) {
-	const f = fakePi();
-	extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath }, cwd: "/tmp" });
+function inHerdr(server: FakeHerdr, branch: unknown[] = [], transport?: Transport) {
+	const f = fakePi(branch);
+	extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath }, cwd: "/tmp", transport });
 	return f;
 }
 
@@ -304,5 +310,177 @@ describe("extension glue: dispatch lifecycle end to end", () => {
 		expect(fake.requests.filter((r) => r.method === "tab.close")).toHaveLength(1);
 		await f.emit("session_shutdown");
 		expect(fake.requests.filter((r) => r.method === "tab.close")).toHaveLength(1);
+	});
+});
+
+describe("extension glue: the registry travels in the session (#36)", () => {
+	interface Run {
+		entries: unknown[];
+		appendEntry: ReturnType<typeof vi.fn>;
+		sent: { message: Sent; options: { triggerTurn?: boolean } | undefined }[];
+		tools: Map<string, Registered>;
+		emit(event: "session_start" | "session_shutdown"): Promise<void>;
+	}
+	interface Crashed {
+		first: Run;
+		second: Run;
+		agent: string;
+		paneId: string;
+		tabId: string;
+	}
+	/**
+	 * A first run that dispatches and then finds herdr gone when it shuts down: the close
+	 * fails, the record stays live in the session entries. The second run resumes that
+	 * session against the same herdr (the agent is still there, working).
+	 */
+	async function crashedRun(server: FakeHerdr, args: Record<string, unknown> = { task: "responde solo OK" }): Promise<Crashed> {
+		let down = false;
+		const real = socketTransport({ socketPath: server.socketPath });
+		const transport: Transport = { request: (method, params) => (down ? Promise.reject(new HerdrUnavailableError("socket inaccesible — ENOENT")) : real.request(method, params)) };
+		const first = inHerdr(server, [], transport);
+		await first.emit("session_start");
+		const res = await first.tools.get("herdr_dispatch")!.execute("c1", args);
+		const details = res.details as { agent: string; paneId: string; tabId: string };
+		server.setStatus(details.paneId, "working");
+		down = true;
+		await first.emit("session_shutdown");
+		expect(first.sent.map((s) => s.message.customType)).toEqual(["herdr-tools-error"]);
+		expect(first.appendEntry).toHaveBeenCalledTimes(1);
+		return { first, second: inHerdr(server, first.entries), ...details };
+	}
+
+	it("herdr_dispatch appends ONE `herdr-dispatch` entry with the whole record; the resume rebuilds the registry from it, re-arms the dispatch (visible, no turn) and its settle auto-closes + appends the close", async () => {
+		fake = await startFakeHerdr();
+		const { first, second, agent, paneId, tabId } = await crashedRun(fake);
+		expect(first.appendEntry).toHaveBeenCalledWith("herdr-dispatch", { agent, taskId: "hd-1", topology: "tab", targetId: tabId, paneId, tabId, workspaceId: "w1", cwd: "/tmp", keepOpen: false, createdAt: expect.any(Number), status: "live", kind: "pi", title: "responde solo OK" });
+		expect(first.entries).toHaveLength(1);
+
+		const before = fake!.requests.length;
+		await second.emit("session_start");
+		expect(second.sent).toEqual([{ message: { customType: "herdr-tools-info", content: `herdr-tools: vigilancia re-armada para: ${agent} (working).`, display: true }, options: undefined }]);
+		expect(second.appendEntry).not.toHaveBeenCalled(); // re-arming is not a dispatch
+		// registry → ping → snapshot (the reconcile) → subscription
+		expect(fake!.requests.slice(before, before + 3).map((r) => r.method)).toEqual(["ping", "session.snapshot", "events.subscribe"]);
+		expect(fake!.subscriptions.flat().map((s) => s.pane_id).filter((id) => id !== undefined)).toEqual([paneId]);
+
+		fake!.setStatus(paneId, "done");
+		await until(() => second.sent.length === 2);
+		expect(second.sent[1]?.message).toEqual({ customType: NOTIFICATION_TYPE, content: `[${agent}] settled (done)\n\nOK`, display: true, details: { agent, kind: "settled", state: "done", keepOpen: false } });
+		expect(second.sent[1]?.options).toEqual({ triggerTurn: true });
+		expect(fake!.requests.filter((r) => r.method === "tab.close").map((r) => r.params)).toEqual([{ tab_id: tabId }]);
+		expect(second.appendEntry).toHaveBeenCalledTimes(1);
+		expect(second.appendEntry).toHaveBeenCalledWith("herdr-dispatch-close", { agent });
+		// the record in the session: opened, then closed — and the open entry still says `live`
+		expect(second.entries).toEqual([
+			{ type: "custom", customType: "herdr-dispatch", data: expect.objectContaining({ agent, status: "live" }) },
+			{ type: "custom", customType: "herdr-dispatch-close", data: { agent } },
+		]);
+		// a third start over the same session: nothing live, nothing to say, nothing written
+		const third = inHerdr(fake!, second.entries);
+		await third.emit("session_start");
+		expect(third.sent).toEqual([]);
+		expect(third.appendEntry).not.toHaveBeenCalled();
+	});
+
+	it("resume when the agent is gone: closed at start (no close call), one close entry, the summary is visible without a turn", async () => {
+		fake = await startFakeHerdr();
+		const { second, agent, paneId } = await crashedRun(fake);
+		fake!.removePane(paneId); // closed by hand while pi was not running
+		await second.emit("session_start");
+		expect(second.sent).toEqual([{ message: { customType: "herdr-tools-info", content: `herdr-tools: despachos cerrados al arrancar porque su agente ya no está en herdr: ${agent}.`, display: true }, options: undefined }]);
+		expect(fake!.requests.some((r) => /^(tab|pane|workspace)\.close$/.test(r.method))).toBe(false);
+		expect(second.appendEntry).toHaveBeenCalledTimes(1);
+		expect(second.appendEntry).toHaveBeenCalledWith("herdr-dispatch-close", { agent });
+		const closed = await second.tools.get("herdr_close")!.execute("c2", { targets: [agent] });
+		expect(closed.content[0]?.text).toBe(`${agent} ya estaba cerrado`);
+	});
+
+	it("resume when herdr does not answer the snapshot: ONE visible warning, no turn, the start resolves, the dispatch stays live (herdr_close knows it) and nothing is written", async () => {
+		fake = await startFakeHerdr();
+		const { second, agent, tabId } = await crashedRun(fake);
+		fake!.failOnce("session.snapshot", { code: "internal_error", message: "boom" });
+		await expect(second.emit("session_start")).resolves.toBeUndefined();
+		expect(second.sent).toEqual([
+			{
+				message: { customType: "herdr-tools-error", content: `herdr-tools: el registro de despachos no se pudo reconciliar con herdr — herdr session.snapshot: internal_error — boom; quedan vivos SIN vigilar: ${agent} — ciérralos con herdr_close, o vuelve a arrancar cuando herdr responda.`, display: true },
+				options: undefined,
+			},
+		]);
+		expect(second.appendEntry).not.toHaveBeenCalled();
+		// by hand, the dispatch is this session's: closed, and now the session says so
+		const closed = await second.tools.get("herdr_close")!.execute("c2", { targets: [agent] });
+		expect(closed.content[0]?.text).toBe(`${agent} cerrado (tab ${tabId})`);
+		expect(second.appendEntry).toHaveBeenCalledWith("herdr-dispatch-close", { agent });
+	});
+
+	it("an old session (entries of the extension before the rewrite) resumes the same way", async () => {
+		fake = await startFakeHerdr();
+		const legacy = [
+			{ type: "message", message: { role: "user", content: "lanza beta" } },
+			{
+				type: "custom",
+				customType: "dispatch-record",
+				data: { agent: "beta", taskId: "hd-7", topology: "tab", targetId: "w2:t1", paneId: "w2:p1", cwd: "/home/kx/dev/nyx", keepOpen: false, createdAt: 1700000000000, status: "live", piArgs: ["--no-skills"], task: "arregla el ticket 9", kind: "pi" },
+			},
+		];
+		const f = inHerdr(fake, legacy);
+		await f.emit("session_start");
+		expect(f.sent).toEqual([
+			{
+				message: {
+					customType: "herdr-tools-info",
+					content:
+						"herdr-tools: vigilancia re-armada para: beta (idle). beta ya está idle|done sin que esta sesión lo viera: no recibirás otro settled de él hasta que vuelva a trabajar — lee su salida con herdr_read y ciérralo con herdr_close.",
+					display: true,
+				},
+				options: undefined,
+			},
+		]);
+		fake!.setStatus("w2:p1", "working");
+		await new Promise((r) => setTimeout(r, 120));
+		fake!.setStatus("w2:p1", "done");
+		await until(() => f.sent.length === 2);
+		expect(f.sent[1]?.message).toMatchObject({ customType: NOTIFICATION_TYPE, details: { agent: "beta", kind: "settled", state: "done", keepOpen: false } });
+		expect(f.sent[1]?.options).toEqual({ triggerTurn: true });
+		expect(fake!.requests.filter((r) => r.method === "tab.close").map((r) => r.params)).toEqual([{ tab_id: "w2:t1" }]);
+		expect(f.appendEntry.mock.calls).toEqual([["herdr-dispatch", expect.objectContaining({ agent: "beta", tabId: "w2:t1", workspaceId: "w2", title: "arregla el ticket 9" })], ["herdr-dispatch-close", { agent: "beta" }]]);
+	});
+
+	it("session_shutdown closes what is live and appends ONE close entry per dispatch; a second shutdown appends nothing", async () => {
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake);
+		await f.emit("session_start");
+		const a = await f.tools.get("herdr_dispatch")!.execute("c1", { task: "keep uno", keepOpen: true });
+		const b = await f.tools.get("herdr_dispatch")!.execute("c2", { task: "otro dos", keepOpen: true });
+		const agents = [a, b].map((r) => (r.details as { agent: string }).agent);
+		expect(f.appendEntry.mock.calls.map((c) => c[0])).toEqual(["herdr-dispatch", "herdr-dispatch"]);
+		await f.emit("session_shutdown");
+		expect(f.appendEntry.mock.calls.slice(2)).toEqual([
+			["herdr-dispatch-close", { agent: agents[0] }],
+			["herdr-dispatch-close", { agent: agents[1] }],
+		]);
+		await f.emit("session_shutdown");
+		expect(f.appendEntry).toHaveBeenCalledTimes(4);
+		expect(f.sent).toEqual([]);
+		// the next start of this session finds both closed: silent
+		const next = inHerdr(fake, f.entries);
+		await next.emit("session_start");
+		expect(next.sent).toEqual([]);
+		expect((await next.tools.get("herdr_close")!.execute("c3", { targets: agents })).content[0]?.text).toBe(`${agents[0]} ya estaba cerrado\n${agents[1]} ya estaba cerrado`);
+	});
+
+	it("a session that cannot hold the entry (appendEntry throws): the dispatch stands, one visible warning says a resume will not remember it", async () => {
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake);
+		f.appendEntry.mockImplementationOnce(() => {
+			throw new Error("ENOSPC: no space left on device");
+		});
+		await f.emit("session_start");
+		const res = await f.tools.get("herdr_dispatch")!.execute("c1", { task: "keep uno", keepOpen: true });
+		expect(res.details).toMatchObject({ agent: "keep-uno", taskId: "hd-1" });
+		expect(f.sent).toEqual([{ message: { customType: "herdr-tools-error", content: "herdr-tools: el registro de despachos no se pudo guardar en la sesión — ENOSPC: no space left on device; un resume no recordará este cambio", display: true }, options: undefined }]);
+		await f.emit("session_shutdown");
+		expect(f.sent).toHaveLength(1);
+		expect(f.appendEntry).toHaveBeenCalledTimes(2);
 	});
 });
