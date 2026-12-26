@@ -17,8 +17,7 @@ import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
 import { closeTopology } from "../client/topology.ts";
 import { HerdrUnavailableError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, AgentStatus } from "../herdr-types.ts";
-import { READ_DEFAULT_LINES } from "../readclean.ts";
-import { lastCleanLines, rawWindowFor } from "../readclean.ts";
+import { lastCleanLines, rawWindowFor, READ_DEFAULT_LINES } from "../readclean.ts";
 import { type CloseOutcome, type DispatchRecord, DispatchRegistry } from "./registry.ts";
 import { blockedNotice, goneNotice, KEEP_OPEN_NOTE, NO_OUTPUT, settledNotice, unreadableOutput } from "./notify.ts";
 import { diffSnapshot, isSettleCandidate, type LastStatus, type Transition } from "./transitions.ts";
@@ -64,7 +63,7 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 	const { client, registry } = deps;
 	const last: LastStatus = new Map();
 	const settleLines = deps.settleLines ?? READ_DEFAULT_LINES;
-	let refreshing = false;
+	let cycle: Promise<void> | undefined;
 	let dirty = false;
 
 	function watchedPaneIds(): string[] {
@@ -78,20 +77,27 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		if (initial.agent_status === "blocked") deps.emit({ kind: "blocked", agent: record.agent, content: blockedNotice(record.agent) });
 	}
 
-	async function invalidate(): Promise<void> {
-		if (refreshing) {
+	/**
+	 * One refresh cycle at a time. A signal that lands mid-read asks for one more read and gets
+	 * the promise of the cycle in progress — so it resolves only when that extra read is done
+	 * (the feed waits on it before resubscribing against a possibly stale set).
+	 */
+	function invalidate(): Promise<void> {
+		if (cycle) {
 			dirty = true;
-			return;
+			return cycle;
 		}
-		refreshing = true;
-		try {
-			do {
-				dirty = false;
-				await refreshOnce();
-			} while (dirty);
-		} finally {
-			refreshing = false;
-		}
+		cycle = runCycle().finally(() => {
+			cycle = undefined;
+		});
+		return cycle;
+	}
+
+	async function runCycle(): Promise<void> {
+		do {
+			dirty = false;
+			await refreshOnce();
+		} while (dirty);
 	}
 
 	async function refreshOnce(): Promise<void> {
@@ -103,8 +109,15 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 			if (!(err instanceof HerdrUnavailableError)) deps.onError?.(err);
 			return;
 		}
-		const transitions = diffSnapshot(last, snapshot, last.keys());
-		for (const transition of transitions) await handle(transition);
+		// Watched: panes with a status baseline, plus live records without one (a rollback whose
+		// close failed): those are orphans herdr_close must still be able to close, so only a
+		// vanished pane ends them — a bare pane (agent absent) is not "gone" for them.
+		const orphans = registry.live().map((r) => r.paneId).filter((id) => !last.has(id));
+		const transitions = diffSnapshot(last, snapshot, new Set([...last.keys(), ...orphans]));
+		for (const transition of transitions) {
+			if (orphans.includes(transition.paneId) && !(transition.kind === "gone" && transition.reason === "pane cerrado")) continue;
+			await handle(transition);
+		}
 	}
 
 	async function handle(transition: Transition): Promise<void> {

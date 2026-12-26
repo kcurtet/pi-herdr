@@ -279,7 +279,12 @@ describe("extension glue: dispatch lifecycle end to end", () => {
 		const a = await f.tools.get("herdr_dispatch")!.execute("c1", { task: "keep uno", keepOpen: true });
 		const b = await f.tools.get("herdr_dispatch")!.execute("c2", { task: "otro dos", keepOpen: true });
 		const tabs = [a, b].map((r) => (r.details as { tabId: string }).tabId);
-		await until(() => fake!.subscriptions.length >= 1); // registered and watched
+		const paneIds = [a, b].map((r) => (r.details as { paneId: string }).paneId);
+		// registered and watched: the live subscription carries both panes' status entries
+		await until(() => {
+			const watched = fake!.subscriptions.flat().map((s) => s.pane_id);
+			return paneIds.every((id) => watched.includes(id));
+		});
 		fake.failOnce("tab.close", { code: "internal_error", message: "boom" });
 		await f.emit("session_shutdown");
 		expect(fake.requests.filter((r) => r.method === "tab.close").map((r) => r.params.tab_id)).toEqual(tabs);

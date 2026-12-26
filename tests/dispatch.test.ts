@@ -7,7 +7,7 @@ import { HerdrToolsError } from "../src/errors.ts";
 import { closeDispatches } from "../src/intents/close.ts";
 import { dispatch, planDispatch } from "../src/intents/dispatch.ts";
 import { slugify, withSuffix } from "../src/intents/names.ts";
-import { createLifecycle, type DispatchNotification } from "../src/lifecycle/lifecycle.ts";
+import { createLifecycle, type DispatchLifecycle, type DispatchNotification } from "../src/lifecycle/lifecycle.ts";
 import { DispatchRegistry } from "../src/lifecycle/registry.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription, type InvalidationFeed } from "../src/state/feed.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
@@ -33,7 +33,10 @@ interface Rig {
 	plan(args: Record<string, unknown>): ReturnType<typeof planDispatch>;
 	close(args: { targets?: string[] }): Promise<string>;
 	until(count: number): Promise<void>;
-	settled(ms?: number): Promise<void>;
+	/** Lets the debounced signal become a snapshot read, then awaits that read: no fixed sleep. */
+	settled(): Promise<void>;
+	feed: InvalidationFeed;
+	lifecycle: DispatchLifecycle;
 }
 
 function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: { paneReadyWaitMs?: number; promptWaitMs?: number; readyWaitMs?: number; paneReadyRetryMs?: number; promptRetryMs?: number; readyPollMs?: number } = {}): Rig {
@@ -44,10 +47,15 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, op
 	const registry = new DispatchRegistry();
 	const notes: DispatchNotification[] = [];
 	const lifecycle = createLifecycle({ client, registry, emit: (n) => notes.push(n), settleLines: 20, onWatchedChanged: () => feed.refresh() });
+	/** The last snapshot re-read the feed asked for (and everything it triggered), awaited by `settled()`. */
+	let pending: Promise<void> | undefined;
 	const feed = createInvalidationFeed({
 		client,
 		subscriptions: () => [...GLOBAL_SUBSCRIPTIONS, ...lifecycle.watchedPaneIds().map(statusSubscription)],
-		onInvalidate: () => void lifecycle.invalidate(),
+		onInvalidate: () => {
+			pending = lifecycle.invalidate();
+			return pending;
+		},
 		debounceMs: 10,
 		reconnectDelaysMs: [5, 5, 5],
 	});
@@ -67,7 +75,17 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, op
 				await new Promise((r) => setTimeout(r, 10));
 			}
 		},
-		settled: (ms = 150) => new Promise((r) => setTimeout(r, ms)),
+		feed,
+		lifecycle,
+		/** Lets the debounced signal become a snapshot read, then awaits that read: no fixed sleep. */
+		async settled() {
+			await new Promise((r) => setTimeout(r, 15)); // debounceMs is 10
+			while (pending) {
+				const current = pending;
+				pending = undefined;
+				await current;
+			}
+		},
 	};
 }
 
@@ -372,6 +390,42 @@ describe("herdr_dispatch: rollback", () => {
 		expect(await r.close({ targets: ["task-hd-1"] })).toBe("task-hd-1 cerrado (pane w1:p3)");
 		expect(fake.requests.filter((q) => q.method === "pane.close")).toHaveLength(2);
 		expect(r.registry.get("task-hd-1")?.status).toBe("closed");
+	});
+
+	it("a live record left by a failed rollback: its pane closed by hand → `gone`, record closed, no close call; herdr_close/shutdown no longer name it", async () => {
+		fake = await startFakeHerdr();
+		fake.failOnce("agent.prompt", { code: "prompt_failed", message: "could not type" });
+		fake.failOnce("tab.close", { code: "internal_error", message: "boom" });
+		const r = rig(fake);
+		await expect(r.run({ task: "uno dos tres" })).rejects.toThrow(/TAMBIÉN falló/);
+		expect(r.registry.live().map((x) => x.agent)).toEqual(["uno-dos-tres"]);
+		await r.feed.start();
+		await r.settled(); // subscription_started → first read: the orphan's pane still exists, nothing happens
+		expect(r.notes).toEqual([]);
+		fake.removePane("w1:p3"); // closed by hand
+		await r.until(1);
+		expect(r.notes[0]).toMatchObject({ kind: "gone", agent: "uno-dos-tres" });
+		expect(r.notes[0]?.content).toBe("[uno-dos-tres] gone — pane cerrado. El despacho queda cerrado.");
+		await r.settled();
+		expect(r.registry.get("uno-dos-tres")?.status).toBe("closed");
+		expect(fake.requests.filter((q) => q.method === "tab.close")).toHaveLength(1); // only the failed rollback attempt
+		expect(await r.close({ targets: ["uno-dos-tres"] })).toBe("uno-dos-tres ya estaba cerrado");
+		expect(await r.lifecycle.closeAll()).toEqual([]);
+	});
+
+	it("a live record left by a failed rollback whose pane went bare (no agent) is NOT gone: herdr_close still closes it", async () => {
+		fake = await startFakeHerdr();
+		fake.failOnce("agent.start", { code: "agent_start_failed", message: "nope" });
+		fake.failOnce("tab.close", { code: "internal_error", message: "boom" });
+		const r = rig(fake);
+		await expect(r.run({ task: "uno dos tres" })).rejects.toThrow(/TAMBIÉN falló/);
+		await r.feed.start();
+		await r.settled();
+		fake.removeAgent("w1:p3");
+		await r.settled();
+		expect(r.notes).toEqual([]);
+		expect(r.registry.get("uno-dos-tres")?.status).toBe("live");
+		expect(await r.close({ targets: ["uno-dos-tres"] })).toBe("uno-dos-tres cerrado (tab w1:t2)");
 	});
 
 	it("prompt inicial rechazado (agent_blocked) → aviso explícito, despacho registrado como vivo, nada cerrado", async () => {
