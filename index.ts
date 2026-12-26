@@ -18,7 +18,7 @@
  * a dispatched agent's settle/blocked/gone must start a turn of an idle
  * orchestrator. Warnings never do.
  */
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { createClient, type HerdrClient } from "./src/client/herdr.ts";
 import type { EventTransport } from "./src/transport/events.ts";
@@ -101,6 +101,39 @@ const DispatchParams = Type.Object(
 					"false (default): al asentar el agente se cierra su tab/pane/workspace y el despacho queda cerrado. true: el pane queda abierto para más rondas y se te notifica cada settle; ciérralo con herdr_close.",
 			}),
 		),
+		skills: Type.Optional(
+			Type.Union([Type.Boolean(), Type.Array(Type.String(), { minItems: 1 })], {
+				description:
+					"Solo kind pi. false (default): `--no-skills`. true: pi hereda sus skills nativamente. Lista de nombres o paths: solo esas (`--no-skills --skill …`), resueltas a paths ANTES de crear nada (un nombre inexistente es error).",
+			}),
+		),
+		extensions: Type.Optional(
+			Type.Union([Type.Boolean(), Type.Array(Type.String(), { minItems: 1 })], {
+				description:
+					"Solo kind pi. false (default): `--no-extensions`. true: pi hereda sus extensiones. Lista de nombres, `owner/repo` o paths: solo esas. Con false o lista siempre se inyectan la integración de estado de herdr y esta misma extensión: el hijo puede usar las tools herdr.",
+			}),
+		),
+		contextFiles: Type.Optional(
+			Type.Boolean({
+				description: "Solo kind pi. false (default): `--no-context-files` (el encargo lleva el contexto). true: pi descubre AGENTS.md/CLAUDE.md nativamente.",
+			}),
+		),
+		appendSystemPrompt: Type.Optional(
+			Type.String({ description: "Solo kind pi. Texto o path que pi añade al system prompt del agente (`--append-system-prompt`; si el path existe, su contenido)." }),
+		),
+		tier: Type.Optional(
+			Type.Union([Type.Literal("frontier"), Type.Literal("standard"), Type.Literal("fast")], {
+				description:
+					"Solo kind pi. Nivel del agente: frontier = thinking high (arquitectura, research), standard = sin flags (ejecución), fast = thinking low (tareas mecánicas). El model/thinking de cada tier se configura en herdr-tools.json (`/herdr`); `model`/`thinking` explícitos ganan campo a campo.",
+			}),
+		),
+		model: Type.Optional(Type.String({ description: "Solo kind pi. `provider/id` explícito (gana al model del tier)." })),
+		thinking: Type.Optional(
+			Type.Union(
+				[Type.Literal("off"), Type.Literal("minimal"), Type.Literal("low"), Type.Literal("medium"), Type.Literal("high"), Type.Literal("xhigh"), Type.Literal("max")],
+				{ description: "Solo kind pi. Nivel de thinking explícito (gana al thinking del tier)." },
+			),
+		),
 	},
 	{ $id: "HerdrDispatchParams" },
 );
@@ -139,6 +172,10 @@ export interface HerdrToolsDeps {
 	env: Record<string, string | undefined>;
 	/** The orchestrator's cwd (default cwd of dispatched agents, base of relative taskRef paths). */
 	cwd?: string;
+	/** pi's agent dir (default: pi's own `getAgentDir()`): the config file, the skills/extensions a list names, the state integration. */
+	agentDir?: string;
+	/** This extension's entry file as it was loaded (default: this very file): injected into every dispatched pi. */
+	selfExtension?: string;
 	/** Wire seams (live demos, tests): default to the unix socket at `env.HERDR_SOCKET_PATH`. */
 	transport?: Transport;
 	events?: EventTransport;
@@ -153,6 +190,13 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	const env = inject.env ?? process.env;
 	const home = env.HOME;
 	const cwd = inject.cwd ?? process.cwd();
+	// pi's own notion of its config dir (`--agent-dir` / PI_CODING_AGENT_DIR aware; today ~/.pi/agent). The
+	// child inherits the environment, so it resolves the same resources.
+	const agentDir = inject.agentDir ?? getAgentDir();
+	// Where this extension was loaded from (verified under pi's jiti loader and under node): the path handed
+	// to the child with `-e`, so it gets the herdr tools too.
+	const selfExtension = inject.selfExtension ?? import.meta.filename;
+	const piResources = { agentDir, home, cwd, selfExtension };
 	const client: HerdrClient = createClient({ env, transport: inject.transport, events: inject.events });
 	const registry = new DispatchRegistry();
 	const lifecycle = createLifecycle({
@@ -277,12 +321,12 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Devuelve ids (agente, pane, task) y vuelve enseguida: el RESULTADO NO está en la respuesta — llega como mensaje que dispara tu turno: `settled (idle|done)` con su salida limpia, `blocked` (espera a un humano; nunca se cierra solo) o `gone` (su pane desapareció). " +
 			"Sin keepOpen, al asentar se cierra solo su tab/pane/workspace; con keepOpen:true queda abierto y se te notifica cada settle (ciérralo con herdr_close). " +
 			"Valida todo antes de crear nada; si agent.start o el prompt inicial fallan, deshace la topología creada. " +
-			"Flags de la CLI de pi (skills/extensions/tier/model/…) y worktree aún no están disponibles: con kind ≠ pi son error.",
+			"Cómo arranca el pi hijo se controla con skills, extensions, contextFiles, appendSystemPrompt y tier/model/thinking, con defaults configurables en `/herdr`; con kind ≠ pi son error. worktree aún no está disponible.",
 		promptSnippet: "despachar un agente pi en herdr con un encargo (el resultado llega como evento)",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: DispatchParams,
 		async execute(_id, params) {
-			const result = await dispatch(client, params, { env, cwd, registry, lifecycle, feed });
+			const result = await dispatch(client, params, { env, cwd, agentDir, selfExtension, registry, lifecycle, feed });
 			return { content: [{ type: "text", text: result.text }], details: dispatchDetails(result) };
 		},
 	});
@@ -340,6 +384,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			return { content: [{ type: "text", text }], details: { targets: params.targets ?? null } };
 		},
 	});
+
 }
 
 /** What a notification carries besides its text: a dispatch's agent and state, or the watch it belongs to (#35). */

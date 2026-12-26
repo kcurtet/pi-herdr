@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import extension, { NOTIFICATION_TYPE } from "../index.ts";
 import { HerdrUnavailableError } from "../src/errors.ts";
@@ -51,12 +54,16 @@ afterEach(async () => {
 	await fake?.close();
 	fake = undefined;
 });
+/** A temporary pi agent dir for every extension instance: the real user's config is never read by a test. */
+const AGENT_DIR = mkdtempSync(join(tmpdir(), "herdr-index-"));
+afterAll(() => rmSync(AGENT_DIR, { recursive: true, force: true }));
 
 const IN_HERDR = { HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1", HERDR_WORKSPACE_ID: "w1", HOME: "/home/kx" };
+const AGENT = { agentDir: AGENT_DIR, selfExtension: join(AGENT_DIR, "nowhere", "index.ts") };
 
 function inHerdr(server: FakeHerdr) {
 	const f = fakePi();
-	extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath }, cwd: "/tmp" });
+	extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath }, cwd: "/tmp", ...AGENT });
 	return f;
 }
 
@@ -73,7 +80,7 @@ const TOOL_NAMES = ["herdr_status", "herdr_read", "herdr_dispatch", "herdr_close
 describe("extension glue", () => {
 	it("registers the six tools with $id schemas and model-facing descriptions", () => {
 		const f = fakePi();
-		extension(f.pi, { env: {} });
+		extension(f.pi, { env: {}, ...AGENT });
 		expect([...f.tools.keys()]).toEqual(TOOL_NAMES);
 		const status = f.tools.get("herdr_status")!;
 		expect(status.parameters.$id).toBe("HerdrStatusParams");
@@ -88,11 +95,19 @@ describe("extension glue", () => {
 		const dispatch = f.tools.get("herdr_dispatch")!;
 		expect(dispatch.parameters.$id).toBe("HerdrDispatchParams");
 		expect(dispatch.parameters.required).toBeUndefined();
-		expect(Object.keys(dispatch.parameters.properties).sort()).toEqual(["cwd", "keepOpen", "kind", "name", "task", "taskRef", "topology"]);
+		expect(Object.keys(dispatch.parameters.properties).sort()).toEqual(["appendSystemPrompt", "contextFiles", "cwd", "extensions", "keepOpen", "kind", "model", "name", "skills", "task", "taskRef", "thinking", "tier", "topology"]);
 		expect(dispatch.description).toMatch(/`task` \(texto\) o `taskRef`/);
 		expect(dispatch.description).toMatch(/llega como mensaje que dispara tu turno/);
 		expect(dispatch.description).toMatch(/settled \(idle\|done\)/);
 		expect(dispatch.description).toMatch(/keepOpen/);
+		expect(dispatch.description).toMatch(/skills, extensions, contextFiles, appendSystemPrompt y tier\/model\/thinking/);
+		expect(dispatch.description).toMatch(/`\/herdr`/);
+		const properties = dispatch.parameters.properties as Record<string, { description?: string; anyOf?: { const?: string; type?: string }[] }>;
+		expect(properties.tier?.anyOf?.map((v) => v.const)).toEqual(["frontier", "standard", "fast"]);
+		expect(properties.thinking?.anyOf?.map((v) => v.const)).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+		expect(properties.skills?.anyOf?.map((v) => v.type)).toEqual(["boolean", "array"]);
+		expect(properties.skills).toMatchObject({ anyOf: [{ type: "boolean" }, { type: "array" }] });
+		expect(properties.extensions?.description).toMatch(/integración de estado de herdr y esta misma extensión/);
 		const close = f.tools.get("herdr_close")!;
 		expect(close.parameters.$id).toBe("HerdrCloseParams");
 		expect(close.parameters.required).toEqual(["targets"]);
@@ -101,7 +116,7 @@ describe("extension glue", () => {
 
 	it("sin HERDR_ENV: session_start warns once (visible, no triggerTurn); tools still registered; calling them fails with the clear error", async () => {
 		const f = fakePi();
-		extension(f.pi, { env: { HOME: "/home/kx" } });
+		extension(f.pi, { env: { HOME: "/home/kx" }, ...AGENT });
 		await f.emit("session_start");
 		expect(f.sendMessage).toHaveBeenCalledTimes(1);
 		const [message, options] = f.sendMessage.mock.calls[0] as [{ customType: string; content: string; display: boolean }, { triggerTurn?: boolean } | undefined];
@@ -123,7 +138,7 @@ describe("extension glue", () => {
 	it("protocol mismatch at startup → one warning naming both protocols, no subscription attempted", async () => {
 		fake = await startFakeHerdr({ protocol: 21 });
 		const f = fakePi();
-		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath } });
+		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, ...AGENT });
 		await f.emit("session_start");
 		expect(f.sendMessage).toHaveBeenCalledTimes(1);
 		expect(f.sent[0]?.message.content).toBe("herdr-tools: sin herdr (protocolo 21 ≠ 22) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch y herdr_unwatch devolverán este error.");
@@ -134,7 +149,7 @@ describe("extension glue", () => {
 		fake = await startFakeHerdr();
 		fake.on("ping", () => ({ result: { type: "pong", version: "0.9.5" } }));
 		const f = fakePi();
-		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath } });
+		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, ...AGENT });
 		await f.emit("session_start");
 		expect(f.sendMessage).toHaveBeenCalledTimes(1);
 		const [message, options] = f.sendMessage.mock.calls[0] as [{ customType: string; content: string; display: boolean }, { triggerTurn?: boolean } | undefined];
@@ -148,7 +163,7 @@ describe("extension glue", () => {
 		fake = await startFakeHerdr();
 		fake.failOnce("events.subscribe", { code: "invalid_request", message: "nope" });
 		const f = fakePi();
-		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath } });
+		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, ...AGENT });
 		await f.emit("session_start");
 		expect(f.sendMessage).toHaveBeenCalledTimes(1);
 		const [message, options] = f.sendMessage.mock.calls[0] as [{ customType: string; content: string }, { triggerTurn?: boolean } | undefined];
@@ -160,7 +175,7 @@ describe("extension glue", () => {
 	it("inside herdr: session_start is silent and subscribes globally; the read tools return the tree / the clean lines", async () => {
 		fake = await startFakeHerdr();
 		const f = fakePi();
-		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath } });
+		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, ...AGENT });
 		await f.emit("session_start");
 		expect(f.sendMessage).not.toHaveBeenCalled();
 		expect(fake.requests[1]?.method).toBe("events.subscribe");
@@ -189,7 +204,7 @@ describe("extension glue", () => {
 		const real = socketTransport({ socketPath: fake.socketPath });
 		const transport: Transport = { request: (method, params) => (down ? Promise.reject(new HerdrUnavailableError("socket inaccesible — ENOENT")) : real.request(method, params)) };
 		const f = fakePi();
-		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/tmp", transport });
+		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/tmp", transport, ...AGENT });
 		await f.emit("session_start");
 		// herdr was not there at startup: one notice, no subscription attempted, the feed stays idle
 		expect(f.sent.map((s) => s.message.content)).toEqual(["herdr-tools: sin herdr (socket inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch y herdr_unwatch devolverán este error."]);
@@ -212,7 +227,7 @@ describe("extension glue", () => {
 	it("tool errors travel as the §10 message (no wrapping, no stack)", async () => {
 		fake = await startFakeHerdr();
 		const f = fakePi();
-		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath } });
+		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, ...AGENT });
 		await f.emit("session_start");
 		await expect(f.tools.get("herdr_read")!.execute("c1", { target: "ghost" })).rejects.toThrow(/^herdr-tools: herdr_read target "ghost" — no existe; agentes: alpha/);
 	});

@@ -15,10 +15,13 @@ import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 let fake: FakeHerdr | undefined;
 /** Every feed a rig created: stopped after the test so no socket outlives it. */
 const feeds: InvalidationFeed[] = [];
+/** Every temporary pi agent dir (one per rig): removed after the test. */
+const tmpDirs: string[] = [];
 afterEach(async () => {
 	for (const feed of feeds.splice(0)) feed.stop();
 	await fake?.close();
 	fake = undefined;
+	for (const d of tmpDirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
 const IN_HERDR = { HERDR_ENV: "1", HERDR_SOCKET_PATH: "x", HERDR_PANE_ID: "w1:p1", HERDR_WORKSPACE_ID: "w1" };
@@ -39,10 +42,18 @@ interface Rig {
 	lifecycle: DispatchLifecycle;
 }
 
+/** A temporary pi agent dir per rig: no config, no state integration, and this extension's entry pointing nowhere. */
+function tmpAgentDir(): { agentDir: string; selfExtension: string } {
+	const base = mkdtempSync(join(tmpdir(), "herdr-dispatch-"));
+	tmpDirs.push(base);
+	return { agentDir: join(base, "agent"), selfExtension: join(base, "nowhere", "index.ts") };
+}
+
 function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: { paneReadyWaitMs?: number; promptWaitMs?: number; readyWaitMs?: number; paneReadyRetryMs?: number; promptRetryMs?: number; readyPollMs?: number } = {}): Rig {
 	const { paneReadyWaitMs, promptWaitMs, readyWaitMs, paneReadyRetryMs, promptRetryMs, readyPollMs } = opts;
 	const herdrOverrides = env;
 	const herdrEnv = { ...IN_HERDR, ...herdrOverrides, HERDR_SOCKET_PATH: server.socketPath };
+	const pi = tmpAgentDir();
 	const client = createClient({ env: herdrEnv });
 	const registry = new DispatchRegistry();
 	const notes: LifecycleNotification[] = [];
@@ -65,8 +76,8 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, op
 		registry,
 		notes,
 		env: herdrEnv,
-		run: (args) => dispatch(client, args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed, paneReadyWaitMs, promptWaitMs, readyWaitMs, paneReadyRetryMs, promptRetryMs, readyPollMs }),
-		plan: (args) => planDispatch(args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed }),
+		run: (args) => dispatch(client, args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed, ...pi, paneReadyWaitMs, promptWaitMs, readyWaitMs, paneReadyRetryMs, promptRetryMs, readyPollMs }),
+		plan: (args) => planDispatch(args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed, ...pi }),
 		close: (args) => closeDispatches({ client, lifecycle, registry }, args),
 		async until(count) {
 			const deadline = Date.now() + 2000;
@@ -180,7 +191,8 @@ describe("herdr_dispatch: validations before any effect", () => {
 		["nombre inválido", { task: "x y z", name: "Bad Name" }, /herdr-tools: herdr_dispatch name "Bad Name" — inválido \(debe de cumplir \^\[a-z\]\[a-z0-9_-\]\{0,31\}\$/],
 		["kind ≠ pi con flags de pi", { task: "x y z", kind: "claude", skills: true }, /herdr-tools: herdr_dispatch skills — solo aplican a kind "pi" \(pedido: "claude"\): son flags de la CLI de pi\. Quita esos params o usa kind pi/],
 		["kind ≠ pi con varios flags", { task: "x y z", kind: "codex", model: "a/b", thinking: "high" }, /herdr-tools: herdr_dispatch model\/thinking — solo aplican a kind "pi"/],
-		["flags de pi con kind pi aún no disponibles (honesto)", { task: "x y z", tier: "fast" }, /herdr-tools: herdr_dispatch tier — aún no están disponibles en esta versión de la extensión/],
+		["worktree aún no disponible (honesto; #38)", { task: "x y z", worktree: true }, /herdr-tools: herdr_dispatch worktree — aún no están disponibles en esta versión de la extensión \(llegan con el ticket de worktree\); quítalos/],
+		["kind no textual", { task: "x y z", kind: 3 }, /herdr-tools: herdr_dispatch kind — debe ser un nombre de agente \(recibido 3\)/],
 		["topology inválida", { task: "x y z", topology: "window" }, /herdr-tools: herdr_dispatch topology "window" — debe ser uno de tab\|pane\|workspace/],
 		["cwd inexistente", { task: "x y z", cwd: "/nonexistent/dir" }, /herdr-tools: herdr_dispatch cwd — \/nonexistent\/dir no es un directorio existente/],
 		["keepOpen no booleano", { task: "x y z", keepOpen: "yes" }, /herdr-tools: herdr_dispatch keepOpen — debe ser true o false \(recibido "yes"\)/],
@@ -448,7 +460,7 @@ describe("planDispatch (pure) and herdr_close", () => {
 	it("plan: defaults (tab, pi, keepOpen false, cwd = orchestrator)", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		expect(r.plan({ task: "hola mundo" })).toEqual({ task: "hola mundo", title: "hola mundo", name: undefined, cwd: "/tmp", topology: "tab", kind: "pi", keepOpen: false });
+		expect(r.plan({ task: "hola mundo" })).toEqual({ task: "hola mundo", title: "hola mundo", name: undefined, cwd: "/tmp", topology: "tab", kind: "pi", keepOpen: false, piArgs: ["--no-skills", "--no-extensions", "--no-context-files"] });
 		expect(r.plan({ task: "hola mundo", name: " ok-name " })?.name).toBe("ok-name");
 	});
 
