@@ -9,6 +9,9 @@ export const NO_OUTPUT = "(sin captura de salida — léelo con herdr_read si si
 
 export const KEEP_OPEN_NOTE = "(keepOpen: el pane queda abierto — ciérralo con herdr_close; herdr_send llega en #40)";
 
+/** A watcher's settle with `keep: true` (#35): nothing to close, but the model must know it keeps arriving. */
+export const WATCH_KEEP_NOTE = "(keep: sigue vigilado — recibirás cada settle; herdr_unwatch para dejar de vigilar)";
+
 export function blockedNotice(name: string): string {
 	return `[${name}] blocked — el agente espera aprobación o input de un humano. Decídelo en su pane (visible en herdr); no se cerrará solo.`;
 }

@@ -117,6 +117,30 @@ describe("herdr_watch", () => {
 		expect(fake.requests.map((r) => r.method)).toContain("agent.get"); // anti-blip verification
 		expect(closeRequests(fake)).toEqual([]);
 	});
+
+	it("keep: true → the settle carries the keep note, the watch stays, and a second round settles again", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		const result = await watch(h.client, { targets: ["beta"], keep: true, label: "nyx" }, watchDeps(h));
+		expect(result.text).toBe("Vigilando nyx (beta, w2:p1), keep");
+		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
+		await h.settled();
+		fake.setStatus("w2:p1", "working");
+		await h.settled();
+		fake.setStatus("w2:p1", "done");
+		const [first] = await h.until(1);
+		await h.settled();
+		const keepNote = "(keep: sigue vigilado — recibirás cada settle; herdr_unwatch para dejar de vigilar)";
+		expect(first?.content).toBe(`[nyx] settled (done)\n\nlisto\nsin warnings\n\n${keepNote}`);
+		expect(h.lifecycle.watches().map((w) => w.paneId)).toEqual(["w2:p1"]);
+		fake.setStatus("w2:p1", "working");
+		await h.settled();
+		fake.setStatus("w2:p1", "idle");
+		const [, second] = await h.until(2);
+		expect(second?.content).toBe(`[nyx] settled (idle)\n\nlisto\nsin warnings\n\n${keepNote}`);
+		expect(closeRequests(fake)).toEqual([]);
+	});
 });
 
 describe("herdr_unwatch", () => {

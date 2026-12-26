@@ -24,7 +24,7 @@ import { HerdrUnavailableError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, AgentStatus } from "../herdr-types.ts";
 import { lastCleanLines, rawWindowFor, READ_DEFAULT_LINES } from "../readclean.ts";
 import { type CloseOutcome, type DispatchRecord, DispatchRegistry } from "./registry.ts";
-import { blockedNotice, goneNotice, KEEP_OPEN_NOTE, NO_OUTPUT, settledNotice, unreadableOutput } from "./notify.ts";
+import { blockedNotice, goneNotice, KEEP_OPEN_NOTE, NO_OUTPUT, settledNotice, unreadableOutput, WATCH_KEEP_NOTE } from "./notify.ts";
 import { diffSnapshot, isSettleCandidate, type LastStatus, type Transition } from "./transitions.ts";
 import { type Watch, WatchList } from "./watch.ts";
 
@@ -234,7 +234,7 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 	/** A watcher's settle (#35): the notification, then the watch ends unless `keep`. Nothing is ever closed. */
 	async function settleWatch(watch: Watch, state: AgentStatus): Promise<void> {
 		const output = await readSettleOutput(watch.agent ?? watch.paneId, watch.paneId);
-		deps.emit({ kind: "settled", watch, state, content: settledNotice(watch.label, state, { output, notes: [] }) });
+		deps.emit({ kind: "settled", watch, state, content: settledNotice(watch.label, state, { output, notes: watch.keep ? [WATCH_KEEP_NOTE] : [] }) });
 		if (!watch.keep) removeWatch(watch);
 	}
 
