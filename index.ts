@@ -33,8 +33,9 @@ import { closeDispatches, renderClose } from "./src/intents/close.ts";
 import { dispatch, type DispatchResult } from "./src/intents/dispatch.ts";
 import { readAgentOutput } from "./src/intents/read.ts";
 import { READ_DEFAULT_LINES } from "./src/readclean.ts";
+import { unwatch, watch } from "./src/intents/watch.ts";
 import { STATUS_DEFAULT_LINES, STATUS_MAX_AGENT_READS, status } from "./src/intents/status.ts";
-import { createLifecycle, type DispatchNotification } from "./src/lifecycle/lifecycle.ts";
+import { createLifecycle, type LifecycleNotification } from "./src/lifecycle/lifecycle.ts";
 import { CLOSE_TYPE, RECORD_TYPE } from "./src/lifecycle/persist.ts";
 import { DispatchRegistry } from "./src/lifecycle/registry.ts";
 import { startSession } from "./src/lifecycle/start.ts";
@@ -118,6 +119,29 @@ const CloseParams = Type.Object(
 	{ $id: "HerdrCloseParams" },
 );
 
+const WatchParams = Type.Object(
+	{
+		targets: Type.Array(Type.String(), { description: "Nombres de agentes o pane_ids (w1:p2), tal como salen en herdr_status." }),
+		keep: Type.Optional(
+			Type.Boolean({
+				description:
+					"false (default): tras el primer settle se deja de vigilar. true: sigue vigilado y se te notifica en cada settle (retíralo con herdr_unwatch).",
+			}),
+		),
+		label: Type.Optional(
+			Type.String({ description: "Texto con el que se nombran sus avisos (default: kind del agente + nombre de su directorio de trabajo)." }),
+		),
+	},
+	{ $id: "HerdrWatchParams" },
+);
+
+const UnwatchParams = Type.Object(
+	{
+		targets: Type.Optional(Type.Array(Type.String(), { description: "Nombres de agentes o pane_ids que dejan de vigilarse. Omitido = todos." })),
+	},
+	{ $id: "HerdrUnwatchParams" },
+);
+
 export interface HerdrToolsDeps {
 	env: Record<string, string | undefined>;
 	/** The orchestrator's cwd (default cwd of dispatched agents, base of relative taskRef paths). */
@@ -153,16 +177,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	const lifecycle = createLifecycle({
 		client,
 		registry,
-		emit: (n: DispatchNotification) => {
-			pi.sendMessage(
-				{
-					customType: NOTIFICATION_TYPE,
-					content: n.content,
-					display: true,
-					details: { agent: n.agent, kind: n.kind, ...(n.kind === "settled" ? { state: n.state, keepOpen: n.keepOpen } : {}) },
-				},
-				{ triggerTurn: true },
-			);
+		emit: (n: LifecycleNotification) => {
+			pi.sendMessage({ customType: NOTIFICATION_TYPE, content: n.content, display: true, details: notificationDetails(n) }, { triggerTurn: true });
 		},
 		onError: (err) => warn(`herdr-tools: vigilancia de despachos con problemas — ${withoutPrefix(err)}`),
 		// The feed is created next and this closure only runs on a later tool call or event.
@@ -209,6 +225,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 
 	pi.on("session_shutdown", async () => {
 		feed.stop();
+		// Watchers (#35) are memory only: released here, nothing to close for them.
+		lifecycle.unwatchAll();
 		// Close everything live, idempotently; one failure never stops the rest and nothing is thrown
 		// (pi tears the runtime down right after this handler). Whatever could not be closed is
 		// reported: those panes stay open in herdr and nobody is watching them any more — and each
@@ -235,7 +253,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
 		parameters: StatusParams,
 		async execute(_id, params) {
-			const text = await status(client, params, { home });
+			const text = await status(client, params, { home, watches: lifecycle.watches() });
 			await rearmFeed();
 			return { content: [{ type: "text", text }], details: { scope: params.scope ?? null, lines: params.lines ?? STATUS_DEFAULT_LINES } };
 		},
@@ -295,6 +313,51 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			return { content: [{ type: "text", text }], details: { targets: params.targets } };
 		},
 	});
+
+	pi.registerTool({
+		name: "herdr_watch",
+		label: "Herdr Watch",
+		description:
+			"Vigila agentes de herdr que esta sesión NO despachó (abiertos a mano, por otro pi u otra herramienta) y recibe sus avisos como mensajes que disparan tu turno: " +
+			"`settled (idle|done)` con su salida limpia, `blocked` (espera a un humano; nunca se cierra solo) y `gone` (su pane desapareció o su agente salió). " +
+			" Nunca cierra nada. " +
+			"`targets` = nombres de agente o pane_ids (w1:p2), tal como salen en herdr_status; los que no existen se nombran en la respuesta junto a los disponibles, y los que existen se vigilan igualmente. " +
+			"Con `keep` (default false) se deja de vigilar tras el primer settle; con `keep:true` se avisa en cada settle. " +
+			"Un despacho de esta sesión (herdr_dispatch ya te avisa) y tu propio panel son error. " +
+			"Un agente que ya está working avisa cuando asienta; si ya está blocked, avisa en el acto. Si ya está idle|done no avisa nada hasta que trabaje y asienta.",
+		promptSnippet: "que te avisen de un agente de herdr que no despachaste (settled / blocked / gone)",
+		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+		parameters: WatchParams,
+		async execute(_id, params) {
+			const result = await watch(client, params, { lifecycle, registry, env });
+			await rearmFeed();
+			return { content: [{ type: "text", text: result.text }], details: { watching: result.watching, notFound: result.notFound } };
+		},
+	});
+
+	pi.registerTool({
+		name: "herdr_unwatch",
+		label: "Herdr Unwatch",
+		description:
+			"Deja de vigilar agentes de herdr (los que herdr_status marca como `(vigilado)`): por nombre o pane_id, o TODOS si omites `targets`. " +
+			"Tras la llamada no te llega ningún aviso más de esos paneles. No cierra nada.",
+		promptSnippet: "dejar de vigilar agentes de herdr",
+		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+		parameters: UnwatchParams,
+		async execute(_id, params) {
+			const text = await unwatch(client, params, { lifecycle });
+			await rearmFeed();
+			return { content: [{ type: "text", text }], details: { targets: params.targets ?? null } };
+		},
+	});
+}
+
+/** What a notification carries besides its text: a dispatch's agent and state, or the watch it belongs to (#35). */
+function notificationDetails(n: LifecycleNotification): Record<string, unknown> {
+	if ("watch" in n) {
+		return { watch: true, label: n.watch.label, agent: n.watch.agent ?? null, paneId: n.watch.paneId, kind: n.kind, ...(n.kind === "settled" ? { state: n.state, keep: n.watch.keep } : {}) };
+	}
+	return { agent: n.agent, kind: n.kind, ...(n.kind === "settled" ? { state: n.state, keepOpen: n.keepOpen } : {}) };
 }
 
 function dispatchDetails(r: DispatchResult): Record<string, unknown> {

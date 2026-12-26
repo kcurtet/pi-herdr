@@ -7,7 +7,7 @@ import { HerdrToolsError } from "../src/errors.ts";
 import { closeDispatches } from "../src/intents/close.ts";
 import { dispatch, planDispatch } from "../src/intents/dispatch.ts";
 import { slugify, withSuffix } from "../src/intents/names.ts";
-import { createLifecycle, type DispatchLifecycle, type DispatchNotification } from "../src/lifecycle/lifecycle.ts";
+import { createLifecycle, type DispatchLifecycle, type LifecycleNotification } from "../src/lifecycle/lifecycle.ts";
 import { DispatchRegistry } from "../src/lifecycle/registry.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription, type InvalidationFeed } from "../src/state/feed.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
@@ -26,7 +26,7 @@ const IN_HERDR = { HERDR_ENV: "1", HERDR_SOCKET_PATH: "x", HERDR_PANE_ID: "w1:p1
 interface Rig {
 	client: HerdrClient;
 	registry: DispatchRegistry;
-	notes: DispatchNotification[];
+	notes: LifecycleNotification[];
 	/** Env the dispatch intent receives; `env.HERDR_SOCKET_PATH` is set per test. */
 	env: Record<string, string | undefined>;
 	run(args: Record<string, unknown>): ReturnType<typeof dispatch>;
@@ -45,7 +45,7 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, op
 	const herdrEnv = { ...IN_HERDR, ...herdrOverrides, HERDR_SOCKET_PATH: server.socketPath };
 	const client = createClient({ env: herdrEnv });
 	const registry = new DispatchRegistry();
-	const notes: DispatchNotification[] = [];
+	const notes: LifecycleNotification[] = [];
 	const lifecycle = createLifecycle({ client, registry, emit: (n) => notes.push(n), settleLines: 20, onWatchedChanged: () => feed.refresh() });
 	/** The last snapshot re-read the feed asked for (and everything it triggered), awaited by `settled()`. */
 	let pending: Promise<void> | undefined;

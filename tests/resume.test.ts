@@ -9,7 +9,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { dispatch, type DispatchArgs, type DispatchResult } from "../src/intents/dispatch.ts";
-import { createLifecycle, type DispatchLifecycle, type DispatchNotification } from "../src/lifecycle/lifecycle.ts";
+import { createLifecycle, type DispatchLifecycle, type LifecycleNotification } from "../src/lifecycle/lifecycle.ts";
 import { CLOSE_TYPE, RECORD_TYPE, restoreRegistry } from "../src/lifecycle/persist.ts";
 import { DispatchRegistry, targetFor, type DispatchRecord, type RegistryStore } from "../src/lifecycle/registry.ts";
 import { startSession, type NoticeKind } from "../src/lifecycle/start.ts";
@@ -49,13 +49,13 @@ interface Session {
 	registry: DispatchRegistry;
 	lifecycle: DispatchLifecycle;
 	feed: InvalidationFeed;
-	notes: DispatchNotification[];
+	notes: LifecycleNotification[];
 	/** Visible notices of the start (what pi would show without a turn). */
 	notices: { kind: NoticeKind; content: string }[];
 	/** What `session_start` does: restore → ping → snapshot/reconcile → subscribe. */
 	start(): Promise<void>;
 	run(args: DispatchArgs): Promise<DispatchResult>;
-	until(count: number): Promise<DispatchNotification[]>;
+	until(count: number): Promise<LifecycleNotification[]>;
 	settled(): Promise<void>;
 }
 
@@ -66,7 +66,7 @@ function session(
 ): Session {
 	const client = createClient({ env: { ...IN_HERDR, HERDR_SOCKET_PATH: socketPath } });
 	const registry = new DispatchRegistry(file.store);
-	const notes: DispatchNotification[] = [];
+	const notes: LifecycleNotification[] = [];
 	const notices: { kind: NoticeKind; content: string }[] = [];
 	const lifecycle = createLifecycle({ client, registry, emit: (n) => notes.push(n), settleLines: 20, onWatchedChanged: () => feed.refresh(), cleanupWorktree: opts.cleanupWorktree });
 	let pending: Promise<void> | undefined;
@@ -321,7 +321,7 @@ describe("start without herdr", () => {
 		expect(s.notices).toEqual([
 			{
 				kind: "unavailable",
-				content: `herdr-tools: sin herdr (socket ${socketPath} inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch y herdr_close devolverán este error. Despachos de esta sesión que quedan vivos SIN vigilar: beta — ciérralos con herdr_close.`,
+				content: `herdr-tools: sin herdr (socket ${socketPath} inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch y herdr_unwatch devolverán este error. Despachos de esta sesión que quedan vivos SIN vigilar: beta — ciérralos con herdr_close.`,
 			},
 		]);
 		expect(s.registry.get("beta")?.status).toBe("live");
@@ -336,7 +336,7 @@ describe("start without herdr", () => {
 		const file = sessionFile([betaEntry({ agent: "pasado", status: "closed" })]);
 		const s = session(socketPath, file);
 		await s.start();
-		expect(s.notices).toEqual([{ kind: "unavailable", content: `herdr-tools: sin herdr (socket ${socketPath} inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch y herdr_close devolverán este error.` }]);
+		expect(s.notices).toEqual([{ kind: "unavailable", content: `herdr-tools: sin herdr (socket ${socketPath} inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch y herdr_unwatch devolverán este error.` }]);
 	});
 });
 
