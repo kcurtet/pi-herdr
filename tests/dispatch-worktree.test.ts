@@ -347,7 +347,7 @@ describe("herdr_dispatch con worktree: rollback", () => {
 		const err = await r.run({ task: "uno dos tres", cwd: repo, worktree: true }).catch((e: unknown) => e);
 		const dir = join(base, ".hd-worktrees", "uno-dos-tres");
 		expect(err instanceof Error ? err.message : String(err)).toBe(
-			`herdr-tools: herdr_dispatch setup "npm ci" — falló en el panel w3:p1 (__HERDR_SETUP_FAIL__); worktree ${dir} conservado: tiene cambios sin commitear (dirty) — revisalos a mano; workspace w3 cerrado (el worktree sigue en disco); salida del panel:\n❯ npm ci && printf '__HERDR_SETUP_%s__\\n' OK || printf '__HERDR_SETUP_%s__\\n' FAIL\nnpm error code E404\n__HERDR_SETUP_FAIL__\n❯`,
+			`herdr-tools: herdr_dispatch setup "npm ci" — falló en el panel w3:p1 (__HERDR_SETUP_FAIL__); worktree ${dir} conservado: tiene cambios sin commitear (dirty: ?? npm-debug.log) — revisalos a mano; workspace w3 cerrado (el worktree sigue en disco); salida del panel:\n❯ npm ci && printf '__HERDR_SETUP_%s__\\n' OK || printf '__HERDR_SETUP_%s__\\n' FAIL\nnpm error code E404\n__HERDR_SETUP_FAIL__\n❯`,
 		);
 		// the workspace of a kept worktree is closed all the same (nothing stays open unwatched)
 		expect(of(fake, "workspace.close")).toEqual([{ workspace_id: "w3" }]);
@@ -417,7 +417,7 @@ describe("herdr_dispatch con worktree: rollback", () => {
 		const err = await r.run({ task: "uno dos tres", cwd: repo, worktree: true }).catch((e: unknown) => e);
 		const message = err instanceof Error ? err.message : String(err);
 		expect(message).toMatch(
-			/^herdr-tools: herdr_dispatch setup "npm ci" — falló en el panel w3:p1 \(__HERDR_SETUP_FAIL__\); worktree .*\.hd-worktrees\/uno-dos-tres conservado: tiene cambios sin commitear \(dirty\) — revisalos a mano; y el close de workspace w3 TAMBIÉN falló: herdr workspace\.close: internal_error — boom — el despacho queda registrado como vivo: ciérralo con herdr_close/,
+			/^herdr-tools: herdr_dispatch setup "npm ci" — falló en el panel w3:p1 \(__HERDR_SETUP_FAIL__\); worktree .*\.hd-worktrees\/uno-dos-tres conservado: tiene cambios sin commitear \(dirty: \?\? npm-debug\.log\) — revisalos a mano; y el close de workspace w3 TAMBIÉN falló: herdr workspace\.close: internal_error — boom — el despacho queda registrado como vivo: ciérralo con herdr_close/,
 		);
 		expect(message).toContain("; salida del panel:\n❯ npm ci && printf");
 		expect(of(fake, "worktree.remove")).toEqual([]); // kept: never asked to remove

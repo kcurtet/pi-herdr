@@ -721,7 +721,7 @@ describe("lifecycle with worktrees (#38): conservative cleanup", () => {
 		const d = await dispatchedWorktree(h, { repo });
 		writeFileSync(join(d.dir, "wip.txt"), "a medias\n");
 		const [n] = await settleThroughFeed(h, d.paneId);
-		expect(n?.content).toBe(`[wt-uno] settled (done)\n\nOK\n\nworktree ${d.dir} conservado: tiene cambios sin commitear (dirty) — revisalos a mano`);
+		expect(n?.content).toBe(`[wt-uno] settled (done)\n\nOK\n\nworktree ${d.dir} conservado: tiene cambios sin commitear (dirty: ?? wip.txt) — revisalos a mano`);
 		expect(fake.requests.some((r) => r.method === "worktree.remove")).toBe(false);
 		expect(fake.requests.filter((r) => r.method === "workspace.close").map((r) => r.params)).toEqual([{ workspace_id: d.workspaceId }]);
 		expect(existsSync(join(d.dir, "wip.txt"))).toBe(true);
@@ -737,7 +737,7 @@ describe("lifecycle with worktrees (#38): conservative cleanup", () => {
 		writeFileSync(join(d.dir, "wip.txt"), "a medias\n");
 		fake.failOnce("workspace.close", { code: "internal_error", message: "boom" });
 		const [n] = await settleThroughFeed(h, d.paneId);
-		expect(n?.content).toMatch(/\n\nworktree .* conservado: tiene cambios sin commitear \(dirty\) — revisalos a mano\n\n⚠ close de workspace w3 falló: herdr workspace\.close: internal_error — boom — el despacho sigue vivo: ciérralo con herdr_close$/);
+		expect(n?.content).toMatch(/\n\nworktree .* conservado: tiene cambios sin commitear \(dirty: \?\? wip\.txt\) — revisalos a mano\n\n⚠ close de workspace w3 falló: herdr workspace\.close: internal_error — boom — el despacho sigue vivo: ciérralo con herdr_close$/);
 		expect(h.registry.get(d.name)?.status).toBe("live");
 	});
 
@@ -752,7 +752,7 @@ describe("lifecycle with worktrees (#38): conservative cleanup", () => {
 			name: d.name,
 			outcome: "close-failed",
 			error: "herdr workspace.close: internal_error — boom",
-			notes: [`worktree ${d.dir} conservado: tiene cambios sin commitear (dirty) — revisalos a mano`],
+			notes: [`worktree ${d.dir} conservado: tiene cambios sin commitear (dirty: ?? wip.txt) — revisalos a mano`],
 		});
 		expect(h.registry.get(d.name)?.status).toBe("live");
 	});
@@ -828,7 +828,7 @@ describe("lifecycle with worktrees (#38): conservative cleanup", () => {
 			["wt-limpio", "closed"],
 			["wt-sucio", "closed"],
 		]);
-		expect(outcomes[1]).toMatchObject({ notes: [`worktree ${b.dir} conservado: tiene cambios sin commitear (dirty) — revisalos a mano`] });
+		expect(outcomes[1]).toMatchObject({ notes: [`worktree ${b.dir} conservado: tiene cambios sin commitear (dirty: ?? wip.txt) — revisalos a mano`] });
 		expect(existsSync(a.dir)).toBe(false);
 		expect(hasBranch(repo, a.branch)).toBe(false);
 		expect(existsSync(join(b.dir, "wip.txt"))).toBe(true);

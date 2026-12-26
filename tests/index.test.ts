@@ -365,7 +365,7 @@ describe("extension glue: dispatch lifecycle end to end", () => {
 			expect(fake.requests.some((r) => r.method === "worktree.remove")).toBe(false);
 			expect(existsSync(join(dir, "wip.txt"))).toBe(true);
 			expect(f.sent).toHaveLength(1);
-			expect(f.sent[0]?.message.content).toBe(`herdr-tools: worktrees conservados al cerrar — wt-sucio: worktree ${dir} conservado: tiene cambios sin commitear (dirty) — revisalos a mano`);
+			expect(f.sent[0]?.message.content).toBe(`herdr-tools: worktrees conservados al cerrar — wt-sucio: worktree ${dir} conservado: tiene cambios sin commitear (dirty: ?? wip.txt) — revisalos a mano`);
 			expect(f.sent[0]?.options?.triggerTurn).not.toBe(true);
 			// a second shutdown finds nothing live: nothing more to say
 			await f.emit("session_shutdown");
