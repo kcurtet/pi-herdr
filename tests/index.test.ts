@@ -119,7 +119,10 @@ describe("extension glue", () => {
 		expect(dispatch.description).toMatch(/llega como mensaje que dispara tu turno/);
 		expect(dispatch.description).toMatch(/settled \(idle\|done\)/);
 		expect(dispatch.description).toMatch(/keepOpen/);
-		expect(dispatch.description).toMatch(/skills, extensions, contextFiles, appendSystemPrompt, worktree\/setupCommand y tier\/model\/thinking/);
+		// worktree/setupCommand are not pi flags: they are not lumped with them, nor is setupCommand a /herdr key
+		expect(dispatch.description).toMatch(/skills, extensions, contextFiles, appendSystemPrompt y tier\/model\/thinking \(con kind ≠ pi son error/);
+		expect(dispatch.description).toMatch(/worktree\/setupCommand \(valen con cualquier kind/);
+		expect(dispatch.description).not.toMatch(/worktree\/setupCommand y tier/);
 		expect(dispatch.description).toMatch(/`\/herdr`/);
 		const properties = dispatch.parameters.properties as Record<string, { description?: string; anyOf?: { const?: string; type?: string }[] }>;
 		expect(properties.tier?.anyOf?.map((v) => v.const)).toEqual(["frontier", "standard", "fast"]);

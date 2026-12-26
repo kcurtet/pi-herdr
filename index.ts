@@ -466,7 +466,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Devuelve ids (agente, pane, task) y vuelve enseguida: el RESULTADO NO está en la respuesta — llega como mensaje que dispara tu turno: `settled (idle|done)` con su salida limpia, `blocked` (espera a un humano; nunca se cierra solo) o `gone` (su pane desapareció). " +
 			"Sin keepOpen, al asentar se cierra solo su tab/pane/workspace; con keepOpen:true queda abierto y se te notifica cada settle (ciérralo con herdr_close). " +
 			"Valida todo antes de crear nada; si el setup, agent.start o el prompt inicial fallan, deshace lo creado (el worktree incluido, sin forzar nada). " +
-			"Cómo arranca el pi hijo se controla con skills, extensions, contextFiles, appendSystemPrompt, worktree/setupCommand y tier/model/thinking, con defaults configurables en `/herdr`; con kind ≠ pi son error. " +
+			"Cómo arranca el pi hijo se controla con skills, extensions, contextFiles, appendSystemPrompt y tier/model/thinking (con kind ≠ pi son error; sus defaults, en `/herdr`) y con worktree/setupCommand (valen con cualquier kind; worktree también tiene default en `/herdr`, setupCommand no). " +
 			"Con worktree:true el agente trabaja en un worktree git propio dentro de su workspace (rama hd/<name>), con su dependencia instalada por setupCommand (lockfile, \"none\" o literal) ANTES de arrancar; al asentar el worktree se elimina solo si está limpio y fusionado (si no, se conserva y el evento lo dice).",
 		promptSnippet: "despachar un agente pi en herdr con un encargo (el resultado llega como evento)",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
