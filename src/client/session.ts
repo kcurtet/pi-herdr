@@ -6,7 +6,7 @@
  * promises is a protocol change we must surface, never an empty tree.
  */
 import { HerdrToolsError } from "../errors.ts";
-import { isRecord, type AgentInfo, type PaneInfo, type SessionSnapshot, type TabInfo, type WorkspaceInfo } from "../herdr-types.ts";
+import { isRecord, peek, type AgentInfo, type PaneInfo, type SessionSnapshot, type TabInfo, type WorkspaceInfo } from "../herdr-types.ts";
 import type { Transport } from "../transport/socket.ts";
 
 export async function fetchSnapshot(transport: Transport): Promise<SessionSnapshot> {
@@ -44,8 +44,4 @@ export async function fetchSnapshot(transport: Transport): Promise<SessionSnapsh
 
 function strOrNull(value: unknown): string | null {
 	return typeof value === "string" ? value : null;
-}
-
-function peek(value: unknown): string {
-	return JSON.stringify(value)?.slice(0, 120) ?? String(value);
 }

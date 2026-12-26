@@ -48,3 +48,17 @@ export class HerdrUnavailableError extends HerdrToolsError {
 		this.reason = reason;
 	}
 }
+
+/** `err.message` without the `herdr-tools: ` prefix — for nesting inside another §10 message. */
+export function withoutPrefix(err: unknown): string {
+	const msg = err instanceof Error ? err.message : String(err);
+	return msg.startsWith(`${PREFIX}: `) ? msg.slice(PREFIX.length + 2) : msg;
+}
+
+/** The agent is working (herdr refuses its history with `agent_not_idle`) and its visible screen could not be read either. */
+export class HerdrScreenUnreadableError extends HerdrToolsError {
+	constructor(cause: string) {
+		super(`el agente está working y su pantalla no se pudo leer: ${cause}`);
+		this.name = "HerdrScreenUnreadableError";
+	}
+}

@@ -3,7 +3,7 @@
  * it; the live server rejects the call without it); it defaults to recent_unwrapped.
  */
 import { HerdrToolsError } from "../errors.ts";
-import { isRecord, type AgentInfo, type PaneReadResult, type ReadSource } from "../herdr-types.ts";
+import { isRecord, peek, type AgentInfo, type PaneReadResult, type ReadSource } from "../herdr-types.ts";
 import type { Transport } from "../transport/socket.ts";
 import { parsePaneRead } from "./pane.ts";
 
@@ -28,7 +28,7 @@ export async function readAgent(transport: Transport, target: string, opts: Agen
 export async function listAgents(transport: Transport): Promise<AgentInfo[]> {
 	const result: unknown = await transport.request("agent.list", {});
 	if (!isRecord(result) || result.type !== "agent_list" || !Array.isArray(result.agents)) {
-		throw HerdrToolsError.validation("herdr agent.list", `respuesta malformada (esperado agent_list.agents): ${JSON.stringify(result)?.slice(0, 120)}`);
+		throw HerdrToolsError.validation("herdr agent.list", `respuesta malformada (esperado agent_list.agents): ${peek(result)}`);
 	}
 	// Element shape is the schema's AgentInfo (src/herdr-types.ts); presence of optional fields is not asserted.
 	return result.agents as AgentInfo[];
@@ -37,7 +37,7 @@ export async function listAgents(transport: Transport): Promise<AgentInfo[]> {
 export async function getAgent(transport: Transport, target: string): Promise<AgentInfo> {
 	const result: unknown = await transport.request("agent.get", { target });
 	if (!isRecord(result) || result.type !== "agent_info" || !isRecord(result.agent)) {
-		throw HerdrToolsError.validation("herdr agent.get", `respuesta malformada (esperado agent_info.agent): ${JSON.stringify(result)?.slice(0, 120)}`);
+		throw HerdrToolsError.validation("herdr agent.get", `respuesta malformada (esperado agent_info.agent): ${peek(result)}`);
 	}
 	return result.agent as AgentInfo;
 }

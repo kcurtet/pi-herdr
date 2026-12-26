@@ -128,39 +128,11 @@ export type Pong = {
 	capabilities?: ServerCapabilities | null;
 };
 
-/** Wire envelopes: request `{id, method, params}` → `{id, result}` | `{id, error:{code, message}}`. */
+/** Request envelope `{id, method, params}`; the answer is `{id, result}` or `{id, error:{code, message}}`. */
 export type RequestEnvelope<P> = {
 	id: string;
 	method: string;
 	params: P;
-};
-
-export type ErrorBody = {
-	code: string;
-	message: string;
-};
-
-export type ResponseEnvelope<R> = { id: string; result: R } | { id: string; error: ErrorBody };
-
-/** Result variants used so far (the `type` discriminator is what herdr sends). */
-export type SessionSnapshotResult = {
-	type: "session_snapshot";
-	snapshot: SessionSnapshot;
-};
-
-export type PaneReadResultValue = {
-	type: "pane_read";
-	read: PaneReadResult;
-};
-
-export type AgentListResult = {
-	type: "agent_list";
-	agents: AgentInfo[];
-};
-
-export type AgentInfoResult = {
-	type: "agent_info";
-	agent: AgentInfo;
 };
 
 // ---- Minimal runtime guards (the wire is `unknown` until proven otherwise) ----
@@ -169,8 +141,18 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function isAgentStatus(value: unknown): value is AgentStatus {
-	return value === "idle" || value === "working" || value === "blocked" || value === "done" || value === "unknown";
+const READ_SOURCES: readonly string[] = ["visible", "recent", "recent_unwrapped", "detection"];
+
+export function isReadSource(value: unknown): value is ReadSource {
+	return typeof value === "string" && READ_SOURCES.includes(value);
+}
+
+/** How much of an unexpected payload an error message quotes. */
+export const PEEK_CHARS = 120;
+
+/** Short, JSON-safe rendering of an unexpected payload for error messages. */
+export function peek(value: unknown, max = PEEK_CHARS): string {
+	return JSON.stringify(value)?.slice(0, max) ?? String(value);
 }
 
 /** Pane ids look like `w5Q:p2`; agent names never contain `:` (`^[a-z][a-z0-9_-]{0,31}$`). */

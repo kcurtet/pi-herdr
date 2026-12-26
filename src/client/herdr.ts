@@ -1,23 +1,24 @@
 /**
- * The read-only client the intents talk to. Owns availability: the first call
- * of a session pings (protocol check); a herdr that dies mid-session makes the
- * next call probe again instead of trusting the cache. This object is where
- * `src/state/` (snapshot cache + subscription) and `src/lifecycle/` plug in next.
+ * The read-only client the intents talk to. Owns availability and the transport:
+ * the first call of a session pings (protocol check); a herdr that dies
+ * mid-session makes the next call probe again instead of trusting the cache.
+ * This object is where `src/state/` (snapshot cache + subscription) and
+ * `src/lifecycle/` plug in next.
  */
 import { ping } from "../transport/ping.ts";
 import { assertHerdrEnv } from "../transport/resolve.ts";
-import type { Transport } from "../transport/socket.ts";
-import { getAgent, listAgents, readAgent } from "./agent.ts";
+import { socketTransport, type Transport } from "../transport/socket.ts";
+import { getAgent, listAgents, readAgent, type AgentReadOptions } from "./agent.ts";
 import { readPane, type PaneReadOptions } from "./pane.ts";
 import { fetchSnapshot } from "./session.ts";
-import { HerdrUnavailableError } from "../errors.ts";
+import { HerdrMethodError, HerdrScreenUnreadableError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, PaneReadResult, Pong, SessionSnapshot } from "../herdr-types.ts";
-import type { AgentReadOptions } from "./agent.ts";
 
 export interface HerdrClient {
 	/** Resolves with the pong, or throws `HerdrUnavailableError` (HERDR_ENV ausente · socket inaccesible · protocolo ≠ 22). */
 	ensureAvailable(): Promise<Pong>;
 	snapshot(): Promise<SessionSnapshot>;
+	/** Kept for #34+ (lifecycle reconcile, settle output). */
 	listAgents(): Promise<AgentInfo[]>;
 	getAgent(target: string): Promise<AgentInfo>;
 	readAgent(target: string, opts: AgentReadOptions): Promise<PaneReadResult>;
@@ -25,12 +26,15 @@ export interface HerdrClient {
 }
 
 export interface HerdrClientDeps {
+	/** The environment of this pi; the socket path is read from it once, here. */
 	env: Record<string, string | undefined>;
-	transport: Transport;
+	/** Defaults to the unix socket at `env.HERDR_SOCKET_PATH`. */
+	transport?: Transport;
 }
 
 export function createClient(deps: HerdrClientDeps): HerdrClient {
-	const { env, transport } = deps;
+	const { env } = deps;
+	const transport = deps.transport ?? socketTransport({ socketPath: env.HERDR_SOCKET_PATH });
 	let pong: Pong | undefined;
 
 	async function ensureAvailable(): Promise<Pong> {
@@ -59,4 +63,35 @@ export function createClient(deps: HerdrClientDeps): HerdrClient {
 		readAgent: (target, opts) => guarded(() => readAgent(transport, target, opts)),
 		readPane: (paneId, opts) => guarded(() => readPane(transport, paneId, opts)),
 	};
+}
+
+/** herdr's error code when an agent is working and its history beyond the visible area is refused. */
+export const AGENT_NOT_IDLE = "agent_not_idle";
+
+export type AgentOutput = { kind: "history" | "visible"; text: string };
+
+/**
+ * The one place that knows what to do with a working agent: `attempt` is the
+ * history read; if herdr refuses it (`agent_not_idle`) the pane's visible screen
+ * is read instead and the caller learns it from `kind`. Callers only render.
+ * Reused by #34 for settle output.
+ */
+export async function readWithWorkingFallback(
+	client: HerdrClient,
+	opts: { rawLines: number; paneId: string } | { rawLines: number; locatePane: () => Promise<string> },
+	attempt: () => Promise<PaneReadResult>,
+): Promise<AgentOutput> {
+	try {
+		return { kind: "history", text: (await attempt()).text };
+	} catch (err) {
+		if (!(err instanceof HerdrMethodError) || err.code !== AGENT_NOT_IDLE) throw err;
+		const paneId = "paneId" in opts ? opts.paneId : await opts.locatePane();
+		try {
+			return { kind: "visible", text: (await client.readPane(paneId, { rawLines: opts.rawLines, source: "visible" })).text };
+		} catch (screenErr) {
+			if (screenErr instanceof HerdrUnavailableError) throw screenErr;
+			// Our own wording: herdr's not-idle hint speaks in CLI flags, the model uses tools.
+			throw new HerdrScreenUnreadableError(withoutPrefix(screenErr));
+		}
+	}
 }

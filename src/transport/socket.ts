@@ -21,21 +21,29 @@ export interface Transport {
 }
 
 export interface SocketTransportOptions {
-	socketPath: string;
+	/** Without a path every request fails as "sin herdr" — no sentinel ever reaches the socket. */
+	socketPath: string | undefined;
 	timeoutMs?: number;
 }
+
+/** Errno codes that mean "there is no herdr at the other end". */
+const UNREACHABLE_CODES = new Set(["ENOENT", "ECONNREFUSED", "ECONNRESET", "EPIPE", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH"]);
 
 let seq = 0;
 
 export function socketTransport(opts: SocketTransportOptions): Transport {
+	const socketPath = opts.socketPath;
+	if (!socketPath) {
+		return {
+			request: () => Promise.reject(new HerdrUnavailableError("HERDR_SOCKET_PATH ausente")),
+		};
+	}
 	const timeoutMs = opts.timeoutMs ?? CONTROL_TIMEOUT_MS;
 	return {
 		request(method, params) {
 			const id = `pi-herdr:${process.pid}:${++seq}`;
 			const envelope: RequestEnvelope<Record<string, unknown>> = { id, method, params };
-			return exchange(opts.socketPath, method, `${JSON.stringify(envelope)}\n`, timeoutMs).then((line) =>
-				unwrap(method, line, opts.socketPath),
-			);
+			return exchange(socketPath, method, `${JSON.stringify(envelope)}\n`, timeoutMs).then((line) => unwrap(method, line, socketPath, id));
 		},
 	};
 }
@@ -81,14 +89,13 @@ function exchange(socketPath: string, method: string, payload: string, timeoutMs
 
 /** Socket-level failures: a herdr we cannot reach is "sin herdr"; anything else is a §10 error. */
 function transportError(err: NodeJS.ErrnoException, socketPath: string, method: string): Error {
-	const unreachable = new Set(["ENOENT", "ECONNREFUSED", "ECONNRESET", "EPIPE", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH"]);
-	if (err.code && unreachable.has(err.code)) {
+	if (err.code && UNREACHABLE_CODES.has(err.code)) {
 		return new HerdrUnavailableError(`socket ${socketPath} inaccesible — ${err.code}`);
 	}
 	return HerdrToolsError.validation(`herdr ${method}`, `socket ${socketPath}: ${err.message}`);
 }
 
-function unwrap(method: string, line: string, socketPath: string): unknown {
+function unwrap(method: string, line: string, socketPath: string, requestId: string): unknown {
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(line);
@@ -96,6 +103,10 @@ function unwrap(method: string, line: string, socketPath: string): unknown {
 		return throwMalformed(method, "respuesta no es JSON", line);
 	}
 	if (!isRecord(parsed)) return throwMalformed(method, "respuesta no es un objeto JSON", line);
+	// One connection per request, but never trust a reply that is not ours.
+	if (parsed.id !== requestId) {
+		throw HerdrToolsError.validation(`herdr ${method}`, `respuesta con id ${JSON.stringify(parsed.id)} ≠ ${JSON.stringify(requestId)}`);
+	}
 	if (isRecord(parsed.error)) {
 		const code = typeof parsed.error.code === "string" ? parsed.error.code : "unknown";
 		const message = typeof parsed.error.message === "string" ? parsed.error.message : JSON.stringify(parsed.error);

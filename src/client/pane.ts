@@ -3,7 +3,7 @@
  * single place that turns it into a typed `PaneReadResult`.
  */
 import { HerdrToolsError } from "../errors.ts";
-import { isRecord, type PaneReadResult, type ReadFormat, type ReadSource } from "../herdr-types.ts";
+import { isReadSource, isRecord, peek, type PaneReadResult, type ReadFormat, type ReadSource } from "../herdr-types.ts";
 import type { Transport } from "../transport/socket.ts";
 
 export interface PaneReadOptions {
@@ -31,18 +31,16 @@ export function parsePaneRead(result: unknown, method: string): PaneReadResult {
 	if (typeof read.pane_id !== "string" || typeof read.text !== "string") {
 		throw HerdrToolsError.validation(`herdr ${method}`, `respuesta malformada (pane_read.read sin pane_id/text): ${peek(result)}`);
 	}
+	// Schema-required fields nobody reads yet (workspace_id, tab_id, format, revision,
+	// truncated) default silently; pane_id and text are checked above because we rely on them.
 	return {
 		pane_id: read.pane_id,
 		workspace_id: typeof read.workspace_id === "string" ? read.workspace_id : "",
 		tab_id: typeof read.tab_id === "string" ? read.tab_id : "",
-		source: typeof read.source === "string" ? (read.source as ReadSource) : "recent_unwrapped",
-		format: typeof read.format === "string" ? (read.format as ReadFormat) : "text",
+		source: isReadSource(read.source) ? read.source : "recent_unwrapped",
+		format: read.format === "ansi" ? "ansi" : "text",
 		text: read.text,
 		revision: typeof read.revision === "number" ? read.revision : 0,
 		truncated: read.truncated === true,
 	};
-}
-
-function peek(value: unknown): string {
-	return JSON.stringify(value)?.slice(0, 120) ?? String(value);
 }

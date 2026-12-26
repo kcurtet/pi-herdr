@@ -81,9 +81,16 @@ describe("socket failures → format §10, no stack traces leaking", () => {
 		fake.setResponder((_req, sock) => sock.destroy());
 		const err = await ping(socketTransport({ socketPath: fake.socketPath })).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrUnavailableError);
-	// The peer dropping the connection surfaces either as an errno (ECONNRESET/EPIPE)
-	// or as a clean close before any line; both mean "socket inaccesible".
-	expect((err as Error).message).toMatch(/^herdr-tools: sin herdr \(socket .* inaccesible — (ECONNRESET|EPIPE|conexión cerrada sin respuesta)\)$/);
+		// The peer dropping the connection surfaces either as an errno (ECONNRESET/EPIPE)
+		// or as a clean close before any line; both mean "socket inaccesible".
+		expect((err as Error).message).toMatch(/^herdr-tools: sin herdr \(socket .* inaccesible — (ECONNRESET|EPIPE|conexión cerrada sin respuesta)\)$/);
+	});
+
+	it("response id ≠ request id → §10 error (never answer a request with someone else's reply)", async () => {
+		fake = await startFakeHerdr();
+		fake.setResponder((_req, sock) => sock.end(`${JSON.stringify({ id: "bogus", result: { type: "pong", version: "0.9.5", protocol: 22 } })}\n`));
+		const err = await ping(socketTransport({ socketPath: fake.socketPath })).catch((e: unknown) => e);
+		expect((err as Error).message).toMatch(/^herdr-tools: herdr ping — respuesta con id "bogus" ≠ "pi-herdr:\d+:\d+"$/);
 	});
 
 	it("closed without a line → sin herdr (conexión cerrada sin respuesta)", async () => {
@@ -136,7 +143,6 @@ describe("socket resolution from the environment", () => {
 	});
 
 	it("Transport is satisfied by socketTransport (structural)", () => {
-		fake = undefined;
 		const t: Transport = socketTransport({ socketPath: "/tmp/never-used.sock" });
 		expect(typeof t.request).toBe("function");
 	});

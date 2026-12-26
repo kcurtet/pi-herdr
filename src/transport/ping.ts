@@ -4,7 +4,7 @@
  * coincide").
  */
 import { HerdrToolsError, HerdrUnavailableError } from "../errors.ts";
-import { EXPECTED_PROTOCOL, isRecord, type Pong, type ServerCapabilities } from "../herdr-types.ts";
+import { EXPECTED_PROTOCOL, isRecord, peek, type Pong, type ServerCapabilities } from "../herdr-types.ts";
 import type { Transport } from "./socket.ts";
 
 export async function ping(transport: Transport): Promise<Pong> {
@@ -20,7 +20,7 @@ function parsePong(result: unknown): Pong {
 	if (!isRecord(result) || result.type !== "pong" || typeof result.version !== "string" || typeof result.protocol !== "number") {
 		throw HerdrToolsError.validation(
 			"herdr ping",
-			`respuesta malformada (esperado pong {version, protocol}): ${JSON.stringify(result)?.slice(0, 120) ?? String(result)}`,
+			`respuesta malformada (esperado pong {version, protocol}): ${peek(result)}`,
 		);
 	}
 	return { type: "pong", version: result.version, protocol: result.protocol, capabilities: parseCapabilities(result.capabilities) };

@@ -17,8 +17,7 @@ export function herdrUnavailableReason(env: Record<string, string | undefined>):
 }
 
 /** Throws `sin herdr (<reason>)` when the environment does not look like a herdr pane. */
-export function assertHerdrEnv(env: Record<string, string | undefined>): string {
+export function assertHerdrEnv(env: Record<string, string | undefined>): void {
 	const reason = herdrUnavailableReason(env);
 	if (reason) throw new HerdrUnavailableError(reason);
-	return env.HERDR_SOCKET_PATH as string;
 }
