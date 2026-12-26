@@ -837,6 +837,35 @@ describe("lifecycle with worktrees (#38): conservative cleanup", () => {
 		expect(h.registry.live()).toEqual([]);
 	});
 
+	it("dos cierres solapados del mismo despacho (herdr_close + closeAll) → UNA sola limpieza: sin doble cleanup sobre el mismo worktree ni nota falsa de estado ilegible", async () => {
+		fake = await startFakeHerdr({ worktreesOnDisk: true });
+		const { repo } = wtRepo();
+		let release: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let calls = 0;
+		const h = harness(fake, {
+			cleanup: async (rec) => {
+				calls++;
+				await gate; // the cleanup of the first close is in flight when the second arrives
+				return cleanupWorktree({ client: h.client, git: gitRunner }, rec);
+			},
+		});
+		const d = await dispatchedWorktree(h, { repo, keepOpen: true });
+		const first = h.lifecycle.close(d.name);
+		const second = h.lifecycle.closeAll();
+		// synchronous up to the gate: the second close joined the first one's cleanup instead of starting its own
+		expect(calls).toBe(1);
+		release();
+		const [a, [b]] = await Promise.all([first, second]);
+		const closed = { name: d.name, outcome: "closed", topology: "workspace", targetId: d.workspaceId, notes: [`worktree ${d.dir} y rama ${d.branch} eliminados`] };
+		expect(a).toEqual(closed);
+		expect(b).toEqual(closed);
+		expect(fake.requests.filter((r) => r.method === "worktree.remove")).toHaveLength(1);
+		expect(existsSync(d.dir)).toBe(false);
+	});
+
 	it("un cleanup que lanza nunca tumba el settle: viaja como nota y el workspace se cierra como siempre", async () => {
 		fake = await startFakeHerdr({ worktreesOnDisk: true });
 		const { repo } = wtRepo();
