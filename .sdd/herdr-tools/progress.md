@@ -8,7 +8,8 @@ Spec: #32 (kcurtet/pi-herdr) · Rama de integración: `feat/herdr-api` (main int
 |---|---|---|---|
 | #33 status / read | integrado | `867e691` | residual de refactor → #42 |
 | #34 dispatch / lifecycle | integrado | `6725501` (merge de `hd/herdr-34-dispatch`, 30 commits) | 4 rondas de review; en vivo 4/4 topologías; residuales → #43, #44 |
-| #35 watch/unwatch · #36 persistencia | en marcha (en paralelo, worktrees `herdr-35-watch` / `herdr-36-registry`) | base `6725501` | briefs: `/tmp/herdr-briefs/` |
+| #35 watch/unwatch | integrado | `f661871` (merge de `hd/herdr-35-watch`, 21 commits) | 2 reviews frescos + pulido; en vivo: watch → settled (done) + nota keep, unwatch, gone; `blocked` NO verificado en vivo (pi no pidió aprobación) |
+| #36 persistencia + reconcile | en marcha (worktree `herdr-36-registry`, builder vivo) | base `6725501` | esperando decisión de Kevin D1/D3 (settle tras crash; shutdown solo en `quit`) |
 | #37 open/run/keys + close genérico · #38 worktree · #39 flags · #40 send/ask + trailer · #41 cierre | pendientes | | aristas: 34→{35,36,37,39}; 38←37; 40←34+39; 41←todos |
 
 ## Rulings y desviaciones
@@ -23,6 +24,9 @@ Spec: #32 (kcurtet/pi-herdr) · Rama de integración: `feat/herdr-api` (main int
 - 2026-12-26 (#34, Kevin): (a) readiness = `interactive_ready === true` **o** `agent_status === "blocked"` (un pi que arranca blocked cuenta como listo-para-prompt); (c) el settle conserva el eco del encargo (contrato "últimas N líneas"; #40 lo revisa con el trailer).
 - 2026-12-26 (#34): `SLOW_REQUEST_TIMEOUT_MS = 300_000` (máximo de `agent.wait {timeout_ms}`) como constante propia del transporte lento; `AGENT_READY_WAIT_MS` solo para readiness. Registros vivos dejados por un rollback fallido se vigilan solo para `gone`. Historia sin reescribir: el mensaje de `dc7dd69` ("verificado en vivo") era falso, lo subsanó `c7a8d56`.
 - 2026-12-26 (#34, proceso): tras un 429 de un builder, "continua" de Kevin = cuota restablecida (misma cuota que el orquestador) → reutilizar el agente vivo con `dispatch_prompt`; reviews y verificaciones por agentes visibles (`dispatch`), no por delegates invisibles.
+- 2026-12-26 (#35, orquestador): `herdr_unwatch({targets: []})` es error (spec: "todas si omitido"); un target propio (despacho de esta sesión, incluido nombre reservado en vuelo, o el pane propio `HERDR_PANE_ID`) rechaza la llamada entera; un `label` explícito con >1 target es error y un default colisionado se desambigua con cabecera `(<agente>|<pane>)` — la colisión entre LLAMADAS distintas no se desambigua (dos `[pi <dir>]` posibles); commit messages en español (historial mixto, briefs en español).
+- 2026-12-26 (proceso, Kevin): la cuota es compartida y limitada — máx. 1 reviewer por ticket/ronda (ambos ejes), 15 min, ≤30 líneas, sin repetir suite ni mutaciones; la verificación en vivo la hace el propio builder.
+- 2026-12-26 (incidente): un `cd` fallido a `/tmp/herdr-int` (directorio desaparecido) dejó un `git merge` de #35 en `main` (ceb4319); revertido en el acto con `reset --hard d9e72b8`, nada pusheado; main intacto. Worktree del ledger recreado en `/tmp/herdr-int` y `.gitignore` (`node_modules` sin barra) para que el symlink de los worktrees no ensucie `git status`.
 
 ## Verificación por ticket
 
