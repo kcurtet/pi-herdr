@@ -33,8 +33,8 @@ interface Rig {
 	settled(ms?: number): Promise<void>;
 }
 
-function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: { paneReadyWaitMs?: number } = {}): Rig {
-	const { paneReadyWaitMs } = opts;
+function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: { paneReadyWaitMs?: number; promptWaitMs?: number } = {}): Rig {
+	const { paneReadyWaitMs, promptWaitMs } = opts;
 	const herdrOverrides = env;
 	const herdrEnv = { ...IN_HERDR, ...herdrOverrides, HERDR_SOCKET_PATH: server.socketPath };
 	const client = createClient({ env: herdrEnv });
@@ -54,7 +54,7 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, op
 		registry,
 		notes,
 		env: herdrEnv,
-		run: (args) => dispatch(client, args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed, paneReadyWaitMs }),
+		run: (args) => dispatch(client, args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed, paneReadyWaitMs, promptWaitMs }),
 		plan: (args) => planDispatch(args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed }),
 		close: (args) => closeDispatches(client, lifecycle, registry, args),
 		async until(count) {
@@ -274,6 +274,19 @@ describe("herdr_dispatch: rollback", () => {
 		const started = Date.now();
 		await expect(again.run({ task: "a b c" })).rejects.toThrow(/herdr agent\.start: agent_pane_busy — busy; tab w1:t3 cerrado$/);
 		expect(Date.now() - started).toBeGreaterThanOrEqual(300 - PANE_READY_RETRY_MS);
+		expect(fake.requests.filter((q) => q.method === "tab.close")).toHaveLength(1);
+	});
+
+	it("agent.prompt → agent_not_ready (pi aún arrancando) → reintenta hasta que el agente está listo; agotado → rollback", async () => {
+		fake = await startFakeHerdr();
+		fake.failOnce("agent.prompt", { code: "agent_not_ready", message: "agent x is not an active named agent" });
+		const r = rig(fake);
+		const result = await r.run({ task: "uno dos tres" });
+		expect(result.agent).toBe("uno-dos-tres");
+		expect(fake.requests.filter((q) => q.method === "agent.prompt")).toHaveLength(2);
+		const again = rig(fake, {}, { promptWaitMs: 400 });
+		fake.on("agent.prompt", () => ({ error: { code: "agent_not_ready", message: "not ready" } }));
+		await expect(again.run({ task: "a b c" })).rejects.toThrow(/herdr agent\.prompt: agent_not_ready — not ready; tab w1:t3 cerrado$/);
 		expect(fake.requests.filter((q) => q.method === "tab.close")).toHaveLength(1);
 	});
 
