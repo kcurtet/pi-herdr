@@ -1,12 +1,12 @@
 # Migration of the external references: `~/.pi/agent/AGENTS.md` and the memory notes
 
-Everything in this file lives **outside the repository**: nothing here was edited. The exact edits are proposed for the orchestrator to apply (ticket #41, spec #32 §12: "fuera del repo: actualizar las referencias al nombre de tools antiguas"). After the rename there are no aliases: a prompt that calls `dispatch`, `dispatch_prompt`, `dispatch_read`, `dispatch_stop` or `dispatch_agents` gets "unknown tool".
+Everything in this file lives **outside the repository**: nothing here was edited. The exact edits are proposed for the orchestrator to apply (ticket #41, spec #32 §12: "fuera del repo: actualizar las referencias al nombre de tools antiguas"). After the rename there are no aliases: a prompt that calls `dispatch`, `dispatch_prompt`, `dispatch_read`, `dispatch_stop`, `dispatch_agents`, `dispatch_watch`, `dispatch_unwatch` or `/dispatch` gets "unknown tool".
 
 ## 1. `~/.pi/agent/AGENTS.md` — proposed unified diff
 
 Two changes: the SDD rule that names the dispatch tool (line 45), and the section "Interactive Terminal" (lines 48–51), which describes a `herdr` shell command and says nothing about the tools. It is replaced by the eleven tools and `/herdr`.
 
-Apply with `patch ~/.pi/agent/AGENTS.md < this-hunk` (or by hand):
+To apply it, extract lines 12–27 of the block below (the `---` / `+++` headers through the last `+` line) to a file and run `patch ~/.pi/agent/AGENTS.md < <that file>` — verified: it applies cleanly, `patch --dry-run` exits 0 — or apply it by hand:
 
 ```diff
 --- /home/kx/.pi/agent/AGENTS.md
@@ -31,12 +31,13 @@ The file has 51 lines today; the result has 50. The wording of the new section i
 
 ## 2. Other residual references found by grep (outside the repo)
 
-Search run on 2026-12-26 from `#41` (read-only): `grep -rn 'dispatch_prompt\|dispatch_read\|dispatch_stop\|dispatch_agents\|pi-dispatch'` over `~/.pi/agent` and `~/.agents`, without `sessions/`, `install/`, `git/` (the installed package itself), `npm/` and the memory backups.
+Search run on 2026-12-26 from `#41` (read-only): `grep -rn 'dispatch_prompt\|dispatch_read\|dispatch_stop\|dispatch_agents\|dispatch_watch\|dispatch_unwatch\|/dispatch\|\bdispatch\b\|pi-dispatch'` over `~/.pi/agent` and `~/.agents`, without `sessions/`, `install/`, `git/` (the installed package itself), `npm/` and the memory backups. The bare `dispatch` is also the ordinary noun ("un dispatch", "sub-dispatch") in Spanish and English notes, so its hits are read by hand: excluding the new `herdr_*` names and the archives (`archive-pi-memory/`), the only hits that **name the tool** are `AGENTS.md:45` (the hunk above) and `USER.md:369` (first row below).
 
 ### Active instructions (a name that no longer exists after the update)
 
 | File:line | Today | Proposed |
 |---|---|---|
+| `~/.pi/agent/pi-hermes-memory/USER.md:369` | `… pi-herdr (la extensión que implementa `dispatch`, ~/dev/pi-herdr) …` — a description in the present tense, loaded into every session | **Active reference**: rewrite in the same step as `AGENTS.md` (it names the tool that no longer exists after the update) — `pi-herdr (la extensión que implementa las tools `herdr_*`, ~/dev/pi-herdr)` |
 | `~/.pi/agent/projects-memory/nyx/skills/nyx-sdd-pipeline/SKILL.md:17` | `6. Ronda de arreglo única con el implementador vivo (dispatch_prompt): …` | `(herdr_send)` — a second round to a live dispatch is `herdr_send`; with `interrupt: true` it also aborts the tool call in course |
 | `~/.pi/agent/projects-memory/nyx/MEMORY.md:63` | `Regla de Kevin: MAX 1 agente en vuelo, cerrar siempre con dispatch_stop tras settle (ya en failure memory).` | append, do not rewrite: "2026-12-26: `dispatch_stop` → `herdr_close`; sin `keepOpen` el despacho se cierra solo al asentar" |
 | `~/.pi/agent/projects-memory/nyx/MEMORY.md:69` | `Regla estricta: MÁXIMO 1 agente en vuelo, dispatch_stop al settle.` | idem |

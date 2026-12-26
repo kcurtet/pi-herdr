@@ -14,7 +14,7 @@ First usable release of **herdr-tools**: the extension was rewritten from scratc
 - `herdr_open`, `herdr_run`, `herdr_keys`: empty workspace/tab/pane, a command typed in a pane (optionally waiting for a line of its output), key presses (#37).
 - `herdr_close`: close what this session created — dispatches, openings, kept run panes — by name, id or label; anything else needs `force` (#34, #37).
 - `herdr_watch` / `herdr_unwatch`: the events of agents this session did not dispatch, nothing ever closed (#35).
-- `herdr_send` / `herdr_ask`: messaging between pi agents over herdr itself; messages to a blocked or launching receiver wait in a queue; `interrupt: true` aborts the receiver's tool call in course (#40).
+- `herdr_send` / `herdr_ask`: messaging between pi agents over herdr itself; messages to a blocked or launching receiver wait in a queue; `interrupt: true` aborts the receiver's tool call in course and, once that abort settles the turn and the receiver is verified `idle|done`, sends it an automatic `enter` so the queued message goes in as a new turn (ruling D-a of #40; trade-off: text a human had typed in that editor goes with the message) (#40).
 
 ### Lifecycle
 
@@ -27,7 +27,7 @@ First usable release of **herdr-tools**: the extension was rewritten from scratc
 
 - Config `<agentDir>/extensions-config/herdr-tools.json` (param > config > builtin) and the `/herdr` command; the legacy `pi-dispatch.json` is migrated once and renamed `.migrada` (#39).
 - One error format (`herdr-tools: …`), herdr's error codes kept literally; outside herdr the tools register and fail with `sin herdr (…)` (#33).
-- No runtime dependencies, no herdr CLI, no polling loops; git only for the worktree cleanup, without a shell.
+- No runtime dependencies, no herdr CLI, no polling loop for the lifecycle (readiness and the setup wait are bounded probes); git only for the worktree cleanup, without a shell.
 - Verified against herdr 0.9.5 (protocol 22) and pi 1.12.0; suite of 483 tests against a fake herdr on a unix socket.
 
 ### Migration from pi-dispatch
