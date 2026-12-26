@@ -392,6 +392,32 @@ describe("extension glue: herdr_watch / herdr_unwatch", () => {
 	});
 });
 
+
+	it("herdr_status marks the watched agents — `(vigilado)`, or `(vigilado, keep)` — and nothing else", async () => {
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake);
+		await f.emit("session_start");
+		await f.tools.get("herdr_watch")!.execute("c1", { targets: ["beta"] });
+		await f.tools.get("herdr_watch")!.execute("c2", { targets: ["w2:p2"], keep: true });
+		const text = (await f.tools.get("herdr_status")!.execute("c3", { lines: 0 })).content[0]?.text ?? "";
+		expect(text).toContain("● beta pi w2:p1 idle ~/dev/nyx (vigilado)\n");
+		expect(text).toContain("● w2:p2 claude done ~/dev/nyx (vigilado, keep)"); // last line of the tree
+		expect(text).toContain('● alpha pi w1:p1 working ~/dev/pi-herdr "ticket #33"\n'); // not watched: no mark
+	});
+
+	it("session_shutdown releases the watches: nothing is closed, no message, and herdr_status no longer marks them", async () => {
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake);
+		await f.emit("session_start");
+		await f.tools.get("herdr_watch")!.execute("c1", { targets: ["beta"], keep: true });
+		await f.emit("session_shutdown");
+		expect(closeRequests(fake)).toEqual([]);
+		expect(f.sent).toEqual([]);
+		const text = (await f.tools.get("herdr_status")!.execute("c2", { lines: 0 })).content[0]?.text ?? "";
+		expect(text).toContain("● beta pi w2:p1 idle ~/dev/nyx\n");
+		expect(text).not.toContain("vigilado");
+	});
+
 describe("extension glue: sin herdr", () => {
 	it("herdr_watch and herdr_unwatch fail with the clear `sin herdr` error like every tool (spec §4)", async () => {
 		const f = fakePi();

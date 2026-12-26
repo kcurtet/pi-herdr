@@ -35,11 +35,16 @@ export function tilde(path: string | null | undefined, home: string | undefined)
 }
 
 /** `● name kind pane state cwd "title"` (spec §4); an unnamed agent is addressed by
- * its pane_id, so the pane is not repeated. */
-export function agentLine(agent: AgentInfo, home: string | undefined): string {
+ * its pane_id, so the pane is not repeated. `mark` is appended at the end (herdr_status: `(vigilado)`). */
+export function agentLine(agent: AgentInfo, home: string | undefined, mark?: string): string {
 	const title = agent.title ? ` "${agent.title}"` : "";
 	const where = agent.name ? `${agent.name} ${agent.agent ?? "?"} ${agent.pane_id}` : `${agent.pane_id} ${agent.agent ?? "?"}`;
-	return `● ${where} ${agent.agent_status} ${tilde(agent.cwd, home)}${title}`;
+	return `● ${where} ${agent.agent_status} ${tilde(agent.cwd, home)}${title}${mark ? ` ${mark}` : ""}`;
+}
+
+/** herdr_status suffix for a watched pane (#35): `(vigilado)` or `(vigilado, keep)`. */
+export function watchedMark(watch: { keep: boolean }): string {
+	return watch.keep ? "(vigilado, keep)" : "(vigilado)";
 }
 
 /** `○ pane (sin agente) cwd`. */

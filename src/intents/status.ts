@@ -14,7 +14,7 @@
 import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
 import { HerdrToolsError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, PaneInfo, SessionSnapshot } from "../herdr-types.ts";
-import { agentDetailLines, agentLine, barePaneLine, parseLines, tabLine, workspaceLine, WORKING_MARKER } from "./format.ts";
+import { agentDetailLines, agentLine, barePaneLine, parseLines, tabLine, watchedMark, workspaceLine, WORKING_MARKER } from "./format.ts";
 import { lastCleanLines, rawWindowFor } from "../readclean.ts";
 
 export const STATUS_DEFAULT_LINES = 15;
@@ -28,6 +28,8 @@ export interface StatusArgs {
 export interface StatusEnv {
 	/** `$HOME`, to shorten cwd paths. */
 	home?: string;
+	/** The session's watches (#35): those agents are marked `(vigilado[, keep])`. */
+	watches?: readonly { paneId: string; keep: boolean }[];
 }
 
 type View = { kind: "all" } | { kind: "workspace"; id: string } | { kind: "tab"; id: string } | { kind: "pane"; id: string };
@@ -154,7 +156,8 @@ function renderPane(
 		const head = `${pad}${barePaneLine(pane, env.home)}`;
 		return detail ? [head, `${pad}  ${locationLine(snapshot, pane)} · focused: ${pane.focused ? "sí" : "no"}`] : [head];
 	}
-	const out = [`${pad}${agentLine(agent, env.home)}`, ...(detail ? agentDetailLines(agent, locationLine(snapshot, pane), env.home).map((l) => `${pad}${l}`) : [])];
+	const watch = env.watches?.find((w) => w.paneId === pane.pane_id);
+	const out = [`${pad}${agentLine(agent, env.home, watch ? watchedMark(watch) : undefined)}`, ...(detail ? agentDetailLines(agent, locationLine(snapshot, pane), env.home).map((l) => `${pad}${l}`) : [])];
 	if (lines === 0) return out;
 	const read = reads.get(pane.pane_id);
 	if (!read) return out;

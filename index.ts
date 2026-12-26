@@ -216,6 +216,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 
 	pi.on("session_shutdown", async () => {
 		feed.stop();
+		// Watchers (#35) are memory only: released here, nothing to close for them.
+		lifecycle.unwatchAll();
 		// Close everything live, idempotently; one failure never stops the rest and nothing is thrown
 		// (pi tears the runtime down right after this handler). Whatever could not be closed is
 		// reported: those panes stay open in herdr and nobody is watching them any more.
@@ -241,7 +243,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
 		parameters: StatusParams,
 		async execute(_id, params) {
-			const text = await status(client, params, { home });
+			const text = await status(client, params, { home, watches: lifecycle.watches() });
 			await rearmFeed();
 			return { content: [{ type: "text", text }], details: { scope: params.scope ?? null, lines: params.lines ?? STATUS_DEFAULT_LINES } };
 		},
