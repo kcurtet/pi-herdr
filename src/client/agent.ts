@@ -46,7 +46,7 @@ export interface StartAgentOptions {
 	paneId: string;
 	/** Extra argv for the agent's CLI, verbatim after the kind's binary. */
 	args: string[];
-	/** How long herdr waits for the agent to become interactive before answering (schema: 3000..300000). */
+	/** Sent as `timeout_ms` for compatibility only (schema: 3000..300000); the live server answers at once regardless. */
 	timeoutMs: number;
 }
 

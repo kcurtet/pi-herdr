@@ -8,7 +8,7 @@
  * fails too the error names BOTH failures — a tab left open silently is worse
  * than a long message.
  */
-import { AGENT_BLOCKED, AGENT_START_TIMEOUT_MS, type HerdrClient } from "../client/herdr.ts";
+import { AGENT_BLOCKED, AGENT_READY_WAIT_MS, type HerdrClient } from "../client/herdr.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
@@ -127,8 +127,8 @@ export async function dispatch(client: HerdrClient, args: DispatchArgs, env: Dis
 	let initial: AgentInfo;
 	let initialBlocked = false;
 	try {
-		started = await startWhenPaneReady(client, { name, kind: plan.kind, paneId: created.paneId, args: piArgs, timeoutMs: AGENT_START_TIMEOUT_MS }, env.paneReadyWaitMs ?? PANE_READY_WAIT_MS);
-		await waitInteractive(client, name, env.readyWaitMs ?? AGENT_START_TIMEOUT_MS);
+		started = await startWhenPaneReady(client, { name, kind: plan.kind, paneId: created.paneId, args: piArgs, timeoutMs: AGENT_READY_WAIT_MS }, env.paneReadyWaitMs ?? PANE_READY_WAIT_MS);
+		await waitInteractive(client, name, env.readyWaitMs ?? AGENT_READY_WAIT_MS);
 		initial = await promptWhenReady(client, { target: name, text: plan.task }, env.promptWaitMs ?? PROMPT_WAIT_MS);
 	} catch (err) {
 		if (err instanceof HerdrMethodError && err.code === AGENT_BLOCKED && started) {
