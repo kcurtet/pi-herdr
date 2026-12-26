@@ -28,8 +28,14 @@ interface Harness {
 	notes: LifecycleNotification[];
 	/** Waits until the notifications reach `count`, or times out. */
 	until(count: number, timeoutMs?: number): Promise<LifecycleNotification[]>;
-	/** Waits for the debounced refresh and the snapshot read it triggers (not a fixed sleep). */
-	settled(): Promise<void>;
+	/**
+	 * Call it in the SAME tick as the signal that asks for a snapshot re-read (a `fake.setStatus`, a
+	 * watch added…): waits until that signal became a `session.snapshot` request and the read's
+	 * transitions are handled. No fixed sleep: the debounce may take any time under load.
+	 */
+	settled(): Promise<void>
+	/** Awaits the refresh cycle in flight, if any, plus the re-reads it asked for. */
+	drained(): Promise<void>;
 }
 
 /** Same wiring as index.ts: lifecycle + registry + one invalidation feed over the fake. */
@@ -51,7 +57,7 @@ function harness(server: FakeHerdr): Harness {
 		reconnectDelaysMs: [5, 5, 5],
 	});
 	feeds.push(feed);
-	return {
+	const h: Harness = {
 		client,
 		registry,
 		lifecycle,
@@ -65,9 +71,13 @@ function harness(server: FakeHerdr): Harness {
 			}
 			return notes.slice(0, count);
 		},
-		/** Lets the debounced signal become a snapshot read, then awaits that read: no fixed sleep. */
 		async settled() {
-			await new Promise((r) => setTimeout(r, 15)); // debounceMs is 10
+			const reads = () => server.requests.filter((r) => r.method === "session.snapshot").length;
+			const before = reads();
+			await waitUntil(() => reads() > before, "the debounced snapshot read");
+			await h.drained();
+		},
+		async drained() {
 			while (pending) {
 				const current = pending;
 				pending = undefined;
@@ -75,6 +85,7 @@ function harness(server: FakeHerdr): Harness {
 			}
 		},
 	};
+	return h;
 }
 
 /** Polls `check` every 10 ms until it holds (≤ 2 s): an observable condition, never a fixed sleep. */
@@ -105,14 +116,14 @@ describe("herdr_watch", () => {
 		expect(result.text).toBe("Vigilando pi nyx (beta, w2:p1)");
 		// watched: its pane's status is subscribed, and the first refresh sees nothing new
 		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
-		await h.settled();
+		await h.drained();
 		expect(h.notes).toEqual([]);
 		fake.setStatus("w2:p1", "working");
 		await h.settled();
 		expect(h.notes).toEqual([]);
 		fake.setStatus("w2:p1", "idle");
 		const [n] = await h.until(1);
-		await h.settled();
+		await h.drained();
 		expect(n?.content).toBe("[pi nyx] settled (idle)\n\nlisto\nsin warnings");
 		expect(h.lifecycle.watchedPaneIds()).toEqual([]);
 		expect(fake.requests.map((r) => r.method)).toContain("agent.get"); // anti-blip verification
@@ -126,12 +137,12 @@ describe("herdr_watch", () => {
 		const result = await watch(h.client, { targets: ["beta"], keep: true, label: "nyx" }, watchDeps(h));
 		expect(result.text).toBe("Vigilando nyx (beta, w2:p1), keep");
 		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
-		await h.settled();
+		await h.drained();
 		fake.setStatus("w2:p1", "working");
 		await h.settled();
 		fake.setStatus("w2:p1", "done");
 		const [first] = await h.until(1);
-		await h.settled();
+		await h.drained();
 		const keepNote = "(keep: sigue vigilado — recibirás cada settle; herdr_unwatch para dejar de vigilar)";
 		expect(first?.content).toBe(`[nyx] settled (done)\n\nlisto\nsin warnings\n\n${keepNote}`);
 		expect(h.lifecycle.watches().map((w) => w.paneId)).toEqual(["w2:p1"]);
@@ -149,12 +160,12 @@ describe("herdr_watch", () => {
 		await h.feed.start();
 		await watch(h.client, { targets: ["beta"] }, watchDeps(h));
 		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
-		await h.settled();
+		await h.drained();
 		fake.setStatus("w2:p1", "working");
 		await h.settled();
 		fake.setStatus("w2:p1", "blocked");
 		const [n] = await h.until(1);
-		await h.settled();
+		await h.drained();
 		expect(n?.content).toBe("[pi nyx] blocked — el agente espera aprobación o input de un humano. Decídelo en su pane (visible en herdr); no se cerrará solo.\n\nlisto\nsin warnings");
 		expect(closeRequests(fake)).toEqual([]); // blocked never closes
 		expect(h.lifecycle.watches().map((w) => w.paneId)).toEqual(["w2:p1"]);
@@ -173,11 +184,11 @@ describe("herdr_watch", () => {
 		await h.feed.start();
 		await watch(h.client, { targets: ["beta"] }, watchDeps(h));
 		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
-		await h.settled();
+		await h.drained();
 		fake.removePane("w2:p1");
 		const [n] = await h.until(1);
 		expect(n?.content).toBe("[pi nyx] gone — pane cerrado. La vigilancia termina.");
-		await h.settled();
+		await h.drained();
 		expect(h.lifecycle.watches()).toEqual([]);
 		expect(closeRequests(fake)).toEqual([]);
 		expect(h.notes).toHaveLength(1);
@@ -189,7 +200,7 @@ describe("herdr_watch", () => {
 		await h.feed.start();
 		await watch(h.client, { targets: ["beta"] }, watchDeps(h));
 		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
-		await h.settled();
+		await h.drained();
 		fake.removeAgent("w2:p1");
 		const [n] = await h.until(1);
 		expect(n?.content).toBe("[pi nyx] gone — agente ausente. La vigilancia termina.");
@@ -264,7 +275,7 @@ describe("herdr_watch", () => {
 		await h.feed.start();
 		await watch(h.client, { targets: ["beta"] }, watchDeps(h));
 		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
-		await h.settled();
+		await h.drained();
 		fake.setStatus("w2:p1", "working");
 		await h.settled();
 		// herdr answers agent.get with "working" while the snapshot already said idle
@@ -318,7 +329,7 @@ describe("herdr_watch", () => {
 		const result = await watch(h.client, { targets: ["w2:p2"] }, watchDeps(h));
 		expect(result.text).toBe("Vigilando claude nyx (w2:p2)");
 		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p2"), "the status subscription of the watched pane");
-		await h.settled();
+		await h.drained();
 		fake.setStatus("w2:p2", "working");
 		await h.settled();
 		fake.setStatus("w2:p2", "idle");
@@ -341,7 +352,7 @@ describe("herdr_watch", () => {
 		await h.feed.start();
 		await watch(h.client, { targets: ["beta"] }, watchDeps(h));
 		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
-		await h.settled();
+		await h.drained();
 		fake.setStatus("w2:p1", "working");
 		await h.settled();
 		// herdr takes its time to answer the anti-blip verification of the settle
@@ -355,7 +366,7 @@ describe("herdr_watch", () => {
 		await waitUntil(() => fake!.requests.some((r) => r.method === "agent.get"), "the held verification");
 		await unwatch(h.client, { targets: ["beta"] }, { lifecycle: h.lifecycle });
 		release();
-		await h.settled();
+		await h.drained();
 		expect(h.notes).toEqual([]);
 	});
 
@@ -365,7 +376,7 @@ describe("herdr_watch", () => {
 		await h.feed.start();
 		await watch(h.client, { targets: ["beta"], label: "old" }, watchDeps(h));
 		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
-		await h.settled();
+		await h.drained();
 		fake.setStatus("w2:p1", "working");
 		await h.settled();
 		let release!: () => void;
@@ -378,7 +389,7 @@ describe("herdr_watch", () => {
 		await waitUntil(() => fake!.requests.some((r) => r.method === "agent.get"), "the held verification");
 		await watch(h.client, { targets: ["beta"], label: "new" }, watchDeps(h)); // replaces the watch on that pane
 		release();
-		await h.settled();
+		await h.drained();
 		expect(h.notes).toEqual([]);
 		expect(h.lifecycle.watches().map((w) => w.label)).toEqual(["new"]);
 	});
@@ -389,7 +400,7 @@ describe("herdr_watch", () => {
 		await h.feed.start();
 		await watch(h.client, { targets: ["beta"], label: "old" }, watchDeps(h));
 		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
-		await h.settled();
+		await h.drained();
 		fake.setStatus("w2:p1", "working");
 		await h.settled();
 		let release!: () => void;
@@ -406,7 +417,7 @@ describe("herdr_watch", () => {
 		fake.setStatus("w2:p1", "idle");
 		release();
 		const [n] = await h.until(1);
-		await h.settled();
+		await h.drained();
 		expect(h.notes).toHaveLength(1);
 		expect(n?.content).toMatch(/^\[new\] settled \(idle\)\n\nlisto\nsin warnings$/);
 	});
@@ -417,7 +428,7 @@ describe("herdr_watch", () => {
 		await h.feed.start();
 		await watch(h.client, { targets: ["beta"] }, watchDeps(h));
 		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
-		await h.settled();
+		await h.drained();
 		fake.setStatus("w2:p1", "working");
 		await h.settled();
 		let release!: () => void;
@@ -430,7 +441,7 @@ describe("herdr_watch", () => {
 		await waitUntil(() => fake!.requests.some((r) => r.method === "agent.read"), "the held read");
 		await unwatch(h.client, { targets: ["beta"] }, { lifecycle: h.lifecycle });
 		release();
-		await h.settled();
+		await h.drained();
 		expect(h.notes).toEqual([]);
 	});
 
@@ -453,7 +464,7 @@ describe("herdr_watch", () => {
 		const result = await watch(h.client, { targets: ["beta", "w2:p2"] }, watchDeps(h));
 		expect(result.text).toBe("Vigilando pi nyx (beta, w2:p1)\nVigilando pi nyx (w2:p2)"); // the answer already names both
 		await waitUntil(() => fake!.subscriptions.flat().filter((s) => s.pane_id).length === 2, "both status subscriptions");
-		await h.settled();
+		await h.drained();
 		fake.setStatus("w2:p1", "working");
 		fake.setStatus("w2:p2", "working");
 		await h.settled();
@@ -478,16 +489,16 @@ describe("herdr_watch", () => {
 		await h.feed.start();
 		const subscribes = () => fake!.requests.filter((r) => r.method === "events.subscribe").length;
 		const carries = (n: number) => fake!.subscriptions.some((subs) => subs.filter((s) => s.pane_id !== undefined).length === n);
-		await h.settled();
+		await h.drained();
 		const base = subscribes();
 		await watch(h.client, { targets: ["gamma", "beta", "w2:p2"] }, watchDeps(h));
 		expect(h.notes.map((n) => n.kind)).toEqual(["blocked"]);
 		await waitUntil(() => carries(3), "the subscription carrying the 3 watched panes");
-		await h.settled();
+		await h.drained();
 		expect(subscribes()).toBe(base + 1);
 		await unwatch(h.client, {}, { lifecycle: h.lifecycle });
 		await waitUntil(() => carries(0), "the subscription without watched panes");
-		await h.settled();
+		await h.drained();
 		expect(subscribes()).toBe(base + 2);
 	});
 
@@ -522,11 +533,14 @@ describe("herdr_unwatch", () => {
 		await watch(h.client, { targets: ["beta"] }, watchDeps(h));
 		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
 		await unwatch(h.client, { targets: ["beta"] }, { lifecycle: h.lifecycle });
+		// The cause, on herdr's side: that pane's status is no longer subscribed, so no event of it can arrive.
 		await waitUntil(() => fake!.subscriptions.length === 1 && !fake!.subscriptions[0]!.some((s) => s.pane_id === "w2:p1"), "the subscription without the pane");
 		fake.setStatus("w2:p1", "working");
-		await h.settled();
 		fake.setStatus("w2:p1", "idle");
-		await h.settled();
+		// A NEGATIVE assertion needs a window: every debounce still pending (the resubscription's read
+		// included) fires and is handled well inside six periods — then nothing may have arrived.
+		await new Promise((r) => setTimeout(r, 60));
+		await h.drained();
 		expect(h.notes).toEqual([]);
 	});
 
