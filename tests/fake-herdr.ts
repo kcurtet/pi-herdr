@@ -93,6 +93,8 @@ export interface FakeHerdr {
 	dropSubscriptions(): void;
 	/** Like the live socket: `agent.start` answers at once with the launch pending (unknown, not promptable) until `setStatus`. */
 	holdLaunch(): void;
+	/** Documented `events_lost`: an error reply with the subscription's id, then the connection closes. */
+	loseEvents(): void;
 	close(): Promise<void>;
 }
 
@@ -219,6 +221,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 	};
 	const requests: FakeRequest[] = [];
 	const subscribers = new Set<Subscriber>();
+	const subscriberIds = new Map<Socket, string>();
 	const handlers = new Map<string, FakeHandler>(defaultHandlers());
 	let responder: FakeResponder = jsonLineResponder;
 
@@ -512,6 +515,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		}
 		reply({ result: { type: "subscription_started" } });
 		subscribers.add({ sock, subscriptions: subs });
+		subscriberIds.set(sock, req.id);
 		sock.on("close", () => {
 			for (const s of subscribers) if (s.sock === sock) subscribers.delete(s);
 		});
@@ -616,6 +620,13 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			subscribers.clear();
 		},
 		holdLaunch: () => void (state.holdLaunch = true),
+		loseEvents: () => {
+			for (const sub of subscribers) {
+				sub.sock.write(`${JSON.stringify({ id: subscriberIds.get(sub.sock), error: { code: "events_lost", message: "subscriber fell behind the retained event history" } })}\n`);
+				sub.sock.destroy();
+			}
+			subscribers.clear();
+		},
 		close: () =>
 			new Promise<void>((resolve) => {
 				for (const s of subscribers) s.sock.destroy();

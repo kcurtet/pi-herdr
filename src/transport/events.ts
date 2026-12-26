@@ -128,6 +128,9 @@ function openStream(opts: StreamOptions): EventConnection {
 			return drop(`línea no es JSON: ${line.slice(0, 120)}`);
 		}
 		if (isRecord(parsed) && parsed.id === id) {
+			// Documented shape of `events_lost` (socket-api.mdx): an error reply with OUR id on the
+			// open stream, then herdr closes the connection. Reported as a close so the caller resubscribes.
+			if (handshakeDone && isRecord(parsed.error)) return drop(`events_lost: ${peek(parsed.error)}`);
 			if (handshakeDone) return;
 			if (isRecord(parsed.error)) {
 				const code = typeof parsed.error.code === "string" ? parsed.error.code : "unknown";

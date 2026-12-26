@@ -315,7 +315,7 @@ describe("lifecycle: feed", () => {
 		expect(h.notes[0]?.kind).toBe("settled");
 	});
 
-	it("`events_lost` (not in the 0.9.5 schema, handled defensively) is just another invalidation signal", async () => {
+	it("`events_lost` (error reply with the subscription id, then the connection closes — socket-api.mdx) → resubscribe + fresh read", async () => {
 		fake = await startFakeHerdr();
 		const h = harness(fake);
 		await h.feed.start();
@@ -324,10 +324,17 @@ describe("lifecycle: feed", () => {
 		fake.setStatus(d.paneId, "working");
 		await h.settled();
 		const reads = () => fake!.requests.filter((r) => r.method === "session.snapshot").length;
-		const n = reads();
-		fake.emitEvent("events_lost", { type: "events_lost" }, { to: "all" });
-		await h.settled();
+		const subscribes = () => fake!.requests.filter((r) => r.method === "events.subscribe").length;
+		const [n, s] = [reads(), subscribes()];
+		fake.loseEvents();
+		await h.settled(200);
+		expect(h.feed.state).toBe("subscribed");
+		expect(subscribes()).toBe(s + 1);
 		expect(reads()).toBe(n + 1);
+		// and transitions keep arriving on the new connection
+		fake.setStatus(d.paneId, "done");
+		await h.until(1);
+		expect(h.notes[0]?.kind).toBe("settled");
 	});
 
 	it("signals during a read are coalesced into ONE extra read (serialized refresh)", async () => {
