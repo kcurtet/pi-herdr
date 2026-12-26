@@ -213,6 +213,8 @@ RUN v3.0
 
 When nothing matches before `timeoutMs`, herdr answers the error `timeout` and the tool turns it into a result, not a throw: `… TIMEOUT tras 1500 ms esperando substring "never appears" — salida hasta ese momento:` followed by the pane's output (the command may still be running).
 
+In a pane that has just opened, the shell's own greeting (a banner, the last login line…) is part of the recent output the `lines` come from: raise `lines`, or anchor what you wait for.
+
 **Gotcha (verified live):** the typed command line (`❯ echo FIN`) is part of the pane's recent output — a `match` that appears in the command itself matches at once. Use an anchored regex (`^FIN$`) or a text that is not in the command.
 
 ### `herdr_keys({ target, keys: string[] })`
@@ -274,15 +276,15 @@ A dispatch is watched from the moment it is registered. **No decision is ever ta
 (keepOpen: el pane queda abierto — para otra ronda usa herdr_send y recibirás otro settled; ciérralo con herdr_close)
 ```
 
-The output of a settle is the agent's last clean turn (an empty read is `(sin captura de salida — léelo con herdr_read si sigue vivo)`). Notes travel with the event: the worktree's fate, a close that failed (`⚠ close de tab w1:t3 falló: … — el despacho sigue vivo: ciérralo con herdr_close`), `keepOpen`.
+The output of a settle is the agent's last clean turn, echo of the task included (200 lines by default; an empty read is `(sin captura de salida — léelo con herdr_read si sigue vivo)`). Notes travel with the event: the worktree's fate, a close that failed (`⚠ close de tab w1:t3 falló: … — el despacho sigue vivo: ciérralo con herdr_close`), `keepOpen`.
 
-Lifecycle events are **the only messages that start a turn** of an idle orchestrator (`triggerTurn: true`, custom message type `herdr-dispatch`). Warnings (config problems, a subscription that could not be opened, a dispatch that could not be closed at shutdown, a queued message that was delivered) are shown without a turn (`herdr-tools-error` and siblings).
+Lifecycle events are **the only messages that start a turn** of an idle orchestrator (`triggerTurn: true`, custom message type `herdr-dispatch`; the TUI labels each one with its type, e.g. a line `[herdr-dispatch]` above `[name] settled (done)`). Warnings (config problems, a subscription that could not be opened, a dispatch that could not be closed at shutdown, a queued message that was delivered) are shown without a turn (`herdr-tools-error` and siblings).
 
 **Subscription.** One `events.subscribe` connection per session with the global kinds (`pane.created`, `pane.closed`, `pane.exited`, `tab.closed`, `workspace.closed`, `worktree.removed`) plus one `pane.agent_status_changed` per watched pane (herdr has no global status kind). The set is rebuilt whenever the watched panes change. A connection that dies is reopened with a bounded backoff (250 ms → 2 s); when the attempts are exhausted the feed stays quiet until the next successful tool call starts it over (no retry loop against a herdr that is down). A rejected handshake (a watched pane vanished meanwhile: herdr rejects the whole request) re-reads the snapshot first, then retries.
 
 **Resume.** Every dispatch is an entry of the pi session (`herdr-dispatch` when it opens or moves, `herdr-dispatch-close` when it closes; never sent to the LLM). On `session_start` the registry is rebuilt from the branch, herdr is pinged, **reconciled** with one snapshot — a record whose agent is gone is closed (its worktree cleaned up exactly once), one found `done` settles now (you get the event you missed), any other is watched again — and then the subscription opens. A one-line notice summarises it (`herdr-tools: vigilancia re-armada para: …`). Sessions written by the previous extension are read the same way (`dispatch-record` / `dispatch-close` and their `herdr-` variants). If herdr is down at start, the records stay live and unwatched and the notice says so.
 
-**Shutdown.** On `session_shutdown` with reason `quit` or `new` everything live is closed, idempotently, one failure never stopping the rest; what could not be closed and which worktrees were kept are reported (`herdr-tools: despachos que NO se cerraron en el shutdown — ciérralos a mano: …`, `herdr-tools: worktrees conservados al cerrar — …`). On `reload`, `resume` and `fork` the dispatches stay live for the next start to reconcile. Watchers are released at every shutdown. Panes opened by `herdr_open`/`herdr_run` are not closed at shutdown.
+**Shutdown.** On `session_shutdown` with reason `quit` or `new` everything live is closed, idempotently, one failure never stopping the rest; what could not be closed and which worktrees were kept is reported (`herdr-tools: despachos que NO se cerraron en el shutdown — ciérralos a mano: …`, `herdr-tools: worktrees conservados al cerrar — …`). Those two notices are written to the session, but with pi 1.12.0 **they are not painted in the TUI before the runtime is torn down** (verified live, [#52](https://github.com/kcurtet/pi-herdr/issues/52)): after a `/quit`, look for a kept worktree on disk, not on the screen. On `reload`, `resume` and `fork` the dispatches stay live for the next start to reconcile. Watchers are released at every shutdown. Panes opened by `herdr_open`/`herdr_run` are not closed at shutdown.
 
 ## Messaging between agents: the honest contract
 
@@ -405,6 +407,8 @@ herdr-tools: sin herdr (HERDR_ENV ausente) — herdr_status, herdr_read, herdr_d
 
 If the session had live dispatches they stay live and unwatched, and the notice names them (`… — ciérralos con herdr_close cuando herdr responda.`). When herdr comes back mid-session, the next successful tool call re-arms the subscription. `/herdr` works without herdr (it only reads and writes the file).
 
+Inside herdr this cannot happen by accident: herdr puts `HERDR_ENV=1` (and the pane ids) into **every** pane it spawns, and the `env` argument of `tab.create` / `workspace.create` does not override them (verified live: a pane created with `env: {HERDR_ENV: ""}` still ran pi with `HERDR_ENV=1`). "Without herdr" means a pi started in a terminal that is not a herdr pane.
+
 ## Development
 
 ```bash
@@ -523,7 +527,7 @@ Facts the extension depends on, observed against the real server (they differ fr
 - `agent.wait` answers `{type:"agent_info"}` although the schema promises `wait_matched`: both are accepted.
 - Keys: `keys` must be an array; `ctrl-c` is `invalid_key` (it is `ctrl+c` / `control+c` / `C-c`); `home`, `end`, `insert`, `delete`, `pageup` do not exist; herdr answers `ok` to any valid key, even to an idle agent (which is why the extension never sends `esc` to one).
 - A cwd that does not exist makes herdr fall back to `$HOME` in silence: the extension validates `cwd` first.
-- `worktree.create` always opens a workspace; `worktree.remove` refuses a dirty checkout with `dirty_worktree_requires_force`, **never deletes the branch**, and does **not** protect unmerged commits (hence the merged check before it and `branch -d` after it); `branch -d` refuses while the worktree is still mounted. `trust_repository` made no observable difference and is not sent.
+- `worktree.create` always opens a workspace; **on a repository herdr did not know yet it opens two**: an empty one for the repository itself (label = repo name, one bare pane with `cwd` = the repo root) and the worktree's. `worktree.remove` closes only the worktree's, so the repository's workspace stays in the session (verified live, [#51](https://github.com/kcurtet/pi-herdr/issues/51) — undecided whether the extension should close it). `worktree.remove` refuses a dirty checkout with `dirty_worktree_requires_force`, **never deletes the branch**, and does **not** protect unmerged commits (hence the merged check before it and `branch -d` after it); `branch -d` refuses while the worktree is still mounted. `trust_repository` made no observable difference and is not sent.
 - A setup runs in the pane's **interactive shell** (fish here): the sentinel line is a portable `a && b || c`, never `( … )` (a command substitution in fish); `source: "recent"` would match the echo of the typed line, so the typed line only ever carries `__HERDR_SETUP_%s__` and the wait is an anchored regex.
 - **`blocked` is not observable with pi** (ruling D-b): the `pi.toml` manifest only has `working` rules. `blocked` paths are tested against the fake and kept by contract.
 - After every `tab.close` the herdr server logs `WARN herdr::app::actions: PaneDied for unknown pane`: an internal race processing the PTY death of a pane that is already closed. It is benign and not an API error; nothing to do in the extension.
