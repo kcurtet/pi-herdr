@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { openPanel, type OpenResult } from "../src/intents/open.ts";
+import { runCommand, type RunResult } from "../src/intents/run.ts";
 import { OwnedRegistry } from "../src/lifecycle/owned.ts";
-import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+import { isRecord } from "../src/herdr-types.ts";
+import { CHROME_READ, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 
 let fake: FakeHerdr | undefined;
 afterEach(async () => {
@@ -17,6 +19,7 @@ interface Rig {
 	owned: OwnedRegistry;
 	env: Record<string, string | undefined>;
 	open(args: Record<string, unknown>): Promise<OpenResult>;
+	run(args: Record<string, unknown>): Promise<RunResult>;
 	/** Injected clock: `now` is bumped by `tickMs` on every call. */
 	setClock(startMs: number, tickMs: number): void;
 }
@@ -32,6 +35,7 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}): R
 		owned,
 		env: herdrEnv,
 		open: (args) => openPanel(client, args, { env: herdrEnv, cwd: "/tmp", owned }),
+		run: (args) => runCommand(client, args, { env: herdrEnv, cwd: "/tmp", owned, now }),
 		setClock: (startMs, tickMs) => {
 			clock.now = startMs;
 			clock.tick = tickMs;
@@ -94,5 +98,118 @@ describe("herdr_open: validaciones antes de crear nada", () => {
 		await expect(r.open({ topology: "window" })).rejects.toThrow(/herdr_open topology — debe ser uno de tab\|pane\|workspace/);
 		await expect(r.open({ topology: "tab", direction: "down" })).rejects.toThrow(/herdr_open direction — solo con topology pane/);
 		expect(calls(fake, "tab.create")).toEqual([]);
+	});
+});
+
+/** What the pane `pane.split` is about to create will "print": scripted as soon as the fake answers with its id. */
+function scriptSplitOutput(server: FakeHerdr, output: string): void {
+	server.after("pane.split", (_req, reply) => {
+		const result = "result" in reply ? reply.result : undefined;
+		const pane = isRecord(result) && isRecord(result.pane) ? result.pane.pane_id : undefined;
+		if (typeof pane === "string") server.setReads({ ...server.reads(), [pane]: output });
+	});
+}
+
+describe("herdr_run", () => {
+	it("sin waitOutput: abre un pane propio (split right de ESTE panel), send_text + send_keys enter, fire-and-forget; el pane queda abierto y registrado como run", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ command: "npm test" });
+		expect(result).toMatchObject({ paneId: "w1:p3", own: true, closed: false, timedOut: false, matchedLine: null });
+		expect(calls(fake, "pane.split")).toEqual([{ direction: "right", cwd: "/tmp", target_pane_id: "w1:p2", focus: false }]);
+		expect(calls(fake, "pane.send_text")).toEqual([{ pane_id: "w1:p3", text: "npm test" }]);
+		expect(calls(fake, "pane.send_keys")).toEqual([{ pane_id: "w1:p3", keys: ["enter"] }]);
+		expect(calls(fake, "pane.wait_for_output")).toEqual([]);
+		expect(result.text).toBe('Ejecutado en w1:p3: npm test (fire-and-forget; usa waitOutput si necesitas su salida). Pane propio w1:p3: queda abierto — ciérralo con herdr_close.');
+		expect(r.owned.find("w1:p3")).toMatchObject({ kind: "run", topology: "pane", targetId: "w1:p3", status: "live" });
+	});
+
+	it("con waitOutput.match cumplida: wait_for_output con la sintaxis verificada, devuelve la línea y la salida limpia; el pane propio se cierra solo", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		r.setClock(1000, 7);
+		scriptSplitOutput(fake, CHROME_READ + "\n$ npm test\n3 passed");
+		const result = await r.run({ command: "npm test", waitOutput: { match: "3 passed" } });
+		expect(calls(fake, "pane.wait_for_output")).toEqual([
+			{ pane_id: "w1:p3", source: "recent", match: { type: "substring", value: "3 passed" }, timeout_ms: 600000, lines: 40, strip_ansi: true },
+		]);
+		expect(result).toMatchObject({ paneId: "w1:p3", own: true, closed: true, timedOut: false, matchedLine: "3 passed", waitedMs: 7 });
+		// Clean output: the pi TUI chrome (rules, statusline) is gone.
+		expect(result.output).toEqual([" todo listo", " 186 passed", "$ npm test", "3 passed"]);
+		expect(result.text).toBe(
+			'Ejecutado en w1:p3: npm test\nCoincidió en 7 ms (substring "3 passed"): 3 passed\n\n todo listo\n 186 passed\n$ npm test\n3 passed\n\n(pane propio w1:p3 cerrado)',
+		);
+		expect(calls(fake, "pane.close")).toEqual([{ pane_id: "w1:p3" }]);
+		expect(r.owned.find("w1:p3")).toBeUndefined();
+	});
+
+	it("con waitOutput.regex: match type regex", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		scriptSplitOutput(fake, "$ cargo build\nFinished dev [unoptimized] in 2.1s");
+		const result = await r.run({ command: "cargo build", waitOutput: { regex: "^Finished .* in [0-9.]+s$", timeoutMs: 5000, lines: 10 } });
+		expect(calls(fake, "pane.wait_for_output")).toEqual([
+			{ pane_id: "w1:p3", source: "recent", match: { type: "regex", value: "^Finished .* in [0-9.]+s$" }, timeout_ms: 5000, lines: 10, strip_ansi: true },
+		]);
+		expect(result).toMatchObject({ timedOut: false, matchedLine: "Finished dev [unoptimized] in 2.1s", output: ["$ cargo build", "Finished dev [unoptimized] in 2.1s"] });
+	});
+
+	it("con waitOutput que no llega: herdr responde error code timeout → timedOut:true, waitedMs y la salida hasta ese momento (pane.read), SIN lanzar; el pane propio se cierra", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		r.setClock(5000, 1500);
+		scriptSplitOutput(fake, "$ npm test\nRUN v3.0\n✓ tests/a.test.ts");
+		const result = await r.run({ command: "npm test", waitOutput: { match: "never appears", timeoutMs: 1500 } });
+		expect(calls(fake, "pane.read").at(-1)).toMatchObject({ pane_id: "w1:p3", source: "recent", strip_ansi: true, format: "text" });
+		expect(result).toMatchObject({ paneId: "w1:p3", own: true, closed: true, timedOut: true, waitedMs: 1500, matchedLine: null });
+		expect(result.output).toEqual(["$ npm test", "RUN v3.0", "✓ tests/a.test.ts"]);
+		expect(result.text).toBe(
+			'Ejecutado en w1:p3: npm test\nTIMEOUT tras 1500 ms esperando substring "never appears" — salida hasta ese momento:\n\n$ npm test\nRUN v3.0\n✓ tests/a.test.ts\n\n(pane propio w1:p3 cerrado)',
+		);
+		expect(calls(fake, "pane.close")).toEqual([{ pane_id: "w1:p3" }]);
+	});
+
+	it("keep:true → el pane propio se conserva y sigue siendo de esta sesión (herdr_close lo cierra)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		scriptSplitOutput(fake, "$ dev server\nListening on 3000");
+		const result = await r.run({ command: "dev server", keep: true, waitOutput: { match: "Listening" } });
+		expect(result).toMatchObject({ closed: false, timedOut: false, matchedLine: "Listening on 3000" });
+		expect(result.text).toMatch(/\n\n\(pane propio w1:p3 conservado: ciérralo con herdr_close\)$/);
+		expect(calls(fake, "pane.close")).toEqual([]);
+		expect(r.owned.find("w1:p3")).toMatchObject({ kind: "run", status: "live" });
+	});
+
+	it("pane dado: existe → se usa sin crear nada ni cerrarlo; no existe → error que lista los paneles; keep con pane dado → error", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.setReads({ ...fake.reads(), "w1:p2": "(compilando)\nHOLA\n(done)" });
+		const result = await r.run({ command: "echo HOLA", pane: "w1:p2", waitOutput: { match: "HOLA" } });
+		expect(result).toMatchObject({ paneId: "w1:p2", own: false, closed: false, matchedLine: "HOLA" });
+		expect(calls(fake, "pane.split")).toEqual([]);
+		expect(calls(fake, "pane.close")).toEqual([]);
+		await expect(r.run({ command: "ls", pane: "w9:p9" })).rejects.toThrow(/^herdr-tools: herdr_run pane "w9:p9" — no existe; paneles sin agente: /);
+		expect(calls(fake, "pane.send_text")).toHaveLength(1);
+		await expect(r.run({ command: "ls", pane: "w1:p2", keep: true })).rejects.toThrow(/herdr_run keep — solo sin pane/);
+	});
+
+	it("waitOutput con ambos (match y regex) o ninguno, o regex inválida → error ANTES de cualquier efecto", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await expect(r.run({ command: "ls", waitOutput: { match: "a", regex: "b" } })).rejects.toThrow(/herdr_run waitOutput — exactamente uno de match o regex \(recibido ambos\)/);
+		await expect(r.run({ command: "ls", waitOutput: { timeoutMs: 5 } })).rejects.toThrow(/herdr_run waitOutput — exactamente uno de match o regex \(recibido ninguno\)/);
+		await expect(r.run({ command: "ls", waitOutput: { regex: "(" } })).rejects.toThrow(/herdr_run waitOutput.regex — regex inválida/);
+		await expect(r.run({ command: "ls", waitOutput: { match: "x", timeoutMs: -1 } })).rejects.toThrow(/herdr_run waitOutput.timeoutMs — debe ser un entero ≥ 0/);
+		await expect(r.run({ command: "   " })).rejects.toThrow(/herdr_run command — vacío/);
+		expect(calls(fake, "pane.split")).toEqual([]);
+		expect(calls(fake, "pane.send_text")).toEqual([]);
+	});
+
+	it("el pane propio se cierra también cuando wait_for_output falla con otro código (pane_not_found) y el error original viaja", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.failOnce("pane.wait_for_output", { code: "pane_not_found", message: "pane w1:p3 not found" });
+		await expect(r.run({ command: "ls", waitOutput: { match: "x" } })).rejects.toThrow(/^herdr-tools: herdr pane.wait_for_output: pane_not_found — pane w1:p3 not found — pane propio w1:p3 cerrado$/);
+		expect(calls(fake, "pane.close")).toEqual([{ pane_id: "w1:p3" }]);
 	});
 });
