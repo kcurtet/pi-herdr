@@ -12,11 +12,10 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { createClient, type HerdrClient } from "./src/client/herdr.ts";
-import { HerdrUnavailableError } from "./src/errors.ts";
+import { HerdrUnavailableError, withoutPrefix } from "./src/errors.ts";
 import { READ_DEFAULT_LINES } from "./src/intents/read.ts";
 import { readAgentOutput } from "./src/intents/read.ts";
-import { STATUS_DEFAULT_LINES, status } from "./src/intents/status.ts";
-import { socketTransport } from "./src/transport/socket.ts";
+import { STATUS_DEFAULT_LINES, STATUS_MAX_AGENT_READS, status } from "./src/intents/status.ts";
 
 const StatusParams = Type.Object(
 	{
@@ -42,7 +41,7 @@ const ReadParams = Type.Object(
 		lines: Type.Optional(Type.Integer({ minimum: 0, description: `Últimas N líneas limpias (default ${READ_DEFAULT_LINES}).` })),
 		source: Type.Optional(
 			Type.String({
-				description: "Solo con pane_id: visible|recent|recent_unwrapped|detection (default recent_unwrapped). No aplica a nombres de agente.",
+				description: "Válido para nombres de agente y pane_ids (default recent_unwrapped; visible = pantalla visible). Valores: visible|recent|recent_unwrapped|detection.",
 			}),
 		),
 	},
@@ -59,18 +58,21 @@ export type HerdrToolsInject = Partial<HerdrToolsDeps>;
 export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrToolsInject = {}) {
 	const env = inject.env ?? process.env;
 	const home = env.HOME;
-	const client: HerdrClient = createClient({ env, transport: socketTransport({ socketPath: env.HERDR_SOCKET_PATH ?? "" }) });
+	const client: HerdrClient = createClient({ env });
 
 	// Outside herdr (or with a mismatched protocol): visible warning, no turn.
+	// Any other failure is surfaced too — a throw here is swallowed by pi's runner.
 	// Registered in an event handler — sendMessage is a stub until pi binds the core.
 	pi.on("session_start", async () => {
 		try {
 			await client.ensureAvailable();
 		} catch (err) {
-			if (!(err instanceof HerdrUnavailableError)) throw err;
+			const unavailable = err instanceof HerdrUnavailableError;
 			pi.sendMessage({
-				customType: "herdr-tools-unavailable",
-				content: `${err.message} — herdr_status y herdr_read devolverán este error.`,
+				customType: unavailable ? "herdr-tools-unavailable" : "herdr-tools-error",
+				content: unavailable
+					? `${err.message} — herdr_status y herdr_read devolverán este error.`
+					: `herdr-tools: extensión con problemas al contactar herdr — ${withoutPrefix(err)}`,
 				display: true,
 			});
 		}
@@ -84,7 +86,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Por agente: `● nombre kind pane_id estado cwd \"título\"` y sus últimas líneas limpias (sin chrome del TUI); paneles sin agente como `○`. " +
 			"Estados: idle | working | blocked (espera aprobación/input de un humano — nunca se resuelve solo) | done (terminado y aún no visto) | unknown. " +
 			"Sin scope = todo; con scope (workspace_id / tab_id / pane_id / nombre) = solo esa rama con el detalle del agente. " +
-			`lines = líneas por agente (default ${STATUS_DEFAULT_LINES}, 0 = ninguna). Lee como máximo 20 agentes por llamada: usa scope si hay más.`,
+			`lines = líneas por agente (default ${STATUS_DEFAULT_LINES}, 0 = ninguna). Lee como máximo ${STATUS_MAX_AGENT_READS} agentes por llamada: usa scope si hay más. ` +
+			"Un agente working se lee por su pantalla visible, marcado con '(agente working — pantalla visible)'.",
 		promptSnippet: "ver cómo van los agentes y paneles de herdr (árbol completo o una rama)",
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
 		parameters: StatusParams,

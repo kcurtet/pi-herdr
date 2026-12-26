@@ -10,12 +10,6 @@ import { cleanAgentRead } from "../readclean.ts";
  * (herdr refuses `agent.read` with `agent_not_idle` beyond the visible area). */
 export const WORKING_MARKER = "(agente working — pantalla visible)";
 
-/** Error text without the `herdr-tools: ` prefix (callers add their own). */
-export function withoutPrefix(err: unknown): string {
-	const msg = (err as Error).message;
-	return msg.startsWith("herdr-tools: ") ? msg.slice("herdr-tools: ".length) : msg;
-}
-
 /** Hard cap on raw lines requested per read (the model never needs more). */
 export const MAX_RAW_LINES = 2000;
 
@@ -38,9 +32,13 @@ export function parseSource(value: unknown, what: string): ReadSource | undefine
 	return value as ReadSource;
 }
 
+/** Raw lines asked per clean line (TUI chrome is dropped by cleaning) plus a fixed margin of statusline/blank lines. */
+const RAW_WINDOW_FACTOR = 3;
+const RAW_WINDOW_MARGIN = 20;
+
 /** Raw window to ask herdr for so that cleaning still leaves `lines` clean lines. */
 export function rawWindowFor(lines: number): number {
-	return Math.min(MAX_RAW_LINES, lines * 3 + 20);
+	return Math.min(MAX_RAW_LINES, lines * RAW_WINDOW_FACTOR + RAW_WINDOW_MARGIN);
 }
 
 /** Last `lines` clean lines of a raw read: leading blanks of the window dropped and

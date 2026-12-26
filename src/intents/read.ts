@@ -10,19 +10,10 @@
  * (`agent_not_idle`): then its visible screen is read instead, behind one marker
  * line, so the model knows what it is looking at.
  */
-import type { HerdrClient } from "../client/herdr.ts";
-import { HerdrMethodError, HerdrToolsError, HerdrUnavailableError } from "../errors.ts";
+import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
+import { HerdrMethodError, HerdrScreenUnreadableError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { looksLikePaneId } from "../herdr-types.ts";
-import {
-	barePaneIds,
-	describeAgents,
-	lastCleanLines,
-	parseLines,
-	parseSource,
-	rawWindowFor,
-	WORKING_MARKER,
-	withoutPrefix,
-} from "./format.ts";
+import { barePaneIds, describeAgents, lastCleanLines, parseLines, parseSource, rawWindowFor, WORKING_MARKER } from "./format.ts";
 
 export const READ_DEFAULT_LINES = 200;
 
@@ -33,7 +24,6 @@ export interface ReadArgs {
 }
 
 const NOT_FOUND = new Set(["agent_not_found", "pane_not_found"]);
-const NOT_IDLE = "agent_not_idle";
 
 export async function readAgentOutput(client: HerdrClient, args: ReadArgs): Promise<string> {
 	const target = (args.target ?? "").trim();
@@ -41,16 +31,20 @@ export async function readAgentOutput(client: HerdrClient, args: ReadArgs): Prom
 	const lines = parseLines(args.lines, READ_DEFAULT_LINES, "herdr_read lines");
 	const source = parseSource(args.source, "herdr_read source");
 	const byPaneId = looksLikePaneId(target);
+	if (lines === 0) return "";
 	const rawLines = rawWindowFor(lines);
+	const what = `herdr_read target "${target}"`;
 	try {
-		const read = byPaneId ? await client.readPane(target, { rawLines, source }) : await client.readAgent(target, { rawLines, source });
-		return render(lastCleanLines(read.text, lines), false);
+		const output = await readWithWorkingFallback(
+			client,
+			byPaneId ? { rawLines, paneId: target } : { rawLines, locatePane: () => paneIdOf(client, target) },
+			() => (byPaneId ? client.readPane(target, { rawLines, source }) : client.readAgent(target, { rawLines, source })),
+		);
+		return render(lastCleanLines(output.text, lines), output.kind === "visible");
 	} catch (err) {
-		if (err instanceof HerdrMethodError && NOT_FOUND.has(err.code)) {
-			throw await notFound(client, `herdr_read target "${target}"`);
-		}
-		if (err instanceof HerdrMethodError && err.code === NOT_IDLE) {
-			return readVisibleScreen(client, target, byPaneId ? target : await paneIdOf(client, target), rawLines, lines);
+		if (err instanceof HerdrMethodError && NOT_FOUND.has(err.code)) throw await notFound(client, what);
+		if (err instanceof HerdrScreenUnreadableError) {
+			throw HerdrToolsError.validation(what, `${withoutPrefix(err)}. Reintenta cuando esté idle o usa herdr_read({target: "${target}", source: "visible"}).`);
 		}
 		throw err;
 	}
@@ -62,27 +56,11 @@ function render(kept: string[], working: boolean): string {
 	return [...head, ...kept].join("\n");
 }
 
-/** Pane of a named agent (it exists: herdr just told us it is working). */
+/** Pane of a named agent; unknown names get the listing instead of a confusing not-idle error. */
 async function paneIdOf(client: HerdrClient, name: string): Promise<string> {
-	const snapshot = await client.snapshot();
-	const agent = snapshot.agents.find((a) => a.name === name);
-	if (!agent) throw HerdrToolsError.validation(`herdr_read target "${name}"`, `no existe; agentes: ${describeAgents(snapshot.agents)}`);
+	const agent = (await client.snapshot()).agents.find((a) => a.name === name);
+	if (!agent) throw await notFound(client, `herdr_read target "${name}"`);
 	return agent.pane_id;
-}
-
-async function readVisibleScreen(client: HerdrClient, target: string, paneId: string, rawLines: number, lines: number): Promise<string> {
-	let text: string;
-	try {
-		text = (await client.readPane(paneId, { rawLines, source: "visible" })).text;
-	} catch (err) {
-		if (err instanceof HerdrUnavailableError) throw err;
-		// Our own wording: herdr's not-idle hint speaks in CLI flags, the model uses tools.
-		throw HerdrToolsError.validation(
-			`herdr_read target "${target}"`,
-			`el agente está working y su pantalla no se pudo leer: ${withoutPrefix(err)}. Reintenta cuando esté idle o usa herdr_read({target: "${target}", source: "visible"}).`,
-		);
-	}
-	return render(lastCleanLines(text, lines), true);
 }
 
 /** Lists what IS available so the model can retry with a valid target. */

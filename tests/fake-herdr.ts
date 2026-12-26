@@ -236,7 +236,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			requests.push(req);
 			responder(req, sock, raw);
 		});
-	 sock.on("error", () => {});
+		sock.on("error", () => {});
 	});
 	await new Promise<void>((resolve, reject) => {
 		server.once("error", reject);

@@ -11,8 +11,8 @@
  * "Recent events" in this ticket = the agent's last lines; the event
  * subscription that will feed a real event log arrives with `src/state/` (#34).
  */
-import type { HerdrClient } from "../client/herdr.ts";
-import { HerdrMethodError, HerdrToolsError, HerdrUnavailableError } from "../errors.ts";
+import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
+import { HerdrToolsError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, PaneInfo, SessionSnapshot } from "../herdr-types.ts";
 import {
 	agentDetailLines,
@@ -22,7 +22,6 @@ import {
 	parseLines,
 	rawWindowFor,
 	tabLine,
-	withoutPrefix,
 	workspaceLine,
 	WORKING_MARKER,
 } from "./format.ts";
@@ -125,22 +124,12 @@ async function readAgentsInView(client: HerdrClient, snapshot: SessionSnapshot, 
 	const rawLines = rawWindowFor(lines);
 	for (const paneId of toRead.slice(0, STATUS_MAX_AGENT_READS)) {
 		try {
-			reads.byPane.set(paneId, lastCleanLines((await client.readAgent(paneId, { rawLines })).text, lines));
+			const output = await readWithWorkingFallback(client, { rawLines, paneId }, () => client.readAgent(paneId, { rawLines }));
+			const kept = lastCleanLines(output.text, lines);
+			reads.byPane.set(paneId, output.kind === "visible" ? [WORKING_MARKER, ...kept] : kept);
 		} catch (err) {
 			if (err instanceof HerdrUnavailableError) throw err;
-			// Live fact (not in the schema): a `working` agent cannot be read with
-			// recent_unwrapped (`agent_not_idle`); what is on its screen still can.
-			if (err instanceof HerdrMethodError && err.code === "agent_not_idle") {
-				// Same marker as herdr_read; our own wording if the screen cannot be read either.
-				try {
-					reads.byPane.set(paneId, [WORKING_MARKER, ...lastCleanLines((await client.readPane(paneId, { rawLines, source: "visible" })).text, lines)]);
-				} catch (err2) {
-					if (err2 instanceof HerdrUnavailableError) throw err2;
-					reads.byPane.set(paneId, { error: `agente working y su pantalla no se pudo leer: ${withoutPrefix(err2)}` });
-				}
-				continue;
-			}
-			reads.byPane.set(paneId, { error: (err as Error).message });
+			reads.byPane.set(paneId, { error: withoutPrefix(err) });
 		}
 	}
 	return reads;

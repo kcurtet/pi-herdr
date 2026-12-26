@@ -82,7 +82,7 @@ describe("herdr_status — sin scope: full tree", () => {
 			String(req.params.target) === "w2:p1" ? { error: { code: "agent_not_found", message: "gone racing" } } : { result: { type: "pane_read", read: { text: "x" } } },
 		);
 		const out = await st({ lines: 1 });
-		expect(out).toContain("(salida no disponible: herdr-tools: herdr agent.read: agent_not_found — gone racing)");
+		expect(out).toContain("(salida no disponible: herdr agent.read: agent_not_found — gone racing)");
 		expect(out).toContain("● alpha pi w1:p1 working");
 	});
 
@@ -103,7 +103,7 @@ describe("herdr_status — sin scope: full tree", () => {
 		fake.on("agent.read", (req) => (String(req.params.target) === "w1:p1" ? { error: { code: "agent_not_idle", message: "cannot read 65 lines … use --source visible" } } : { result: { type: "pane_read", read: { text: "x" } } }));
 		fake.on("pane.read", () => ({ error: { code: "pane_not_found", message: "pane gone" } }));
 		const out = await st({ scope: "w1:p1", lines: 1 });
-		expect(out.split("\n").slice(-1)).toEqual(["    (salida no disponible: agente working y su pantalla no se pudo leer: herdr pane.read: pane_not_found — pane gone)"]);
+		expect(out.split("\n").slice(-1)).toEqual(["    (salida no disponible: el agente está working y su pantalla no se pudo leer: herdr pane.read: pane_not_found — pane gone)"]);
 		expect(out).not.toContain("--source");
 	});
 
@@ -282,6 +282,12 @@ describe("herdr_read", () => {
 	it("unknown pane_id → same listing, via pane_not_found", async () => {
 		fake = await startFakeHerdr();
 		await expect(readAgentOutput(client(), { target: "w9:p9" })).rejects.toThrow(/^herdr-tools: herdr_read target "w9:p9" — no existe; agentes: alpha/);
+	});
+
+	it("lines: 0 → empty output without any request (not even a ping)", async () => {
+		fake = await startFakeHerdr();
+		expect(await readAgentOutput(client(), { target: "alpha", lines: 0 })).toBe("");
+		expect(fake.requests).toHaveLength(0);
 	});
 
 	it("empty output → explicit placeholder instead of an empty string", async () => {

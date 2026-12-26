@@ -84,6 +84,20 @@ describe("extension glue", () => {
 		);
 	});
 
+	it("malformed pong at session_start → visible error notice (not swallowed), no triggerTurn", async () => {
+		fake = await startFakeHerdr();
+		fake.on("ping", () => ({ result: { type: "pong", version: "0.9.5" } }));
+		const f = fakePi();
+		extension(f.pi, { env: { HERDR_ENV: "1", HERDR_SOCKET_PATH: fake.socketPath, HOME: "/home/kx" } });
+		await f.startSession();
+		expect(f.sendMessage).toHaveBeenCalledTimes(1);
+		const [message, options] = f.sendMessage.mock.calls[0] as [{ customType: string; content: string; display: boolean }, { triggerTurn?: boolean } | undefined];
+		expect(message.customType).toBe("herdr-tools-error");
+		expect(message.display).toBe(true);
+		expect(message.content).toMatch(/^herdr-tools: extensión con problemas al contactar herdr — herdr ping — respuesta malformada \(esperado pong/);
+		expect(options?.triggerTurn).not.toBe(true);
+	});
+
 	it("inside herdr: session_start is silent and the tools return the tree / the clean lines", async () => {
 		fake = await startFakeHerdr();
 		const f = fakePi();
