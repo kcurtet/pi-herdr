@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
-import { HerdrMethodError } from "../src/errors.ts";
+import { HerdrMethodError, HerdrToolsError } from "../src/errors.ts";
 import { PEEK_CHARS } from "../src/herdr-types.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 import { socketEventTransport, type EventConnection } from "../src/transport/events.ts";
@@ -19,6 +19,15 @@ const IN_HERDR = { HERDR_ENV: "1", HERDR_SOCKET_PATH: "x", HERDR_PANE_ID: "w1:p1
 
 function client(server: FakeHerdr): HerdrClient {
 	return createClient({ env: { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath } });
+}
+
+/** Waits (≤ 2 s, polled every 10 ms) until the fake received `count` requests of that method: an observable condition, never a fixed sleep. */
+async function requested(server: FakeHerdr, method: string, count = 1): Promise<void> {
+	const deadline = Date.now() + 2000;
+	while (server.requests.filter((r) => r.method === method).length < count) {
+		if (Date.now() > deadline) throw new Error(`timeout waiting for ${method}`);
+		await new Promise((r) => setTimeout(r, 10));
+	}
 }
 
 /** Opens a subscription and collects what arrives; `next()` resolves with the next item (event or "closed:<reason>"). */
@@ -178,7 +187,7 @@ describe("agent.start / agent.prompt against the fake server", () => {
 			answered = true;
 			return a;
 		});
-		await new Promise((r) => setTimeout(r, 30));
+		await requested(fake, "agent.prompt"); // parked by the fake: only a status change (or its 5 s deadline) answers it
 		expect(answered).toBe(false); // held while the agent works
 		fake.setStatus(paneId, "done");
 		expect(await pending).toMatchObject({ name: "t-uno", agent_status: "done" });
@@ -195,9 +204,23 @@ describe("agent.start / agent.prompt against the fake server", () => {
 		expect(err).toBeInstanceOf(HerdrMethodError);
 		expect((err as HerdrMethodError).code).toBe("timeout");
 		const settled = c.promptAgent({ target: "t-uno", text: "ya", wait: { until: ["idle", "done", "blocked"], timeoutMs: 5_000 } });
-		await new Promise((r) => setTimeout(r, 20));
+		await requested(fake, "agent.prompt", 2); // parked before the status changes: the wait only observes changes after the submission
 		fake.setStatus(paneId, "idle");
 		expect(await settled).toMatchObject({ agent_status: "idle" });
+	});
+
+	it("the waits of herdr_ask (prompt with wait, agent.wait) travel through a wire that outlives them (ASK_WIRE_TIMEOUT_MS = the longest wait + 15 s): shortened, that wire is the one that cuts a parked wait — never the slow one", async () => {
+		fake = await startFakeHerdr();
+		const c = createClient({ env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, wireTimeouts: { ask: 60 } });
+		const { paneId } = await c.createTab({ cwd: "/tmp", label: "x", workspaceId: "w1" });
+		await c.startAgent({ name: "t-uno", kind: "pi", paneId, args: [], timeoutMs: 60_000 });
+		fake.setStatus(paneId, "working");
+		const held = await c.promptAgent({ target: "t-uno", text: "tarda", wait: { until: ["idle", "done", "blocked"], timeoutMs: 5_000 } }).catch((e: unknown) => e);
+		expect(held).toBeInstanceOf(HerdrToolsError);
+		expect((held as HerdrToolsError).message).toMatch(/^herdr-tools: herdr agent\.prompt — timeout tras 60 ms sin respuesta/);
+		const waited = await c.waitAgent({ target: "t-uno", until: ["idle", "done", "blocked"], timeoutMs: 5_000 }).catch((e: unknown) => e);
+		expect(waited).toBeInstanceOf(HerdrToolsError);
+		expect((waited as HerdrToolsError).message).toMatch(/^herdr-tools: herdr agent\.wait — timeout tras 60 ms sin respuesta/);
 	});
 
 	it("a blocked agent → HerdrMethodError agent_blocked (nothing was sent)", async () => {

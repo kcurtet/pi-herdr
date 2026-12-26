@@ -8,7 +8,7 @@
  */
 import { ping } from "../transport/ping.ts";
 import { assertHerdrEnv } from "../transport/resolve.ts";
-import { socketTransport, type Transport } from "../transport/socket.ts";
+import { socketTransport, CONTROL_TIMEOUT_MS, type Transport } from "../transport/socket.ts";
 import { socketEventTransport, type EventConnection, type EventStreamHandlers, type EventTransport } from "../transport/events.ts";
 import {
 	explainAgent,
@@ -87,13 +87,15 @@ export interface HerdrClientDeps {
 	transport?: Transport;
 	/** Defaults to the same unix socket, long-lived connections. */
 	events?: EventTransport;
+	/** Overrides of the wire deadlines per kind of request (`WIRE_TIMEOUTS`); tests shorten one. */
+	wireTimeouts?: Partial<WireTimeouts>;
 }
 
 /** Startup budget of a dispatched agent: how long readiness is polled after `agent.start` (and the `timeout_ms` sent with it, compatibility only). */
 export const AGENT_READY_WAIT_MS = 60_000;
 /**
- * Wire deadline of the slow transport (`agent.start`, `agent.wait`): the longest `agent.wait`
- * a caller may ask for is the schema's `timeout_ms` maximum, and the wire must outlive it.
+ * Wire deadline of the slow transport (`agent.start`): the schema's `timeout_ms` maximum. The waits `herdr_ask`
+ * asks for get a margin of their own (`ASK_WIRE_TIMEOUT_MS`): at the limit the server's `timeout` must answer first.
  */
 export const SLOW_REQUEST_TIMEOUT_MS = 300_000;
 /** Longest wait `herdr_run` asks herdr for (spec §4.1 default 600000 ms = 10 min, also the cap). */
@@ -102,14 +104,28 @@ export const RUN_WAIT_MAX_MS = 600_000;
 export const RUN_WAIT_DEFAULT_MS = 600_000;
 /** Wire deadline of `pane.wait_for_output`: the longest wait plus a control command's margin. */
 export const RUN_WAIT_WIRE_TIMEOUT_MS = RUN_WAIT_MAX_MS + 15_000;
+/**
+ * Wire deadline of the waits `herdr_ask` asks herdr for (`agent.prompt {wait}`, `agent.wait`): the longest wait a
+ * caller may ask for is the schema's maximum (= `SLOW_REQUEST_TIMEOUT_MS`), and the wire must outlive it — at the
+ * limit the server's `timeout` (the ask's `timeout` RESULT) is what answers, never the transport's error.
+ */
+export const ASK_WIRE_TIMEOUT_MS = SLOW_REQUEST_TIMEOUT_MS + 15_000;
+
+/** The wire deadline of each kind of request: control commands, agent launch, output waits, the asks' waits. */
+export const WIRE_TIMEOUTS = { control: CONTROL_TIMEOUT_MS, slow: SLOW_REQUEST_TIMEOUT_MS, wait: RUN_WAIT_WIRE_TIMEOUT_MS, ask: ASK_WIRE_TIMEOUT_MS } as const;
+export type WireTimeouts = { [K in keyof typeof WIRE_TIMEOUTS]: number };
 
 export function createClient(deps: HerdrClientDeps): HerdrClient {
 	const { env } = deps;
-	const transport = deps.transport ?? socketTransport({ socketPath: env.HERDR_SOCKET_PATH });
+	const timeouts = { ...WIRE_TIMEOUTS, ...deps.wireTimeouts };
+	const wire = (timeoutMs: number): Transport => deps.transport ?? socketTransport({ socketPath: env.HERDR_SOCKET_PATH, timeoutMs });
+	const transport = wire(timeouts.control);
 	// Same socket, longer deadline: the agent launch calls (`agent.start`, `agent.wait`) go through it.
-	const slowTransport = deps.transport ?? socketTransport({ socketPath: env.HERDR_SOCKET_PATH, timeoutMs: SLOW_REQUEST_TIMEOUT_MS });
+	const slowTransport = wire(timeouts.slow);
 	// Same socket, the longest deadline: `pane.wait_for_output` holds the connection until a line matches or the wait is over.
-	const waitTransport = deps.transport ?? socketTransport({ socketPath: env.HERDR_SOCKET_PATH, timeoutMs: RUN_WAIT_WIRE_TIMEOUT_MS });
+	const waitTransport = wire(timeouts.wait);
+	// Same socket, longer than any wait `herdr_ask` asks for: the server's `timeout` answers before the wire does.
+	const askTransport = wire(timeouts.ask);
 	const events = deps.events ?? socketEventTransport({ socketPath: env.HERDR_SOCKET_PATH });
 	let pong: Pong | undefined;
 
@@ -152,8 +168,9 @@ export function createClient(deps: HerdrClientDeps): HerdrClient {
 		sendAgentKeys: (target, keys) => guarded(() => sendAgentKeys(transport, target, keys)),
 		waitForOutput: (paneId, opts) => guarded(() => waitForOutput(waitTransport, paneId, opts)),
 		startAgent: (opts) => guarded(() => startAgent(slowTransport, opts)),
-		promptAgent: (opts) => guarded(() => promptAgent(opts.wait ? slowTransport : transport, opts)),
-		waitAgent: (opts) => guarded(() => waitAgent(slowTransport, opts)),
+		// A prompt without `wait` is a control command; with it, the request is held like `agent.wait` (#40).
+		promptAgent: (opts) => guarded(() => promptAgent(opts.wait ? askTransport : transport, opts)),
+		waitAgent: (opts) => guarded(() => waitAgent(askTransport, opts)),
 		subscribe: (subscriptions, handlers) => events.open({ subscriptions, handlers }),
 	};
 }
