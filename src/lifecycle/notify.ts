@@ -24,8 +24,11 @@ export function watchBlockedNotice(label: string, output: string): string {
 	return `[${label}] ${BLOCKED_WHY}\n\n${output}`;
 }
 
-export function goneNotice(name: string, reason: string): string {
-	return `[${name}] gone — ${reason}. El despacho queda cerrado.`;
+/** `[name] gone — reason` + notes (what became of its worktree, a cleanup that failed, …). */
+export function goneNotice(name: string, reason: string, notes: readonly string[] = []): string {
+	const lines = [`[${name}] gone — ${reason}. El despacho queda cerrado.`];
+	for (const note of notes) lines.push("", note);
+	return lines.join("\n");
 }
 
 /** A watcher's `gone` (#35): nothing of ours to close — only the watch ends. */

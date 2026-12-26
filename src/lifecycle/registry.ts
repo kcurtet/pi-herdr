@@ -61,7 +61,8 @@ export function targetFor(topology: Topology, ids: { paneId: string; tabId: stri
 }
 
 export type CloseOutcome =
-	| { name: string; outcome: "closed"; topology: Topology; targetId: string }
+	/** `notes`: what became of the dispatch's worktree (#38) — only when there was one to clean up. */
+	| { name: string; outcome: "closed"; topology: Topology; targetId: string; notes?: string[] }
 	| { name: string; outcome: "already-closed" }
 	| { name: string; outcome: "close-failed"; error: string }
 	| { name: string; outcome: "unknown"; live: string[] };

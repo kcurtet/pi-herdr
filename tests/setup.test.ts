@@ -20,6 +20,7 @@ import {
 	SETUP_OUTPUT_TAIL_CHARS,
 	SETUP_SENTINEL_RE,
 	setupCommandLine,
+	SetupError,
 	setupNote,
 	SETUP_TIMEOUT_MS,
 } from "../src/lifecycle/setup.ts";
@@ -146,11 +147,11 @@ describe("sentinel (Fase 0 de #38: portable a sh/bash/zsh/fish, sin eco)", () =>
 });
 
 describe("setupNote", () => {
-	it("setup OK (<cmd>, <duración>); la espera en cola solo si superó 1 s", () => {
-		expect(setupNote({ command: "npm ci", elapsedMs: 820, queuedMs: 300 })).toBe("setup OK (npm ci, 820 ms)");
-		expect(setupNote({ command: "npm ci", elapsedMs: 12_400, queuedMs: 300 })).toBe("setup OK (npm ci, 12.4 s)");
-		expect(setupNote({ command: "npm ci", elapsedMs: 12_400, queuedMs: 1000 })).toBe("setup OK (npm ci, 12.4 s; 1.0 s esperando otro setup)");
-		expect(setupNote({ command: "npm ci", elapsedMs: 12_400, queuedMs: 999 })).toBe("setup OK (npm ci, 12.4 s)");
+	it("Setup OK (<cmd>, <duración>).; la espera en cola solo si superó 1 s", () => {
+		expect(setupNote({ command: "npm ci", elapsedMs: 820, queuedMs: 300 })).toBe("Setup OK (npm ci, 820 ms).");
+		expect(setupNote({ command: "npm ci", elapsedMs: 12_400, queuedMs: 300 })).toBe("Setup OK (npm ci, 12.4 s).");
+		expect(setupNote({ command: "npm ci", elapsedMs: 12_400, queuedMs: 1000 })).toBe("Setup OK (npm ci, 12.4 s; 1.0 s esperando otro setup).");
+		expect(setupNote({ command: "npm ci", elapsedMs: 12_400, queuedMs: 999 })).toBe("Setup OK (npm ci, 12.4 s).");
 	});
 
 	it("constantes de la spec: timeout 10 min, cola de salida ~2000 chars", () => {
@@ -242,10 +243,13 @@ describe("createSetupRunner contra el fake: sentinel en el panel raíz", () => {
 		const created = await client(fake).createWorktree({ cwd: "/repo", branch: "hd/x", path: "/.hd-worktrees/x", label: "x" });
 		fake.scriptSetup(created.paneId, "FAIL", "npm error code E404\nnpm error 404 Not Found");
 		const err = await createSetupRunner({ client: client(fake) }).run({ paneId: created.paneId, command: "npm ci" }).catch((e: unknown) => e);
-		expect(err).toBeInstanceOf(HerdrToolsError);
-		expect((err as Error).message).toBe(
-			'herdr-tools: setup "npm ci" — falló en el panel w3:p1 (__HERDR_SETUP_FAIL__); salida del panel:\n❯ npm ci && printf \'__HERDR_SETUP_%s__\\n\' OK || printf \'__HERDR_SETUP_%s__\\n\' FAIL\nnpm error code E404\nnpm error 404 Not Found\n__HERDR_SETUP_FAIL__\n❯',
-		);
+		expect(err).toBeInstanceOf(SetupError);
+		expect((err as SetupError)).toMatchObject({
+			command: "npm ci",
+			why: "falló en el panel w3:p1 (__HERDR_SETUP_FAIL__)",
+			output: 'salida del panel:\n❯ npm ci && printf \'__HERDR_SETUP_%s__\\n\' OK || printf \'__HERDR_SETUP_%s__\\n\' FAIL\nnpm error code E404\nnpm error 404 Not Found\n__HERDR_SETUP_FAIL__\n❯',
+		});
+		expect((err as Error).message).toBe(`herdr-tools: setup "npm ci" — ${(err as SetupError).why}; ${(err as SetupError).output}`);
 	});
 
 	it("timeout (herdr: error code \"timeout\") → error que lo dice, con las últimas líneas leídas del panel", async () => {
@@ -254,7 +258,8 @@ describe("createSetupRunner contra el fake: sentinel en el panel raíz", () => {
 		fake.scriptSetup(created.paneId, "never", "instalando… 47%");
 		fake.on("pane.wait_for_output", () => ({ error: { code: "timeout", message: "timed out waiting for output match" } }));
 		const err = await createSetupRunner({ client: client(fake) }).run({ paneId: created.paneId, command: "npm ci", timeoutMs: 1_000 }).catch((e: unknown) => e);
-		expect(err).toBeInstanceOf(HerdrToolsError);
+		expect(err).toBeInstanceOf(SetupError);
+		expect((err as SetupError)).toMatchObject({ command: "npm ci", why: "no terminó en 1000 ms (panel w3:p1)" });
 		expect((err as Error).message).toBe("herdr-tools: setup \"npm ci\" — no terminó en 1000 ms (panel w3:p1); última salida del panel:\n❯ npm ci && printf '__HERDR_SETUP_%s__\\n\' OK || printf \'__HERDR_SETUP_%s__\\n\' FAIL\ninstalando… 47%\n❯");
 	});
 

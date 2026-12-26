@@ -122,6 +122,9 @@ export interface FakeHerdr {
 	 * (the wait runs into its timeout). The output before the sentinel is `output` (default: nothing).
 	 */
 	scriptSetup(paneId: string, result: "OK" | "FAIL" | "never", output?: string): void;
+	/** Holds the `pane.wait_for_output` of that pane until `releaseSetup(paneId)`: a setup that is still running (a mutex test). */
+	holdSetup(paneId: string): void;
+	releaseSetup(paneId: string): void;
 	/** The worktree the fake created for a workspace: its checkout path, branch and repo root (on-disk mode or not). */
 	worktreeOf(workspaceId: string): { path: string; branch: string; repoRoot: string } | undefined;
 	close(): Promise<void>;
@@ -256,6 +259,8 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 	};
 	const requests: FakeRequest[] = [];
 	const scriptedSetups = new Map<string, { sentinel: string | undefined; output: string }>();
+	/** Panes whose output wait is parked, with what answers it when released. */
+	const heldWaits = new Map<string, () => void>();
 	const subscribers = new Set<Subscriber>();
 	const subscriberIds = new Map<Socket, string>();
 	const handlers = new Map<string, FakeHandler>(defaultHandlers());
@@ -670,9 +675,13 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		return bad === undefined ? ok({}) : invalidKey(bad);
 	}
 
-	function waitForOutput(req: FakeRequest): FakeReply {
+	function waitForOutput(req: FakeRequest): FakeReply | Promise<FakeReply> {
 		const paneId = String(req.params.pane_id);
 		if (!paneExists(paneId)) return paneNotFound(paneId);
+		if (heldWaits.has(paneId)) {
+			// Parked: matched when released, against the output the pane shows THEN
+			return new Promise<FakeReply>((resolve) => heldWaits.set(paneId, () => resolve(waitForOutput(req) as FakeReply)));
+		}
 		const match = req.params.match;
 		if (!isRecord(match) || typeof match.value !== "string") {
 			return { error: { code: "invalid_request", message: "invalid request: missing field `match`" } };
@@ -879,6 +888,12 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		},
 		scriptSetup: (paneId, result, output = "") => {
 			scriptedSetups.set(paneId, { sentinel: result === "never" ? undefined : `__HERDR_SETUP_${result}__`, output });
+		},
+		holdSetup: (paneId) => void heldWaits.set(paneId, () => {}),
+		releaseSetup: (paneId) => {
+			const release = heldWaits.get(paneId);
+			heldWaits.delete(paneId);
+			release?.();
 		},
 		worktreeOf: (workspaceId) => state.worktrees.get(workspaceId),
 		close: () =>

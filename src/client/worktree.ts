@@ -41,6 +41,11 @@ export interface WorktreeCheckout {
 	branch: string;
 }
 
+/** Whether a creation answer is a worktree's (it carries the checkout). */
+export function hasWorktree(created: CreatedTopology): created is CreatedWorktree {
+	return "worktree" in created && typeof created.worktree === "object" && created.worktree !== null;
+}
+
 /** `worktree_removed` as the client keeps it. */
 export interface WorktreeRemoved {
 	workspaceId: string;

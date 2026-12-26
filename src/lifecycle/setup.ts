@@ -125,15 +125,35 @@ export interface SetupTiming {
 	queuedMs: number;
 }
 
-/** `setup OK (<cmd>, <Ns>)`, with `; <Ns> esperando otro setup` inside the parenthesis when the queue wait was ≥ 1 s. */
+/** `Setup OK (<cmd>, <Ns>).`, with `; <Ns> esperando otro setup` inside the parenthesis when the queue wait was ≥ 1 s. */
 export function setupNote(timing: SetupTiming): string {
 	const duration = formatDuration(timing.elapsedMs);
 	const queued = timing.queuedMs >= QUEUE_NOTE_MIN_MS ? `; ${formatDuration(timing.queuedMs)} esperando otro setup` : "";
-	return `setup OK (${timing.command}, ${duration}${queued})`;
+	return `Setup OK (${timing.command}, ${duration}${queued}).`;
 }
 
 function formatDuration(ms: number): string {
 	return ms < ONE_SECOND_MS ? `${Math.max(0, Math.round(ms))} ms` : `${(ms / ONE_SECOND_MS).toFixed(1)} s`;
+}
+
+/**
+ * A setup that did not succeed (FAIL sentinel, timeout): `herdr-tools: setup "<cmd>" — <why>; <output>`.
+ * `why` (one line) and `output` (what the pane showed, labelled) travel apart: the dispatch's
+ * rollback re-roots the message on `herdr_dispatch setup "<cmd>"` and says what it did with
+ * the worktree between the two — the pane's output stays last.
+ */
+export class SetupError extends HerdrToolsError {
+	readonly command: string;
+	readonly why: string;
+	readonly output: string;
+
+	constructor(command: string, why: string, output = "") {
+		super(`setup ${JSON.stringify(command)} — ${why}${output ? `; ${output}` : ""}`);
+		this.name = "SetupError";
+		this.command = command;
+		this.why = why;
+		this.output = output;
+	}
 }
 
 /** Runs `fn` once every earlier run is over (a failed one included); `queuedMs` tells `fn` how long it waited. */
@@ -184,7 +204,7 @@ async function runInPane(client: HerdrClient, opts: { paneId: string; command: s
 		throw err;
 	}
 	if (!SENTINEL_FAIL_RE.test(matched.matched_line ?? lastSentinelOf(matched.read.text))) return;
-	throw HerdrToolsError.validation(`setup ${JSON.stringify(command)}`, `falló en el panel ${paneId} (${SENTINEL_FAIL}); salida del panel:\n${tail(matched.read.text)}`);
+	throw new SetupError(command, `falló en el panel ${paneId} (${SENTINEL_FAIL})`, `salida del panel:\n${tail(matched.read.text)}`);
 }
 
 const SENTINEL_FAIL = "__HERDR_SETUP_FAIL__";
@@ -195,12 +215,12 @@ function lastSentinelOf(text: string): string {
 	return text.split("\n").findLast((line) => re.test(line)) ?? "";
 }
 
-async function timedOut(client: HerdrClient, ctx: { paneId: string; command: string; timeoutMs: number }): Promise<HerdrToolsError> {
-	const last = await client
+async function timedOut(client: HerdrClient, ctx: { paneId: string; command: string; timeoutMs: number }): Promise<SetupError> {
+	const output = await client
 		.readPane(ctx.paneId, { rawLines: SETUP_LINES, source: "recent" })
 		.then((read) => `última salida del panel:\n${tail(read.text)}`, (err: unknown) => `sin lectura del panel: ${withoutPrefix(err)}`)
 		.catch(() => "sin lectura del panel");
-	return HerdrToolsError.validation(`setup ${JSON.stringify(ctx.command)}`, `no terminó en ${ctx.timeoutMs} ms (panel ${ctx.paneId}); ${last}`);
+	return new SetupError(ctx.command, `no terminó en ${ctx.timeoutMs} ms (panel ${ctx.paneId})`, output);
 }
 
 /** The end of the pane's output, about `SETUP_OUTPUT_TAIL_CHARS`, cut at a line start when it can. */

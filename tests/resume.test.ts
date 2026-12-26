@@ -18,8 +18,10 @@ import { createLifecycle, type DispatchLifecycle, type LifecycleNotification } f
 import { DISPATCH_CLOSE_TYPE, DISPATCH_RECORD_TYPE, restoreRegistry } from "../src/lifecycle/persist.ts";
 import { DispatchRegistry, targetFor, type DispatchRecord, type RegistryStore } from "../src/lifecycle/registry.ts";
 import { startSession, type NoticeKind } from "../src/lifecycle/start.ts";
+import type { WorktreeCleanup } from "../src/lifecycle/worktree.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription, type InvalidationFeed } from "../src/state/feed.ts";
 import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+import { worktreeEnv } from "./worktree-env.ts";
 
 let fake: FakeHerdr | undefined;
 const feeds: InvalidationFeed[] = [];
@@ -84,7 +86,7 @@ interface Session {
 function session(
 	server: Pick<FakeHerdr, "socketPath" | "requests">,
 	file: ReturnType<typeof sessionFile>,
-	opts: { cleanupWorktree?: (rec: DispatchRecord) => Promise<string[]>; transport?: Transport } = {},
+	opts: { cleanupWorktree?: (rec: DispatchRecord) => Promise<WorktreeCleanup>; transport?: Transport } = {},
 ): Session {
 	const socketPath = server.socketPath;
 	const client = createClient({ env: { ...IN_HERDR, HERDR_SOCKET_PATH: socketPath }, transport: opts.transport });
@@ -120,7 +122,7 @@ function session(
 				branch: file.entries,
 				notice: (kind, content) => void notices.push({ kind, content }),
 			}),
-		run: (args) => dispatch(client, args, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: socketPath }, cwd: "/tmp", ...AGENT, registry, lifecycle, feed }),
+		run: (args) => dispatch(client, args, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: socketPath }, cwd: "/tmp", ...AGENT, registry, lifecycle, feed, ...worktreeEnv(client) }),
 		async until(count) {
 			const deadline = Date.now() + 2000;
 			while (notes.length < count) {
@@ -252,7 +254,7 @@ describe("reconcile: the agent is gone from herdr", () => {
 		worktree: { repo: "/repo", dir: "/repo/.hd-worktrees/fantasma", branch: "hd/fantasma" },
 		setupCommand: "pnpm install --frozen-lockfile",
 	});
-	const kept = ["worktree /repo/.hd-worktrees/fantasma conservado: unmerged"];
+	const kept: WorktreeCleanup = { removed: false, notes: ["worktree /repo/.hd-worktrees/fantasma conservado: unmerged"] };
 
 	it("closed without ONE close call, one close entry; its pending worktree cleanup runs exactly once — a later start never runs it again", async () => {
 		fake = await startFakeHerdr();
@@ -286,7 +288,7 @@ describe("reconcile: the agent is gone from herdr", () => {
 		const s = session(fake, file, { cleanupWorktree: cleanup });
 		await s.start();
 		expect(s.registry.get("fantasma")?.status).toBe("closed");
-		expect(s.notices).toEqual([{ kind: "info", content: "herdr-tools: despachos cerrados al arrancar porque su agente ya no está en herdr: fantasma (cleanup del worktree /repo/.hd-worktrees/fantasma falló: git falló)." }]);
+		expect(s.notices).toEqual([{ kind: "info", content: "herdr-tools: despachos cerrados al arrancar porque su agente ya no está en herdr: fantasma (⚠ cleanup del worktree /repo/.hd-worktrees/fantasma falló: git falló)." }]);
 		expect(closed(file)).toEqual([closeEntry("fantasma")]);
 		s.feed.stop();
 		const again = session(fake, file, { cleanupWorktree: cleanup });

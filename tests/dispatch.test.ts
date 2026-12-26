@@ -11,6 +11,7 @@ import { createLifecycle, type DispatchLifecycle, type LifecycleNotification } f
 import { DispatchRegistry } from "../src/lifecycle/registry.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription, type InvalidationFeed } from "../src/state/feed.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+import { worktreeEnv } from "./worktree-env.ts";
 
 let fake: FakeHerdr | undefined;
 /** Every feed a rig created: stopped after the test so no socket outlives it. */
@@ -55,6 +56,7 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, op
 	const herdrEnv = { ...IN_HERDR, ...herdrOverrides, HERDR_SOCKET_PATH: server.socketPath };
 	const pi = tmpAgentDir();
 	const client = createClient({ env: herdrEnv });
+	const worktree = worktreeEnv(client);
 	const registry = new DispatchRegistry();
 	const notes: LifecycleNotification[] = [];
 	const lifecycle = createLifecycle({ client, registry, emit: (n) => notes.push(n), settleLines: 20, onWatchedChanged: () => feed.refresh() });
@@ -76,8 +78,8 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, op
 		registry,
 		notes,
 		env: herdrEnv,
-		run: (args) => dispatch(client, args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed, ...pi, paneReadyWaitMs, promptWaitMs, readyWaitMs, paneReadyRetryMs, promptRetryMs, readyPollMs }),
-		plan: (args) => planDispatch(args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed, ...pi }),
+		run: (args) => dispatch(client, args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed, ...pi, ...worktree, paneReadyWaitMs, promptWaitMs, readyWaitMs, paneReadyRetryMs, promptRetryMs, readyPollMs }),
+		plan: (args) => planDispatch(args, { env: herdrEnv, cwd: "/tmp", registry, lifecycle, feed, ...pi, ...worktree }),
 		close: (args) => closeDispatches({ client, lifecycle, registry }, args),
 		async until(count) {
 			const deadline = Date.now() + 2000;
@@ -191,7 +193,7 @@ describe("herdr_dispatch: validations before any effect", () => {
 		["nombre inválido", { task: "x y z", name: "Bad Name" }, /herdr-tools: herdr_dispatch name "Bad Name" — inválido \(debe de cumplir \^\[a-z\]\[a-z0-9_-\]\{0,31\}\$/],
 		["kind ≠ pi con flags de pi", { task: "x y z", kind: "claude", skills: true }, /herdr-tools: herdr_dispatch skills — solo aplican a kind "pi" \(pedido: "claude"\): son flags de la CLI de pi\. Quita esos params o usa kind pi/],
 		["kind ≠ pi con varios flags", { task: "x y z", kind: "codex", model: "a/b", thinking: "high" }, /herdr-tools: herdr_dispatch model\/thinking — solo aplican a kind "pi"/],
-		["worktree aún no disponible (honesto; #38)", { task: "x y z", worktree: true }, /herdr-tools: herdr_dispatch worktree — aún no están disponibles en esta versión de la extensión \(llegan con el ticket de worktree\); quítalos/],
+		["worktree:true fuera de un repo git (#38)", { task: "x y z", worktree: true }, /herdr-tools: herdr_dispatch worktree "\/tmp" — no está en un repo git \(worktree:true lo requiere\): fatal: /],
 		["kind no textual", { task: "x y z", kind: 3 }, /herdr-tools: herdr_dispatch kind — debe ser un nombre de agente \(recibido 3\)/],
 		["topology inválida", { task: "x y z", topology: "window" }, /herdr-tools: herdr_dispatch topology "window" — debe ser uno de tab\|pane\|workspace/],
 		["cwd inexistente", { task: "x y z", cwd: "/nonexistent/dir" }, /herdr-tools: herdr_dispatch cwd — \/nonexistent\/dir no es un directorio existente/],
@@ -460,7 +462,19 @@ describe("planDispatch (pure) and herdr_close", () => {
 	it("plan: defaults (tab, pi, keepOpen false, cwd = orchestrator)", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		expect(r.plan({ task: "hola mundo" })).toEqual({ task: "hola mundo", title: "hola mundo", name: undefined, cwd: "/tmp", topology: "tab", kind: "pi", keepOpen: false, piArgs: ["--no-skills", "--no-extensions", "--no-context-files"], ignoredConfigFlags: [] });
+		expect(r.plan({ task: "hola mundo" })).toEqual({
+			task: "hola mundo",
+			title: "hola mundo",
+			name: undefined,
+			cwd: "/tmp",
+			topology: "tab",
+			kind: "pi",
+			keepOpen: false,
+			worktree: false,
+			setup: { kind: "none" },
+			piArgs: ["--no-skills", "--no-extensions", "--no-context-files"],
+			ignoredConfigFlags: [],
+		});
 		expect(r.plan({ task: "hola mundo", name: " ok-name " })?.name).toBe("ok-name");
 	});
 

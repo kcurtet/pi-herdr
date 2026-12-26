@@ -1,9 +1,15 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import type { EventTransport } from "../src/transport/events.ts";
 import { createLifecycle, type DispatchLifecycle, type LifecycleNotification } from "../src/lifecycle/lifecycle.ts";
-import { DispatchRegistry } from "../src/lifecycle/registry.ts";
+import { gitRunner } from "../src/lifecycle/git.ts";
+import { type DispatchRecord, DispatchRegistry } from "../src/lifecycle/registry.ts";
 import { diffSnapshot } from "../src/lifecycle/transitions.ts";
+import { cleanupWorktree, type WorktreeCleanup } from "../src/lifecycle/worktree.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription, type InvalidationFeed } from "../src/state/feed.ts";
 import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 import type { SessionSnapshot } from "../src/herdr-types.ts";
@@ -32,12 +38,20 @@ interface Harness {
 	settled(): Promise<void>;
 }
 
-function harness(server: FakeHerdr, opts: { reconnectDelaysMs?: number[] } = {}): Harness {
+/** `cleanupWorktree: true` wires the real conservative cleanup (git from this process); `cleanup` replaces it. */
+interface HarnessOptions {
+	reconnectDelaysMs?: number[];
+	cleanupWorktree?: boolean;
+	cleanup?: (rec: DispatchRecord) => Promise<WorktreeCleanup>;
+}
+
+function harness(server: FakeHerdr, opts: HarnessOptions = {}): Harness {
 	const client = createClient({ env: { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath } });
 	const registry = new DispatchRegistry();
 	const notes: LifecycleNotification[] = [];
 	const errors: unknown[] = [];
-	const lifecycle = createLifecycle({ client, registry, emit: (n) => notes.push(n), onError: (e) => errors.push(e), settleLines: 20, onWatchedChanged: () => feed.refresh() });
+	const cleanup = opts.cleanup ?? (opts.cleanupWorktree ? (rec: DispatchRecord) => cleanupWorktree({ client, git: gitRunner }, rec) : undefined);
+	const lifecycle = createLifecycle({ client, registry, emit: (n) => notes.push(n), onError: (e) => errors.push(e), settleLines: 20, onWatchedChanged: () => feed.refresh(), ...(cleanup ? { cleanupWorktree: cleanup } : {}) });
 	/** The last snapshot re-read the feed asked for (and everything it triggered), awaited by `settled()`. */
 	let pending: Promise<void> | undefined;
 	const feed = createInvalidationFeed({
@@ -616,5 +630,209 @@ describe("lifecycle: reads", () => {
 		await h.settled();
 		expect(h.errors).toHaveLength(1);
 		expect((h.errors[0] as Error).message).toMatch(/^herdr-tools: herdr session\.snapshot — respuesta malformada/);
+	});
+});
+
+// ---- worktree dispatches (#38, spec §5.4/§6.3): the conservative cleanup rides settle, gone, close and shutdown ----
+
+/** A real temporary repo with one commit; its dispatch worktrees go to `<base>/.hd-worktrees/<name>` (removed with the base). */
+function wtRepo(): { repo: string; base: string } {
+	const base = mkdtempSync(join(tmpdir(), "herdr-wt-lifecycle-"));
+	wtDirs.push(base);
+	const repo = join(base, "repo");
+	mkdirSync(repo);
+	writeFileSync(join(repo, "README.md"), "repo de prueba\n");
+	sh(repo, "init", "-q", "-b", "main");
+	sh(repo, "add", "-A");
+	sh(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init");
+	return { repo, base };
+}
+
+const wtDirs: string[] = [];
+afterEach(() => {
+	for (const d of wtDirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+function sh(cwd: string, ...args: string[]): string {
+	return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+}
+
+const hasBranch = (repo: string, branch: string): boolean => sh(repo, "branch", "--list", "--format=%(refname:short)", branch) === branch;
+
+/** A worktree dispatch registered like `herdr_dispatch` does: real worktree through the fake (git on disk), agent started, record with `worktree`. */
+async function dispatchedWorktree(h: Harness, opts: { name?: string; keepOpen?: boolean } & { repo: string }): Promise<{ name: string; paneId: string; dir: string; branch: string; workspaceId: string }> {
+	const name = opts.name ?? "wt-uno";
+	const created = await h.client.createWorktree({ cwd: opts.repo, branch: `hd/${name}`, path: join(dirname(opts.repo), ".hd-worktrees", name), label: name });
+	const initial = await h.client.startAgent({ name, kind: "pi", paneId: created.paneId, args: [], timeoutMs: 60_000 });
+	h.lifecycle.register({
+		record: {
+			agent: name,
+			taskId: "hd-1",
+			topology: "workspace",
+			targetId: created.workspaceId,
+			paneId: created.paneId,
+			tabId: created.tabId,
+			workspaceId: created.workspaceId,
+			cwd: created.worktree.path,
+			keepOpen: opts.keepOpen ?? false,
+			createdAt: 0,
+			kind: "pi",
+			title: "responde solo OK",
+			worktree: { repo: opts.repo, dir: created.worktree.path, branch: created.worktree.branch },
+			setupCommand: "npm ci",
+		},
+		initial,
+	});
+	return { name, paneId: created.paneId, dir: created.worktree.path, branch: created.worktree.branch, workspaceId: created.workspaceId };
+}
+
+/** working → done through the feed, as a real settle arrives. */
+async function settleThroughFeed(h: Harness, paneId: string): Promise<LifecycleNotification[]> {
+	await h.feed.start();
+	await h.settled();
+	fake!.setStatus(paneId, "working");
+	await h.settled();
+	fake!.setStatus(paneId, "done");
+	const notes = await h.until(1);
+	await h.settled();
+	return notes;
+}
+
+describe("lifecycle with worktrees (#38): conservative cleanup", () => {
+	it("settle sin keepOpen de un worktree limpio y fusionado → worktree.remove sin force + branch -d (el workspace se va con él), record cerrado, el evento lo confirma", async () => {
+		fake = await startFakeHerdr({ worktreesOnDisk: true });
+		const { repo } = wtRepo();
+		const h = harness(fake, { cleanupWorktree: true });
+		const d = await dispatchedWorktree(h, { repo });
+		const [n] = await settleThroughFeed(h, d.paneId);
+		expect(n).toMatchObject({ kind: "settled", agent: d.name, state: "done", keepOpen: false });
+		expect(n?.content).toBe(`[wt-uno] settled (done)\n\nOK\n\nworktree ${d.dir} y rama ${d.branch} eliminados`);
+		expect(fake.requests.filter((r) => r.method === "worktree.remove").map((r) => r.params)).toEqual([{ workspace_id: d.workspaceId }]);
+		expect(fake.requests.some((r) => r.method === "workspace.close")).toBe(false); // gone with the worktree: nothing left to close
+		expect(existsSync(d.dir)).toBe(false);
+		expect(hasBranch(repo, d.branch)).toBe(false);
+		expect(h.registry.get(d.name)?.status).toBe("closed");
+	});
+
+	it("settle de un worktree SUCIO → se conservan directorio y rama, el workspace se cierra igual, el evento lo dice con el motivo", async () => {
+		fake = await startFakeHerdr({ worktreesOnDisk: true });
+		const { repo } = wtRepo();
+		const h = harness(fake, { cleanupWorktree: true });
+		const d = await dispatchedWorktree(h, { repo });
+		writeFileSync(join(d.dir, "wip.txt"), "a medias\n");
+		const [n] = await settleThroughFeed(h, d.paneId);
+		expect(n?.content).toBe(`[wt-uno] settled (done)\n\nOK\n\nworktree ${d.dir} conservado: tiene cambios sin commitear (dirty) — revisalos a mano`);
+		expect(fake.requests.some((r) => r.method === "worktree.remove")).toBe(false);
+		expect(fake.requests.filter((r) => r.method === "workspace.close").map((r) => r.params)).toEqual([{ workspace_id: d.workspaceId }]);
+		expect(existsSync(join(d.dir, "wip.txt"))).toBe(true);
+		expect(hasBranch(repo, d.branch)).toBe(true);
+		expect(h.registry.get(d.name)?.status).toBe("closed");
+	});
+
+	it("settle de un worktree limpio con la rama SIN fusionar → se conservan, el workspace se cierra, el evento lo dice", async () => {
+		fake = await startFakeHerdr({ worktreesOnDisk: true });
+		const { repo } = wtRepo();
+		const h = harness(fake, { cleanupWorktree: true });
+		const d = await dispatchedWorktree(h, { repo });
+		writeFileSync(join(d.dir, "feature.txt"), "en la rama\n");
+		sh(d.dir, "add", "-A");
+		sh(d.dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "trabajo");
+		const [n] = await settleThroughFeed(h, d.paneId);
+		expect(n?.content).toBe(`[wt-uno] settled (done)\n\nOK\n\nworktree ${d.dir} conservado: la rama ${d.branch} tiene commits sin fusionar en HEAD de ${repo} — revísala a mano`);
+		expect(fake.requests.some((r) => r.method === "worktree.remove")).toBe(false);
+		expect(fake.requests.filter((r) => r.method === "workspace.close")).toHaveLength(1);
+		expect(existsSync(d.dir)).toBe(true);
+		expect(hasBranch(repo, d.branch)).toBe(true);
+	});
+
+	it("keepOpen: nada se limpia ni se cierra (el worktree es del agente mientras siga abierto)", async () => {
+		fake = await startFakeHerdr({ worktreesOnDisk: true });
+		const { repo } = wtRepo();
+		const h = harness(fake, { cleanupWorktree: true });
+		const d = await dispatchedWorktree(h, { repo, keepOpen: true });
+		const [n] = await settleThroughFeed(h, d.paneId);
+		expect(n?.content).toMatch(/^\[wt-uno\] settled \(done\)\n\nOK\n\n\(keepOpen: el pane queda abierto/);
+		expect(existsSync(d.dir)).toBe(true);
+		expect(hasBranch(repo, d.branch)).toBe(true);
+		expect(fake.requests.some((r) => r.method === "worktree.remove" || r.method === "workspace.close")).toBe(false);
+		expect(h.registry.get(d.name)?.status).toBe("live");
+	});
+
+	it("gone (el workspace desaparece) → el mismo cleanup conservador, sin close (no queda nada que cerrar); el evento lleva la nota", async () => {
+		fake = await startFakeHerdr({ worktreesOnDisk: true });
+		const { repo } = wtRepo();
+		const h = harness(fake, { cleanupWorktree: true });
+		const d = await dispatchedWorktree(h, { repo });
+		await h.feed.start();
+		await h.settled();
+		fake.removePane(d.paneId);
+		const [n] = await h.until(1);
+		await h.settled();
+		expect(n).toMatchObject({ kind: "gone", agent: d.name });
+		expect(n?.content).toBe(`[wt-uno] gone — pane cerrado. El despacho queda cerrado.\n\nworktree ${d.dir} y rama ${d.branch} eliminados`);
+		expect(fake.requests.some((r) => r.method === "workspace.close")).toBe(false);
+		expect(existsSync(d.dir)).toBe(false);
+		expect(hasBranch(repo, d.branch)).toBe(false);
+		expect(h.registry.get(d.name)?.status).toBe("closed");
+	});
+
+	it("herdr_close manual de un despacho con worktree → cleanup + close del workspace; idempotente", async () => {
+		fake = await startFakeHerdr({ worktreesOnDisk: true });
+		const { repo } = wtRepo();
+		const h = harness(fake, { cleanupWorktree: true });
+		const d = await dispatchedWorktree(h, { repo, keepOpen: true });
+		expect(await h.lifecycle.close(d.name)).toEqual({ name: d.name, outcome: "closed", topology: "workspace", targetId: d.workspaceId, notes: [`worktree ${d.dir} y rama ${d.branch} eliminados`] });
+		expect(existsSync(d.dir)).toBe(false);
+		expect(hasBranch(repo, d.branch)).toBe(false);
+		expect(h.registry.get(d.name)?.status).toBe("closed");
+		expect(await h.lifecycle.close(d.name)).toEqual({ name: d.name, outcome: "already-closed" });
+	});
+
+	it("closeAll (shutdown quit/new) → cada despacho con worktree se limpia y se cierra; un worktree sucio se conserva y su workspace se cierra igual", async () => {
+		fake = await startFakeHerdr({ worktreesOnDisk: true });
+		const { repo } = wtRepo();
+		const h = harness(fake, { cleanupWorktree: true });
+		const a = await dispatchedWorktree(h, { repo, name: "wt-limpio" });
+		const b = await dispatchedWorktree(h, { repo, name: "wt-sucio" });
+		writeFileSync(join(b.dir, "wip.txt"), "a medias\n");
+		const outcomes = await h.lifecycle.closeAll();
+		expect(outcomes.map((o) => [o.name, o.outcome])).toEqual([
+			["wt-limpio", "closed"],
+			["wt-sucio", "closed"],
+		]);
+		expect(outcomes[1]).toMatchObject({ notes: [`worktree ${b.dir} conservado: tiene cambios sin commitear (dirty) — revisalos a mano`] });
+		expect(existsSync(a.dir)).toBe(false);
+		expect(hasBranch(repo, a.branch)).toBe(false);
+		expect(existsSync(join(b.dir, "wip.txt"))).toBe(true);
+		expect(hasBranch(repo, b.branch)).toBe(true);
+		expect(fake.requests.filter((r) => r.method === "workspace.close").map((r) => r.params)).toEqual([{ workspace_id: b.workspaceId }]);
+		expect(h.registry.live()).toEqual([]);
+	});
+
+	it("un cleanup que lanza nunca tumba el settle: viaja como nota y el workspace se cierra como siempre", async () => {
+		fake = await startFakeHerdr({ worktreesOnDisk: true });
+		const { repo } = wtRepo();
+		const h = harness(fake, {
+			cleanupWorktree: true,
+			cleanup: async () => {
+				throw new Error("git falló");
+			},
+		});
+		const d = await dispatchedWorktree(h, { repo });
+		const [n] = await settleThroughFeed(h, d.paneId);
+		expect(n?.content).toBe(`[wt-uno] settled (done)\n\nOK\n\n⚠ cleanup del worktree ${d.dir} falló: git falló`);
+		expect(fake.requests.filter((r) => r.method === "workspace.close").map((r) => r.params)).toEqual([{ workspace_id: d.workspaceId }]);
+		expect(h.registry.get(d.name)?.status).toBe("closed");
+	});
+
+	it("sin el cleanup cableado, un despacho con worktree se cierra como hoy (workspace.close) y el evento no habla del worktree", async () => {
+		fake = await startFakeHerdr({ worktreesOnDisk: true });
+		const { repo } = wtRepo();
+		const h = harness(fake);
+		const d = await dispatchedWorktree(h, { repo });
+		const [n] = await settleThroughFeed(h, d.paneId);
+		expect(n?.content).toBe("[wt-uno] settled (done)\n\nOK");
+		expect(fake.requests.filter((r) => r.method === "workspace.close")).toHaveLength(1);
+		expect(existsSync(d.dir)).toBe(true);
 	});
 });

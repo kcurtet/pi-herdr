@@ -78,7 +78,7 @@ function naming(found: Found): string {
 export function renderClose(outcome: CloseOutcome): string {
 	switch (outcome.outcome) {
 		case "closed":
-			return `${outcome.name} cerrado (${outcome.topology} ${outcome.targetId})`;
+			return `${outcome.name} cerrado (${outcome.topology} ${outcome.targetId})${outcome.notes && outcome.notes.length > 0 ? ` — ${outcome.notes.join("; ")}` : ""}`;
 		case "already-closed":
 			return `${outcome.name} ya estaba cerrado`;
 		case "close-failed":

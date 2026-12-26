@@ -34,7 +34,7 @@ export interface DispatchDefaults {
 	topology?: Topology;
 	kind?: string;
 	keepOpen?: boolean;
-	/** Consumed by the worktree ticket (#38); it can be set already and travels untouched. */
+	/** true = every dispatch gets a git worktree of its own (#38, spec §5.2): `cwd` must then be inside a git repo. */
 	worktree?: boolean;
 	contextFiles?: boolean;
 	/** Text or path handed to `--append-system-prompt` (pi decides which). */
@@ -268,7 +268,7 @@ export function readRawConfig(path: string): Record<string, unknown> {
 }
 
 /** Keys param > config > builtin, one by one. Values are validated where they are consumed. */
-export const MERGED_KEYS = ["skills", "extensions", "topology", "kind", "keepOpen", "contextFiles", "appendSystemPrompt"] as const;
+export const MERGED_KEYS = ["skills", "extensions", "topology", "kind", "keepOpen", "worktree", "contextFiles", "appendSystemPrompt"] as const;
 export type MergedKey = (typeof MERGED_KEYS)[number];
 export type MergedInput = Record<MergedKey, unknown>;
 
@@ -424,8 +424,7 @@ export function formatConfigStatus(loaded: LoadedConfig): string {
 	const lines: string[] = ["herdr-tools — defaults de herdr_dispatch (param de la tool > config > builtin):"];
 	for (const key of CONFIG_KEYS) {
 		if (key === "tiers") continue;
-		// Honest about the one default nobody reads yet (worktree/setup arrive with #38)
-		lines.push(`  ${key.padEnd(19)} ${withOrigin(defaults[key], BUILTIN[key])}${key === "worktree" ? " · sin efecto hasta #38" : ""}`);
+		lines.push(`  ${key.padEnd(19)} ${withOrigin(defaults[key], BUILTIN[key])}`);
 	}
 	for (const tier of TIERS) {
 		const fields = (["model", "thinking"] as const).map((field) => `${field} ${withOrigin(defaults.tiers?.[tier]?.[field], BUILTIN_TIERS[tier][field])}`);
