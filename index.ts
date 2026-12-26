@@ -17,6 +17,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { createClient, type HerdrClient } from "./src/client/herdr.ts";
+import type { EventTransport } from "./src/transport/events.ts";
+import type { Transport } from "./src/transport/socket.ts";
 import { HerdrUnavailableError, withoutPrefix } from "./src/errors.ts";
 import { closeDispatches } from "./src/intents/close.ts";
 import { dispatch, type DispatchResult } from "./src/intents/dispatch.ts";
@@ -108,6 +110,9 @@ export interface HerdrToolsDeps {
 	env: Record<string, string | undefined>;
 	/** The orchestrator's cwd (default cwd of dispatched agents, base of relative taskRef paths). */
 	cwd?: string;
+	/** Wire seams (live demos, tests): default to the unix socket at `env.HERDR_SOCKET_PATH`. */
+	transport?: Transport;
+	events?: EventTransport;
 }
 
 /** Seam for tests: pi calls the default export with one argument. */
@@ -119,7 +124,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	const env = inject.env ?? process.env;
 	const home = env.HOME;
 	const cwd = inject.cwd ?? process.cwd();
-	const client: HerdrClient = createClient({ env });
+	const client: HerdrClient = createClient({ env, transport: inject.transport, events: inject.events });
 	const registry = new DispatchRegistry();
 	const lifecycle = createLifecycle({
 		client,
