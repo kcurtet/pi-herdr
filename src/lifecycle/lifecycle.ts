@@ -197,6 +197,9 @@ export function createLifecycle(deps: LifecycleDeps): DispatchLifecycle {
 		if (settling && (records.some((r) => !r.keepOpen) || watch)) {
 			const verified = await verify(records[0]?.agent ?? watch?.agent ?? transition.paneId);
 			if (verified === undefined) return; // herdr unreachable: leave `last` as is, the next refresh retries
+			// Unwatched or re-watched while herdr answered: that baseline is no longer this watch's to write
+			// (a stale `last` would make the new watch miss the settle of the turn it was born in).
+			if (watch && !isCurrent(watch)) return;
 			if (verified.working) {
 				last.set(transition.paneId, "working");
 				return;

@@ -380,6 +380,34 @@ describe("herdr_watch", () => {
 		expect(h.notes).toEqual([]);
 		expect(h.lifecycle.watches().map((w) => w.label)).toEqual(["new"]);
 	});
+
+	it("re-watched while its settle's verification is in flight: the stale settle writes no baseline, so the NEW watch still gets its own settle", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		await watch(h.client, { targets: ["beta"], label: "old" }, watchDeps(h));
+		await waitUntil(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the status subscription of the watched pane");
+		await h.settled();
+		fake.setStatus("w2:p1", "working");
+		await h.settled();
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => (release = resolve));
+		fake.on("agent.get", async () => {
+			await gate;
+			return { result: { type: "agent_info", agent: { pane_id: "w2:p1", agent_status: "idle", name: "beta" } } };
+		});
+		fake.setStatus("w2:p1", "idle"); // the old watch's settle: its verification is held by herdr
+		await waitUntil(() => fake!.requests.some((r) => r.method === "agent.get"), "the held verification");
+		// meanwhile: a new turn starts, the pane is watched again (baseline: working), and the turn ends
+		fake.setStatus("w2:p1", "working");
+		await watch(h.client, { targets: ["beta"], label: "new" }, watchDeps(h));
+		fake.setStatus("w2:p1", "idle");
+		release();
+		const [n] = await h.until(1);
+		await h.settled();
+		expect(h.notes).toHaveLength(1);
+		expect(n?.content).toMatch(/^\[new\] settled \(idle\)\n\nlisto\nsin warnings$/);
+	});
 });
 
 describe("herdr_unwatch", () => {
