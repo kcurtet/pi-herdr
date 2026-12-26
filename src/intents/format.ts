@@ -3,7 +3,7 @@
  * here (tree lines, agent descriptions, clean last-lines window).
  */
 import { HerdrToolsError } from "../errors.ts";
-import type { AgentInfo, PaneInfo, ReadSource, SessionSnapshot } from "../herdr-types.ts";
+import { isReadSource, READ_SOURCES, type AgentInfo, type PaneInfo, type ReadSource, type SessionSnapshot } from "../herdr-types.ts";
 import { cleanAgentRead } from "../readclean.ts";
 
 /** Prepended when an agent is working and what we show is its visible screen
@@ -12,8 +12,6 @@ export const WORKING_MARKER = "(agente working — pantalla visible)";
 
 /** Hard cap on raw lines requested per read (the model never needs more). */
 export const MAX_RAW_LINES = 2000;
-
-const READ_SOURCES: readonly ReadSource[] = ["visible", "recent", "recent_unwrapped", "detection"];
 
 /** `lines` argument: integer ≥ 0 (default when undefined). */
 export function parseLines(value: unknown, fallback: number, what: string): number {
@@ -26,10 +24,10 @@ export function parseLines(value: unknown, fallback: number, what: string): numb
 
 export function parseSource(value: unknown, what: string): ReadSource | undefined {
 	if (value === undefined || value === null) return undefined;
-	if (typeof value !== "string" || !READ_SOURCES.includes(value as ReadSource)) {
+	if (!isReadSource(value)) {
 		throw HerdrToolsError.validation(what, `debe ser uno de ${READ_SOURCES.join("|")} (recibido ${String(value)})`);
 	}
-	return value as ReadSource;
+	return value;
 }
 
 /** Raw lines asked per clean line (TUI chrome is dropped by cleaning) plus a fixed margin of statusline/blank lines. */

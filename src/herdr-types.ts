@@ -141,10 +141,11 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-const READ_SOURCES: readonly string[] = ["visible", "recent", "recent_unwrapped", "detection"];
+/** Every `source` herdr accepts for reads (schema `ReadSource`); the one list, used by guards and error messages. */
+export const READ_SOURCES = ["visible", "recent", "recent_unwrapped", "detection"] as const satisfies readonly ReadSource[];
 
 export function isReadSource(value: unknown): value is ReadSource {
-	return typeof value === "string" && READ_SOURCES.includes(value);
+	return typeof value === "string" && (READ_SOURCES as readonly string[]).includes(value);
 }
 
 /** How much of an unexpected payload an error message quotes. */

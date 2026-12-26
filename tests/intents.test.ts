@@ -284,6 +284,14 @@ describe("herdr_read", () => {
 		await expect(readAgentOutput(client(), { target: "w9:p9" })).rejects.toThrow(/^herdr-tools: herdr_read target "w9:p9" — no existe; agentes: alpha/);
 	});
 
+	it("invalid source → §10 error naming the valid values, nothing sent", async () => {
+		fake = await startFakeHerdr();
+		await expect(readAgentOutput(client(), { target: "beta", source: "bogus" })).rejects.toThrow(
+			"herdr-tools: herdr_read source — debe ser uno de visible|recent|recent_unwrapped|detection (recibido bogus)",
+		);
+		expect(fake.requests).toHaveLength(0);
+	});
+
 	it("lines: 0 → empty output without any request (not even a ping)", async () => {
 		fake = await startFakeHerdr();
 		expect(await readAgentOutput(client(), { target: "alpha", lines: 0 })).toBe("");

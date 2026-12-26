@@ -31,8 +31,7 @@ export function parsePaneRead(result: unknown, method: string): PaneReadResult {
 	if (typeof read.pane_id !== "string" || typeof read.text !== "string") {
 		throw HerdrToolsError.validation(`herdr ${method}`, `respuesta malformada (pane_read.read sin pane_id/text): ${peek(result)}`);
 	}
-	// Schema-required fields nobody reads yet (workspace_id, tab_id, format, revision,
-	// truncated) default silently; pane_id and text are checked above because we rely on them.
+	// Fields nobody reads yet (workspace_id, tab_id, format, revision, truncated) default silently; pane_id and text are checked because we rely on them.
 	return {
 		pane_id: read.pane_id,
 		workspace_id: typeof read.workspace_id === "string" ? read.workspace_id : "",

@@ -18,8 +18,9 @@ export interface HerdrClient {
 	/** Resolves with the pong, or throws `HerdrUnavailableError` (HERDR_ENV ausente · socket inaccesible · protocolo ≠ 22). */
 	ensureAvailable(): Promise<Pong>;
 	snapshot(): Promise<SessionSnapshot>;
-	/** Kept for #34+ (lifecycle reconcile, settle output). */
+	/** Part of the client API; no consumer in the spec yet. */
 	listAgents(): Promise<AgentInfo[]>;
+	/** Spec §6.3 anti-blip: re-check an agent's status before acting on a settle. */
 	getAgent(target: string): Promise<AgentInfo>;
 	readAgent(target: string, opts: AgentReadOptions): Promise<PaneReadResult>;
 	readPane(paneId: string, opts: PaneReadOptions): Promise<PaneReadResult>;
