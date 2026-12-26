@@ -87,8 +87,8 @@ export interface FakeHerdr {
 	removePane(paneId: string): void;
 	/** The pane stays but its agent is gone (pi exited, shell left behind). */
 	removeAgent(paneId: string): void;
-	/** Pushes a raw `{event, data}` line to the connections subscribed to that (underscored) kind. */
-	emitEvent(event: string, data: Record<string, unknown>): void;
+	/** Pushes a raw `{event, data}` line: to the connections subscribed to that (underscored) kind, or to every connection (`to: "all"`, e.g. `events_lost`). */
+	emitEvent(event: string, data: Record<string, unknown>, opts?: { to: "subscribers" | "all" }): void;
 	/** Kills every open subscription connection (herdr restarted, socket dropped). */
 	dropSubscriptions(): void;
 	close(): Promise<void>;
@@ -456,6 +456,10 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		}
 	}
 
+	function broadcast(event: string, data: Record<string, unknown>): void {
+		for (const sub of subscribers) sub.sock.write(`${JSON.stringify({ data, event })}\n`);
+	}
+
 	function subscribe(req: FakeRequest, sock: Socket): void {
 		const list = req.params.subscriptions;
 		const reply = (payload: object) => sock.write(`${JSON.stringify({ id: req.id, ...payload })}\n`);
@@ -575,7 +579,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			}
 			push("pane_exited", { type: "pane_exited", pane_id: paneId, workspace_id: target?.workspace_id ?? "" });
 		},
-		emitEvent: (event, data) => push(event, data),
+		emitEvent: (event, data, opts) => (opts?.to === "all" ? broadcast(event, data) : push(event, data)),
 		dropSubscriptions: () => {
 			for (const s of subscribers) s.sock.destroy();
 			subscribers.clear();

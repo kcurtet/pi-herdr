@@ -1,0 +1,428 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { createClient, type HerdrClient } from "../src/client/herdr.ts";
+import type { EventTransport } from "../src/transport/events.ts";
+import { createLifecycle, type DispatchLifecycle, type DispatchNotification } from "../src/lifecycle/lifecycle.ts";
+import { DispatchRegistry } from "../src/lifecycle/registry.ts";
+import { diffSnapshot } from "../src/lifecycle/transitions.ts";
+import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription, type InvalidationFeed } from "../src/state/feed.ts";
+import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+import type { SessionSnapshot } from "../src/herdr-types.ts";
+
+let fake: FakeHerdr | undefined;
+afterEach(async () => {
+	await fake?.close();
+	fake = undefined;
+});
+
+const IN_HERDR = { HERDR_ENV: "1", HERDR_SOCKET_PATH: "x", HERDR_PANE_ID: "w1:p1", HERDR_WORKSPACE_ID: "w1" };
+
+interface Harness {
+	client: HerdrClient;
+	registry: DispatchRegistry;
+	lifecycle: DispatchLifecycle;
+	feed: InvalidationFeed;
+	notes: DispatchNotification[];
+	errors: unknown[];
+	/** Waits until the notifications reach `count`, or times out. */
+	until(count: number, timeoutMs?: number): Promise<DispatchNotification[]>;
+	/** Long enough for a debounced refresh (10 ms) plus a socket round-trip to settle. */
+	settled(ms?: number): Promise<void>;
+}
+
+function harness(server: FakeHerdr, opts: { reconnectDelaysMs?: number[] } = {}): Harness {
+	const client = createClient({ env: { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath } });
+	const registry = new DispatchRegistry();
+	const notes: DispatchNotification[] = [];
+	const errors: unknown[] = [];
+	const lifecycle = createLifecycle({ client, registry, emit: (n) => notes.push(n), onError: (e) => errors.push(e), settleLines: 20 });
+	const feed = createInvalidationFeed({
+		client,
+		subscriptions: () => [...GLOBAL_SUBSCRIPTIONS, ...lifecycle.watchedPaneIds().map(statusSubscription)],
+		onInvalidate: () => void lifecycle.invalidate(),
+		debounceMs: 10,
+		reconnectDelaysMs: opts.reconnectDelaysMs ?? [5, 5, 5],
+	});
+	lifecycle.attach(feed);
+	return {
+		client,
+		registry,
+		lifecycle,
+		feed,
+		notes,
+		errors,
+		async until(count, timeoutMs = 2000) {
+			const deadline = Date.now() + timeoutMs;
+			while (notes.length < count) {
+				if (Date.now() > deadline) throw new Error(`timeout: ${notes.length}/${count} notifications (${notes.map((n) => n.kind).join(",")})`);
+				await new Promise((r) => setTimeout(r, 10));
+			}
+			return notes.slice(0, count);
+		},
+		settled: (ms = 150) => new Promise((r) => setTimeout(r, ms)),
+	};
+}
+
+/** Creates a tab in the fake, registers a dispatch on its pane like `herdr_dispatch` does. */
+async function dispatchedTab(h: Harness, opts: { name?: string; keepOpen?: boolean } = {}): Promise<{ name: string; paneId: string; tabId: string }> {
+	const name = opts.name ?? "t-uno";
+	const created = await h.client.createTab({ cwd: "/tmp", label: name, workspaceId: "w1" });
+	const initial = await h.client.startAgent({ name, kind: "pi", paneId: created.paneId, args: [] });
+	h.lifecycle.register({
+		record: { agent: name, taskId: "hd-1", topology: "tab", targetId: created.tabId, paneId: created.paneId, tabId: created.tabId, workspaceId: "w1", cwd: "/tmp", keepOpen: opts.keepOpen ?? false, createdAt: 0, kind: "pi", title: "responde solo OK" },
+		initial,
+	});
+	return { name, paneId: created.paneId, tabId: created.tabId };
+}
+
+describe("diffSnapshot (pure)", () => {
+	const snapshot = sampleSnapshot();
+	it("first sight: every watched pane reports a change from `undefined`", () => {
+		const t = diffSnapshot(new Map(), snapshot, ["w1:p1", "w2:p2"]);
+		expect(t).toEqual([
+			{ kind: "status", paneId: "w1:p1", from: undefined, to: "working" },
+			{ kind: "status", paneId: "w2:p2", from: undefined, to: "done" },
+		]);
+	});
+	it("no change → nothing; a change → from/to", () => {
+		expect(diffSnapshot(new Map([["w2:p1", "idle"]]), snapshot, ["w2:p1"])).toEqual([]);
+		expect(diffSnapshot(new Map([["w2:p1", "working"]]), snapshot, ["w2:p1"])).toEqual([{ kind: "status", paneId: "w2:p1", from: "working", to: "idle" }]);
+	});
+	it("pane missing → gone (pane cerrado); pane without agent → gone (agente ausente); unknown changes nothing", () => {
+		expect(diffSnapshot(new Map([["w9:p9", "working"]]), snapshot, ["w9:p9"])).toEqual([{ kind: "gone", paneId: "w9:p9", reason: "pane cerrado" }]);
+		expect(diffSnapshot(new Map([["w1:p2", "working"]]), snapshot, ["w1:p2"])).toEqual([{ kind: "gone", paneId: "w1:p2", reason: "agente ausente" }]);
+		const unknown: SessionSnapshot = { ...snapshot, agents: snapshot.agents.map((a) => (a.pane_id === "w2:p1" ? { ...a, agent_status: "unknown" } : a)) };
+		expect(diffSnapshot(new Map([["w2:p1", "working"]]), unknown, ["w2:p1"])).toEqual([]);
+	});
+});
+
+describe("lifecycle: working → settle", () => {
+	it("working → done: notification `settled (done)` with the clean output, the tab is closed, the record is closed", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		const d = await dispatchedTab(h);
+		await h.settled(); // subscription_started → first refresh (idle → nothing)
+		fake.setStatus(d.paneId, "working");
+		await h.settled();
+		expect(h.notes).toEqual([]);
+		fake.setStatus(d.paneId, "done");
+		const [n] = await h.until(1);
+		await h.settled();
+		expect(n).toMatchObject({ kind: "settled", agent: d.name, state: "done", keepOpen: false });
+		expect(n?.content).toBe("[t-uno] settled (done)\n\nOK");
+		expect(fake.requests.map((r) => r.method)).toContain("agent.get"); // anti-blip verification
+		expect(fake.requests.filter((r) => r.method === "tab.close").map((r) => r.params)).toEqual([{ tab_id: d.tabId }]);
+		expect(h.registry.get(d.name)?.status).toBe("closed");
+		expect(h.notes).toHaveLength(1);
+	});
+
+	it("done → idle (viewed later) is NOT a new settle", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		const d = await dispatchedTab(h, { keepOpen: true });
+		await h.settled();
+		fake.setStatus(d.paneId, "working");
+		await h.settled();
+		fake.setStatus(d.paneId, "done");
+		await h.until(1);
+		await h.settled();
+		fake.setStatus(d.paneId, "idle");
+		await h.settled(250);
+		expect(h.notes).toHaveLength(1);
+	});
+
+	it("keepOpen: settle notifies with the keepOpen note, nothing is closed, the record stays live", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		const d = await dispatchedTab(h, { keepOpen: true });
+		await h.settled();
+		fake.setStatus(d.paneId, "working");
+		await h.settled();
+		fake.setStatus(d.paneId, "idle");
+		const [n] = await h.until(1);
+		expect(n?.content).toBe("[t-uno] settled (idle)\n\nOK\n\n(keepOpen: el pane queda abierto — usa herdr_send para otra ronda o herdr_close para cerrarlo)");
+		expect(fake.requests.some((r) => r.method === "tab.close")).toBe(false);
+		expect(h.registry.get(d.name)?.status).toBe("live");
+		// a second round settles again
+		fake.setStatus(d.paneId, "working");
+		await h.settled();
+		fake.setStatus(d.paneId, "done");
+		await h.until(2);
+		expect(h.notes[1]).toMatchObject({ kind: "settled", state: "done" });
+	});
+
+	it("a settle whose read fails still notifies, saying why there is no output", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		const d = await dispatchedTab(h);
+		await h.settled();
+		fake.setReadFailure(d.paneId, { code: "agent_read_failed", message: "nope" });
+		fake.setStatus(d.paneId, "working");
+		await h.settled();
+		fake.setStatus(d.paneId, "done");
+		const [n] = await h.until(1);
+		expect(n?.content).toMatch(/^\[t-uno\] settled \(done\)\n\n\(sin captura de salida — no se pudo leer al agente: herdr agent\.read: agent_read_failed — nope; usa herdr_read si sigue vivo\)$/);
+		expect(h.registry.get(d.name)?.status).toBe("closed");
+	});
+
+	it("empty output → the '(sin captura de salida…)' placeholder", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		const d = await dispatchedTab(h);
+		fake.setReads({ [d.paneId]: "" });
+		await h.settled();
+		fake.setStatus(d.paneId, "working");
+		await h.settled();
+		fake.setStatus(d.paneId, "done");
+		const [n] = await h.until(1);
+		expect(n?.content).toBe("[t-uno] settled (done)\n\n(sin captura de salida — léelo con herdr_read si sigue vivo)");
+	});
+});
+
+describe("lifecycle: blocked / gone / blip / no-working", () => {
+	it("working → blocked: notification, NEVER closed, record live; blocked → working → done settles afterwards", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		const d = await dispatchedTab(h);
+		await h.settled();
+		fake.setStatus(d.paneId, "working");
+		await h.settled();
+		fake.setStatus(d.paneId, "blocked");
+		const [n] = await h.until(1);
+		expect(n?.content).toBe("[t-uno] blocked — el agente espera aprobación o input de un humano. Decídelo en su pane (visible en herdr); no se cerrará solo.");
+		await h.settled();
+		expect(fake.requests.some((r) => r.method === "tab.close")).toBe(false);
+		expect(h.registry.get(d.name)?.status).toBe("live");
+		fake.setStatus(d.paneId, "working");
+		await h.settled();
+		fake.setStatus(d.paneId, "done");
+		await h.until(2);
+		expect(h.notes[1]?.kind).toBe("settled");
+	});
+
+	it("a dispatch that is already blocked when registered gets the blocked notice at registration", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		const created = await h.client.createTab({ cwd: "/tmp", label: "t-blocked", workspaceId: "w1" });
+		await h.client.startAgent({ name: "t-blocked", kind: "pi", paneId: created.paneId, args: [] });
+		fake.setStatus(created.paneId, "blocked");
+		h.lifecycle.register({
+			record: { agent: "t-blocked", taskId: "hd-1", topology: "tab", targetId: created.tabId, paneId: created.paneId, tabId: created.tabId, workspaceId: "w1", cwd: "/tmp", keepOpen: false, createdAt: 0, kind: "pi", title: "x" },
+			initial: await h.client.getAgent("t-blocked"),
+		});
+		expect(h.notes.map((n) => n.kind)).toEqual(["blocked"]);
+	});
+
+	it("pane closed by hand → `gone — pane cerrado`, record closed, no close call", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		const d = await dispatchedTab(h);
+		await h.settled();
+		fake.removePane(d.paneId);
+		const [n] = await h.until(1);
+		expect(n?.content).toBe("[t-uno] gone — pane cerrado. El despacho queda cerrado.");
+		await h.settled();
+		expect(fake.requests.some((r) => r.method === "tab.close")).toBe(false);
+		expect(h.registry.get(d.name)?.status).toBe("closed");
+	});
+
+	it("agent exits but the pane stays (shell left) → `gone — agente ausente`", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		const d = await dispatchedTab(h);
+		await h.settled();
+		fake.removeAgent(d.paneId);
+		const [n] = await h.until(1);
+		expect(n?.content).toBe("[t-uno] gone — agente ausente. El despacho queda cerrado.");
+		expect(h.registry.get(d.name)?.status).toBe("closed");
+	});
+
+	it("blip: the snapshot says done but the verified status is working → settle suppressed with zero effects, the real settle arrives later", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		const d = await dispatchedTab(h);
+		await h.settled();
+		fake.setStatus(d.paneId, "working");
+		await h.settled();
+		// herdr answers agent.get with "working" while the snapshot already said done
+		fake.on("agent.get", () => ({ result: { type: "agent_info", agent: { pane_id: d.paneId, agent_status: "working", name: "t-uno" } } }));
+		fake.setStatus(d.paneId, "done");
+		await h.settled(300);
+		expect(h.notes).toEqual([]);
+		expect(fake.requests.some((r) => r.method === "tab.close")).toBe(false);
+		// herdr tells the truth again: the next settle goes through
+		fake.on("agent.get", (req) => ({ result: { type: "agent_info", agent: { pane_id: d.paneId, agent_status: "done", name: "t-uno" } } }));
+		fake.setStatus(d.paneId, "working");
+		await h.settled();
+		fake.setStatus(d.paneId, "done");
+		await h.until(1);
+		expect(h.notes[0]?.kind).toBe("settled");
+	});
+
+	it("settle without a seen working (idle → done at start) → nothing happens, still watched", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		const d = await dispatchedTab(h);
+		await h.settled();
+		fake.setStatus(d.paneId, "done"); // pi shows "done" right after startup
+		await h.settled(300);
+		expect(h.notes).toEqual([]);
+		expect(fake.requests.some((r) => r.method === "tab.close")).toBe(false);
+		expect(h.registry.get(d.name)?.status).toBe("live");
+		expect(fake.subscriptions.flat().some((s) => s.pane_id === d.paneId)).toBe(true);
+	});
+});
+
+describe("lifecycle: feed", () => {
+	it("registering a dispatch subscribes to its pane's status (reconnects with the new set)", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		const d = await dispatchedTab(h);
+		await h.settled();
+		expect(fake.subscriptions).toHaveLength(1);
+		expect(fake.subscriptions[0]).toEqual(expect.arrayContaining([{ type: "pane.agent_status_changed", pane_id: d.paneId }, { type: "tab.closed" }]));
+		expect(fake.requests.filter((r) => r.method === "events.subscribe")).toHaveLength(2);
+	});
+
+	it("the subscription dying → reconnects with backoff, re-reads the snapshot, and transitions keep arriving", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake, { reconnectDelaysMs: [60, 60] });
+		await h.feed.start();
+		const d = await dispatchedTab(h);
+		await h.settled();
+		const before = fake.requests.filter((r) => r.method === "events.subscribe").length;
+		fake.setStatus(d.paneId, "working");
+		await h.settled();
+		fake.dropSubscriptions();
+		await new Promise((r) => setTimeout(r, 20));
+		expect(h.feed.state).toBe("reconnecting");
+		await h.settled(100);
+		expect(h.feed.state).toBe("subscribed");
+		expect(fake.requests.filter((r) => r.method === "events.subscribe")).toHaveLength(before + 1);
+		// a missed change while disconnected is caught by the re-read on subscription_started
+		fake.setStatus(d.paneId, "done");
+		await h.until(1);
+		expect(h.notes[0]?.kind).toBe("settled");
+	});
+
+	it("`events_lost` (not in the 0.9.5 schema, handled defensively) is just another invalidation signal", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		const d = await dispatchedTab(h);
+		await h.settled();
+		fake.setStatus(d.paneId, "working");
+		await h.settled();
+		const reads = () => fake!.requests.filter((r) => r.method === "session.snapshot").length;
+		const n = reads();
+		fake.emitEvent("events_lost", { type: "events_lost" }, { to: "all" });
+		await h.settled();
+		expect(reads()).toBe(n + 1);
+	});
+
+	it("signals during a read are coalesced into ONE extra read (serialized refresh)", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		await h.settled();
+		const reads = () => fake!.requests.filter((r) => r.method === "session.snapshot").length;
+		const n = reads();
+		fake.emitEvent("tab_closed", { type: "tab_closed", tab_id: "wX:t9", workspace_id: "wX" });
+		fake.emitEvent("pane_created", { type: "pane_created", pane_id: "wX:p9" });
+		await h.settled(200);
+		expect(reads()).toBe(n + 1);
+	});
+
+	it("a herdr that never answers: bounded attempts, then `dead` — no retry loop; ensureRunning() revives it", async () => {
+		let opens = 0;
+		const events: EventTransport = {
+			open() {
+				opens++;
+				return { started: Promise.reject(new Error("socket inaccesible — ENOENT")), close: () => {} };
+			},
+		};
+		const client = createClient({ env: { ...IN_HERDR }, transport: { request: async () => ({ type: "pong", version: "0.9.5", protocol: 22 }) }, events });
+		const feed = createInvalidationFeed({ client, subscriptions: () => GLOBAL_SUBSCRIPTIONS, onInvalidate: () => {}, reconnectDelaysMs: [5, 5] });
+		await expect(feed.start()).rejects.toThrow("ENOENT");
+		await new Promise((r) => setTimeout(r, 120));
+		expect(opens).toBe(3); // 1 + 2 retries
+		expect(feed.state).toBe("dead");
+		await new Promise((r) => setTimeout(r, 120));
+		expect(opens).toBe(3); // still dead, nothing in a loop
+		await expect(feed.ensureRunning()).rejects.toThrow("ENOENT");
+		expect(opens).toBe(4);
+		feed.stop();
+		expect(feed.state).toBe("stopped");
+	});
+});
+
+describe("lifecycle: close and shutdown", () => {
+	it("close a live keepOpen dispatch: topology closed, record closed, idempotent, unknown target listed", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		const d = await dispatchedTab(h, { keepOpen: true });
+		await h.settled();
+		expect(await h.lifecycle.close(d.name)).toEqual({ name: d.name, outcome: "closed", topology: "tab", targetId: d.tabId });
+		expect(await h.lifecycle.close(d.name)).toEqual({ name: d.name, outcome: "already-closed" });
+		expect(fake.requests.filter((r) => r.method === "tab.close")).toHaveLength(1);
+		expect(h.registry.live()).toEqual([]);
+		expect(await h.lifecycle.close("ghost")).toEqual({ name: "ghost", outcome: "unknown", live: [] });
+	});
+
+	it("closeAll (session_shutdown): closes everything live, one failed close never stops the rest and never throws", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		const a = await dispatchedTab(h, { name: "t-a", keepOpen: true });
+		const b = await dispatchedTab(h, { name: "t-b", keepOpen: true });
+		await h.settled();
+		fake.failOnce("tab.close", { code: "internal_error", message: "boom" });
+		const outcomes = await h.lifecycle.closeAll();
+		expect(outcomes).toEqual([
+			{ name: a.name, outcome: "close-failed", error: "herdr tab.close: internal_error — boom" },
+			{ name: b.name, outcome: "closed", topology: "tab", targetId: b.tabId },
+		]);
+		expect(h.registry.get(a.name)?.status).toBe("live");
+		expect(await h.lifecycle.closeAll()).toEqual([{ name: a.name, outcome: "closed", topology: "tab", targetId: a.tabId }]);
+		expect(await h.lifecycle.closeAll()).toEqual([]);
+	});
+});
+
+describe("lifecycle: reads", () => {
+	it("a working agent's settle output comes through the visible-screen fallback when agent.read is refused", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		const d = await dispatchedTab(h);
+		fake.on("agent.read", () => ({ error: { code: "agent_not_idle", message: "agent is working" } }));
+		fake.on("pane.read", (req) => ({ result: { type: "pane_read", read: { pane_id: d.paneId, text: " OK (pantalla)", source: req.params.source } } }));
+		await h.settled();
+		fake.setStatus(d.paneId, "working");
+		await h.settled();
+		fake.setStatus(d.paneId, "done");
+		const [n] = await h.until(1);
+		expect(n?.content).toBe("[t-uno] settled (done)\n\nOK (pantalla)");
+	});
+
+	it("a refresh error that is not 'sin herdr' is reported through onError, never thrown", async () => {
+		fake = await startFakeHerdr();
+		const h = harness(fake);
+		await h.feed.start();
+		fake.on("session.snapshot", () => ({ result: { type: "session_snapshot", snapshot: { workspaces: "nope" } } }));
+		fake.emitEvent("tab_closed", { type: "tab_closed", tab_id: "wX:t9", workspace_id: "wX" });
+		await h.settled();
+		expect(h.errors).toHaveLength(1);
+		expect((h.errors[0] as Error).message).toMatch(/^herdr-tools: herdr session\.snapshot — respuesta malformada/);
+	});
+});

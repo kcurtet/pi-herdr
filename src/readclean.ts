@@ -16,6 +16,10 @@
  * pueden ser contenido) a ≤3 líneas. Sin testigos incondicionales por posición:
  * el mensaje final del agente vive justo al final del snapshot.
  *
+ * Además windowing: `rawWindowFor` (cuántas líneas crudas pedir para que queden N
+ * limpias) y `lastCleanLines` (las últimas N líneas limpias, dedentadas) — lo que
+ * consumen herdr_read, herdr_status y la salida de un settle (#34).
+ *
  * Deliberadamente NO se toca el borde derecho `│` de las líneas de contenido
  * ni las tablas de caja (`├──┤`): distinguir borde de tabla real es frágil.
  * Tampoco se preservan blancos múltiples dentro de bloques de código citado
@@ -115,4 +119,34 @@ export function cleanAgentRead(raw: string): string {
 	}
 	while (kept.length > 0 && kept[kept.length - 1] === "") kept.pop();
 	return kept.join("\n");
+}
+
+/** Hard cap on raw lines requested per read (the model never needs more). */
+export const MAX_RAW_LINES = 2000;
+
+/** Raw lines asked per clean line (TUI chrome is dropped by cleaning) plus a fixed margin of statusline/blank lines. */
+const RAW_WINDOW_FACTOR = 3;
+const RAW_WINDOW_MARGIN = 20;
+
+/** Raw window to ask herdr for so that cleaning still leaves `lines` clean lines. */
+export function rawWindowFor(lines: number): number {
+	return Math.min(MAX_RAW_LINES, lines * RAW_WINDOW_FACTOR + RAW_WINDOW_MARGIN);
+}
+
+/** Last `lines` clean lines of a raw read: leading blanks of the window dropped and
+ * the common leading-space prefix (pi's box margin) removed. */
+export function lastCleanLines(raw: string, lines: number): string[] {
+	if (lines <= 0) return [];
+	const cleaned = cleanAgentRead(raw);
+	if (cleaned === "") return [];
+	const kept = cleaned.split("\n").slice(-lines);
+	while (kept.length > 0 && kept[0].trim() === "") kept.shift();
+	return dedent(kept);
+}
+
+/** Strips the longest run of leading spaces shared by every non-blank line. */
+function dedent(lines: string[]): string[] {
+	const indents = lines.filter((l) => l.trim() !== "").map((l) => l.match(/^ */)![0].length);
+	const common = indents.length > 0 ? Math.min(...indents) : 0;
+	return common === 0 ? lines : lines.map((l) => l.slice(common));
 }

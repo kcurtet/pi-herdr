@@ -14,17 +14,8 @@
 import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
 import { HerdrToolsError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, PaneInfo, SessionSnapshot } from "../herdr-types.ts";
-import {
-	agentDetailLines,
-	agentLine,
-	barePaneLine,
-	lastCleanLines,
-	parseLines,
-	rawWindowFor,
-	tabLine,
-	workspaceLine,
-	WORKING_MARKER,
-} from "./format.ts";
+import { agentDetailLines, agentLine, barePaneLine, parseLines, tabLine, workspaceLine, WORKING_MARKER } from "./format.ts";
+import { lastCleanLines, rawWindowFor } from "../readclean.ts";
 
 export const STATUS_DEFAULT_LINES = 15;
 export const STATUS_MAX_AGENT_READS = 20;
