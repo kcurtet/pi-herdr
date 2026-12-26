@@ -72,8 +72,12 @@ export class DispatchRegistry {
 	private issued = 0;
 	/** Names taken by dispatches that resolved one but have neither registered nor rolled back yet. */
 	private readonly reserved = new Set<string>();
+	/** Explicit field, not a parameter property: the extension also loads with Node's own type stripping (strip-only mode refuses them). */
+	private readonly store: RegistryStore | undefined;
 
-	constructor(private readonly store?: RegistryStore) {}
+	constructor(store?: RegistryStore) {
+		this.store = store;
+	}
 
 	/** `hd-<n>`, reserved synchronously. */
 	reserveTaskId(): string {
