@@ -100,6 +100,7 @@ function openStream(opts: StreamOptions): EventConnection {
 		rejectStarted = reject;
 	});
 	const sock: Socket = createConnection(opts.socketPath);
+	sock.setEncoding("utf8"); // whole characters across chunk borders
 	const timer = setTimeout(() => {
 		finishHandshake(HerdrToolsError.validation(METHOD_LABEL, `timeout tras ${opts.timeoutMs} ms sin subscription_started (${opts.socketPath})`));
 	}, opts.timeoutMs);
@@ -172,8 +173,8 @@ function openStream(opts: StreamOptions): EventConnection {
 	sock.on("connect", () => {
 		sock.write(`${JSON.stringify({ id, method: METHOD, params: { subscriptions: opts.subscriptions } })}\n`);
 	});
-	sock.on("data", (chunk: Buffer) => {
-		buffer += chunk.toString("utf8");
+	sock.on("data", (chunk: string) => {
+		buffer += chunk;
 		let nl: number;
 		while ((nl = buffer.indexOf("\n")) >= 0) {
 			const line = buffer.slice(0, nl);

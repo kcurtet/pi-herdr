@@ -48,9 +48,11 @@ export function effectiveTask(input: TaskInput, env: TaskEnv): string {
 	return notes ? `${base}${NOTES_HEADER}${notes}` : base;
 }
 
-/** First non-empty line of the task: the dispatch title (spec §6.1). */
+/** Longest dispatch title (spec §6.1): the first non-empty line of the task, cut here. */
+const TITLE_MAX_CHARS = 80;
+
 export function taskTitle(task: string): string {
-	return (task.split("\n").find((l) => l.trim() !== "") ?? "").trim().slice(0, 80);
+	return (task.split("\n").find((l) => l.trim() !== "") ?? "").trim().slice(0, TITLE_MAX_CHARS);
 }
 
 /** The agent's working directory must exist before anything is created in it. */

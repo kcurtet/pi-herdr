@@ -67,11 +67,6 @@ export interface NameInput {
 	taskId: string;
 }
 
-/**
- * Resolves the agent name. Explicit: validated, and a collision is an error with
- * the `-2` suggestion. Default: the slug, then `-2`..`-99`; no slug at all →
- * `task-<taskId>`.
- */
 /** herdr's rule, checked before anything is created. Returns the name for chaining. */
 export function assertValidName(name: string): string {
 	if (!AGENT_NAME_RE.test(name)) {
@@ -83,6 +78,11 @@ export function assertValidName(name: string): string {
 	return name;
 }
 
+/**
+ * Resolves the agent name. Explicit: validated, and a collision is an error with
+ * the `-2` suggestion. Default: the slug, then `-2`..`-99`; no slug at all →
+ * `task-<taskId>`.
+ */
 export function resolveAgentName(input: NameInput): string {
 	if (input.explicit !== undefined) {
 		const name = assertValidName(input.explicit);

@@ -44,12 +44,7 @@ export class DispatchRegistry {
 
 	/** `hd-<n>`, reserved synchronously. */
 	reserveTaskId(): string {
-		let max = this.issued;
-		for (const rec of this.byName.values()) {
-			const m = /^hd-(\d+)$/.exec(rec.taskId);
-			if (m) max = Math.max(max, Number(m[1]));
-		}
-		this.issued = max + 1;
+		this.issued += 1;
 		return `hd-${this.issued}`;
 	}
 
