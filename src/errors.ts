@@ -5,6 +5,7 @@
  *   herdr-tools: <qué> — <motivo>                       validaciones propias / fallos locales
  *   herdr-tools: herdr <method>: <code> — <message>     fallos devueltos por el socket
  *   herdr-tools: sin herdr (<motivo>)                   HERDR_ENV ausente · socket inaccesible · protocolo ≠ 22
+ *   herdr-tools: machine <label> (<target>) inaccesible — <motivo>   una máquina guardada a la que `herdr --machine` no llegó
  */
 
 const PREFIX = "herdr-tools";
@@ -38,14 +39,26 @@ export class HerdrMethodError extends HerdrToolsError {
 	}
 }
 
-/** herdr is not usable from this session: `herdr-tools: sin herdr (<reason>)` (spec §4). */
+/** herdr is not usable from this session: `herdr-tools: sin herdr (<reason>)` (spec §4) — it means OUTSIDE herdr, never a saved machine that did not answer (that is `MachineUnreachableError`). */
 export class HerdrUnavailableError extends HerdrToolsError {
 	readonly reason: string;
 
-	constructor(reason: string) {
-		super(`sin herdr (${reason})`);
+	constructor(reason: string, message = `sin herdr (${reason})`) {
+		super(message);
 		this.name = "HerdrUnavailableError";
 		this.reason = reason;
+	}
+}
+
+/**
+ * A saved machine `herdr --machine` could not reach (ssh down, no route, a hung command cut at the deadline):
+ * `herdr-tools: machine <label> (<target>) inaccesible — <reason>`. Still a `HerdrUnavailableError` for the
+ * machines line and the callers that treat it as the wire, not the method; the transport retries it once (D13).
+ */
+export class MachineUnreachableError extends HerdrUnavailableError {
+	constructor(label: string, target: string, reason: string) {
+		super(reason, `machine ${label} (${target}) inaccesible — ${reason}`);
+		this.name = "MachineUnreachableError";
 	}
 }
 
