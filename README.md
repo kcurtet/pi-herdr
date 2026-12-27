@@ -182,6 +182,31 @@ The typed line is `<cmd> && printf '__HERDR_SETUP_%s__\n' OK || printf '__HERDR_
 
 What became of the worktree always travels as a note: in the `settled`/`gone` event, in the `herdr_close` line, or in the shutdown notice. When herdr no longer knows the workspace (closed by hand, herdr restarted) nothing removes the checkout: the note says so and gives the command to run by hand. A cleanup that throws is a `⚠` note, never a lost notification.
 
+### `herdr_delegate` — encargos de una sola vez, en lote (spec D3/D4, #60)
+
+```
+herdr_delegate({ tasks: [ { task | taskRef, name?, cwd?, topology?, tier?, kind?, skills?,
+                           extensions?, contextFiles?, appendSystemPrompt?, model?, thinking? }, … ],
+                 …cualquier parámetro de lanzamiento como default de todos los items })
+```
+
+Un encargo ("one-shot") es un despacho del que solo quieres la salida final, no un agente con vida: por cada item hace lo mismo que `herdr_launch` **sin enviar nada** (agent.start, registry, nunca `agent.prompt`) y arranca un **job de pi-monitor** con la tool `monitor` — llamada anidada desde dentro de la tool, por la validación y los hooks de pi — que es el único que envía el encargo (D3): `herdr agent prompt <name> <texto> --wait --until idle --until done --until blocked` en segundo plano, con su watchdog. Cuando el agente asienta, el job imprime un protocolo corto y cierra la tab:
+
+```
+SETTLED <idle|done|blocked> <nombre> <panel> <tab> <completion_seq>
+<hasta 10 líneas limpias del agente: las últimas, sin reglas, statusline, prompt ni líneas vacías, 500 caracteres cada una>
+CLOSED <tab>
+```
+
+Los otros finales: `BLOCKED <nombre> <panel> <tab>` (el prompt no se envió: el agente esperaba a un humano; la tab se queda), `STALLED …` (no pasó a `working` en 5 s; la tab se queda), `TIMEOUT …` (exit 4), `GONE …` (el agente desapareció mientras esperaba; exit 3), `REJECTED <nombre> … — <código de herdr>` (exit 4). En todos ellos el job termina; en SETTLED además hace `herdr tab close`. Si el cierre lo rechaza herdr: `TAB-CLOSE-FAILED <tab> — …` (exit 1): ciérrala con `herdr_close`.
+
+- **Qué devuelve la llamada**: una entrada por item, en orden — `{ index, name, paneId, tabId, workspaceId, cwd, taskId }` o `{ index, error }` — y un texto `N de M encargos en marcha (…)`. El aviso de cada job **no** viene en la llamada: llega como mensaje de pi-monitor cuando el job termina y dispara tu turno (R-60e). Hasta entonces los agentes salen en `herdr_status` como lanzados por esta sesión; `monitor_list` lista los jobs (`taskId`).
+- **En orden, uno cada vez, independientes** (R-60c): un item que falla se deshace solo — el rollback de `herdr_launch` (cierra su workspace, lo da de baja) y sigue con el siguiente; su entrada lleva el `error`. Un item sin `task` ni `taskRef` es un `error` de ese item, no de la partida.
+- **Sin pi-monitor no se lanza nada**: cada entrada trae `error` con la línea de instalación (`pi install git:github.com/kcurtet/pi-monitor`, luego `/reload` o reiniciar pi) y la receta manual: `herdr_launch` **sin** `task`, luego `monitor({ description, command, persistent: true, untilExit: true, ttl_ms: 604800000 })` con el job de arriba y los ids reales.
+- Lo que no hay todavía (llega con #61): `keepOpen` y `timeoutMinutes`; `worktree`/`setupCommand` no aplican a un encargo de una sola vez.
+- El texto del encargo viaja dentro del comando del job codificado para `printf '%b'` (backslashes duplicados, saltos como `\n`), más el mismo trailer `[herdr] Orquestador: …` que añade `herdr_launch`: el hijo sabe a quién preguntar (`herdr_ask`) sin bloquear a nadie.
+- Por qué las líneas del agente se leen con una ventana de `3·lines + 20` líneas y no `lines`: la cola del snapshot de `herdr agent read` es el chrome del TUI (separadores, prompt con el cwd, statusline, línea de tiempo) y la respuesta del agente queda encima; visto en vivo en la primera verificación de #60.
+
 ### `herdr_open({ cwd?, label?, topology?, direction? })`
 
 Opens an **empty** workspace, tab or pane without stealing the focus. `tab` (default) in this session's workspace; `pane` = split of this session's pane, `direction` `right` (default) or `down`; `workspace` = new. `cwd` defaults to your cwd and must exist; `label` defaults to the basename of `cwd` (panes carry no label).
