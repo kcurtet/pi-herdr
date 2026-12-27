@@ -143,7 +143,31 @@ describe("machine transport", () => {
 	it("empty output is a malformed reply", async () => {
 		const t = (fakeCli([{ args: [...REMOTE, "api", "snapshot"], stdout: "" }]), transport());
 		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
-		expect(message(err)).toBe("herdr-tools: herdr --machine panther api snapshot — sin respuesta (stdout y stderr vacíos)");
+		expect(message(err)).toBe("herdr-tools: herdr --machine panther api snapshot — sin respuesta (exit 0; stdout y stderr vacíos)");
+	});
+
+	it("a non-zero exit is a failure even with a reply on stdout: the code decides, not the stdout", async () => {
+		const t = (fakeCli([{ ...UNREACHABLE, stdout: SNAPSHOT }]), transport());
+		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(HerdrUnavailableError);
+		expect(message(err)).toMatch(/inaccesible — machine 'panther' \(session default\): remote SSH connection failed/);
+		expect(cli!.invocations()).toHaveLength(2);
+	});
+
+	it("a non-zero exit without stderr is a validation error naming the exit, not retried", async () => {
+		const t = (fakeCli([{ args: [...REMOTE, "api", "snapshot"], exitCode: 7, stdout: SNAPSHOT }]), transport());
+		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(HerdrToolsError);
+		expect(err).not.toBeInstanceOf(HerdrUnavailableError);
+		expect(message(err)).toBe("herdr-tools: herdr --machine panther api snapshot — exit 7 sin stderr (stdout no vacío)");
+		expect(cli!.invocations()).toHaveLength(1);
+	});
+
+	it("a text read with exit 0 and an empty stdout is an empty read (a pane with nothing on screen)", async () => {
+		const t = (fakeCli([{ args: [...REMOTE, "pane", "read"], stdout: "" }]), transport());
+		const read = await readPane(t, "w4T:p1", { rawLines: 7 });
+		expect(read.text).toBe("");
+		expect(read.source).toBe("recent_unwrapped");
 	});
 });
 

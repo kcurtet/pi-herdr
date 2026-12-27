@@ -126,11 +126,16 @@ export function machineTransport(opts: MachineTransportOptions): Transport {
 	async function runOnce(method: string, command: Command, params: Record<string, unknown>): Promise<unknown> {
 		const run = await runHerdr(["--machine", opts.machine.id, ...command.args], { env, timeoutMs, binary: opts.binary });
 		if (run.kind === "timeout") throw unreachable(`timeout tras ${timeoutMs} ms sin respuesta`);
-		if (run.stdout) {
-			return command.output === "text" ? readEnvelope(method, params, stripFinalNewline(run.stdout)) : parseReply(run.stdout.trim(), { method, source: what });
-		}
+		const cmd = `${what} ${command.args.join(" ")}`;
+		// Exit 0 is the answer whatever stderr says: a text read is its stdout, `"` included (a pane with nothing on screen).
+		if (run.code === 0 && command.output === "text") return readEnvelope(method, params, stripFinalNewline(run.stdout));
+		// Any other exit is a failure even with a reply on stdout (the code decides, not the stdout): stderr says why.
+		if (run.code === 0 && run.stdout) return parseReply(run.stdout.trim(), { method, source: what });
 		if (run.stderr) throw stderrError(what, method, command.args, run.stderr, unreachable);
-		throw HerdrToolsError.validation(`${what} ${command.args.join(" ")}`, "sin respuesta (stdout y stderr vacíos)");
+		throw HerdrToolsError.validation(
+			cmd,
+			run.code === 0 ? "sin respuesta (exit 0; stdout y stderr vacíos)" : `exit ${run.code} sin stderr (${run.stdout ? "stdout no vacío" : "stdout y stderr vacíos"})`,
+		);
 	}
 
 	/** Reads (and only reads, D13) get one more chance when the wire — not the method — failed. */
