@@ -12,7 +12,7 @@ import { BLOCKED_MARKER } from "../src/jobs/protocol.ts";
  *   `noWaits`      exists → `agent get` answers gone once a wait HANGS with `waits` exhausted (the keep rounds, after the scripted ones)
  *   `waits`        one JSON answer per line: each `agent wait` consumes the next; `hang`, or none left → it never matches
  *   `closeFail`    exists → the next close exits 1
- *   `child`        written by `hang`, `gone` and `blocked-hang`: the pid of the `sleep` that stands in for a waiting herdr (must die with the job)
+ *   `child`        written by `hang` and `blocked-hang`: the pid of the `sleep` that stands in for a waiting herdr (must die with the job)
  *   `blocked`      written by `blocked-hang` (a child that waits for a human, like a tool approval): once it exists the fake `date` jumps 1000 s
  * The directory also holds a fake `date`: `now` is the time, and once `agent wait` has been called `clockPast`
  * times it jumps 1000 s ahead — the job's clock fires "later" without a test sleeping.
@@ -87,7 +87,8 @@ export function fakeHerdrBin(opts: { spaced?: boolean } = {}): FakeHerdrBin {
 			'      stalled) echo \'{"error":{"code":"agent_prompt_stalled","message":"no working within 5000ms"},"id":"cli:agent:prompt"}\' >&2; exit 1;;',
 			'      timeout) echo \'{"error":{"code":"timeout","message":"deadline"},"id":"cli:agent:prompt"}\' >&2; exit 1;;',
 			// exec: the pid the job knows IS the sleep, so a kill of the child is observable (no orphaned `sleep` behind a dead sh)
-			'      gone) echo $$ >"$FAKE_CHILD"; exec sleep 2;;',
+			// gone answers agent_not_found with no handshake: the watchdog may kill the prompt before it could write its pid, so it writes none
+			'      gone) exec sleep 2;;',
 			'      hang) echo $$ >"$FAKE_CHILD"; exec sleep 30;;',
 		  // a child blocked on a human (a tool approval): it hangs, and the clock jumps once it is there
 		  '      blocked-hang) echo $$ >"$FAKE_CHILD"; : >"$FAKE_BLOCKED"; exec sleep 30;;',

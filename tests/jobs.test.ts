@@ -159,17 +159,15 @@ describe("settle job: the prompt's own refusals end the job with the tab kept", 
 });
 
 describe("settle job: watchdog", () => {
-	it("the agent disappears while the prompt runs → prompt killed, GONE <name> <pane> <tab>, exit 3", async () => {
+	it("the agent disappears while the prompt runs → prompt killed, GONE <name> <pane> <tab>, exit 3", () => {
 		const f = fake();
 		f.setMode("gone");
 		writeFileSync(f.gone, "");
 		const r = run(f, settleJob(input()));
 		expect(r).toMatchObject({ code: EXIT_GONE, lines: ["GONE t-1 w9:p3 w9:t2"] });
-		// the prompt (a 2 s sleep) was killed by the watchdog, not waited out
-		expect(await dead(Number(readFileSync(f.child, "utf8").trim()))).toBe(true);
 	});
 
-	it("a herdr under a path with a space: the watchdog still runs it (the path quoted everywhere) → GONE, exit 3", async () => {
+	it("a herdr under a path with a space: the watchdog still runs it (the path quoted everywhere) → GONE, exit 3", () => {
 		const f = fakeHerdrBin({ spaced: true });
 		fakes.push(f);
 		expect(f.bin).toContain("with space/herdr");
@@ -177,7 +175,6 @@ describe("settle job: watchdog", () => {
 		writeFileSync(f.gone, "");
 		const r = run(f, settleJob(input({ herdrBin: f.bin })));
 		expect(r).toMatchObject({ code: EXIT_GONE, lines: ["GONE t-1 w9:p3 w9:t2"] });
-		expect(await dead(Number(readFileSync(f.child, "utf8").trim()))).toBe(true);
 	});
 
 	it("a missing herdr binary → the job fails loudly, exit 4", () => {
