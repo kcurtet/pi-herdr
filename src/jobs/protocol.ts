@@ -1,6 +1,7 @@
 /**
- * The settle job's protocol (spec #54 D3/D4; #60, #61): what the script prints, one line each, and how
- * it exits. Pure constants — the builder (settle.ts), the tests and the README all name them from here.
+ * The settle job's protocol (spec #54 D3/D4; #60, #61) and the mailbox jobs' (#63): what the scripts print, one
+ * line each, and how they exit. Pure constants — the builders (settle.ts, mailbox.ts), the tests and the README
+ * all name them from here.
  *
  *   SETTLED <idle|done> <name> <paneId> <tabId> <completionSeq>   the prompt's wait matched an idle or done child (with `keep`, once per turn)
  *   BLOCKED <name> <paneId> <tabId>     the child is blocked (herdr refused the prompt, or it went blocked mid-turn): the tab is kept, a human decides
@@ -11,6 +12,11 @@
  *   CLOSED <tabId | paneId>             after a settle (or a timeout), what the launch created was closed (a pane launch: its pane)
  *   KEPT <tabId | paneId>               with `keep`, after a settle: what was launched stays for the next turn (herdr_close ends it)
  *   TAB-CLOSE-FAILED <tabId | paneId> — …   herdr refused that close: herdr_close can retry
+ *
+ *   The mailbox jobs (#63, mailbox.ts) name the receiver (<name>, else <pane>) and exit 0, 3 or 4:
+ *   DELIVERED <r> <state>               a herdr_send's message was typed: steering (working) or a new turn (idle|done)
+ *   INTERRUPTED <r> <state>             the interrupt's abort settled, the receiver verified idle|done, enter sent: a new turn
+ *   INTERRUPT_FAILED <r> — <step> — …  the interrupt stopped at that step; whether the message is in the editor is said
  */
 
 export const SETTLED = "SETTLED";
@@ -27,6 +33,12 @@ export const REJECTED = "REJECTED";
 export const CLOSED = "CLOSED";
 export const KEPT = "KEPT";
 export const TAB_CLOSE_FAILED = "TAB-CLOSE-FAILED";
+/** #63: the mailbox jobs' lines (mailbox.ts). */
+export const DELIVERED = "DELIVERED";
+export const INTERRUPTED = "INTERRUPTED";
+export const INTERRUPT_FAILED = "INTERRUPT_FAILED";
+/** herdr's code once an agent is gone: what `agent get` answers, and what the mailbox job's watchdog probes for. */
+export const AGENT_NOT_FOUND = "agent_not_found";
 
 /**
  * Exit codes: 0 = the job ended on an expected outcome and its line says which (SETTLED, BLOCKED or STALLED — pi-monitor

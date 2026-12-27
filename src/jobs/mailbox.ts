@@ -21,13 +21,9 @@
  * stopped the sequence (the line says which).
  */
 
-import { EXIT_FAILED, EXIT_GONE, MONITOR_MAX_TTL_MS, REJECTED, STATE_DONE, STATE_IDLE, STATE_WORKING } from "./protocol.ts";
+import { AGENT_NOT_FOUND, DELIVERED, EXIT_FAILED, EXIT_GONE, GONE, INTERRUPTED, INTERRUPT_FAILED, MONITOR_MAX_TTL_MS, REJECTED, STATE_DONE, STATE_IDLE, STATE_WORKING } from "./protocol.ts";
 import { shellQuote } from "./settle.ts";
-import { watchdog, type Watchdog } from "./watch.ts";
-
-export const DELIVERED = "DELIVERED";
-export const INTERRUPTED = "INTERRUPTED";
-export const INTERRUPT_FAILED = "INTERRUPT_FAILED";
+import { failFn, watchdog, type Watchdog } from "./watch.ts";
 
 /** The grace between the `esc` and the wait for the settle (spec D9: 5 s; tests shorten it). */
 export const INTERRUPT_GRACE_MS = 5_000;
@@ -54,7 +50,7 @@ interface JobBase {
 	pollMs?: number;
 }
 
-export interface QueuedSendInput extends JobBase {}
+export type QueuedSendInput = JobBase;
 
 export interface InterruptInput extends JobBase {
 	/** The grace between the `esc` and the wait (default 5 s; tests shorten it). */
@@ -63,11 +59,11 @@ export interface InterruptInput extends JobBase {
 
 const seconds = (ms: number): string => String(Math.max(0.01, ms / 1_000));
 
-function base(input: JobBase): { herdr: string; pane: string; r: string; text: string; poll: string } {
+function base(input: JobBase): { herdr: string; pane: string; label: string; text: string; poll: string } {
 	return {
 		herdr: shellQuote(input.herdrBin?.trim() || "herdr"),
 		pane: shellQuote(input.paneId),
-		r: shellQuote(input.label),
+		label: shellQuote(input.label),
 		text: shellQuote(input.text),
 		poll: seconds(input.pollMs ?? MAILBOX_POLL_MS),
 	};
@@ -76,32 +72,18 @@ function base(input: JobBase): { herdr: string; pane: string; r: string; text: s
 /** `agent get`'s status, as a shell function over an envelope in $1: sets `status`. */
 const STATUS_OF = ['status_of() { status=$(printf \'%s\' "$1" | grep -o \'"agent_status":"[a-z]*"\' | head -n 1 | cut -d\'"\' -f4); }', "info_of() { info=$(\"$herdr\" agent get \"$pane\" 2>&1); code=$?; }"];
 
-/**
- * A herdr refusal, in the job's verb: `$1` the step, `$2` the envelope. The code is in the text (herdr prints
- * its refusals as JSON on stderr, exit 1); without one, its first line. Exit 4.
- */
-function failFn(verb: typeof REJECTED | typeof INTERRUPT_FAILED, r: string): string[] {
-	return [
-		"fail() {",
-		`  reason=$(printf '%s' "$2" | grep -o '"code":"[a-z_]*"' | head -n 1 | cut -d'"' -f4)`,
-		`  [ -n "$reason" ] || reason=$(printf '%s' "$2" | head -n 1 | cut -c1-200)`,
-		`  echo "${verb} ${r} — $1: \${reason:-sin salida}"; exit ${EXIT_FAILED}`,
-		"}",
-	];
-}
-
-/** The head every mailbox job shares: temp file, the child's pid, the traps (a TERM to this shell alone must not orphan the child). */
-function head(job: { out: string }, vars: ReturnType<typeof base>): string[] {
-	const { herdr, pane, r, text, poll } = vars;
+/** The head every mailbox job shares: the temp file (`$out`, named after `prefix` when mktemp fails), the child's pid, the traps (a TERM to this shell alone must not orphan the child). */
+function head(prefix: string, vars: ReturnType<typeof base>): string[] {
+	const { herdr, pane, label, text, poll } = vars;
 	return [
 		"set -u",
-		`out=$(mktemp 2>/dev/null) || out=/tmp/${job.out}.$$.log`,
+		`out=$(mktemp 2>/dev/null) || out=/tmp/${prefix}.$$.log`,
 		"pid=",
 		`trap 'rm -f "$out"' EXIT`,
 		`trap 'kill "$pid" 2>/dev/null; exit 143' TERM`,
 		`herdr=${herdr}`,
 		`pane=${pane}`,
-		`r=${r}`,
+		`label=${label}`,
 		`text=${text}`,
 		`poll=${poll}`,
 	];
@@ -116,12 +98,12 @@ function head(job: { out: string }, vars: ReturnType<typeof base>): string[] {
  */
 export function queuedSendJob(input: QueuedSendInput): MailboxJob {
 	const vars = base(input);
-	const { herdr, pane, r } = vars;
+	const { herdr, pane, label } = vars;
 	const description = `herdr_send → ${input.label} (${input.paneId})`;
-	const watchdogLines: Watchdog = { herdr, probe: `agent get ${pane}`, notFound: "agent_not_found", gone: `GONE ${r} ${pane}`, sleep: vars.poll, step: "agent wait" };
+	const watchdogLines: Watchdog = { herdr, probe: `agent get ${pane}`, notFound: AGENT_NOT_FOUND, gone: `${GONE} ${label} ${pane}`, sleep: vars.poll, step: "agent wait" };
 	const command = [
-		...head({ out: "herdr-send" }, vars),
-		...failFn(REJECTED, r),
+		...head("herdr-send", vars),
+		...failFn(REJECTED, label),
 		...STATUS_OF,
 		// 1. The receiver's first working, or its idle|done (under the gone watchdog: an orphaned wait on a vanished agent never exits by itself).
 		`"$herdr" agent wait "$pane" --until ${STATE_WORKING} --until ${STATE_IDLE} --until ${STATE_DONE} >"$out" 2>&1 &`,
@@ -132,8 +114,8 @@ export function queuedSendJob(input: QueuedSendInput): MailboxJob {
 		`status=$(grep -o '"agent_status":"[a-z]*"' "$out" | head -n 1 | cut -d'"' -f4)`,
 		`[ -n "$status" ] || fail "agent wait" "$(cat "$out")"`,
 		// 2. The single submission. Delivered means typed, not read.
-		`if "$herdr" agent prompt "$pane" "$text" >"$out" 2>&1; then echo "${DELIVERED} ${r} $status"; exit 0; fi`,
-		`if grep -q '"code":"agent_blocked"' "$out"; then echo '${REJECTED} agent_blocked ${r}'; exit ${EXIT_FAILED}; fi`,
+		`if "$herdr" agent prompt "$pane" "$text" >"$out" 2>&1; then echo "${DELIVERED} ${label} $status"; exit 0; fi`,
+		`if grep -q '"code":"agent_blocked"' "$out"; then echo '${REJECTED} agent_blocked ${label}'; exit ${EXIT_FAILED}; fi`,
 		`fail "agent prompt" "$(cat "$out")"`,
 	].join("\n");
 	return { description, command, monitorArgs: { description, command, persistent: true, ttl_ms: MONITOR_MAX_TTL_MS, untilExit: true } };
@@ -153,31 +135,31 @@ export function queuedSendJob(input: QueuedSendInput): MailboxJob {
  */
 export function interruptJob(input: InterruptInput): MailboxJob {
 	const vars = base(input);
-	const { herdr, pane, r } = vars;
+	const { herdr, pane, label } = vars;
 	const grace = seconds(input.graceMs ?? INTERRUPT_GRACE_MS);
 	const description = `herdr_send interrupt → ${input.label} (${input.paneId})`;
-	const watchdogLines: Watchdog = { herdr, probe: `agent get ${pane}`, notFound: "agent_not_found", gone: `GONE ${r} ${pane}`, sleep: vars.poll, step: "agent wait" };
+	const watchdogLines: Watchdog = { herdr, probe: `agent get ${pane}`, notFound: AGENT_NOT_FOUND, gone: `${GONE} ${label} ${pane}`, sleep: vars.poll, step: "agent wait" };
 	const command = [
-		...head({ out: "herdr-interrupt" }, vars),
+		...head("herdr-interrupt", vars),
 		`grace=${grace}`,
-		...failFn(INTERRUPT_FAILED, r),
+		...failFn(INTERRUPT_FAILED, label),
 		...STATUS_OF,
 		// 0. The job's own verification (the tool's is stale by now). working → the interrupt; idle|done → the message as a new turn, as the tool delivers it; anything else → nothing typed.
 		`info_of`,
 		`if [ "$code" -ne 0 ]; then`,
-		`  if printf '%s' "$info" | grep -q '"code":"agent_not_found"'; then echo 'GONE ${r} ${pane}'; exit ${EXIT_GONE}; fi`,
+		`  if printf '%s' "$info" | grep -q '"code":"${AGENT_NOT_FOUND}"'; then echo '${GONE} ${label} ${pane}'; exit ${EXIT_GONE}; fi`,
 		`  fail "agent get (exit $code)" "$info"`,
 		"fi",
 		`status_of "$info"`,
 		`case "$status" in`,
 		`  ${STATE_WORKING}) ;;`,
 		`  ${STATE_IDLE} | ${STATE_DONE})`,
-		`    if "$herdr" agent prompt "$pane" "$text" >"$out" 2>&1; then echo "${DELIVERED} ${r} $status"; exit 0; fi`,
-		`    if grep -q '"code":"agent_blocked"' "$out"; then echo '${REJECTED} agent_blocked ${r}'; exit ${EXIT_FAILED}; fi`,
+		`    if "$herdr" agent prompt "$pane" "$text" >"$out" 2>&1; then echo "${DELIVERED} ${label} $status"; exit 0; fi`,
+		`    if grep -q '"code":"agent_blocked"' "$out"; then echo '${REJECTED} agent_blocked ${label}'; exit ${EXIT_FAILED}; fi`,
 		`    fail "agent prompt (nada tecleado)" "$(cat "$out")"`,
 		`    ;;`,
-		`  blocked) echo "${INTERRUPT_FAILED} ${r} — está bloqueado: nada tecleado, sin esc"; exit ${EXIT_FAILED};;`,
-		`  *) echo "${INTERRUPT_FAILED} ${r} — está \${status:-unknown}: nada tecleado, sin esc"; exit ${EXIT_FAILED};;`,
+		`  blocked) echo "${INTERRUPT_FAILED} ${label} — está bloqueado: nada tecleado, sin esc"; exit ${EXIT_FAILED};;`,
+		`  *) echo "${INTERRUPT_FAILED} ${label} — está \${status:-unknown}: nada tecleado, sin esc"; exit ${EXIT_FAILED};;`,
 		"esac",
 		// 1. The message in the editor, no enter. Refused: nothing was typed, the editor untouched (said: the line always says whether the message is in the editor).
 		`"$herdr" pane send-text "$pane" "$text" >"$out" 2>&1 || fail "pane send-text (exit $?) — nada tecleado" "$(cat "$out")"`,
@@ -192,16 +174,16 @@ export function interruptJob(input: InterruptInput): MailboxJob {
 		// 4. The enter only to a receiver verified idle|done (asked again: a wait answer is never acted upon).
 		`info_of`,
 		`if [ "$code" -ne 0 ]; then`,
-		`  if printf '%s' "$info" | grep -q '"code":"agent_not_found"'; then echo 'GONE ${r} ${pane}'; exit ${EXIT_GONE}; fi`,
+		`  if printf '%s' "$info" | grep -q '"code":"${AGENT_NOT_FOUND}"'; then echo '${GONE} ${label} ${pane}'; exit ${EXIT_GONE}; fi`,
 		`  fail "agent get (exit $code) — el mensaje sigue en su editor" "$info"`,
 		"fi",
 		`status_of "$info"`,
 		`case "$status" in`,
 		`  ${STATE_IDLE} | ${STATE_DONE}) ;;`,
-		`  *) echo "${INTERRUPT_FAILED} ${r} — \${status:-unknown}: el mensaje sigue en su editor, sin enter (solo se le envía a un receptor idle|done; con blocked, espera al humano y un enter con herdr_keys lo envía después)"; exit ${EXIT_FAILED};;`,
+		`  *) echo "${INTERRUPT_FAILED} ${label} — \${status:-unknown}: el mensaje sigue en su editor, sin enter (solo se le envía a un receptor idle|done; con blocked, espera al humano y un enter con herdr_keys lo envía después)"; exit ${EXIT_FAILED};;`,
 		"esac",
 		`"$herdr" pane send-keys "$pane" enter >"$out" 2>&1 || fail "pane send-keys enter — el mensaje sigue en su editor: un enter con herdr_keys lo envía" "$(cat "$out")"`,
-		`echo "${INTERRUPTED} ${r} $status"`,
+		`echo "${INTERRUPTED} ${label} $status"`,
 	].join("\n");
 	return { description, command, monitorArgs: { description, command, persistent: true, ttl_ms: MONITOR_MAX_TTL_MS, untilExit: true } };
 }

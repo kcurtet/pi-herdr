@@ -10,7 +10,7 @@
 import { DEFAULT_LINES, MAX_LINES, MONITOR_MAX_TTL_MS, NOTICE_LINE_CHARS } from "./protocol.ts";
 import { readLinesStep } from "./agent-lines.ts";
 import { shellQuote } from "./settle.ts";
-import { AGENT_POLL_MS, EXIT_FAILED, EXIT_GONE, PANE_POLL_MS } from "./watch-protocol.ts";
+import { AGENT_POLL_MS, EXIT_FAILED, EXIT_GONE, FAILED, PANE_POLL_MS } from "./watch-protocol.ts";
 
 /** What pi-monitor is told: persistent (no deadline) for the maximum TTL; `untilExit` only when the job ends by itself. */
 export interface WatchJob {
@@ -55,13 +55,13 @@ function base(input: JobBase, defaultPollMs: number): { herdr: string; sleep: st
 	};
 }
 
-/** `FAILED <target> — <step>: <reason>` and exit 4: herdr's envelope code, else its first line. */
-function failFn(target: string): string[] {
+/** The shell function `fail <step> <envelope>`: `<verb> <target> — <step>: <reason>` and exit 4 (herdr's envelope code, else its first line). The watch jobs' verb is `FAILED`; the mailbox jobs' (mailbox.ts) `REJECTED` or `INTERRUPT_FAILED`. */
+export function failFn(verb: string, target: string): string[] {
 	return [
 		"fail() {",
 		`  reason=$(printf '%s' "$2" | grep -o '"code":"[a-z_]*"' | head -n 1 | cut -d'"' -f4)`,
 		`  [ -n "$reason" ] || reason=$(printf '%s' "$2" | head -n 1 | cut -c1-200)`,
-		`  echo "FAILED ${target} — $1: \${reason:-sin salida}"; exit ${EXIT_FAILED}`,
+		`  echo "${verb} ${target} — $1: \${reason:-sin salida}"; exit ${EXIT_FAILED}`,
 		"}",
 	];
 }
@@ -119,7 +119,7 @@ export function agentWatchJob(input: AgentWatchInput): WatchJob {
 		`out=$(mktemp 2>/dev/null) || out=/tmp/herdr-watch.$$.log`,
 		// The trap covers every exit this shell sees; a SIGKILL (pi-monitor's stop, its TTL) cannot run it: that file stays for the OS's tmp cleaner.
 		`trap 'rm -f "$out"' EXIT`,
-		...failFn(target),
+		...failFn(FAILED, target),
 		// `agent wait` with the --until values $@, under the watchdog: the agent's envelope in $out when it returns. Backgrounded directly, so that the watchdog's kill is the herdr call's.
 		`wait_agent() {`,
 		`  ${herdr} agent wait ${pane} "$@" >"$out" 2>&1 &`,
@@ -181,7 +181,7 @@ export function paneWatchJob(input: PaneWatchInput): WatchJob {
 		"set -u",
 		`out=$(mktemp 2>/dev/null) || out=/tmp/herdr-watch.$$.log`,
 		`trap 'rm -f "$out"' EXIT`,
-		...failFn(pane),
+		...failFn(FAILED, pane),
 		// The foreground of the pane in $fgs (its process group and every foreground pid, space-separated) and $shell_pid; a closed pane is GONE, any other refusal FAILED.
 		"foreground() {",
 		`  info=$(${herdr} ${processInfo} 2>&1); code=$?`,
