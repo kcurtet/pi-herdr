@@ -130,7 +130,7 @@ function missingMonitor(): string {
 export async function delegate({ client, args, env, seam, opts = {} }: DelegateCommand): Promise<DelegateResult> {
 	const tasks = Array.isArray(args.tasks) ? args.tasks : [];
 	if (tasks.length === 0) throw HerdrToolsError.validation("herdr_delegate tasks", "al menos un item");
-	// Only the launch keys of the top level are every item's defaults; a top-level name is dropped (per item only).
+	// The launch keys and the job's two of the top level are every item's defaults; a top-level name is dropped (per item only).
 	const defaults = itemDefaults(args);
 	const entries: DelegateEntry[] = [];
 	for (const [index, raw] of tasks.entries()) {
