@@ -195,6 +195,7 @@ const DispatchParams = Type.Object(
 	},
 	{ $id: "HerdrDispatchParams" },
 );
+
 const OpenParams = Type.Object(
 	{
 		cwd: Type.Optional(Type.String({ description: "Directorio del panel (default: tu cwd). Debe existir." })),
@@ -240,6 +241,7 @@ const LaunchParams = Type.Object(
 	},
 	{ $id: "HerdrLaunchParams" },
 );
+
 const RunParams = Type.Object(
 	{
 		command: Type.String({ description: "Comando que se teclea en el panel (tal cual, con enter al final)." }),

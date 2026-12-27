@@ -28,7 +28,7 @@ import { assertDirectory, effectiveTask } from "./task.ts";
 /** Spec D8: the agent gets a workspace of its own, labelled with its name. */
 export const LAUNCH_DEFAULT_TOPOLOGY: Topology = "workspace";
 /** Without a task there is no slug to name the agent after. */
-export const LAUNCH_DEFAULT_NAME = "pi";
+const LAUNCH_DEFAULT_NAME = "pi";
 
 export interface LaunchArgs {
 	task?: string;
@@ -93,10 +93,11 @@ interface LaunchPlan {
 }
 
 /** Everything checked before any side effect: a bad input never reaches herdr. */
-export function planLaunch(args: LaunchArgs, env: LaunchEnv): LaunchPlan {
+function planLaunch(args: LaunchArgs, env: LaunchEnv): LaunchPlan {
 	const kind = parseKind(args.kind, "herdr_launch");
 	assertNoPiFlags(args, kind, "herdr_launch");
-	const topology = args.topology === undefined || args.topology === "" ? LAUNCH_DEFAULT_TOPOLOGY : parseTopology(args.topology);	if (topology === "tab" && !env.env.HERDR_WORKSPACE_ID) {
+	const topology = args.topology === undefined || args.topology === "" ? LAUNCH_DEFAULT_TOPOLOGY : parseTopology(args.topology);
+	if (topology === "tab" && !env.env.HERDR_WORKSPACE_ID) {
 		throw HerdrToolsError.validation("herdr_launch topology tab", "HERDR_WORKSPACE_ID ausente — no se puede anclar la tab a la workspace de esta sesión");
 	}
 	if (topology === "pane" && !env.env.HERDR_PANE_ID) {
@@ -119,7 +120,7 @@ export function planLaunch(args: LaunchArgs, env: LaunchEnv): LaunchPlan {
 	return { task, name, cwd, topology, kind, piArgs, carriesSelf };
 }
 
-/** The three of v1 (config.ts `TOPOLOGIES`), in the launch's own order; named like every other refused value. */
+/** The three of v1 (config.ts `TOPOLOGIES`), named like every other refused value. */
 function parseTopology(value: string): Topology {
 	const t = value.trim();
 	if (!isTopology(t)) throw HerdrToolsError.validation(`herdr_launch topology "${t}"`, `debe ser uno de ${TOPOLOGIES.join("|")}`);
@@ -167,19 +168,19 @@ export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchE
 		env.launches.markCreated(record, created);
 		await startWhenPaneReady(client, { name, kind: plan.kind, paneId: created.paneId, args: plan.piArgs, timeoutMs: AGENT_READY_WAIT_MS, retryMs: env.paneReadyRetryMs ?? PANE_READY_RETRY_MS }, env.paneReadyWaitMs ?? PANE_READY_WAIT_MS);
 		await waitInteractive(client, { name, waitMs: env.readyWaitMs ?? AGENT_READY_WAIT_MS, pollMs: env.readyPollMs ?? READY_POLL_MS, tool: "herdr_launch" });
-	let blocked = false;
-	if (plan.task) {
-		// The trailer names the orchestrator as herdr sees it now; ruling #40 as in v1: no pane of its own, no trailer.
-		const self = orchestratorIdentity(snapshot, env.env);
-		const text = plan.carriesSelf && self.paneId ? `${plan.task}\n\n${launchTrailer(self)}` : plan.task;
-		try {
-			await promptWhenReady(client, { target: name, text, retryMs: env.promptRetryMs ?? PROMPT_RETRY_MS }, env.promptWaitMs ?? PROMPT_WAIT_MS);
-		} catch (err) {
-			// R2: blocked when the prompt is submitted — nothing was sent; the agent waits for a human, so it is kept.
-			if (!(err instanceof HerdrMethodError && err.code === AGENT_BLOCKED)) throw err;
-			blocked = true;
+		let blocked = false;
+		if (plan.task) {
+			// The trailer names the orchestrator as herdr sees it now; ruling #40 as in v1: no pane of its own, no trailer.
+			const self = orchestratorIdentity(snapshot, env.env);
+			const text = plan.carriesSelf && self.paneId ? `${plan.task}\n\n${launchTrailer(self)}` : plan.task;
+			try {
+				await promptWhenReady(client, { target: name, text, retryMs: env.promptRetryMs ?? PROMPT_RETRY_MS }, env.promptWaitMs ?? PROMPT_WAIT_MS);
+			} catch (err) {
+				// R2: blocked when the prompt is submitted — nothing was sent; the agent waits for a human, so it is kept.
+				if (!(err instanceof HerdrMethodError && err.code === AGENT_BLOCKED)) throw err;
+				blocked = true;
+			}
 		}
-	}
 		return { name, ...created, cwd: plan.cwd, blocked, text: launchedText(name, plan, created, blocked ? "blocked" : plan.task ? "prompted" : "none") };
 	} catch (cause) {
 		// Nothing was created: nothing to undo — herdr's own error, as it came.
