@@ -52,10 +52,10 @@ async function setStatusRead(paneId: string, status: AgentStatus): Promise<void>
 /** The panes the open subscriptions carry a status entry for. */
 const subscribedPanes = () => fake!.subscriptions.flat().map((s) => s.pane_id);
 
-const TOOL_NAMES = ["herdr_status", "herdr_read", "herdr_dispatch", "herdr_close", "herdr_open", "herdr_launch", "herdr_run", "herdr_keys", "herdr_send", "herdr_ask", "herdr_watch", "herdr_unwatch"];
+const TOOL_NAMES = ["herdr_status", "herdr_read", "herdr_dispatch", "herdr_close", "herdr_open", "herdr_launch", "herdr_delegate", "herdr_run", "herdr_keys", "herdr_send", "herdr_ask", "herdr_watch", "herdr_unwatch"];
 
 describe("extension glue", () => {
-	it("registers the twelve tools with $id schemas and model-facing descriptions", () => {
+	it("registers the thirteen tools with $id schemas and model-facing descriptions", () => {
 		const f = fakePi();
 		extension(f.pi, { env: {}, ...AGENT });
 		expect([...f.tools.keys()]).toEqual(TOOL_NAMES);
@@ -139,7 +139,7 @@ describe("extension glue", () => {
 		expect(message.display).toBe(true);
 		expect(message.content).toMatch(/^herdr-tools: sin herdr \(HERDR_ENV ausente\)/);
 		expect(options?.triggerTurn).not.toBe(true);
-		expect(f.tools.size).toBe(12);
+		expect(f.tools.size).toBe(13);
 		await expect(f.tools.get("herdr_status")!.execute("c1", {})).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
 		await expect(f.tools.get("herdr_read")!.execute("c2", { target: "alpha" })).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
 		await expect(f.tools.get("herdr_dispatch")!.execute("c3", { task: "x y z" })).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
@@ -218,7 +218,7 @@ describe("extension glue", () => {
 		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, ...AGENT });
 		await f.emit("session_start");
 		expect(f.sendMessage).toHaveBeenCalledTimes(1);
-		expect(f.sent[0]?.message.content).toBe("herdr-tools: sin herdr (protocolo 21 ≠ 22) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_launch, herdr_run, herdr_keys, herdr_send y herdr_ask devolverán este error.");
+		expect(f.sent[0]?.message.content).toBe("herdr-tools: sin herdr (protocolo 21 ≠ 22) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_launch, herdr_delegate, herdr_run, herdr_keys, herdr_send y herdr_ask devolverán este error.");
 		expect(fake.requests.map((r) => r.method)).toEqual(["ping"]);
 	});
 
@@ -284,7 +284,7 @@ describe("extension glue", () => {
 		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/tmp", transport, ...AGENT });
 		await f.emit("session_start");
 		// herdr was not there at startup: one notice, no subscription attempted, the feed stays idle
-		expect(f.sent.map((s) => s.message.content)).toEqual(["herdr-tools: sin herdr (socket inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_launch, herdr_run, herdr_keys, herdr_send y herdr_ask devolverán este error."]);
+		expect(f.sent.map((s) => s.message.content)).toEqual(["herdr-tools: sin herdr (socket inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_launch, herdr_delegate, herdr_run, herdr_keys, herdr_send y herdr_ask devolverán este error."]);
 		expect(fake.requests.some((r) => r.method === "events.subscribe")).toBe(false);
 		down = false;
 		fake.failOnce("events.subscribe", { code: "invalid_request", message: "nope" });
@@ -898,5 +898,78 @@ describe("extension glue: /herdr (config defaults)", () => {
 		expect(complete("config extensions ")).toEqual(["true", "false", "loc"]);
 		expect(complete("config reset ")).toEqual(allConfigKeys());
 		expect(complete("config reset topology ")).toBeNull();
+	});
+});
+
+describe("herdr_delegate: registration and the monitor seam", () => {
+	/** What a tool handler sees of pi when pi-monitor is loaded: `ctx.tools` names it, `ctx.executeTool` starts the job. */
+	/** pi calls a tool's execute with the context as 5th argument; the fake's registry types it with two. */
+	const run = async (tool: { execute: (...args: never[]) => Promise<unknown> }, id: string, params: unknown, ctx: unknown) => (await tool.execute(id as never, params as never, undefined as never, undefined as never, ctx as never)) as { content: { text: string }[]; details: unknown };
+	function monitorCtx(loaded = true) {
+		const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+		return {
+			calls,
+			ctx: {
+				tools: loaded ? [{ name: "monitor" }, { name: "bash" }] : [{ name: "bash" }],
+				executeTool: async (name: string, args: unknown) => {
+					calls.push({ name, args: args as Record<string, unknown> });
+					return { isError: false, toolCall: { type: "toolCall", id: "call-1/1", name, arguments: args }, result: { content: [{ type: "text", text: `Started mon-${calls.length}` }], details: { taskId: `mon-${calls.length}` } }, durationMs: 1 };
+				},
+			},
+		};
+	}
+
+	it("schema: $id HerdrDelegateParams, tasks required (minItems 1), no keep/timeoutMinutes (#61)", async () => {
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake);
+		await f.emit("session_start");
+		const tool = f.tools.get("herdr_delegate")!;
+		expect(tool.parameters.$id).toBe("HerdrDelegateParams");
+		expect(tool.parameters.required).toEqual(["tasks"]);
+		expect(Object.keys(tool.parameters.properties ?? {})).not.toContain("keep");
+		expect(tool.parameters.properties?.tasks).toMatchObject({ minItems: 1 });
+		expect(tool.description).toMatch(/pi-monitor/);
+	});
+
+	it("tracer bullet: two items → two nested monitor calls with the settle jobs, two entries with taskIds in details; the tool never prompts", async () => {
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake);
+		await f.emit("session_start");
+		const m = monitorCtx();
+		const { content, details } = await run(f.tools.get("herdr_delegate")!, "call-1", { tasks: [{ task: "say READY-1 and stop" }, { task: "say READY-2 and stop" }] }, m.ctx);
+		const entries = (details as { entries: Array<{ index: number; name?: string; taskId?: string; error?: string }> }).entries;
+		expect(entries.map((e) => [e.index, e.name, e.taskId, e.error])).toEqual([[0, "say-ready-stop", "mon-1", undefined], [1, "say-ready-stop-2", "mon-2", undefined]]);
+		expect(m.calls.map((c) => c.name)).toEqual(["monitor", "monitor"]);
+		expect(m.calls[0]!.args).toMatchObject({ description: "herdr_delegate say-ready-stop (/tmp)", persistent: true, untilExit: true, ttl_ms: 604_800_000 });
+		expect(m.calls[0]!.args?.command).toMatch(/^set -u\n/);
+		expect(methods()).not.toContain("agent.prompt");
+		expect(content[0]!.text).toContain("2 de 2 encargos en marcha");
+		// herdr_status marks them as launched by this session until the jobs close their tabs.
+		const status = await f.tools.get("herdr_status")!.execute("call-2", { lines: 0 });
+		expect((status.content as { text: string }[])[0]!.text).toContain("(lanzado por esta sesión)");
+	});
+
+	it("without pi-monitor: no nested call, nothing launched, every entry carries the install line", async () => {
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake);
+		await f.emit("session_start");
+		const m = monitorCtx(false);
+		const { details } = await run(f.tools.get("herdr_delegate")!, "call-1", { tasks: [{ task: "one" }] }, m.ctx);
+		const entries = (details as { entries: Array<{ index: number; error?: string }> }).entries;
+		expect(entries).toHaveLength(1);
+		expect(entries[0]!.error).toContain("pi install git:github.com/kcurtet/pi-monitor");
+		expect(m.calls).toEqual([]);
+		expect(methods()).toEqual(["ping", "events.subscribe"]);
+	});
+
+	it("an empty tasks array is refused by the schema before the handler runs", async () => {
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake);
+		await f.emit("session_start");
+		const tool = f.tools.get("herdr_delegate")!;
+		// The typebox schema itself: tasks must have at least one item.
+		const { Value } = await import("typebox/value");
+		expect(Value.Check(tool.parameters, { tasks: [] })).toBe(false);
+		expect(Value.Check(tool.parameters, { tasks: [{ task: "x" }] })).toBe(true);
 	});
 });
