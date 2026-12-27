@@ -8,7 +8,9 @@
  * The orchestrator's rulings on the ticket's edges (README, herdr_watch): (1) `keep` together with
  * `match`/`regex` on a pane is refused — `wait-output` has no cursor, a second wait would re-match the
  * same line; (2) a target that does not exist at call time is refused at once and nothing is started
- * (`GONE` is only for a target that vanishes after the job started); (3) `match`/`regex` are for a pane.
+ * (`GONE` is only for a target that vanishes after the job started); (3) an agent that goes `working →
+ * blocked` is `SETTLED blocked <name> <pane> -` — a settle, and nothing is closed (blocked has no
+ * `completion_seq`). That `match`/`regex` are for a pane only is the spec's (D6), not a ruling.
  */
 
 import { type HerdrClient } from "../client/herdr.ts";

@@ -117,7 +117,7 @@ describe("herdr_watch v2 through the tool (#62)", () => {
 		expect(m.calls).toEqual([]);
 	});
 
-	it("ruling 3: match/regex are for a pane, never for an agent", async () => {
+	it("match/regex are for a pane, never for an agent (spec D6)", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
 		await f.emit("session_start");
