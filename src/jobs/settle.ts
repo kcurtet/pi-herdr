@@ -45,6 +45,11 @@ export function shellQuote(word: string): string {
 	return `'${word.replaceAll("'", `'\\''`)}'`;
 }
 
+/** The text as one line for `printf '%b'`: every backslash doubled, newlines as `\\n` — the command never carries a raw newline. */
+function printfArg(text: string): string {
+	return shellQuote(text.replaceAll("\\", "\\\\").replaceAll("\n", "\\n"));
+}
+
 /** The lines the job prints for the agent: the marker dropped (R-60d), blank ones dropped, at most `lines`, `NOTICE_LINE_CHARS` each. */
 const AGENT_LINES_FILTER = `grep -v '${BLOCKED_MARKER}' | grep -v '^[[:space:]]*$' | head -n LINES | cut -c1-${NOTICE_LINE_CHARS}`;
 
@@ -62,7 +67,8 @@ export function settleJob(input: SettleJobInput): SettleJob {
 		`out=$(mktemp 2>/dev/null) || out=/tmp/herdr-delegate.$$.log`,
 		`trap 'rm -f "$out"' EXIT`,
 		// The one submission (D3): the prompt's wait returns when the child settles. The subshell leaves the prompt's exit code in the file.
-		`( ${herdr} agent prompt ${name} ${shellQuote(input.task)} --wait --until idle --until done --until blocked; echo "exit:$?" >>"$out" ) >"$out" 2>&1 &`,
+		`text=$(printf '%b' ${printfArg(input.task)})`,
+		`( ${herdr} agent prompt ${name} "$text" --wait --until idle --until done --until blocked; echo "exit:$?" >>"$out" ) >"$out" 2>&1 &`,
 		"pid=$!",
 		// Watchdog: while the prompt runs, herdr must still know the agent (only its own agent_not_found counts: a herdr that cannot be run is not a gone agent).
 		// A prompt that ended by itself (its exit is in the file) is not a gone agent either.

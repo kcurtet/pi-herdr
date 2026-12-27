@@ -1,0 +1,224 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { createClient, type HerdrClient } from "../src/client/herdr.ts";
+import { delegate, type MonitorSeam } from "../src/intents/delegate.ts";
+import { launch, type LaunchEnv } from "../src/intents/launch.ts";
+import { LaunchRegistry } from "../src/lifecycle/launches.ts";
+import { DispatchRegistry } from "../src/lifecycle/registry.ts";
+import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+import { MONITOR_INSTALL, MONITOR_MAX_TTL_MS } from "../src/jobs/protocol.ts";
+
+let fake: FakeHerdr | undefined;
+const tmpDirs: string[] = [];
+afterEach(async () => {
+	await fake?.close();
+	fake = undefined;
+	for (const d of tmpDirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+const IN_HERDR = { HERDR_ENV: "1", HERDR_SOCKET_PATH: "x", HERDR_PANE_ID: "w1:p1", HERDR_WORKSPACE_ID: "w1" };
+
+interface Rig {
+	launches: LaunchRegistry;
+	selfDir: string;
+	/** The fake pi-monitor: every `ctx.executeTool("monitor", …)` lands here, in order. */
+	jobs: Array<{ description: string; command: string; persistent: boolean; ttl_ms: number; untilExit: boolean }>;
+	refuseNext(reason: string): void;
+	run(args: Record<string, unknown> & { tasks: Record<string, unknown>[] }, seam?: Partial<MonitorSeam>): ReturnType<typeof delegate>;
+}
+
+function rig(server: FakeHerdr, opts: Partial<Pick<LaunchEnv, "paneReadyWaitMs" | "readyWaitMs" | "promptWaitMs" | "paneReadyRetryMs" | "readyPollMs" | "promptRetryMs">> = {}): Rig {
+	const herdrEnv = { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath };
+	const base = mkdtempSync(join(tmpdir(), "herdr-delegate-"));
+	tmpDirs.push(base);
+	const client = createClient({ env: herdrEnv });
+	const launches = new LaunchRegistry();
+	const registry = new DispatchRegistry();
+	const jobs: Rig["jobs"] = [];
+	let refusal: string | undefined;
+	const env: LaunchEnv = { env: herdrEnv, cwd: "/tmp", launches, registry, agentDir: join(base, "agent"), selfExtension: join(base, "self", "index.ts"), ...opts };
+	const seam: MonitorSeam = {
+		hasMonitor: true,
+		async startJob(args) {
+			if (refusal) {
+				const reason = refusal;
+				refusal = undefined;
+				return { isError: true, text: `Validation failed for tool "monitor": ${reason}` };
+			}
+			jobs.push(args);
+			return { isError: false, taskId: `mon-${jobs.length}`, text: `Started mon-${jobs.length}` };
+		},
+	};
+	return {
+		launches,
+		selfDir: env.selfExtension,
+		jobs,
+		refuseNext: (reason) => {
+			refusal = reason;
+		},
+		run: (args, overrides) => delegate(client, args, env, { ...seam, ...overrides }),
+	};
+}
+
+const methods = (server: FakeHerdr): string[] => server.requests.map((r) => r.method);
+function withSelfExtension(r: Rig): void {
+	mkdirSync(dirname(r.selfDir), { recursive: true });
+	writeFileSync(r.selfDir, "// extension\n");
+}
+
+/** A fake `herdr` binary for the job's shell (the socket fake above serves the launch; this one serves the script). */
+function fakeHerdrBin(readLines: string[]): { dir: string } {
+	const dir = mkdtempSync(join(tmpdir(), "delegate-bin-"));
+	tmpDirs.push(dir);
+	const bin = join(dir, "herdr");
+	writeFileSync(
+		bin,
+		[
+			"#!/bin/sh",
+			'case "$1 $2" in',
+			'  "agent get") echo \'{"result":{"agent":{"agent_status":"working"}}}\'; exit 0;;',
+			'  "agent prompt") echo \'{"id":"cli:agent:prompt","result":{"agent":{"agent_status":"done","completion_seq":264}}}\'; exit 0;;',
+			`  "agent read") printf '%s\\n' ${readLines.map((l) => `'${l}'`).join(" ")}; exit 0;;`,
+			'  "tab close") echo "tab.close $3" >> "$FAKE_LOG"; exit 0;;',
+			'esac',
+			'exit 9',
+		].join("\n"),
+	);
+	chmodSync(bin, 0o755);
+	return { dir };
+}
+
+describe("herdr_delegate: one item", () => {
+	it("launches WITHOUT prompting, starts the settle job (the trailer inside the command), returns identity + taskId", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		withSelfExtension(r);
+		const result = await r.run({ tasks: [{ task: "say READY-1 and stop" }] });
+		expect(result.entries).toEqual([{ index: 0, name: "say-ready-stop", paneId: expect.any(String), tabId: expect.any(String), workspaceId: expect.any(String), cwd: "/tmp", taskId: "mon-1" }]);
+		const e = result.entries[0]!;
+		expect(e.paneId).toMatch(/^w\d+:p\d+$/);
+		// The tool never prompts: the job is the single submission (D3).
+		expect(methods(fake)).toEqual(["ping", "session.snapshot", "workspace.create", "agent.start", "agent.get"]);
+		expect(r.jobs).toHaveLength(1);
+		expect(r.jobs[0]).toEqual({ description: `herdr_delegate ${e.name} (/tmp)`, command: expect.any(String), persistent: true, ttl_ms: MONITOR_MAX_TTL_MS, untilExit: true });
+		// The command carries the task and the mailbox trailer (the fake names this session's agent `alpha`), quoted for the shell.
+		expect(r.jobs[0]!.command).toContain(`text=$(printf '%b' 'say READY-1 and stop\\n\\n---\\n[herdr] Orquestador: alpha — to ask, herdr_ask({ to: "alpha" }); to report without blocking, herdr_send({ to: "alpha" }). Answer briefly, only the answer.')`);
+		expect(r.jobs[0]!.command).toContain(`agent prompt ${e.name} "$text" --wait --until idle --until done --until blocked`);
+		expect(r.jobs[0]!.command).not.toContain("\n[herdr]");
+		expect(r.jobs[0]!.command).toContain(`echo 'GONE ${e.name} ${e.paneId} ${e.tabId}'`);
+		expect(r.launches.live().map((l) => l.name)).toEqual([e.name]);
+		expect(result.text).toContain(`${e.name} (${e.paneId} · tab ${e.tabId}) job mon-1`);
+		expect(result.text).toContain("mon-1");
+	});
+
+	it("the job's own run against the fake herdr binary: SETTLED done …, the agent's lines, CLOSED <tabId>", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await r.run({ tasks: [{ task: "say READY-1 and stop" }] });
+		const e = r.jobs[0]!;
+		const tabId = /CLOSED ([^'\s]+)/.exec(e.command)?.[1];
+		const bin = fakeHerdrBin([" todo listo", " 186 passed", ` ${"x".repeat(700)}`, " line 4"]);
+		const out = spawnSync("/bin/sh", ["-c", e.command], { encoding: "utf8", env: { PATH: `${bin.dir}:${process.env.PATH ?? ""}`, FAKE_LOG: join(bin.dir, "log") } });
+		expect(out.status).toBe(0);
+		const lines = out.stdout.split("\n").filter(Boolean);
+		expect(lines).toHaveLength(6);
+		expect(lines[0]).toMatch(/^SETTLED done say-ready-stop \S+ \S+ 264$/);
+		expect(lines.slice(1)).toEqual([" todo listo", " 186 passed", ` ${"x".repeat(499)}`, " line 4", `CLOSED ${tabId ?? ""}`]);
+		expect(readFileSync(join(bin.dir, "log"), "utf8").trim()).toBe(`tab.close ${tabId}`);
+	});
+});
+
+describe("herdr_delegate: a batch, one item at a time, each on its own", () => {
+	it("three items, the second fails to open → 1 and 3 run with jobs, three entries in order, the second an error naming the step, nothing of it remains", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.failOnce("workspace.create", { code: "workspace_create_failed", message: "cwd ilegible" });
+		const result = await r.run({
+			cwd: "/tmp",
+			tasks: [{ task: "one", topology: "tab" }, { task: "two" }, { task: "three", topology: "tab" }],
+		});
+		expect(result.entries.map((e) => e.index)).toEqual([0, 1, 2]);
+		expect(result.entries[0]).toMatchObject({ name: "one", taskId: "mon-1" });
+		expect(result.entries[1]).toEqual({ index: 1, error: expect.stringMatching(/^herdr workspace\.create: workspace_create_failed — cwd ilegible$/) });
+		expect(result.entries[2]).toMatchObject({ name: "three", taskId: "mon-2" });
+		expect(r.launches.live().map((l) => l.name)).toEqual(["one", "three"]);
+		expect(fake.requests.filter((q) => q.method === "workspace.create")).toHaveLength(1);
+	});
+
+	it("strictly in order: the second launch begins after the first job started", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await r.run({ tasks: [{ task: "one" }, { task: "two" }] });
+		const names = fake.requests.filter((q) => q.method === "agent.start").map((q) => q.params?.name);
+		expect(names).toEqual(["one", "two"]);
+		expect(r.jobs.map((j) => j.description)).toEqual(["herdr_delegate one (/tmp)", "herdr_delegate two (/tmp)"]);
+	});
+
+	it("top-level params are the defaults of every item; an item overrides what it wants", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await r.run({ cwd: "/tmp", tier: "fast", tasks: [{ task: "one" }, { task: "two", name: "second", tier: "frontier" }] });
+		const starts = fake.requests.filter((q) => q.method === "agent.start").map((q) => (q.params ?? {}) as { name?: string; args?: string[] });
+		expect(starts.map((p) => p.name)).toEqual(["one", "second"]);
+		expect(starts[0]?.args?.join(" ")).toMatch(/thinking[= ]low/);
+		expect(starts[1]?.args?.join(" ")).toMatch(/thinking[= ]high/);
+		expect(fake.requests.filter((q) => q.method === "workspace.create").every((q) => q.params?.cwd === "/tmp")).toBe(true);
+	});
+
+	it("two identical tasks get -2 on the second; an item without task or taskRef is an error entry and the others run", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ tasks: [{ task: "same" }, { task: "same" }, { name: "no-task" }] });
+		expect(result.entries.map((e) => e.name ?? e.error)).toEqual(["same", "same-2", expect.stringMatching(/^herdr_delegate tasks\[2\] — task or taskRef required$/)]);
+		expect(r.jobs).toHaveLength(2);
+	});
+
+	it("empty tasks → validation error, nothing reaches herdr", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await expect(r.run({ tasks: [] })).rejects.toThrow(/^herdr-tools: herdr_delegate tasks — al menos un item$/);
+		expect(methods(fake)).toEqual([]);
+	});
+});
+
+describe("herdr_delegate: pi-monitor", () => {
+	it("absent → every entry says so with the install line and the recipe; nothing is launched, nothing remains", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ tasks: [{ task: "one" }, { task: "two" }] }, { hasMonitor: false });
+		expect(result.entries).toHaveLength(2);
+		for (const e of result.entries) {
+			expect(e.error).toContain(MONITOR_INSTALL);
+			expect(e.error).toContain("README");
+			expect(e.error).toContain("monitor(");
+		}
+		expect(methods(fake)).toEqual([]);
+		expect(r.launches.live()).toEqual([]);
+		expect(r.jobs).toEqual([]);
+	});
+
+	it("the job refuses to start → the item is rolled back like a failed launch, the entry says why, the next item still runs", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		r.refuseNext("description: missing");
+		const result = await r.run({ tasks: [{ task: "one" }, { task: "two" }] });
+		expect(result.entries[0]).toEqual({ index: 0, error: expect.stringMatching(/^herdr_delegate rollback \(workspace \S+ · one\) — the settle job did not start — Validation failed for tool "monitor": description: missing; workspace \S+ · one cerrado$/) });
+		expect(result.entries[1]).toMatchObject({ index: 1, name: "two", taskId: "mon-1" });
+		expect(fake.requests.filter((q) => q.method === "workspace.close")).toHaveLength(1);
+		expect(r.launches.live().map((l) => l.name)).toEqual(["two"]);
+	});
+});
+
+describe("herdr_launch still prompts itself", () => {
+	it("the launch keeps its prompt step (the refactor did not move it)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const client: HerdrClient = createClient({ env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath } });
+		const result = await launch(client, { task: "x", cwd: "/tmp" }, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/tmp", launches: r.launches, registry: new DispatchRegistry(), agentDir: "/tmp/agent", selfExtension: r.selfDir });
+		expect(result.blocked).toBe(false);
+		expect(methods(fake)).toContain("agent.prompt");
+	});
+});
