@@ -72,6 +72,18 @@ describe("herdr_layout move (#57 a, b, c, f)", () => {
 		]);
 	});
 
+	it("targetPane as an agent name (R-A) → resolved through the same snapshot; the destination and the line carry the id", async () => {
+		fake = await startFakeHerdr();
+		fake.on("pane.move", () => ({ result: moveResult("w1:p2", "w2:t1") }));
+		const { client, env } = rig(fake);
+		const out = await layout(client, { action: "move", pane: "w1:p2", tab: "w2:t1", targetPane: "beta", direction: "down" }, { env });
+		expect(out.text).toBe("pane w1:p2 movido a tab w2:t1 debajo de w2:p1");
+		expect(fake.requests.map((r) => r.method).filter((m) => m !== "ping")).toEqual(["session.snapshot", "pane.move"]);
+		expect(commands(fake)).toEqual([
+			{ method: "pane.move", params: { pane_id: "w1:p2", destination: { type: "tab", tab_id: "w2:t1", split: "down", target_pane_id: "w2:p1" }, focus: false } },
+		]);
+	});
+
 	it("the line names the pane as it is now (a cross-workspace move renumbers it), what it was, and what herdr closed", async () => {
 		fake = await startFakeHerdr();
 		fake.on("pane.move", () => ({
@@ -282,13 +294,15 @@ describe("herdr_layout swap, resize, split", () => {
 		expect(commands(fake)).toEqual([{ method: "pane.swap", params: { pane_id: "w1:p1", direction: "right" } }]);
 	});
 
-	it("swap pane + targetPane → the explicit pair (source_pane_id, target_pane_id)", async () => {
+	it("swap pane + targetPane → the explicit pair (source_pane_id, target_pane_id), each by id or agent name (R-A)", async () => {
 		fake = await startFakeHerdr();
-		fake.on("pane.swap", () => ({ result: { type: "pane_swap", swap: { changed: true, source_pane_id: "w1:p1", target_pane_id: "w1:p2", focused_pane_id: "w1:p1" } } }));
+		fake.on("pane.swap", () => ({ result: { type: "pane_swap", swap: { changed: true, source_pane_id: "w1:p1", target_pane_id: "w2:p1", focused_pane_id: "w1:p1" } } }));
 		const { client, env } = rig(fake);
-		const out = await layout(client, { action: "swap", pane: "alpha", targetPane: "w1:p2" }, { env });
-		expect(out.text).toBe("pane w1:p1 intercambiado con w1:p2");
-		expect(commands(fake)).toEqual([{ method: "pane.swap", params: { source_pane_id: "w1:p1", target_pane_id: "w1:p2" } }]);
+		const out = await layout(client, { action: "swap", pane: "alpha", targetPane: "beta" }, { env });
+		expect(out.text).toBe("pane w1:p1 intercambiado con w2:p1");
+		// One snapshot for both names, then exactly one layout command.
+		expect(fake.requests.map((r) => r.method).filter((m) => m !== "ping")).toEqual(["session.snapshot", "pane.swap"]);
+		expect(commands(fake)).toEqual([{ method: "pane.swap", params: { source_pane_id: "w1:p1", target_pane_id: "w2:p1" } }]);
 	});
 
 	it("swap answered changed:false → the line says why (herdr's reason), no error", async () => {

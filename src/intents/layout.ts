@@ -5,7 +5,7 @@
  * interrupts anything: what herdr closes on its own (a tab emptied by a move) is reported, never asked for.
  */
 import type { HerdrClient } from "../client/herdr.ts";
-import type { PaneMoveDestination, PaneMoveResult, PaneZoomResult } from "../client/layout.ts";
+import type { PaneMoveDestination, PaneMoveResult, PaneZoomResult, TabMoveDestination } from "../client/layout.ts";
 import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
 import { looksLikePaneId, type SessionSnapshot } from "../herdr-types.ts";
 
@@ -134,15 +134,16 @@ const SIDE = { right: "a la derecha", down: "debajo" } as const;
 
 async function move(client: HerdrClient, args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
 	const paneId = await paneTarget(args.pane, "move", snapshotOf);
-	const destination = args.newTab ? newTabDestination(args) : tabDestination(args);
-	return movedLine(await client.movePane({ paneId, destination }), args);
+	const destination = args.newTab ? newTabDestination(args) : await tabDestination(args, snapshotOf);
+	return movedLine(await client.movePane({ paneId, destination }), args, destination);
 }
 
 /** `--tab <id> --split <right|down>`: herdr 0.9.5 always splits inside the destination tab (right unless told otherwise). */
-function tabDestination(args: LayoutArgs): PaneMoveDestination {
+async function tabDestination(args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<TabMoveDestination> {
 	if (!args.tab) throw HerdrToolsError.validation("herdr_layout move", "falta el destino: tab (id de tab) o newTab: true");
-	const destination: PaneMoveDestination = { type: "tab", tab_id: args.tab, split: (optionalDirection(args.direction, SPLIT_DIRECTIONS, "move", "direction") ?? "right") as "right" | "down" };
-	if (args.targetPane) destination.target_pane_id = args.targetPane;
+	const destination: TabMoveDestination = { type: "tab", tab_id: args.tab, split: (optionalDirection(args.direction, SPLIT_DIRECTIONS, "move", "direction") ?? "right") as "right" | "down" };
+	// `targetPane` is a pane like any other (D10): an id, or the pane of the agent with that name.
+	if (args.targetPane !== undefined) destination.target_pane_id = await paneTarget(args.targetPane, "move", snapshotOf);
 	if (args.ratio !== undefined) destination.ratio = ratio(args.ratio, "move") as number;
 	return destination;
 }
@@ -154,12 +155,12 @@ function newTabDestination(args: LayoutArgs): PaneMoveDestination {
 	return destination;
 }
 
-function movedLine(result: PaneMoveResult, args: LayoutArgs): string {
+function movedLine(result: PaneMoveResult, args: LayoutArgs, destination: PaneMoveDestination): string {
 	const { pane } = result;
 	if (!result.changed) return `pane ${pane.pane_id} no movido (${result.reason ?? "sin cambio"})`;
 	const where = args.newTab
 		? `tab nueva ${pane.tab_id}${quoted(result.createdTab?.label)} (workspace ${pane.workspace_id})`
-		: `tab ${pane.tab_id}${beside(args)}`;
+		: `tab ${pane.tab_id}${beside(destination as TabMoveDestination)}`;
 	const before = result.previousPaneId && result.previousPaneId !== pane.pane_id ? ` (antes ${result.previousPaneId})` : "";
 	const parts = [`pane ${pane.pane_id} movido a ${where}${before}`];
 	if (result.closedTabId) parts.push(closed("tab", result.closedTabId));
@@ -167,10 +168,10 @@ function movedLine(result: PaneMoveResult, args: LayoutArgs): string {
 	return parts.join(" · ");
 }
 
-/** The anchored split of a tab move: ` debajo de w1:p1 (0.3)`; empty for the plain form. */
-function beside(args: LayoutArgs): string {
-	const anchor = args.targetPane ? ` ${SIDE[args.direction === "down" ? "down" : "right"]} de ${args.targetPane}` : "";
-	return `${anchor}${args.ratio !== undefined ? ` (${args.ratio})` : ""}`;
+/** The anchored split of a tab move: ` debajo de w1:p1 (0.3)`; empty for the plain form. Says what was sent, ids included. */
+function beside(destination: TabMoveDestination): string {
+	const anchor = destination.target_pane_id ? ` ${SIDE[destination.split]} de ${destination.target_pane_id}` : "";
+	return `${anchor}${destination.ratio !== undefined ? ` (${destination.ratio})` : ""}`;
 }
 
 function quoted(label: string | undefined): string {
@@ -189,7 +190,7 @@ async function swap(client: HerdrClient, args: LayoutArgs, snapshotOf: () => Pro
 	if (!hasDirection && !hasTarget) throw HerdrToolsError.validation("herdr_layout swap", "falta direction (left|right|up|down) o targetPane");
 	if (hasDirection && hasTarget) throw HerdrToolsError.validation("herdr_layout swap", "direction y targetPane a la vez: uno de los dos");
 	const result = hasTarget
-		? await client.swapPane({ sourcePaneId: await paneTarget(args.pane, "swap", snapshotOf), targetPaneId: args.targetPane })
+		? await client.swapPane({ sourcePaneId: await paneTarget(args.pane, "swap", snapshotOf), targetPaneId: await paneTarget(args.targetPane, "swap", snapshotOf) })
 		: await client.swapPane({ paneId: await paneTarget(args.pane, "swap", snapshotOf), direction: requiredDirection(args.direction, ANY_DIRECTIONS, "swap", "direction") as "left" | "right" | "up" | "down" });
 	if (!result.changed) return `pane ${result.sourcePaneId} no intercambiado (${result.reason ?? "sin cambio"})`;
 	return `pane ${result.sourcePaneId} intercambiado con ${result.targetPaneId ?? result.reason ?? "?"}`;

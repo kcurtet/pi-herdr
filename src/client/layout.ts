@@ -8,9 +8,15 @@ import { isRecord, peek, type PaneInfo, type TabInfo, type WorkspaceInfo } from 
 import type { Transport } from "../transport/socket.ts";
 
 /** Where a pane goes (`pane.move.destination`): beside the panes of an existing tab, or into a new tab. */
-export type PaneMoveDestination =
-	| { type: "tab"; tab_id: string; split: "right" | "down"; target_pane_id?: string; ratio?: number }
-	| { type: "new_tab"; workspace_id?: string; label?: string };
+export type PaneMoveDestination = TabMoveDestination | { type: "new_tab"; workspace_id?: string; label?: string };
+export interface TabMoveDestination {
+	type: "tab";
+	tab_id: string;
+	split: "right" | "down";
+	/** Beside this pane of the destination tab (an id: a name is resolved before, by the intent). */
+	target_pane_id?: string;
+	ratio?: number;
+}
 
 /** What `pane_move.move_result` carries (verified live): the pane AS IT IS NOW (a cross-workspace move renumbers it). */
 export interface PaneMoveResult {
