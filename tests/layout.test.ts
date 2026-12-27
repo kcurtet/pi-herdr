@@ -141,6 +141,34 @@ describe("herdr_layout errors", () => {
 		expect(await sent("alpha")).toMatch(/^herdr-tools: herdr_layout — pane\.move: pane_not_found — pane w1:p1: source pane not found; paneles válidos: /);
 	});
 
+	it("a missing targetPane (herdr 0.9.5: `target_pane_not_found`, naming the target) → the line prefixes the target that was sent, never the source", async () => {
+		fake = await startFakeHerdr();
+		fake.on("pane.move", (req) => ({ error: { code: "target_pane_not_found", message: `target pane ${(req.params.destination as { target_pane_id: string }).target_pane_id} not found` } }));
+		const { client, env } = rig(fake);
+		await expect(layout(client, { action: "move", pane: "w1:p2", tab: "w1:t1", targetPane: "w1:p9" }, { env })).rejects.toThrow(
+			"herdr-tools: herdr_layout — pane.move: target_pane_not_found — pane w1:p9: target pane w1:p9 not found; paneles válidos: w1:p1, w1:p2, w2:p1, w2:p2; agentes: alpha (w1:p1), beta (w2:p1), w2:p2 (w2:p2)",
+		);
+		expect(commands(fake).map((c) => c.method)).toEqual(["pane.move"]);
+	});
+
+	it("a targetPane that was an agent name → the line carries the name as sent when no agent has it", async () => {
+		fake = await startFakeHerdr();
+		fake.on("pane.move", () => ({ error: { code: "target_pane_not_found", message: "target pane nobody not found" } }));
+		const { client, env } = rig(fake);
+		await expect(layout(client, { action: "move", pane: "w1:p2", tab: "w1:t1", targetPane: "nobody" }, { env })).rejects.toThrow(
+			"herdr-tools: herdr_layout — pane.move: target_pane_not_found — pane nobody: target pane nobody not found; paneles válidos: w1:p1, w1:p2, w2:p1, w2:p2; agentes: alpha (w1:p1), beta (w2:p1), w2:p2 (w2:p2)",
+		);
+	});
+
+	it("a missing source keeps naming the source even when a targetPane was given too", async () => {
+		fake = await startFakeHerdr();
+		fake.on("pane.move", () => ({ error: { code: "pane_not_found", message: "source pane not found" } }));
+		const { client, env } = rig(fake);
+		await expect(layout(client, { action: "move", pane: "w9:p9", tab: "w1:t1", targetPane: "w1:p1" }, { env })).rejects.toThrow(
+			/^herdr-tools: herdr_layout — pane\.move: pane_not_found — pane w9:p9: source pane not found; paneles válidos: /,
+		);
+	});
+
 	it("a workspace id where a tab is expected → the server's reason plus the valid tabs", async () => {
 		fake = await startFakeHerdr();
 		fake.on("pane.move", (req) => ({

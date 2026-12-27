@@ -273,7 +273,10 @@ async function focus(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
 
 // ---- errors: the server's reason plus the ids of the kind it did not find ----
 
-const NOT_FOUND: Record<string, TargetKind> = { pane_not_found: "pane", tab_not_found: "tab", workspace_not_found: "workspace" };
+/** herdr 0.9.5 answers a missing anchor of a tab move with its own code: `target_pane_not_found`, naming the target. */
+const TARGET_PANE_NOT_FOUND = "target_pane_not_found";
+
+const NOT_FOUND: Record<string, TargetKind> = { pane_not_found: "pane", target_pane_not_found: "pane", tab_not_found: "tab", workspace_not_found: "workspace" };
 
 /**
  * A `*_not_found` from herdr gets the valid ids of the expected kind appended. The snapshot is best effort on
@@ -286,16 +289,20 @@ async function withValidIds(err: unknown, snapshotOf: () => Promise<SessionSnaps
 	if (!kind) return err;
 	try {
 		const snapshot = await snapshotOf();
-		// herdr 0.9.5's `source pane not found` names no id: the line prefixes the one that was sent.
-		return HerdrToolsError.validation("herdr_layout", `${err.method}: ${err.code} — ${kind} ${sentId(kind, args, snapshot)}: ${err.herdrMessage}; ${describeKind(snapshot, kind)}`);
+		// herdr 0.9.5's `source pane not found` names no id: the line prefixes the one that was sent — the target's when
+		// the target is the pane it did not find, the source's (or the tab's, the workspace's) in every other case.
+		const ofTarget = err.code === TARGET_PANE_NOT_FOUND && args.targetPane !== undefined;
+		const given = ofTarget ? args.targetPane : { pane: args.pane, tab: args.tab, workspace: args.workspace }[kind];
+		// Every action validates its target before sending, so one is always there; were none, the server's reason comes back as it is.
+		if (given === undefined) return err;
+		return HerdrToolsError.validation("herdr_layout", `${err.method}: ${err.code} — ${kind} ${sentId(kind, given, snapshot)}: ${err.herdrMessage}; ${describeKind(snapshot, kind)}`);
 	} catch {
 		return err;
 	}
 }
 
 /** The id this call sent for `kind`: an id as given, or the pane a name resolved to (that snapshot is the one already taken). */
-function sentId(kind: TargetKind, args: LayoutArgs, snapshot: SessionSnapshot): string {
-	const given = { pane: args.pane, tab: args.tab, workspace: args.workspace }[kind] ?? "?";
+function sentId(kind: TargetKind, given: string, snapshot: SessionSnapshot): string {
 	if (kind !== "pane" || looksLikePaneId(given)) return given;
 	return snapshot.agents.find((a) => a.name === given)?.pane_id ?? given;
 }
