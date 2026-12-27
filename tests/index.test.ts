@@ -97,6 +97,8 @@ async function until(check: () => boolean): Promise<void> {
 
 /** The snapshot re-reads the lifecycle asked herdr for so far. */
 const snapshotReads = () => fake!.requests.filter((r) => r.method === "session.snapshot").length;
+/** Every method the fake has answered, in order. */
+const methods = (): string[] => fake!.requests.map((r) => r.method);
 /** `setStatus`, then the feed's debounced re-read that takes it as the pane's baseline: an observable condition, never a fixed sleep. */
 async function setStatusRead(paneId: string, status: AgentStatus): Promise<void> {
 	const before = snapshotReads();
@@ -106,10 +108,10 @@ async function setStatusRead(paneId: string, status: AgentStatus): Promise<void>
 /** The panes the open subscriptions carry a status entry for. */
 const subscribedPanes = () => fake!.subscriptions.flat().map((s) => s.pane_id);
 
-const TOOL_NAMES = ["herdr_status", "herdr_read", "herdr_dispatch", "herdr_close", "herdr_open", "herdr_run", "herdr_keys", "herdr_send", "herdr_ask", "herdr_watch", "herdr_unwatch"];
+const TOOL_NAMES = ["herdr_status", "herdr_read", "herdr_dispatch", "herdr_close", "herdr_open", "herdr_launch", "herdr_run", "herdr_keys", "herdr_send", "herdr_ask", "herdr_watch", "herdr_unwatch"];
 
 describe("extension glue", () => {
-	it("registers the eleven tools with $id schemas and model-facing descriptions", () => {
+	it("registers the twelve tools with $id schemas and model-facing descriptions", () => {
 		const f = fakePi();
 		extension(f.pi, { env: {}, ...AGENT });
 		expect([...f.tools.keys()]).toEqual(TOOL_NAMES);
@@ -193,7 +195,7 @@ describe("extension glue", () => {
 		expect(message.display).toBe(true);
 		expect(message.content).toMatch(/^herdr-tools: sin herdr \(HERDR_ENV ausente\)/);
 		expect(options?.triggerTurn).not.toBe(true);
-		expect(f.tools.size).toBe(11);
+		expect(f.tools.size).toBe(12);
 		await expect(f.tools.get("herdr_status")!.execute("c1", {})).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
 		await expect(f.tools.get("herdr_read")!.execute("c2", { target: "alpha" })).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
 		await expect(f.tools.get("herdr_dispatch")!.execute("c3", { task: "x y z" })).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
@@ -399,6 +401,28 @@ describe("extension glue", () => {
 });
 
 describe("extension glue: dispatch lifecycle end to end", () => {
+	it("herdr_launch through the glue: a workspace of its own, the agent working, details carry the ids; herdr_status hints it; herdr_close closes it by name", async () => {
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake);
+		await f.emit("session_start");
+		const tool = f.tools.get("herdr_launch")!;
+		expect(tool.parameters.$id).toBe("HerdrLaunchParams");
+		expect(tool.parameters.required).toBeUndefined();
+		expect(tool.description).toMatch(/workspace/);
+		const result = await tool.execute("call-1", { task: "responde solo OK", cwd: "/tmp" });
+		const text = (result.content as { text: string }[])[0]!.text;
+		expect(text).toMatch(/^Lanzado responde-solo en w\d+:p\d+ \(workspace \w+ "responde-solo"/);
+		expect(result.details).toEqual({ name: "responde-solo", paneId: expect.stringMatching(/^w\d+:p\d+$/), tabId: expect.stringMatching(/^w\d+:t\d+$/), workspaceId: expect.stringMatching(/^w\d+$/), cwd: "/tmp" });
+		expect(methods()).toContain("agent.prompt");
+		// Nothing waits and nothing follows it: no agent.wait, no subscription for it.
+		expect(methods()).not.toContain("agent.wait");
+		const status = await f.tools.get("herdr_status")!.execute("call-2", { scope: (result.details as { paneId: string }).paneId, lines: 0 });
+		expect((status.content as { text: string }[])[0]!.text).toContain("(lanzado por esta sesión)");
+		const closed = await f.tools.get("herdr_close")!.execute("call-3", { targets: [(result.details as { name: string }).name] });
+		expect((closed.content as { text: string }[])[0]!.text).toBe(`responde-solo cerrado (workspace ${(result.details as { workspaceId: string }).workspaceId})`);
+		expect(fake!.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: (result.details as { workspaceId: string }).workspaceId }]);
+	});
+
 	it("tracer bullet: herdr_dispatch in a tab → settled notification with triggerTurn, tab auto-closed; details carry the ids", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);

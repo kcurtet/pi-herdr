@@ -56,3 +56,13 @@ export function taskTrailer(id: Identity): string {
 	const to = identityAddress(id);
 	return `---\n[herdr] Orquestador: ${identityLabel(id)}. Para preguntarle algo sin bloquear a un humano: herdr_ask({to: "${to}"}). Para informar sin esperar respuesta: herdr_send({to: "${to}"}).`;
 }
+
+/**
+ * The same trailer for a launch (#56, D8): in English, the language of the v2 tools, and
+ * closed by the one rule that keeps an answer short. Only for a child that carries the
+ * extension — it names `herdr_ask` and `herdr_send`.
+ */
+export function launchTrailer(id: Identity): string {
+	const to = identityAddress(id);
+	return `---\n[herdr] Orquestador: ${identityLabel(id)} — to ask, herdr_ask({ to: "${to}" }); to report without blocking, herdr_send({ to: "${to}" }). Answer briefly, only the answer.`;
+}

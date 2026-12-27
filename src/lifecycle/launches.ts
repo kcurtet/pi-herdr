@@ -1,0 +1,55 @@
+/**
+ * What this session launched with `herdr_launch` (#56; spec D2, D16): one record per
+ * agent — its name and where it lives. Nothing waits for it, nothing is persisted:
+ * the record lives in memory for the session only, so that `herdr_close` can close
+ * it by name without `force` and `herdr_status` can hint who launched it. After a
+ * resume the agent is still visible in herdr, but no longer "ours".
+ *
+ * Sibling of the owned registry (lifecycle/owned.ts): these records carry an agent
+ * without a lifecycle — nobody follows their status.
+ */
+import type { Topology } from "../herdr-types.ts";
+
+export interface LaunchRecord {
+	/** The agent's name in herdr. */
+	name: string;
+	/** What gets closed: tab_id | pane_id | workspace_id, by topology. */
+	topology: Topology;
+	targetId: string;
+	paneId: string;
+	tabId: string;
+	workspaceId: string;
+	cwd: string;
+	createdAt: number;
+	status: "live" | "closed";
+}
+
+export class LaunchRegistry {
+	private readonly records: LaunchRecord[] = [];
+
+	add(rec: Omit<LaunchRecord, "status">): LaunchRecord {
+		const full: LaunchRecord = { ...rec, status: "live" };
+		this.records.push(full);
+		return full;
+	}
+
+	/**
+	 * The live record `target` names: the agent's name, its pane, or — for a tab or
+	 * workspace launch — anything inside what it created. A pane launch is never matched
+	 * by the tab or workspace that contains it (same rule as an owned opening).
+	 */
+	find(target: string): LaunchRecord | undefined {
+		const live = this.live();
+		const mine = live.find((r) => r.name === target || r.targetId === target || (r.topology === "pane" && r.paneId === target));
+		if (mine) return mine;
+		return live.find((r) => r.topology !== "pane" && (r.tabId === target || r.workspaceId === target || r.paneId === target));
+	}
+
+	live(): LaunchRecord[] {
+		return this.records.filter((r) => r.status === "live");
+	}
+
+	markClosed(rec: LaunchRecord): void {
+		rec.status = "closed";
+	}
+}

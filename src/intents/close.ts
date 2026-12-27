@@ -14,6 +14,7 @@ import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { describeAgents, describeAvailable } from "./format.ts";
 import type { AgentInfo, SessionSnapshot } from "../herdr-types.ts";
 import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
+import type { LaunchRecord, LaunchRegistry } from "../lifecycle/launches.ts";
 import type { OwnedRecord, OwnedRegistry } from "../lifecycle/owned.ts";
 import type { CloseOutcome, DispatchRegistry } from "../lifecycle/registry.ts";
 
@@ -29,9 +30,11 @@ export interface CloseDeps {
 	registry: DispatchRegistry;
 }
 
-/** What `herdr_close` needs: the above plus the openings/runs of this session and where this session's own pane is. */
+/** What `herdr_close` needs: the above plus the openings/runs and the launches of this session, and where this session's own pane is. */
 export interface CloseAllDeps extends CloseDeps {
 	owned: OwnedRegistry;
+	/** What `herdr_launch` started (#56): closed by name without `force`. */
+	launches?: LaunchRegistry;
 	/** This pi's environment: `HERDR_PANE_ID` is never closed (the model would kill itself). */
 	env?: Record<string, string | undefined>;
 }
@@ -135,7 +138,13 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 			lines.push(await closeOwn(client, owned, mine, force, await snapshotOf()));
 			continue;
 		}
-		// 3. Anything else in herdr.
+		// 3. An agent this session launched (#56): closed by name, whatever `force` says.
+		const launched = deps.launches?.find(target);
+		if (launched && deps.launches) {
+			lines.push(await closeLaunched(client, deps.launches, launched));
+			continue;
+		}
+		// 4. Anything else in herdr.
 		const found = findIn(await snapshotOf(), target, deps.env?.HERDR_PANE_ID);
 		if (!found) {
 			lines.push(`${target} no existe — ${listing(await snapshotOf())}`);
@@ -189,6 +198,21 @@ async function closeOwn(client: HerdrClient, owned: OwnedRegistry, rec: OwnedRec
 	}
 	owned.markClosed(rec);
 	return `${rec.targetId} cerrado (${rec.topology} ${rec.targetId})`;
+}
+
+/** A launched agent (#56): its topology is closed without `force` — closing it is what the record is for. */
+async function closeLaunched(client: HerdrClient, launches: LaunchRegistry, rec: LaunchRecord): Promise<string> {
+	try {
+		await closeTopology(client, rec);
+	} catch (err) {
+		if (err instanceof HerdrMethodError && NOT_FOUND.has(err.code)) {
+			launches.markClosed(rec);
+			return `${rec.name} ya no existe en herdr (¿cerrado a mano?) — marcado cerrado`;
+		}
+		return `${rec.name} NO cerrado — ${withoutPrefix(err)}; sigue siendo de esta sesión: reinténtalo`;
+	}
+	launches.markClosed(rec);
+	return `${rec.name} cerrado (${rec.topology} ${rec.targetId})`;
 }
 
 function listing(snapshot: SessionSnapshot): string {

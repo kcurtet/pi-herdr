@@ -1,0 +1,276 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { createClient, type HerdrClient } from "../src/client/herdr.ts";
+import { HerdrToolsError } from "../src/errors.ts";
+import { closeTargets } from "../src/intents/close.ts";
+import { launch, type LaunchEnv } from "../src/intents/launch.ts";
+import { status } from "../src/intents/status.ts";
+import { LaunchRegistry } from "../src/lifecycle/launches.ts";
+import { DispatchRegistry } from "../src/lifecycle/registry.ts";
+import { createLifecycle, type DispatchLifecycle } from "../src/lifecycle/lifecycle.ts";
+import { OwnedRegistry } from "../src/lifecycle/owned.ts";
+import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+
+let fake: FakeHerdr | undefined;
+const tmpDirs: string[] = [];
+afterEach(async () => {
+	await fake?.close();
+	fake = undefined;
+	for (const d of tmpDirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+const IN_HERDR = { HERDR_ENV: "1", HERDR_SOCKET_PATH: "x", HERDR_PANE_ID: "w1:p1", HERDR_WORKSPACE_ID: "w1" };
+
+interface Rig {
+	client: HerdrClient;
+	launches: LaunchRegistry;
+	/** Env the launch intent receives; `env.HERDR_SOCKET_PATH` is set per test. */
+	env: Record<string, string | undefined>;
+	/** Where `selfExtension` points: created by a test that wants the child to carry this extension. */
+	selfDir: string;
+	run(args: Record<string, unknown>): ReturnType<typeof launch>;
+	close(args: { targets?: string[]; force?: boolean }): Promise<string>;
+	status(args?: Record<string, unknown>): Promise<string>;
+}
+
+/** A temporary pi agent dir per rig: no config, no state integration; `selfExtension` points nowhere unless a test creates it. */
+function tmpAgentDir(): { agentDir: string; selfExtension: string } {
+	const base = mkdtempSync(join(tmpdir(), "herdr-launch-"));
+	tmpDirs.push(base);
+	return { agentDir: join(base, "agent"), selfExtension: join(base, "self", "index.ts") };
+}
+
+function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: Partial<Pick<LaunchEnv, "paneReadyWaitMs" | "readyWaitMs" | "promptWaitMs" | "paneReadyRetryMs" | "readyPollMs" | "promptRetryMs">> = {}): Rig {
+	const herdrEnv = { ...IN_HERDR, ...env, HERDR_SOCKET_PATH: server.socketPath };
+	const pi = tmpAgentDir();
+	const client = createClient({ env: herdrEnv });
+	const launches = new LaunchRegistry();
+	const registry = new DispatchRegistry();
+	const owned = new OwnedRegistry();
+	const lifecycle = createLifecycle({ client, registry, emit: () => undefined, settleLines: 20 });
+	const launchEnv = { env: herdrEnv, cwd: "/tmp", launches, ...pi, ...opts };
+	return {
+		client,
+		launches,
+		env: herdrEnv,
+		selfDir: pi.selfExtension,
+		run: (args) => launch(client, args, launchEnv),
+		close: (args) => closeTargets({ client, registry, lifecycle, owned, launches, env: herdrEnv }, args),
+		status: (args) => status(client, args ?? {}, { home: "/home/u", launched: launches.live() }),
+	};
+}
+
+const methods = (server: FakeHerdr): string[] => server.requests.map((r) => r.method);
+/** The self extension, created where the rig says: its mere existence makes the child carry the herdr tools. */
+function withSelfExtension(r: Rig): void {
+	mkdirSync(dirname(r.selfDir), { recursive: true });
+	writeFileSync(r.selfDir, "// extension\n");
+}
+
+describe("herdr_launch: tracer bullet (workspace)", () => {
+	it("workspace.create → agent.start → agent.get (ready) → agent.prompt; nothing waits; the result names the agent and where it lives", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ task: "responde solo OK", cwd: "/tmp" });
+		expect(result).toEqual({
+			name: "responde-solo",
+			paneId: result.paneId,
+			tabId: result.tabId,
+			workspaceId: result.workspaceId,
+			cwd: "/tmp",
+			text: `Lanzado responde-solo en ${result.paneId} (workspace ${result.workspaceId} "${result.name}" · tab ${result.tabId} · cwd /tmp). No espera nada: consulta su estado con herdr_status, lee su salida con herdr_read, ciérralo con herdr_close.`,
+		});
+		expect(methods(fake).slice(0, 6)).toEqual(["ping", "session.snapshot", "workspace.create", "agent.start", "agent.get", "agent.prompt"]);
+		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "responde-solo", focus: false });
+		expect(fake.requests[3]?.params).toEqual({ name: "responde-solo", kind: "pi", pane_id: result.paneId, args: ["--no-skills", "--no-extensions", "--no-context-files"], timeout_ms: 60_000 });
+		expect(fake.requests[4]?.params).toEqual({ target: "responde-solo" });
+		expect(fake.requests[5]?.params).toEqual({ target: "responde-solo", text: "responde solo OK" }); // interactive_ready at once in the default fake
+		expect(r.launches.live()).toEqual([expect.objectContaining({ name: "responde-solo", topology: "workspace", targetId: result.workspaceId, paneId: result.paneId, tabId: result.tabId, workspaceId: result.workspaceId, cwd: "/tmp", status: "live" })]);
+		// The launch does not follow the agent: no subscription, no agent.wait.
+		expect(methods(fake)).not.toContain("events.subscribe");
+		expect(methods(fake)).not.toContain("agent.wait");
+	});
+});
+
+describe("herdr_launch: task optional", () => {
+	it("no task → the agent is started and left idle, nothing is prompted; default name pi", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ cwd: "/tmp" });
+		expect(result.name).toBe("pi");
+		expect(methods(fake)).toEqual(["ping", "session.snapshot", "workspace.create", "agent.start", "agent.get"]);
+		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "pi", focus: false });
+		// Nothing was prompted: no agent.prompt in the whole run, and the text says the agent is idle.
+		expect(methods(fake)).not.toContain("agent.prompt");
+		expect(result.text).toContain("Sin encargo");
+	});
+});
+
+describe("herdr_launch: topologies", () => {
+	it("topology pane → pane.split right of THIS session's pane", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake, { HERDR_PANE_ID: "w1:p2" });
+		const result = await r.run({ task: "pane test", topology: "pane" });
+		expect(methods(fake)[2]).toBe("pane.split");
+		expect(fake.requests[2]?.params).toEqual({ direction: "right", cwd: "/tmp", target_pane_id: "w1:p2", focus: false });
+		expect(r.launches.live()[0]).toMatchObject({ topology: "pane", targetId: result.paneId, paneId: result.paneId });
+	});
+
+	it("topology tab → tab.create in THIS session's workspace, labelled with the agent's name", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ task: "tab test", topology: "tab" });
+		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "tab-test", workspace_id: "w1", focus: false });
+		expect(r.launches.live()[0]).toMatchObject({ topology: "tab", targetId: result.tabId, workspaceId: "w1" });
+	});
+
+	it("topology tab without HERDR_WORKSPACE_ID → error before any effect", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake, { HERDR_WORKSPACE_ID: undefined });
+		await expect(r.run({ task: "x", topology: "tab" })).rejects.toThrow(HerdrToolsError);
+		expect(methods(fake)).toEqual([]);
+	});
+
+	it("topology pane without HERDR_PANE_ID → error before any effect", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake, { HERDR_PANE_ID: undefined });
+		await expect(r.run({ task: "x", topology: "pane" })).rejects.toThrow(/HERDR_PANE_ID ausente/);
+		expect(methods(fake)).toEqual([]);
+	});
+});
+
+describe("herdr_launch: names", () => {
+	it("a slug of the task is the default name (v1's rule: first words, no stopwords)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ task: "Revisa el modulo de nombres", cwd: "/tmp" });
+		expect(result.name).toBe("revisa-modulo-nombres");
+	});
+
+	it("the default name gets -2…-99 against a LIVE agent with that name", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const first = await r.run({ task: "responde solo OK", cwd: "/tmp" });
+		// A second launch with the same task: the first agent is live → suffix.
+		const second = await r.run({ task: "responde solo OK", cwd: "/tmp" });
+		expect(first.name).toBe("responde-solo");
+		expect(second.name).toBe("responde-solo-2");
+		expect(fake.requests.filter((q) => q.method === "workspace.create").map((q) => q.params.label)).toEqual(["responde-solo", "responde-solo-2"]);
+	});
+
+	it("no task → pi; a live pi → pi-2", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		expect((await r.run({ cwd: "/tmp" })).name).toBe("pi");
+		expect((await r.run({ cwd: "/tmp" })).name).toBe("pi-2");
+	});
+
+	it("an explicit name that collides with a live agent → error suggesting -2, nothing created", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		// `alpha` is live in the fake's snapshot: the error suggests the suffix and nothing is created.
+		await expect(r.run({ name: "alpha", task: "otra vez", cwd: "/tmp" })).rejects.toThrow(/herdr_launch name "alpha" — ya existe un agente vivo con ese nombre; prueba "alpha-2"/);
+		expect(methods(fake)).toEqual(["ping", "session.snapshot"]);
+	});
+
+	it("an invalid name → error before any effect", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await expect(r.run({ name: "Bad Name", cwd: "/tmp" })).rejects.toThrow(/herdr_launch name "Bad Name" — inválido/);
+		expect(methods(fake)).toEqual([]);
+	});
+
+	it("the default name never takes a name this session launched and is still live", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await r.run({ name: "gamma", cwd: "/tmp" });
+		expect((await r.run({ task: "gamma", cwd: "/tmp" })).name).toBe("gamma-2");
+	});
+});
+
+describe("herdr_launch: pi knobs", () => {
+	it("kind claude + model → error naming the param, zero herdr requests", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await expect(r.run({ task: "x", kind: "claude", model: "opus" })).rejects.toThrow(/herdr_launch model — solo aplican a kind "pi" \(pedido: "claude"\)/);
+		expect(methods(fake)).toEqual([]);
+	});
+
+	it("kind claude → started with no pi args", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await r.run({ task: "x", kind: "claude" });
+		expect(fake.requests.find((q) => q.method === "agent.start")?.params).toMatchObject({ kind: "claude", args: [] });
+	});
+
+	it("tier fast → the tier's argv", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await r.run({ task: "x", tier: "fast" });
+		const args = (fake.requests.find((q) => q.method === "agent.start")?.params.args as string[]).join(" ");
+		expect(args).toContain("--thinking low");
+	},
+	);
+});
+
+describe("herdr_launch: rollback", () => {
+	it("agent.start fails → the workspace is closed, nothing stays, the error names the step and herdr's reason", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.failOnce("agent.start", { code: "agent_start_failed", message: "binario de pi no encontrado" });
+		await expect(r.run({ task: "x", cwd: "/tmp" })).rejects.toThrow(/herdr_launch rollback \(workspace [^)]+\) — herdr agent.start: agent_start_failed — binario de pi no encontrado; workspace [^,]+ cerrado/);
+		expect(fake.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: expect.any(String) }]);
+		expect(r.launches.live()).toEqual([]);
+	});
+
+	it("agent.prompt fails → the agent's workspace is closed too", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.failOnce("agent.prompt", { code: "agent_prompt_failed", message: "prompt rechazado" });
+		await expect(r.run({ task: "x", cwd: "/tmp" })).rejects.toThrow(/agent.prompt: agent_prompt_failed — prompt rechazado/);
+		expect(methods(fake)).toContain("workspace.close");
+		expect(r.launches.live()).toEqual([]);
+	});
+});
+
+describe("herdr_launch: close and status hints", () => {
+	it("herdr_close by name closes it without force; a second close says it no longer exists", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const { name, workspaceId } = await r.run({ task: "x", cwd: "/tmp" });
+		expect(await r.close({ targets: [name] })).toBe(`${name} cerrado (workspace ${workspaceId})`);
+		expect(r.launches.live()).toEqual([]);
+		expect(fake.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: workspaceId }]);
+	});
+
+	it("herdr_status marks it as launched by this session", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const { name, paneId } = await r.run({ task: "x", cwd: "/tmp" });
+		const text = await r.status({ scope: paneId, lines: 0 });
+		expect(text).toContain(`● ${name} pi ${paneId} idle`);
+		expect(text).toContain("(lanzado por esta sesión)");
+	});
+});
+
+describe("herdr_launch: trailer", () => {
+	it("the child carries this extension → the task gets the mailbox trailer, addressed to the orchestrator by name", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		withSelfExtension(r);
+		await r.run({ task: "x", cwd: "/tmp" });
+		const text = fake.requests.find((q) => q.method === "agent.prompt")?.params.text as string;
+		// The fake's snapshot names this session's agent (w1:p1) `alpha`: the trailer addresses it by name.
+		expect(text).toBe(`x\n\n---\n[herdr] Orquestador: alpha — to ask, herdr_ask({ to: "alpha" }); to report without blocking, herdr_send({ to: "alpha" }). Answer briefly, only the answer.`);
+	});
+
+	it("extensions: true → nothing is injected, so no trailer", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		withSelfExtension(r);
+		await r.run({ task: "x", extensions: true });
+		expect((fake.requests.find((q) => q.method === "agent.prompt")?.params.text as string).startsWith("x\n\n---")).toBe(false);
+	});
+});

@@ -339,12 +339,12 @@ function parseKind(value: unknown): string {
 	return value.trim() || DEFAULT_KIND;
 }
 
-function assertNoPiFlags(args: DispatchArgs, kind: string): void {
+export function assertNoPiFlags(args: Partial<Record<(typeof PI_FLAG_KEYS)[number], unknown>>, kind: string, what = "herdr_dispatch"): void {
 	const present = PI_FLAG_KEYS.filter((key) => args[key] !== undefined);
 	if (present.length === 0) return;
 	if (kind !== DEFAULT_KIND) {
 		throw HerdrToolsError.validation(
-			`herdr_dispatch ${present.join("/")}`,
+			`${what} ${present.join("/")}`,
 			`solo aplican a kind "pi" (pedido: "${kind}"): son flags de la CLI de pi. Quita esos params o usa kind pi`,
 		);
 	}
