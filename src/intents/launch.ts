@@ -165,7 +165,7 @@ function resolveName({ plan, snapshot, env, tool }: NameCommand): string {
  * is created — so a concurrent launch never takes the same name.
  */
 export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchEnv): Promise<LaunchResult> {
-	const { name, created, plan, record, text } = await launchWithoutPrompt({ client, args, env, tool: "herdr_launch" });
+	const { name, created, plan, record, text } = await launchWithoutPrompt({ client, args, env });
 	let blocked = false;
 	if (text) {
 		try {

@@ -205,7 +205,7 @@ describe("herdr_delegate: pi-monitor", () => {
 		const r = rig(fake);
 		r.refuseNext("description: missing");
 		const result = await r.run({ tasks: [{ task: "one" }, { task: "two" }] });
-		expect(result.entries[0]).toEqual({ index: 0, error: expect.stringMatching(/^herdr_delegate rollback \(workspace \S+ · one\) — herdr_delegate job — el job de asentamiento no arrancó — Validation failed for tool "monitor": description: missing; workspace \S+ · one cerrado$/) });
+		expect(result.entries[0]).toEqual({ index: 0, error: expect.stringMatching(/^herdr_delegate rollback \(workspace \S+ · one\) — herdr_delegate tasks\[0\] — el job de asentamiento no arrancó: Validation failed for tool "monitor": description: missing; workspace \S+ · one cerrado$/) });
 		expect(result.entries[1]).toMatchObject({ index: 1, name: "two", taskId: "mon-1" });
 		expect(fake.requests.filter((q) => q.method === "workspace.close")).toHaveLength(1);
 		expect(r.launches.live().map((l) => l.name)).toEqual(["two"]);
@@ -217,10 +217,21 @@ describe("herdr_delegate: pi-monitor", () => {
 		const result = await r.run({ tasks: [{ task: "one" }] }, { startJob: async () => ({ isError: false, text: "", taskId: undefined }) });
 		expect(result.entries[0]).toEqual({
 			index: 0,
-			error: expect.stringMatching(/^herdr_delegate rollback \(workspace \S+ · one\) — herdr_delegate job — el job de asentamiento no arrancó — pi-monitor no devolvió taskId; workspace \S+ · one cerrado$/),
+			error: expect.stringMatching(/^herdr_delegate rollback \(workspace \S+ · one\) — herdr_delegate tasks\[0\] — el job de asentamiento no arrancó: pi-monitor no devolvió taskId; workspace \S+ · one cerrado$/),
 		});
 		expect(r.launches.live()).toEqual([]);
 		expect(methods(fake).filter((m) => m === "workspace.close")).toHaveLength(1);
+	});
+
+	it("the job answers isError without text → the reason is that, not a missing taskId", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ tasks: [{ task: "one" }] }, { startJob: async () => ({ isError: true, text: "  ", taskId: undefined }) });
+		expect(result.entries[0]).toEqual({
+			index: 0,
+			error: expect.stringMatching(/^herdr_delegate rollback \(workspace \S+ · one\) — herdr_delegate tasks\[0\] — el job de asentamiento no arrancó: pi-monitor devolvió isError sin texto; workspace \S+ · one cerrado$/),
+		});
+		expect(r.launches.live()).toEqual([]);
 	});
 });
 

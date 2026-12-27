@@ -152,8 +152,8 @@ async function delegateOne({ client, item, index, env, seam, opts }: ItemCommand
 		const job = settleJob({ name: prepared.name, paneId: prepared.created.paneId, tabId: prepared.created.tabId, cwd: prepared.plan.cwd, task: prepared.text, topology: prepared.plan.topology, herdrBin: opts.herdrBin, pollMs: opts.pollMs });
 		const started = await seam.startJob(job.monitorArgs);
 		if (started.isError || !started.taskId) {
-			const reason = started.text.trim() || (started.taskId ? "pi-monitor devolvió isError sin texto" : "pi-monitor no devolvió taskId");
-			throw HerdrToolsError.validation("herdr_delegate job", `el job de asentamiento no arrancó — ${reason}`);
+			const reason = started.text.trim() || (started.isError ? "pi-monitor devolvió isError sin texto" : "pi-monitor no devolvió taskId");
+			throw HerdrToolsError.validation(`herdr_delegate tasks[${index}]`, `el job de asentamiento no arrancó: ${reason}`);
 		}
 		return { index, name: prepared.name, ...prepared.created, cwd: prepared.plan.cwd, taskId: started.taskId };
 	} catch (cause) {
