@@ -3,6 +3,7 @@
  * and their closes. Every result is checked on its `type` like the reads.
  * `focus:false` always: the orchestrator never steals the human's focus.
  */
+import type { HerdrClient } from "./herdr.ts";
 import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
 import { isRecord, peek, type Topology } from "../herdr-types.ts";
 import type { Transport } from "../transport/socket.ts";
@@ -71,6 +72,20 @@ export async function createWorkspace(transport: Transport, opts: CreateWorkspac
 		throw HerdrToolsError.validation("herdr workspace.create", `respuesta malformada (esperado workspace_created.workspace + tab + root_pane): ${peek(result)}`);
 	}
 	return { ...idsOf(result.root_pane, result.tab), workspaceId: requiredString(result.workspace, "workspace_id", "workspace.create") };
+}
+
+/**
+ * tab → in THIS session's workspace; pane → split of THIS session's pane; workspace → a new one
+ * labelled with the agent's name. What `herdr_dispatch` and `herdr_launch` (#56) create without a worktree.
+ */
+export async function createTopology(
+	client: Pick<HerdrClient, "splitPane" | "createTab" | "createWorkspace">,
+	plan: { cwd: string; topology: Topology },
+	opts: { name: string; env: Record<string, string | undefined> },
+): Promise<CreatedTopology> {
+	if (plan.topology === "pane") return client.splitPane({ cwd: plan.cwd, targetPaneId: opts.env.HERDR_PANE_ID ?? "" });
+	if (plan.topology === "workspace") return client.createWorkspace({ cwd: plan.cwd, label: opts.name });
+	return client.createTab({ cwd: plan.cwd, label: opts.name, workspaceId: opts.env.HERDR_WORKSPACE_ID ?? "" });
 }
 
 /** The client's three closes behind one name (a dispatch record is a `TopologyTarget`). */

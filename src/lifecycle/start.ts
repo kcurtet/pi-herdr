@@ -51,7 +51,7 @@ export async function startSession(deps: SessionStartDeps): Promise<void> {
 		const tail = orphans.length > 0 ? ` Despachos de esta sesión que quedan vivos SIN vigilar: ${orphans.join(", ")} — ciérralos con herdr_close cuando herdr responda.` : "";
 		notice(
 			unavailable ? "unavailable" : "error",
-			(unavailable ? `${err.message} — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_run, herdr_keys, herdr_send y herdr_ask devolverán este error.` : `herdr-tools: extensión con problemas al contactar herdr — ${withoutPrefix(err)}`) + tail,
+			(unavailable ? `${err.message} — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_layout, herdr_launch, herdr_run, herdr_keys, herdr_send y herdr_ask devolverán este error.` : `herdr-tools: extensión con problemas al contactar herdr — ${withoutPrefix(err)}`) + tail,
 		);
 		return;
 	}

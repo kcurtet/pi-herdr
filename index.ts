@@ -56,6 +56,7 @@ import { sendKeys } from "./src/intents/keys.ts";
 import { ASK_LINES, ASK_TIMEOUT_MAX_MS, ASK_TIMEOUT_MS, ask } from "./src/intents/ask.ts";
 import { send } from "./src/intents/send.ts";
 import { openPanel } from "./src/intents/open.ts";
+import { launch } from "./src/intents/launch.ts";
 import { runCommand } from "./src/intents/run.ts";
 import { layout } from "./src/intents/layout.ts";
 import { dispatch, type DispatchResult } from "./src/intents/dispatch.ts";
@@ -69,6 +70,7 @@ import { cleanupWorktree } from "./src/lifecycle/worktree.ts";
 import { gitRunner } from "./src/lifecycle/git.ts";
 import { DISPATCH_CLOSE_TYPE, DISPATCH_RECORD_TYPE } from "./src/lifecycle/persist.ts";
 import { OwnedRegistry } from "./src/lifecycle/owned.ts";
+import { LaunchRegistry } from "./src/lifecycle/launches.ts";
 import { type CloseOutcome, type DispatchRecord, DispatchRegistry } from "./src/lifecycle/registry.ts";
 import { startSession } from "./src/lifecycle/start.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription } from "./src/state/feed.ts";
@@ -107,34 +109,72 @@ const ReadParams = Type.Object(
 	{ $id: "HerdrReadParams" },
 );
 
+/**
+ * What both `herdr_dispatch` and `herdr_launch` (#56) take with the same meaning: the task and its
+ * file, where the agent works, and the pi CLI flags (#39) with their tiers. Each tool spreads them
+ * and overrides its own: the task (optional for a launch), the name, the topology and the tier text
+ * (R3: a launch has the builtin tiers only — it does not read herdr-tools.json).
+ */
+const AGENT_PARAMS = {
+	task: Type.Optional(
+		Type.String({
+			description:
+				"Texto del encargo. Excluyente con taskRef salvo que quieras ambas: entonces taskRef es el encargo y task son las «notas de esta vez» que se añaden al final.",
+		}),
+	),
+	taskRef: Type.Optional(
+		Type.String({ description: "Path a un fichero de encargo reutilizable (~/… se expande; relativo a TU cwd). Su contenido ES el encargo; opcionalmente task añade notas." }),
+	),
+	cwd: Type.Optional(Type.String({ description: "Directorio de trabajo del agente (default: tu cwd)." })),
+	kind: Type.Optional(Type.String({ description: "Tipo de agente (default pi). Con kind ≠ pi, los flags de la CLI de pi son error." })),
+	skills: Type.Optional(
+		Type.Union([Type.Boolean(), Type.Array(Type.String(), { minItems: 1 })], {
+			description:
+				"Solo kind pi. false (default): `--no-skills`. true: pi hereda sus skills nativamente. Lista de nombres o paths: solo esas (`--no-skills --skill …`), resueltas a paths ANTES de crear nada (un nombre inexistente es error).",
+		}),
+	),
+	extensions: Type.Optional(
+		Type.Union([Type.Boolean(), Type.Array(Type.String(), { minItems: 1 })], {
+			description:
+				"Solo kind pi. false (default): `--no-extensions`. true: pi hereda sus extensiones. Lista de nombres, `owner/repo` o paths: solo esas. Con false o lista siempre se inyectan la integración de estado de herdr y esta misma extensión: el hijo puede usar las tools herdr.",
+		}),
+	),
+	contextFiles: Type.Optional(
+		Type.Boolean({ description: "Solo kind pi. false (default): `--no-context-files` (el encargo lleva el contexto). true: pi descubre AGENTS.md/CLAUDE.md nativamente." }),
+	),
+	appendSystemPrompt: Type.Optional(
+		Type.String({ description: "Solo kind pi. Texto o path que pi añade al system prompt del agente (`--append-system-prompt`; si el path existe, su contenido)." }),
+	),
+	tier: Type.Optional(
+		Type.Union([Type.Literal("frontier"), Type.Literal("standard"), Type.Literal("fast")], {
+			description:
+				"Solo kind pi. Nivel del agente: frontier = thinking high (arquitectura, research), standard = sin flags (ejecución), fast = thinking low (tareas mecánicas). El model/thinking de cada tier se configura en herdr-tools.json (`/herdr`); `model`/`thinking` explícitos ganan campo a campo.",
+		}),
+	),
+	model: Type.Optional(Type.String({ description: "Solo kind pi. `provider/id` explícito (gana al model del tier)." })),
+	thinking: Type.Optional(
+		Type.Union(
+			[Type.Literal("off"), Type.Literal("minimal"), Type.Literal("low"), Type.Literal("medium"), Type.Literal("high"), Type.Literal("xhigh"), Type.Literal("max")],
+			{ description: "Solo kind pi. Nivel de thinking explícito (gana al thinking del tier)." },
+		),
+	),
+};
+
 const DispatchParams = Type.Object(
 	{
-		task: Type.Optional(
-			Type.String({
-				description:
-					"Texto del encargo. Excluyente con taskRef salvo que quieras ambas: entonces taskRef es el encargo y task son las «notas de esta vez» que se añaden al final.",
-			}),
-		),
-		taskRef: Type.Optional(
-			Type.String({
-				description:
-					"Path a un fichero de encargo reutilizable (~/… se expande; relativo a TU cwd). Su contenido ES el encargo; opcionalmente task añade notas. Excluyente con task.",
-			}),
-		),
+		...AGENT_PARAMS,
 		name: Type.Optional(
 			Type.String({
 				description:
 					"Nombre del agente (^[a-z][a-z0-9_-]{0,31}$). Por defecto un slug de la task con sufijo anti-colisión (-2…-99). Si un nombre explícito colisiona con un agente vivo, error (te sugiere -2).",
 			}),
 		),
-		cwd: Type.Optional(Type.String({ description: "Directorio de trabajo del agente (default: tu cwd)." })),
 		topology: Type.Optional(
 			Type.Union([Type.Literal("tab"), Type.Literal("pane"), Type.Literal("workspace")], {
 				description:
 					"Dónde vive: tab (default; tab nueva en la workspace de esta sesión) | pane (split a la derecha del panel de esta sesión) | workspace (workspace nueva con label = name).",
 			}),
 		),
-		kind: Type.Optional(Type.String({ description: "Tipo de agente (default pi). Con kind ≠ pi, los flags de la CLI de pi son error." })),
 		keepOpen: Type.Optional(
 			Type.Boolean({
 				description:
@@ -152,39 +192,6 @@ const DispatchParams = Type.Object(
 				description:
 					'Solo con worktree. Comando de preparación que corre en el panel del worktree ANTES de arrancar el agente. Omitido o "auto": se detecta por lockfile en la raíz del repo (pnpm-lock.yaml → pnpm install --frozen-lockfile, bun.lock/bun.lockb → bun install, yarn.lock → yarn install --immutable, uv.lock → uv sync --locked, package-lock.json → npm ci); sin lockfile conocido, error. "none": sin setup. Cualquier otro texto: comando literal, UNA línea que se teclea tal cual en el shell interactivo del usuario de ese panel (fish, bash, zsh…) y solo su FINAL certifica el fin (p. ej. `npm ci && npm run build`): sin `;` (un comando anterior podría fallar y dar OK igual), sin empezar por `#` (comentario) y sin comillas sin cerrar. Máximo 10 min; los setups de despachos concurrentes van uno tras otro.',
 			}),
-		),
-		skills: Type.Optional(
-			Type.Union([Type.Boolean(), Type.Array(Type.String(), { minItems: 1 })], {
-				description:
-					"Solo kind pi. false (default): `--no-skills`. true: pi hereda sus skills nativamente. Lista de nombres o paths: solo esas (`--no-skills --skill …`), resueltas a paths ANTES de crear nada (un nombre inexistente es error).",
-			}),
-		),
-		extensions: Type.Optional(
-			Type.Union([Type.Boolean(), Type.Array(Type.String(), { minItems: 1 })], {
-				description:
-					"Solo kind pi. false (default): `--no-extensions`. true: pi hereda sus extensiones. Lista de nombres, `owner/repo` o paths: solo esas. Con false o lista siempre se inyectan la integración de estado de herdr y esta misma extensión: el hijo puede usar las tools herdr.",
-			}),
-		),
-		contextFiles: Type.Optional(
-			Type.Boolean({
-				description: "Solo kind pi. false (default): `--no-context-files` (el encargo lleva el contexto). true: pi descubre AGENTS.md/CLAUDE.md nativamente.",
-			}),
-		),
-		appendSystemPrompt: Type.Optional(
-			Type.String({ description: "Solo kind pi. Texto o path que pi añade al system prompt del agente (`--append-system-prompt`; si el path existe, su contenido)." }),
-		),
-		tier: Type.Optional(
-			Type.Union([Type.Literal("frontier"), Type.Literal("standard"), Type.Literal("fast")], {
-				description:
-					"Solo kind pi. Nivel del agente: frontier = thinking high (arquitectura, research), standard = sin flags (ejecución), fast = thinking low (tareas mecánicas). El model/thinking de cada tier se configura en herdr-tools.json (`/herdr`); `model`/`thinking` explícitos ganan campo a campo.",
-			}),
-		),
-		model: Type.Optional(Type.String({ description: "Solo kind pi. `provider/id` explícito (gana al model del tier)." })),
-		thinking: Type.Optional(
-			Type.Union(
-				[Type.Literal("off"), Type.Literal("minimal"), Type.Literal("low"), Type.Literal("medium"), Type.Literal("high"), Type.Literal("xhigh"), Type.Literal("max")],
-				{ description: "Solo kind pi. Nivel de thinking explícito (gana al thinking del tier)." },
-			),
 		),
 	},
 	{ $id: "HerdrDispatchParams" },
@@ -230,6 +237,38 @@ const LayoutParams = Type.Object(
 		cwd: Type.Optional(Type.String({ description: "split: cwd del pane nuevo (default: el del pane partido)." })),
 	},
 	{ $id: "HerdrLayoutParams" },
+);
+
+/** `herdr_launch` (#56): the shared params, with its own task (optional), name, topology (default: workspace) and tier text (R3: builtin tiers only). */
+const LaunchParams = Type.Object(
+	{
+		...AGENT_PARAMS,
+		task: Type.Optional(
+			Type.String({
+				description:
+					"Texto del encargo. Excluyente con taskRef salvo que quieras ambas: entonces taskRef es el encargo y task son las «notas de esta vez» que se añaden al final. Sin encargo el agente arranca idle.",
+			}),
+		),
+		name: Type.Optional(
+			Type.String({
+				description:
+					"Nombre del agente (^[a-z][a-z0-9_-]{0,31}$). Por defecto un slug de la task; sin task, `pi`. Un nombre explícito que colisiona con un agente vivo da error y te sugiere -2.",
+			}),
+		),
+		topology: Type.Optional(
+			Type.Union([Type.Literal("workspace"), Type.Literal("tab"), Type.Literal("pane")], {
+				description:
+					"workspace (default; workspace nueva con label = nombre del agente) | tab (tab nueva en la workspace de esta sesión) | pane (split a la derecha del panel de esta sesión).",
+			}),
+		),
+		tier: Type.Optional(
+			Type.Union([Type.Literal("frontier"), Type.Literal("standard"), Type.Literal("fast")], {
+				description:
+					"Solo kind pi. Nivel del agente: frontier = thinking high (arquitectura, research), standard = sin flags (ejecución), fast = thinking low (tareas mecánicas). Tiers builtin solamente — herdr_launch no lee herdr-tools.json; `model`/`thinking` explícitos ganan campo a campo.",
+			}),
+		),
+	},
+	{ $id: "HerdrLaunchParams" },
 );
 
 const RunParams = Type.Object(
@@ -375,6 +414,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	// failure must not fail the dispatch or the close it describes — reported, that is all.
 	// Panes without an agent that this session opened (#37): herdr_open's and herdr_run's own. Memory only.
 	const owned = new OwnedRegistry();
+	// Agents this session launched with herdr_launch (#56): nothing waits for them, nothing is persisted. Memory only.
+	const launches = new LaunchRegistry();
 	const registry = new DispatchRegistry({
 		appendOpened: (record) => persist(DISPATCH_RECORD_TYPE, record),
 		appendClosed: (agent) => persist(DISPATCH_CLOSE_TYPE, { agent }),
@@ -497,7 +538,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
 		parameters: StatusParams,
 		async execute(_id, params) {
-			const text = await status(client, params, { home, watches: lifecycle.watches(), owned: owned.live() });
+			const text = await status(client, params, { home, watches: lifecycle.watches(), owned: owned.live(), launched: launches.live() });
 			await rearmFeed();
 			return { content: [{ type: "text", text }], details: { scope: params.scope ?? null, lines: params.lines ?? STATUS_DEFAULT_LINES } };
 		},
@@ -555,7 +596,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
 		parameters: CloseParams,
 		async execute(_id, params) {
-			const text = await closeTargets({ client, lifecycle, registry, owned, env }, params);
+			const text = await closeTargets({ client, lifecycle, registry, owned, launches, env }, params);
 			await rearmFeed();
 			return { content: [{ type: "text", text }], details: { targets: params.targets, force: params.force === true } };
 		},
@@ -595,6 +636,24 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			const result = await layout(client, params, { env });
 			await rearmFeed();
 			return { content: [{ type: "text", text: result.text }], details: { action: result.action } };
+		},
+	});
+
+	pi.registerTool({
+		name: "herdr_launch",
+		label: "Herdr Launch",
+		description:
+			"Lanza un agente en herdr en UNA llamada y vuelve enseguida: no espera nada, no lo cierra luego, no persiste nada. " +
+			"Sin encargo (ni task ni taskRef) el agente arranca idle. Default: workspace nueva con label = nombre del agente (slug de la task; sin task, pi); también tab o pane (split a la derecha del tuyo). " +
+			"Devuelve sus ids (name, paneId, tabId, workspaceId, cwd) y `blocked`: true cuando herdr rechazó el encargo con agent_blocked — nada se envió y el agente se queda, esperando a un humano en su panel. Si un paso falla, se deshace lo creado y el error nombra el paso y el motivo de herdr. " +
+			"Lo lanzado queda en memoria de esta sesión: herdr_close lo cierra por nombre sin force y herdr_status lo marca (lanzado por esta sesión).",
+		promptSnippet: "lanzar un agente en herdr sin esperar (workspace propia, sin encargo si quieres)",
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+		parameters: LaunchParams,
+		async execute(_id, params) {
+			const result = await launch(client, params, { env, cwd, agentDir, selfExtension, launches, registry });
+			await rearmFeed();
+			return { content: [{ type: "text", text: result.text }], details: { name: result.name, paneId: result.paneId, tabId: result.tabId, workspaceId: result.workspaceId, cwd: result.cwd, blocked: result.blocked } };
 		},
 	});
 

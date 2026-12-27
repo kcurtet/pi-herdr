@@ -26,12 +26,12 @@ export interface TaskEnv {
 	home?: string;
 }
 
-export function effectiveTask(input: TaskInput, env: TaskEnv): string {
+export function effectiveTask(input: TaskInput, env: TaskEnv, what = "herdr_dispatch"): string {
 	const cwd = env.cwd;
 	const notes = input.task?.trim();
 	const ref = input.taskRef?.trim();
 	if (!ref && !notes) {
-		throw HerdrToolsError.validation("herdr_dispatch task", "hace falta `task` (texto del encargo) o `taskRef` (path al fichero del encargo)");
+		throw HerdrToolsError.validation(`${what} task`, "hace falta `task` (texto del encargo) o `taskRef` (path al fichero del encargo)");
 	}
 	// "" or whitespace = no ref (a task alone is a valid input; resolve(cwd, "") would be EISDIR)
 	if (!ref) return notes as string;
@@ -42,9 +42,9 @@ export function effectiveTask(input: TaskInput, env: TaskEnv): string {
 	try {
 		base = readFileSync(path, "utf8").trim();
 	} catch (err) {
-		throw HerdrToolsError.validation("herdr_dispatch taskRef", `ilegible (${path}): ${err instanceof Error ? err.message : String(err)}`);
+		throw HerdrToolsError.validation(`${what} taskRef`, `ilegible (${path}): ${err instanceof Error ? err.message : String(err)}`);
 	}
-	if (!base) throw HerdrToolsError.validation("herdr_dispatch taskRef", `vacío (${path}) — el encargo no puede quedar vacío`);
+	if (!base) throw HerdrToolsError.validation(`${what} taskRef`, `vacío (${path}) — el encargo no puede quedar vacío`);
 	return notes ? `${base}${NOTES_HEADER}${notes}` : base;
 }
 
@@ -55,13 +55,13 @@ export function taskTitle(task: string): string {
 	return (task.split("\n").find((l) => l.trim() !== "") ?? "").trim().slice(0, TITLE_MAX_CHARS);
 }
 
-/** The agent's working directory must exist before anything is created in it. */
-export function assertDirectory(cwd: string): void {
+/** The agent's working directory must exist before anything is created in it. `what` labels the error (the tool that asked). */
+export function assertDirectory(cwd: string, what = "herdr_dispatch"): void {
 	let ok = false;
 	try {
 		ok = statSync(cwd).isDirectory();
 	} catch {
 		ok = false;
 	}
-	if (!ok) throw HerdrToolsError.validation("herdr_dispatch cwd", `${cwd} no es un directorio existente`);
+	if (!ok) throw HerdrToolsError.validation(`${what} cwd`, `${cwd} no es un directorio existente`);
 }

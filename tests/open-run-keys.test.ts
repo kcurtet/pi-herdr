@@ -9,6 +9,7 @@ import { status } from "../src/intents/status.ts";
 import { sampleSnapshot } from "./fake-herdr.ts";
 import { DispatchRegistry } from "../src/lifecycle/registry.ts";
 import { OwnedRegistry } from "../src/lifecycle/owned.ts";
+import { LaunchRegistry } from "../src/lifecycle/launches.ts";
 import { isRecord, type AgentInfo } from "../src/herdr-types.ts";
 import { CHROME_READ, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 
@@ -51,7 +52,7 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}): R
 		open: (args) => openPanel(client, args, { env: herdrEnv, cwd: "/tmp", owned }),
 		run: (args) => runCommand(client, args, { env: herdrEnv, cwd: "/tmp", owned, now }),
 		keys: (args) => sendKeys(client, args, { env: herdrEnv }),
-		close: (args) => closeTargets({ client, lifecycle, registry, owned, env: herdrEnv }, args),
+		close: (args) => closeTargets({ client, lifecycle, registry, owned, launches: new LaunchRegistry(), env: herdrEnv }, args),
 		setClock: (startMs, tickMs) => {
 			clock.now = startMs;
 			clock.tick = tickMs;

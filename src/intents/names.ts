@@ -68,10 +68,10 @@ export interface NameInput {
 }
 
 /** herdr's rule, checked before anything is created. Returns the name for chaining. */
-export function assertValidName(name: string): string {
+export function assertValidName(name: string, what = `herdr_dispatch name "${name}"`): string {
 	if (!AGENT_NAME_RE.test(name)) {
 		throw HerdrToolsError.validation(
-			`herdr_dispatch name "${name}"`,
+			what,
 			`inválido (debe de cumplir ^[a-z][a-z0-9_-]{0,31}$: minúsculas, dígitos, - y _, empieza por letra, máx ${AGENT_NAME_MAX_LEN} chars)`,
 		);
 	}
@@ -92,10 +92,18 @@ export function resolveAgentName(input: NameInput): string {
 		return name;
 	}
 	const base = slugify(input.task) || `task-${input.taskId}`;
+	return freeName(base, input.taken, `herdr_dispatch name "${base}"`);
+}
+
+/**
+ * The first free name among `base` and `-2`..`-99`; the error names `what` and asks for an explicit name.
+ * Shared by dispatch and launch (#56): both suffix the same way against the live names.
+ */
+export function freeName(base: string, taken: Set<string>, what: string): string {
 	for (const candidate of [base, ...suffixCandidates(base)]) {
-		if (!input.taken.has(candidate)) return candidate;
+		if (!taken.has(candidate)) return candidate;
 	}
-	throw HerdrToolsError.validation(`herdr_dispatch name "${base}"`, `sin nombre libre tras ${MAX_SUFFIX - 1} colisiones; pasa un \`name\` explícito`);
+	throw HerdrToolsError.validation(what, `sin nombre libre tras ${MAX_SUFFIX - 1} colisiones; pasa un \`name\` explícito`);
 }
 
 function suffixCandidates(base: string): string[] {
