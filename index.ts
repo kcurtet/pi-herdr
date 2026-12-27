@@ -484,7 +484,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			const text = await status(
 				remote?.client ?? client,
 				params,
-				remote ? { home } : { home, watches: lifecycle.watches(), owned: owned.live(), machines: listMachines },
+				// A remote tree keeps absolute paths (D15): the local $HOME must not abbreviate paths of another machine.
+			remote ? { home: undefined } : { home, watches: lifecycle.watches(), owned: owned.live(), machines: listMachines },
 			);
 			await rearmFeed();
 			return {

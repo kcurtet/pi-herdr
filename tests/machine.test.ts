@@ -228,13 +228,16 @@ function registerTools(env: Record<string, string | undefined>): Map<string, Reg
 const run = (tool: Registered | undefined, params: Record<string, unknown>) => tool!.execute("call", params);
 
 describe("herdr_status and herdr_read with a machine", () => {
-	it("with a machine prints that machine's tree with the local renderer, and no machines line", async () => {
-		const tools = registerTools(fakeCli().env);
+	it("with a machine prints that machine's tree with the local renderer, absolute paths (D15: the local $HOME abbreviates nothing of another machine), and no machines line", async () => {
+		const tools = registerTools({ ...fakeCli().env, HOME: "/home/kx" });
 		const { content } = await run(tools.get("herdr_status"), { machine: "panther", lines: 3 });
 		const text = content[0].text;
 		expect(text.split("\n")[0]).toBe("herdr 0.9.5 · 2 workspaces · 4 paneles · 3 agentes · foco w1:p1");
 		expect(text).toContain('workspace w1 "pi-herdr"');
 		expect(text).toContain('workspace w2 "nyx"');
+		expect(text).toContain("● alpha pi w1:p1 working /home/kx/dev/pi-herdr \"ticket #33\"");
+		expect(text).toContain("○ w1:p2 (sin agente) /home/kx/dev/pi-herdr");
+		expect(text).not.toContain("~/");
 		expect(text).toContain(" history line");
 		expect(text).not.toContain("máquinas guardadas");
 		expect(cli!.invocations()[0]).toEqual(["machine", "list", "--json"]);
