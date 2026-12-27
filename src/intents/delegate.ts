@@ -145,7 +145,9 @@ function line(e: DelegateEntry): string {
 async function delegateOne({ client, item, index, env, seam, opts }: ItemCommand): Promise<DelegateEntry> {
 	let prepared: Awaited<ReturnType<typeof launchWithoutPrompt>> | undefined;
 	try {
-		prepared = await launchWithoutPrompt({ client, args: item, env, tool: "herdr_delegate" });
+		// Never in a worktree before #64: the settle job closes the tab but nothing removes a checkout, so #59's default (a
+		// worktree whenever `cwd` is in a repo) is opted out here; the `worktree`/`setupCommand` params arrive with #64.
+		prepared = await launchWithoutPrompt({ client, args: { ...item, worktree: false }, env, tool: "herdr_delegate" });
 		// The authority on the size: the exact text that travels (trailer included); the launch is undone with the rest.
 		const bytes = encodedBytes(prepared.text);
 		if (bytes > MAX_TASK_BYTES) throw HerdrToolsError.validation(`herdr_delegate tasks[${index}]`, tooBig(bytes));

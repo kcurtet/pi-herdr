@@ -33,7 +33,7 @@ interface Rig {
 	run(args: Record<string, unknown> & { tasks: Record<string, unknown>[] }, seam?: Partial<MonitorSeam>): ReturnType<typeof delegate>;
 }
 
-function rig(server: FakeHerdr, opts: Partial<Pick<LaunchEnv, "paneReadyWaitMs" | "readyWaitMs" | "promptWaitMs" | "paneReadyRetryMs" | "readyPollMs" | "promptRetryMs">> = {}): Rig {
+function rig(server: FakeHerdr, opts: Partial<Pick<LaunchEnv, "paneReadyWaitMs" | "readyWaitMs" | "promptWaitMs" | "paneReadyRetryMs" | "readyPollMs" | "promptRetryMs" | "git">> = {}): Rig {
 	const herdrEnv = { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath };
 	const base = mkdtempSync(join(tmpdir(), "herdr-delegate-"));
 	tmpDirs.push(base);
@@ -304,5 +304,25 @@ describe("herdr_launch still prompts itself", () => {
 		const result = await launch(client, { task: "x", cwd: "/tmp" }, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/tmp", launches: r.launches, registry: new DispatchRegistry(), agentDir: "/tmp/agent", selfExtension: r.selfDir, git: NO_REPO });
 		expect(result.blocked).toBe(false);
 		expect(methods(fake)).toContain("agent.prompt");
+	});
+});
+
+describe("never in a worktree before #64", () => {
+	it("a cwd inside a git repo still launches a normal agent: the settle job does not clean a checkout, so #59's default is opt-out here", async () => {
+		fake = await startFakeHerdr();
+		const dir = mkdtempSync(join(tmpdir(), "herdr-delegate-repo-"));
+		tmpDirs.push(dir);
+		const calls: string[][] = [];
+		const inRepo: Git = {
+			run: async (args) => {
+				calls.push(args);
+				return { code: 0, stdout: `${dir}\n`, stderr: "" };
+			},
+		};
+		const r = rig(fake, { git: inRepo });
+		const result = await r.run({ tasks: [{ task: "x", cwd: dir }] });
+		expect(result.entries[0].error).toBeUndefined();
+		expect(methods(fake)).not.toContain("worktree.create");
+		expect(calls.some((c) => c.includes("--git-common-dir"))).toBe(false);
 	});
 });
