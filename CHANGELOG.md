@@ -2,6 +2,12 @@
 
 Read by pi ("Extension Updates" at startup after a package update): one `## [<version>] - <date>` section per release, matched against `version` in `package.json`.
 
+## [Unreleased]
+
+### Tooling
+
+- `npm run lint` (#26): ESLint with the single rule `no-extra-semi` as an error — `tsc` accepts `const a = 1;;` and the `};;` typo has already happened twice in this repo. Nothing else is linted on purpose.
+
 ## [1.0.0] - 2026-12-26
 
 First usable release of **herdr-tools**: the extension was rewritten from scratch (spec #32, tickets #33–#41) to operate herdr from pi over its unix socket — one tool call per intention. The previous `pi-dispatch` (dispatch-only, herdr CLI driven, with dagr graph and agent board) is replaced; nothing of it is kept besides the task template and the session entries it wrote.

@@ -415,6 +415,7 @@ Inside herdr this cannot happen by accident: herdr puts `HERDR_ENV=1` (and the p
 npm ci
 npm test            # vitest, 20 files / 483 tests against a fake herdr — no real herdr, no pi
 npm run typecheck   # tsc --noEmit against the repo's own (older) pi types
+npm run lint        # eslint, ONE rule: no-extra-semi (`;;` escapes tsc and has happened twice here)
 ```
 
 **Typecheck against the real pi.** The worktree installs an older `@earendil-works/pi-coding-agent`; the extension runs on pi 1.12.0. Before closing a ticket, typecheck against the installed pi with a temporary tsconfig whose `paths` point at the install (`<pi install dir>` = `~/.pi/agent/install/releases/<version>`):

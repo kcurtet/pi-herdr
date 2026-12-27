@@ -15,7 +15,8 @@
 	},
 	"scripts": {
 		"test": "vitest run",
-		"typecheck": "tsc --noEmit"
+		"typecheck": "tsc --noEmit",
+		"lint": "eslint ."
 	},
 	"peerDependencies": {
 		"@earendil-works/pi-coding-agent": "*"
@@ -24,6 +25,8 @@
 		"@earendil-works/pi-coding-agent": "^1.4.0",
 		"@earendil-works/pi-tui": "1.4.0",
 		"@types/node": "^22",
+		"@typescript-eslint/parser": "^8.77.0",
+		"eslint": "^10.17.0",
 		"typebox": "^1.4.3",
 		"typescript": "^5",
 		"vitest": "^3"
