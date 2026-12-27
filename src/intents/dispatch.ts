@@ -25,9 +25,9 @@
  * closed, and the error says what happened to each.
  */
 import { AGENT_BLOCKED, AGENT_READY_WAIT_MS, type HerdrClient } from "../client/herdr.ts";
-import { type CreatedTopology, closeTopology, targetAlreadyGone } from "../client/topology.ts";
-import { HerdrMethodError, HerdrToolsError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
-import { peek, type AgentInfo, type Topology } from "../herdr-types.ts";
+import { type CreatedTopology, closeTopology, createTopology, targetAlreadyGone } from "../client/topology.ts";
+import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
+import type { AgentInfo, Topology } from "../herdr-types.ts";
 import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
 import { type DispatchRecord, type DispatchRegistry, targetFor } from "../lifecycle/registry.ts";
 import { parseSetupMode, resolveSetupCommand, setupNote, SetupError, type SetupMode, type SetupRunner, type SetupTiming } from "../lifecycle/setup.ts";
@@ -43,32 +43,11 @@ import { orchestratorIdentity, taskTrailer } from "./identity.ts";
 import { buildPiArgs } from "../piargs.ts";
 import { effectiveTiers } from "../tiers.ts";
 import { existsSync } from "node:fs";
+import { AGENT_NOT_READY_CODE, PANE_BUSY_CODE, PANE_READY_RETRY_MS, PANE_READY_WAIT_MS, PROMPT_RETRY_MS, PROMPT_WAIT_MS, READY_POLL_MS, promptWhenReady, startWhenPaneReady, waitInteractive } from "./agent-start.ts";
 
+/** The waits of the three agent steps (agent-start.ts), re-exported as before. */
+export { AGENT_NOT_READY_CODE, PANE_BUSY_CODE, PANE_READY_RETRY_MS, PANE_READY_WAIT_MS, PROMPT_RETRY_MS, PROMPT_WAIT_MS, READY_POLL_MS };
 
-/**
- * `tab.create` / `pane.split` / `workspace.create` answer before the pane's shell
- * is up; `agent.start` on such a pane answers `agent_pane_busy — … is not an
- * available shell` (verified live, herdr 0.9.5). Bounded retry until it is.
- */
-export const PANE_BUSY_CODE = "agent_pane_busy";
-export const PANE_READY_RETRY_MS = 250;
-export const PANE_READY_WAIT_MS = 15_000;
-
-/**
- * Readiness (verified live): the socket `agent.start` answers at once with
- * `launch_pending: true`; the server clears it by itself (~3 s for pi) and sets
- * `interactive_ready: true`. Until then `agent.prompt` answers `agent_not_ready`
- * and sends nothing — and every such attempt is an error line in herdr's server
- * log — so the prompt is never sent before `agent.get` reports the agent ready.
- * `agent.wait` is NOT a readiness gate: it answered `idle` ~500 ms after the
- * launch, before readiness.
- */
-export const READY_POLL_MS = 250;
-
-/** Safety net around `agent.prompt`: `agent_not_ready` sends nothing (verified live); retried until accepted. */
-export const AGENT_NOT_READY_CODE = "agent_not_ready";
-export const PROMPT_RETRY_MS = 300;
-export const PROMPT_WAIT_MS = 60_000;
 export const DEFAULT_KIND = "pi";
 
 /** Params that become flags of the pi CLI (spec §4.2, built in #39): refused with kind ≠ pi. */
@@ -229,7 +208,7 @@ export async function dispatch(client: HerdrClient, args: DispatchArgs, env: Dis
 	let initialBlocked = false;
 	try {
 		started = await startWhenPaneReady(client, { name, kind: plan.kind, paneId: created.paneId, args: piArgs, timeoutMs: AGENT_READY_WAIT_MS, retryMs: env.paneReadyRetryMs ?? PANE_READY_RETRY_MS }, env.paneReadyWaitMs ?? PANE_READY_WAIT_MS);
-		await waitInteractive(client, { name, waitMs: env.readyWaitMs ?? AGENT_READY_WAIT_MS, pollMs: env.readyPollMs ?? READY_POLL_MS });
+		await waitInteractive(client, { name, waitMs: env.readyWaitMs ?? AGENT_READY_WAIT_MS, pollMs: env.readyPollMs ?? READY_POLL_MS, tool: "herdr_dispatch" });
 		initial = await promptWhenReady(client, { target: name, text: task, retryMs: env.promptRetryMs ?? PROMPT_RETRY_MS }, env.promptWaitMs ?? PROMPT_WAIT_MS);
 	} catch (err) {
 		if (err instanceof HerdrMethodError && err.code === AGENT_BLOCKED && started) {
@@ -353,19 +332,19 @@ function invalidTopology(value: unknown): never {
 	throw HerdrToolsError.validation(`herdr_dispatch topology "${String(value)}"`, `debe ser uno de ${TOPOLOGIES.join("|")}`);
 }
 
-/** Empty or absent = pi; anything but a string is refused by name. */
-function parseKind(value: unknown): string {
+/** Empty or absent = pi; anything but a string is refused by name. `what` labels the error (the tool that asked: dispatch or launch, #56). */
+export function parseKind(value: unknown, what = "herdr_dispatch"): string {
 	if (value === undefined || value === "") return DEFAULT_KIND;
-	if (typeof value !== "string") throw HerdrToolsError.validation("herdr_dispatch kind", `debe ser un nombre de agente (recibido ${JSON.stringify(value)})`);
+	if (typeof value !== "string") throw HerdrToolsError.validation(`${what} kind`, `debe ser un nombre de agente (recibido ${JSON.stringify(value)})`);
 	return value.trim() || DEFAULT_KIND;
 }
 
-function assertNoPiFlags(args: DispatchArgs, kind: string): void {
+export function assertNoPiFlags(args: Partial<Record<(typeof PI_FLAG_KEYS)[number], unknown>>, kind: string, what = "herdr_dispatch"): void {
 	const present = PI_FLAG_KEYS.filter((key) => args[key] !== undefined);
 	if (present.length === 0) return;
 	if (kind !== DEFAULT_KIND) {
 		throw HerdrToolsError.validation(
-			`herdr_dispatch ${present.join("/")}`,
+			`${what} ${present.join("/")}`,
 			`solo aplican a kind "pi" (pedido: "${kind}"): son flags de la CLI de pi. Quita esos params o usa kind pi`,
 		);
 	}
@@ -387,83 +366,6 @@ function liveNames(agents: AgentInfo[], registry: DispatchRegistry): Set<string>
 /** The native worktree (#38): herdr opens the workspace, the checkout lives at `<repo>/../.hd-worktrees/<name>` on `hd/<name>`. */
 async function createWorktreeTopology(client: HerdrClient, plan: { repoRoot: string; name: string }): Promise<CreatedTopology> {
 	return client.createWorktree({ cwd: plan.repoRoot, branch: branchFor(plan.name), path: worktreePathFor(plan.repoRoot, plan.name), label: plan.name });
-}
-
-/** tab → in THIS session's workspace; pane → split of THIS session's pane; workspace → a new one labelled with the name. */
-async function createTopology(
-	client: HerdrClient,
-	plan: Plan,
-	opts: { name: string; env: Record<string, string | undefined> },
-): Promise<CreatedTopology> {
-	if (plan.topology === "pane") return client.splitPane({ cwd: plan.cwd, targetPaneId: opts.env.HERDR_PANE_ID ?? "" });
-	if (plan.topology === "workspace") return client.createWorkspace({ cwd: plan.cwd, label: opts.name });
-	return client.createTab({ cwd: plan.cwd, label: opts.name, workspaceId: opts.env.HERDR_WORKSPACE_ID ?? "" });
-}
-
-async function startWhenPaneReady(client: HerdrClient, opts: Parameters<HerdrClient["startAgent"]>[0] & { retryMs: number }, waitMs: number): Promise<AgentInfo> {
-	// `retryMs` is ours, not herdr's: it never travels in the request.
-	const { retryMs, ...start } = opts;
-	const deadline = Date.now() + waitMs;
-	for (;;) {
-		try {
-			return await client.startAgent(start);
-		} catch (err) {
-			if (!(err instanceof HerdrMethodError) || err.code !== PANE_BUSY_CODE || Date.now() + retryMs > deadline) throw err;
-			await new Promise((resolve) => setTimeout(resolve, retryMs));
-		}
-	}
-}
-
-/** The last `agent.get` answer while waiting: the agent, or herdr's error text. */
-type Readiness = { kind: "agent"; agent: AgentInfo } | { kind: "error"; message: string };
-
-async function readinessOf(client: HerdrClient, name: string): Promise<Readiness> {
-	try {
-		return { kind: "agent", agent: await client.getAgent(name) };
-	} catch (err) {
-		if (err instanceof HerdrUnavailableError) throw err;
-		return { kind: "error", message: withoutPrefix(err) };
-	}
-}
-
-/**
- * Polls `agent.get` until the agent is interactive (never prompts a pending launch).
- * On timeout: a startup failure that names the last `agent.get` and `agent.explain`.
- */
-async function waitInteractive(client: HerdrClient, ctx: { name: string; waitMs: number; pollMs: number }): Promise<AgentInfo> {
-	const { name, waitMs, pollMs } = ctx;
-	const deadline = Date.now() + waitMs;
-	for (;;) {
-		const readiness = await readinessOf(client, name);
-		// Ready = herdr says so, or the agent is blocked at startup (alive, waiting for a human):
-		// then the prompt is refused with `agent_blocked` and the dispatch stays live (§5.1).
-		// A pending launch that reports `blocked` is NOT blocked for real: keep polling.
-		const agent = readiness.kind === "agent" ? readiness.agent : undefined;
-		const ready = agent?.interactive_ready === true || (agent?.agent_status === "blocked" && agent.launch_pending !== true);
-		if (agent && ready) return agent;
-		if (Date.now() + pollMs > deadline) throw await notInteractive(client, { name, waitMs, last: readiness });
-		await new Promise((resolve) => setTimeout(resolve, pollMs));
-	}
-}
-
-async function notInteractive(client: HerdrClient, ctx: { name: string; waitMs: number; last: Readiness }): Promise<HerdrToolsError> {
-	const { name, waitMs, last } = ctx;
-	const getLast = last.kind === "agent" ? `agent_status=${last.agent.agent_status} launch_pending=${last.agent.launch_pending === true} interactive_ready=${last.agent.interactive_ready === true}` : last.message;
-	const explained = await client.explainAgent(name).then((x) => peek(x, 400), (err: unknown) => `no disponible: ${withoutPrefix(err)}`);
-	return HerdrToolsError.validation("herdr_dispatch agent.start", `${name} no quedó interactivo en ${waitMs} ms — agent.get: ${getLast}; agent.explain: ${explained}`);
-}
-
-async function promptWhenReady(client: HerdrClient, opts: { target: string; text: string; retryMs: number }, waitMs: number): Promise<AgentInfo> {
-	const { retryMs, ...prompt } = opts;
-	const deadline = Date.now() + waitMs;
-	for (;;) {
-		try {
-			return await client.promptAgent(prompt);
-		} catch (err) {
-			if (!(err instanceof HerdrMethodError) || err.code !== AGENT_NOT_READY_CODE || Date.now() + retryMs > deadline) throw err;
-			await new Promise((resolve) => setTimeout(resolve, retryMs));
-		}
-	}
 }
 
 async function currentAgent(client: HerdrClient, name: string): Promise<AgentInfo | undefined> {

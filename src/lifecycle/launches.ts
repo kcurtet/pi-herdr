@@ -1,0 +1,69 @@
+/**
+ * What this session launched with `herdr_launch` (#56; spec D2, D16): one record per
+ * agent — its name and where it lives. Nothing waits for it, nothing is persisted:
+ * the record lives in memory for the session only, so that `herdr_close` can close
+ * it by name without `force` and `herdr_status` can hint who launched it. After a
+ * resume the agent is still visible in herdr, but no longer "ours".
+ *
+ * Sibling of the owned registry (lifecycle/owned.ts): these records carry an agent
+ * without a lifecycle — nobody follows their status.
+ */
+import type { Topology } from "../herdr-types.ts";
+import { targetFor } from "./registry.ts";
+
+export interface LaunchRecord {
+	/** The agent's name in herdr. */
+	name: string;
+	/** What gets closed: tab_id | pane_id | workspace_id, by topology. */
+	topology: Topology;
+	targetId: string;
+	paneId: string;
+	tabId: string;
+	workspaceId: string;
+	cwd: string;
+	createdAt: number;
+	status: "live" | "closed";
+}
+
+export class LaunchRegistry {
+	private readonly records: LaunchRecord[] = [];
+
+	/** Reserved before anything is created (the name is taken synchronously): its location arrives with `markCreated`. */
+	add(rec: Omit<LaunchRecord, "status" | "targetId" | "paneId" | "tabId" | "workspaceId">): LaunchRecord {
+		const full: LaunchRecord = { ...rec, targetId: "", paneId: "", tabId: "", workspaceId: "", status: "live" };
+		this.records.push(full);
+		return full;
+	}
+
+	/** Where herdr put it (the creation's answer): what `herdr_close` closes follows the topology. */
+	markCreated(rec: LaunchRecord, created: { paneId: string; tabId: string; workspaceId: string }): void {
+		Object.assign(rec, created, { targetId: targetFor(rec.topology, created) });
+	}
+
+	/**
+	 * The live record `target` names: the agent's name, its pane, or — for a tab or
+	 * workspace launch — anything inside what it created. A pane launch is never matched
+	 * by the tab or workspace that contains it (same rule as an owned opening). A record
+	 * still without its location (between `add` and `markCreated`: its creation is in
+	 * flight) is skipped — nothing in herdr can be closed yet (`pending` says so).
+	 */
+	find(target: string): LaunchRecord | undefined {
+		const live = this.live().filter((r) => r.targetId !== "");
+		const mine = live.find((r) => r.name === target || r.targetId === target || (r.topology === "pane" && r.paneId === target));
+		if (mine) return mine;
+		return live.find((r) => r.topology !== "pane" && (r.tabId === target || r.workspaceId === target || r.paneId === target));
+	}
+
+	/** True while the live record named `target` is still being created: it has no location yet, so there is nothing to close. */
+	pending(target: string): boolean {
+		return this.live().some((r) => r.name === target && r.targetId === "");
+	}
+
+	live(): LaunchRecord[] {
+		return this.records.filter((r) => r.status === "live");
+	}
+
+	markClosed(rec: LaunchRecord): void {
+		rec.status = "closed";
+	}
+}

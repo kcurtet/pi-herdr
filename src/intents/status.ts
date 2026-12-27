@@ -32,6 +32,8 @@ export interface StatusEnv {
 	watches?: readonly { paneId: string; keep: boolean }[];
 	/** Panes this session opened without an agent (#37): marked `(abierto por esta sesión)` / `(run de esta sesión)`. */
 	owned?: readonly { paneId: string; kind: "opening" | "run" }[];
+	/** Agents this session launched (#56): marked `(lanzado por esta sesión)`. */
+	launched?: readonly { paneId: string }[];
 }
 
 type View = { kind: "all" } | { kind: "workspace"; id: string } | { kind: "tab"; id: string } | { kind: "pane"; id: string };
@@ -160,7 +162,9 @@ function renderPane(
 		return detail ? [head, `${pad}  ${locationLine(snapshot, pane)} · focused: ${pane.focused ? "sí" : "no"}`] : [head];
 	}
 	const watch = env.watches?.find((w) => w.paneId === pane.pane_id);
-	const out = [`${pad}${agentLine(agent, env.home, watch ? watchedMark(watch) : undefined)}`, ...(detail ? agentDetailLines(agent, locationLine(snapshot, pane), env.home).map((l) => `${pad}${l}`) : [])];
+	const launched = env.launched?.some((l) => l.paneId === pane.pane_id);
+	const mark = watch ? watchedMark(watch) : launched ? "(lanzado por esta sesión)" : undefined;
+	const out = [`${pad}${agentLine(agent, env.home, mark)}`, ...(detail ? agentDetailLines(agent, locationLine(snapshot, pane), env.home).map((l) => `${pad}${l}`) : [])];
 	if (lines === 0) return out;
 	const read = reads.get(pane.pane_id);
 	if (!read) return out;

@@ -353,7 +353,7 @@ describe("start without herdr", () => {
 		expect(s.notices).toEqual([
 			{
 				kind: "unavailable",
-				content: `herdr-tools: sin herdr (socket ${socketPath} inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_run, herdr_keys, herdr_send y herdr_ask devolverán este error. Despachos de esta sesión que quedan vivos SIN vigilar: beta — ciérralos con herdr_close cuando herdr responda.`,
+				content: `herdr-tools: sin herdr (socket ${socketPath} inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_launch, herdr_run, herdr_keys, herdr_send y herdr_ask devolverán este error. Despachos de esta sesión que quedan vivos SIN vigilar: beta — ciérralos con herdr_close cuando herdr responda.`,
 			},
 		]);
 		expect(s.registry.get("beta")?.status).toBe("live");
@@ -368,7 +368,7 @@ describe("start without herdr", () => {
 		const file = sessionFile([betaEntry({ agent: "pasado", status: "closed" })]);
 		const s = session({ socketPath, requests: [] }, file);
 		await s.start();
-		expect(s.notices).toEqual([{ kind: "unavailable", content: `herdr-tools: sin herdr (socket ${socketPath} inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_run, herdr_keys, herdr_send y herdr_ask devolverán este error.` }]);
+		expect(s.notices).toEqual([{ kind: "unavailable", content: `herdr-tools: sin herdr (socket ${socketPath} inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_launch, herdr_run, herdr_keys, herdr_send y herdr_ask devolverán este error.` }]);
 	});
 });
 
