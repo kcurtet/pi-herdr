@@ -13,14 +13,15 @@ afterEach(() => {
 });
 
 /** A fake `herdr` on the PATH (sh): records every call, answers like the real CLI (errors as JSON on stderr, exit 1). */
-/** `gone`: the agent answers agent_not_found. `mode`: the prompt's answer (`blocked`, `stalled`, `timeout`, `gone`, `busy`, `done-slow`, `blocked-midturn`). `closeFail`: the next close exits 1. */
-function fakeHerdr(): { bin: string; log: string; gone: string; mode: string; closeFail: string; setMode(mode: string): void } {
+/** `gone`: the agent answers agent_not_found. `mode`: the prompt's answer (`blocked`, `stalled`, `timeout`, `gone`, `busy`, `done-slow`, `blocked-midturn`). `closeFail`: the next close exits 1. `done-slow` is a handshake, not a sleep: the prompt writes `done` once its answer is out, and `agent get` answers gone only after that file exists (bounded, so a prompt that never ends cannot hang the suite). */
+function fakeHerdr(): { bin: string; log: string; gone: string; mode: string; closeFail: string; done: string; setMode(mode: string): void } {
 	const dir = mkdtempSync(join(tmpdir(), "jobs-"));
 	tmpDirs.push(dir);
 	const log = join(dir, "calls.log");
 	const gone = join(dir, "gone");
 	const mode = join(dir, "mode");
 	const closeFail = join(dir, "close-fail");
+	const done = join(dir, "done");
 	const bin = join(dir, "herdr");
 	writeFileSync(
 		bin,
@@ -32,7 +33,9 @@ function fakeHerdr(): { bin: string; log: string; gone: string; mode: string; cl
 			'  "agent get")',
 			'    mode=$(cat "$FAKE_MODE" 2>/dev/null)',
 			'    if [ -f "$FAKE_GONE" ]; then',
-			'      [ "$mode" = done-slow ] && sleep 0.3',
+			'      if [ "$mode" = done-slow ]; then',
+			'        i=0; until [ -f "$FAKE_DONE" ] || [ "$i" -ge 500 ]; do sleep 0.01; i=$((i + 1)); done',
+			'      fi',
 			'      echo \'{"error":{"code":"agent_not_found","message":"gone"}}\' >&2; exit 1',
 			'    fi',
 			'    echo \'{"result":{"agent":{"agent_status":"working","state_change_seq":10}}}\'; exit 0;;',
@@ -42,7 +45,7 @@ function fakeHerdr(): { bin: string; log: string; gone: string; mode: string; cl
 			'      stalled) echo \'{"error":{"code":"agent_prompt_stalled","message":"no working within 5000ms"},"id":"cli:agent:prompt"}\' >&2; exit 1;;',
 			'      timeout) echo \'{"error":{"code":"timeout","message":"deadline"},"id":"cli:agent:prompt"}\' >&2; exit 1;;',
 			'      gone) sleep 2; exit 0;;',
-			'      done-slow) sleep 0.05; echo \'{"id":"cli:agent:prompt","result":{"agent":{"agent_status":"done","completion_seq":9}}}\'; exit 0;;',
+			'      done-slow) echo \'{"id":"cli:agent:prompt","result":{"agent":{"agent_status":"done","completion_seq":9}}}\'; : >"$FAKE_DONE"; exit 0;;',
 			'      blocked-midturn) sleep 0.05; echo \'{"id":"cli:agent:prompt","result":{"agent":{"agent_status":"blocked"}}}\'; exit 0;;',
 			'      busy) echo \'{"error":{"code":"agent_busy","message":"refused"},"id":"cli:agent:prompt"}\' >&2; exit 1;;',
 			'    esac',
@@ -67,7 +70,7 @@ function fakeHerdr(): { bin: string; log: string; gone: string; mode: string; cl
 		].join("\n"),
 	);
 	chmodSync(bin, 0o755);
-	return { bin, log, gone, mode, closeFail, setMode: (m) => writeFileSync(mode, m) };
+	return { bin, log, gone, mode, closeFail, done, setMode: (m) => writeFileSync(mode, m) };
 }
 
 interface Run {
@@ -79,7 +82,7 @@ interface Run {
 function run(fake: ReturnType<typeof fakeHerdr>, job: ReturnType<typeof settleJob>, env: Record<string, string> = {}): Run {
 	const r = spawnSync("/bin/sh", ["-c", job.command], {
 		encoding: "utf8",
-		env: { PATH: `${dirname(fake.bin)}:${process.env.PATH ?? ""}`, FAKE_LOG: fake.log, FAKE_GONE: fake.gone, FAKE_MODE: fake.mode, FAKE_CLOSE_FAIL: fake.closeFail, HOME: process.env.HOME, ...env },
+		env: { PATH: `${dirname(fake.bin)}:${process.env.PATH ?? ""}`, FAKE_LOG: fake.log, FAKE_GONE: fake.gone, FAKE_MODE: fake.mode, FAKE_CLOSE_FAIL: fake.closeFail, FAKE_DONE: fake.done, HOME: process.env.HOME, ...env },
 	});
 	const calls = existsSync(fake.log) ? readFileSync(fake.log, "utf8").trim().split("\n").filter(Boolean) : [];
 	return { code: r.status ?? -1, lines: r.stdout.split("\n").filter((l) => l !== ""), calls };
