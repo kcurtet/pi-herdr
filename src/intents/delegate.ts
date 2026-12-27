@@ -60,7 +60,7 @@ function hasTask(item: LaunchArgs): boolean {
 
 /** R-60a: the entry when pi-monitor is not loaded — the install line, the README recipe, and the job it would have run (placeholders for what was never created). */
 function missingMonitor(item: LaunchArgs): string {
-	const wouldRun = settleJob({ name: item.name?.trim() || "<name>", paneId: "<paneId>", tabId: "<tabId>", cwd: item.cwd?.trim() || "<cwd>", task: item.task?.trim() || item.taskRef?.trim() || "" });
+	const wouldRun = settleJob({ name: item.name?.trim() || "<name>", paneId: "<paneId>", tabId: "<tabId>", cwd: item.cwd?.trim() || "<cwd>", task: item.task?.trim() || item.taskRef?.trim() || "", topology: item.topology === "pane" ? "pane" : "tab" });
 	return (
 		`pi-monitor is not loaded in this pi (no \`monitor\` tool): nothing was launched for this item. ` +
 		`Install it with \`${MONITOR_INSTALL}\` and restart pi (or /reload), then call herdr_delegate again. ` +
@@ -99,7 +99,7 @@ async function delegateOne(client: HerdrClient, item: LaunchArgs, index: number,
 	let prepared: Awaited<ReturnType<typeof launchWithoutPrompt>> | undefined;
 	try {
 		prepared = await launchWithoutPrompt(client, item, env, "herdr_delegate");
-		const job = settleJob({ name: prepared.name, paneId: prepared.created.paneId, tabId: prepared.created.tabId, cwd: prepared.plan.cwd, task: prepared.text, herdrBin: opts.herdrBin, pollMs: opts.pollMs });
+		const job = settleJob({ name: prepared.name, paneId: prepared.created.paneId, tabId: prepared.created.tabId, cwd: prepared.plan.cwd, task: prepared.text, topology: prepared.plan.topology, herdrBin: opts.herdrBin, pollMs: opts.pollMs });
 		const started = await seam.startJob(job.monitorArgs);
 		if (started.isError || !started.taskId) {
 			throw HerdrToolsError.validation("the settle job did not start", started.text.trim() || (started.taskId ? "" : "pi-monitor gave no taskId"));

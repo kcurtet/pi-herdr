@@ -2,36 +2,33 @@
  * The settle job's protocol (spec #54 D3/D4; #60): what the script prints, one line each, and how
  * it exits. Pure constants — the builder (settle.ts), the tests and the README all name them from here.
  *
- *   SETTLED <idle|done|blocked> <name> <paneId> <tabId> <completionSeq>   the prompt's wait matched
- *   BLOCKED <name> <paneId> <tabId>     herdr refused the prompt with agent_blocked: nothing sent, tab kept
+ *   SETTLED <idle|done> <name> <paneId> <tabId> <completionSeq>   the prompt's wait matched an idle or done child
+ *   BLOCKED <name> <paneId> <tabId>     the child is blocked (herdr refused the prompt, or it went blocked mid-turn): the tab is kept, a human decides
  *   STALLED <name> <paneId> <tabId>     no working state within 5 s (agent_prompt_stalled): tab kept
  *   GONE <name> <paneId> <tabId>        the agent vanished while the prompt ran (watchdog)
  *   TIMEOUT <name> <paneId> <tabId>     the prompt's --timeout expired
- *   REJECTED <name> <paneId> <tabId> — <code> — <message>   any other herdr refusal
- *   CLOSED <tabId>                      the tab was closed after a settle
+ *   REJECTED <name> <paneId> <tabId> — <code>   any other herdr refusal
+ *   CLOSED <tabId | paneId>             after a settle, what the launch created was closed (a pane launch: its pane)
+ *   TAB-CLOSE-FAILED <tabId | paneId> — …   herdr refused that close: herdr_close can retry
  */
 
 export const SETTLED = "SETTLED";
-export const IDLE = "idle";
-export const DONE = "done";
+export const STATE_IDLE = "idle";
+export const STATE_DONE = "done";
+export const STATE_BLOCKED = "blocked";
 export const GONE = "GONE";
 export const BLOCKED = "BLOCKED";
 export const STALLED = "STALLED";
 export const TIMEOUT = "TIMEOUT";
 export const REJECTED = "REJECTED";
 export const CLOSED = "CLOSED";
-export const KEPT = "KEPT";
-export const WORKTREE_KEPT = "WORKTREE_KEPT";
-export const WORKTREE_REMOVED = "WORKTREE_REMOVED";
-export const MATCH = "MATCH";
+export const TAB_CLOSE_FAILED = "TAB-CLOSE-FAILED";
 
-/** Exit codes: 0 any expected outcome, 3 gone, 4 the prompt did not run to a settle. */
-export const EXIT_OK = 0;
+/** Exit codes: 0 = the job ended on an expected outcome and its line says which (SETTLED, BLOCKED or STALLED — all three leave pi-monitor's notice as the only signal); 3 gone; 4 the prompt did not run to a settle; 1 the settle stood but the close failed. */
 export const EXIT_GONE = 3;
 export const EXIT_FAILED = 4;
 
-/** pi-monitor's notice budget (its own MAX_EVENTS_PER_NOTICE / MAX_LINE_LENGTH): what the job prints stays under it. */
-export const NOTICE_LINES = 15;
+/** pi-monitor's notice budget (its own MAX_LINE_LENGTH): what the job prints stays under it. */
 export const NOTICE_LINE_CHARS = 500;
 
 /** Agent lines the notice carries after a settle (R-60d). */

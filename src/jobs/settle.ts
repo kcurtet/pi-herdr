@@ -5,12 +5,14 @@
  * (protocol.ts), one line per fact, under pi-monitor's notice budget; everything else goes to the
  * job's logs. Pure: this module builds strings and never talks to herdr or pi.
  *
- *   submit → wait (idle|done|blocked) → SETTLED + the agent's last clean lines → tab closed → CLOSED
- *   refused (agent_blocked / agent_prompt_stalled) → BLOCKED / STALLED, the tab is kept (a human decides)
+ *   submit → wait (idle|done) → SETTLED + the agent's last clean lines → what was launched closed → CLOSED
+ *   refused (agent_blocked / agent_prompt_stalled) or blocked mid-turn → BLOCKED / STALLED, the tab is kept (a human decides)
  *   the agent vanishes while the prompt runs → the watchdog kills the prompt → GONE
  */
 
-import { BLOCKED_MARKER, DEFAULT_LINES, MAX_LINES, MONITOR_MAX_TTL_MS, NOTICE_LINE_CHARS } from "./protocol.ts";
+import { rawWindowFor, SIGNALS } from "../readclean.ts";
+import { BLOCKED, BLOCKED_MARKER, CLOSED, DEFAULT_LINES, MAX_LINES, MONITOR_MAX_TTL_MS, NOTICE_LINE_CHARS, STATE_BLOCKED, TAB_CLOSE_FAILED } from "./protocol.ts";
+import type { Topology } from "../herdr-types.ts";
 
 export interface SettleJobInput {
 	name: string;
@@ -19,6 +21,8 @@ export interface SettleJobInput {
 	cwd: string;
 	/** The task text, trailer included: it travels inside the command, quoted. */
 	task: string;
+	/** What the launch created: a `pane` launch is a split of the orchestrator's own tab, so the end step closes only the pane. */
+	topology: Topology;
 	/** Agent lines the notice carries after a settle (default 10, max 12 — R-60d). */
 	lines?: number;
 	/** The `herdr` binary: `HERDR_BIN_PATH` when the extension's own client honours it; bare `herdr` otherwise. */
@@ -50,29 +54,33 @@ function printfArg(text: string): string {
 	return shellQuote(text.replaceAll("\\", "\\\\").replaceAll("\n", "\\n"));
 }
 
-/**
- * The raw window asked of `herdr agent read`: like `herdr_read`, a few times the wanted lines, because the
- * snapshot's tail is the TUI's chrome (separators, the input prompt, the statusline, the time line) and
- * the agent's last words sit above it (seen live: a 10-line window held only chrome).
- */
-const RAW_WINDOW_FACTOR = 3;
-const RAW_WINDOW_MARGIN = 20;
+/** A JS regex source as an ERE for awk: `(?:`, `\\d`, `\\s`, `\\b` and `\\/` spelled POSIX; backslashes doubled for awk's string literal. */
+function ere(re: RegExp): string {
+	return re.source.replaceAll("(?:", "(").replace(/\[\\d([^\]]*)\]/g, "[0-9$1]").replaceAll("\\d", "[0-9]").replaceAll("\\s", "[[:space:]]").replaceAll("\\b", "(^|[^A-Za-z0-9_])").replaceAll("\\/", "/").replaceAll("\\", "\\\\");
+}
+/** readclean's status mark, in awk: a line with fewer than 2 of the signals is printed (it is not a statusline). */
+const STATUS_MARK_AWK = `{ s = 0; ${SIGNALS.map((re) => `if ($0 ~ "${ere(re)}") s++`).join("; ")}; if (s < 2) print }`;
 
 /**
  * The lines the job prints for the agent: chrome, the marker (R-60d) and blank lines dropped, then the
- * LATEST `lines` (the reply is at the end), `NOTICE_LINE_CHARS` each. Chrome = rules and spinners (`─…`),
- * the statusline (`↑…`), the time line (`5h:19% left …`), the input prompt (`~/dir (branch) $`).
+ * LATEST `lines` (the reply is at the end), `NOTICE_LINE_CHARS` characters each. The chrome is exactly what
+ * `src/readclean.ts` drops unconditionally: a rule, a TUI label, a spinner, a statusline (≥2 of its signals
+ * in one line — a diffstat `↑2 ↓1` has one and is a reply), the input prompt (ending in `$` — a path-only
+ * answer is a reply). The raw window is `rawWindowFor`: the snapshot's tail is chrome and the reply sits above
+ * it (seen live: a 10-line window held only chrome). Spec D4 says `--lines <lines>`; the orchestrator amends
+ * the spec, not this file.
  */
 const AGENT_LINES_FILTER = [
 	`grep -v '${BLOCKED_MARKER}'`,
-	`grep -vE '^[[:space:]]*[─━]+$'`,
-	`grep -vE '^[[:space:]]*─.*─[[:space:]]*$'`,
-	`grep -vE '^[[:space:]]*(↑|↓)'`,
-	`grep -vE '^[[:space:]]*[0-9]+(h|m|d)[0-9:%]+ left'`,
-	`grep -vE '^[[:space:]]*[~/][^ ]*( \\([^)]*\\))?\\$?[[:space:]]*$'`,
+	`grep -vE '^[[:space:]]*[─━═]+[[:space:]]*│?[[:space:]]*$'`,
+	`grep -vE '^[[:space:]]*(Thinking blocks: (hidden|shown)|Thinking(\\.\\.\\.|…))[[:space:]]*$'`,
+	`grep -vE '[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏].*[─━═]{4,}'`,
+	`awk '${STATUS_MARK_AWK}'`,
+	`grep -vE '^[[:space:]]*[~/][^ ]*( \\([^)]*\\))?\\$[[:space:]]*$'`,
 	`grep -v '^[[:space:]]*$'`,
 	`tail -n LINES`,
-	`cut -c1-${NOTICE_LINE_CHARS}`,
+	// `cut -c` counts characters only under a UTF-8 locale (bytes under C): a multibyte reply is never cut mid-character.
+	`LC_ALL=C.UTF-8 cut -c1-${NOTICE_LINE_CHARS}`,
 ].join(" | ");
 
 export function settleJob(input: SettleJobInput): SettleJob {
@@ -87,6 +95,7 @@ export function settleJob(input: SettleJobInput): SettleJob {
 	const command = [
 		"set -u",
 		`out=$(mktemp 2>/dev/null) || out=/tmp/herdr-delegate.$$.log`,
+		// The trap covers every exit this shell sees. A SIGKILL of the job (pi-monitor's ttl, a kill -9) cannot run it: that file stays for the OS's tmp cleaner.
 		`trap 'rm -f "$out"' EXIT`,
 		// The one submission (D3): the prompt's wait returns when the child settles. The subshell leaves the prompt's exit code in the file.
 		`text=$(printf '%b' ${printfArg(input.task)})`,
@@ -116,9 +125,12 @@ export function settleJob(input: SettleJobInput): SettleJob {
 		`status=$(grep -o '"agent_status":"[a-z]*"' "$out" | head -n 1 | cut -d'"' -f4)`,
 		`seq=$(grep -o '"completion_seq":[0-9]*' "$out" | head -n 1 | cut -d: -f2)`,
 		`[ -n "$seq" ] || seq=$(grep -o '"state_change_seq":[0-9]*' "$out" | head -n 1 | cut -d: -f2)`,
+		// Blocked mid-turn (a tool approval): the turn is intact and waits for a human — the tab stays, like after agent_blocked.
+		`if [ "$status" = '${STATE_BLOCKED}' ]; then echo '${BLOCKED} ${where}'; exit 0; fi`,
 		`echo "SETTLED \${status:-unknown} ${where} \${seq:--}"`,
-		`${herdr} agent read ${name} --source recent-unwrapped --lines ${lines * RAW_WINDOW_FACTOR + RAW_WINDOW_MARGIN} 2>/dev/null | ${AGENT_LINES_FILTER.replaceAll("LINES", String(lines))}`,
-		`if ${herdr} tab close ${tab} >/dev/null 2>&1; then echo 'CLOSED ${tab}'; else echo 'TAB-CLOSE-FAILED ${tab} — herdr refused the close: close it with herdr_close'; exit 1; fi`,
+		`${herdr} agent read ${name} --source recent-unwrapped --lines ${rawWindowFor(lines)} 2>/dev/null | ${AGENT_LINES_FILTER.replaceAll("LINES", String(lines))}`,
+		// C1: a pane launch is a split of the ORCHESTRATOR's tab — `tab close` there would close this session's own tab. Only the child's pane goes.
+		`if ${herdr} ${input.topology === "pane" ? `pane close ${pane}` : `tab close ${tab}`} >/dev/null 2>&1; then echo '${CLOSED} ${input.topology === "pane" ? pane : tab}'; else echo '${TAB_CLOSE_FAILED} ${input.topology === "pane" ? pane : tab} — herdr refused the close: close it with herdr_close'; exit 1; fi`,
 	].join("\n");
 	return { description, command, monitorArgs: { description, command, persistent: true, ttl_ms: MONITOR_MAX_TTL_MS, untilExit: true } };
 }
