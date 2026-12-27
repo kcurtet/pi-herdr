@@ -64,7 +64,8 @@ import { layout } from "./src/intents/layout.ts";
 import { dispatch, type DispatchResult } from "./src/intents/dispatch.ts";
 import { readAgentOutput } from "./src/intents/read.ts";
 import { READ_DEFAULT_LINES } from "./src/readclean.ts";
-import { unwatch, watch } from "./src/intents/watch.ts";
+import { unwatch } from "./src/intents/watch.ts";
+import { watchJob } from "./src/intents/watch-job.ts";
 import { STATUS_DEFAULT_LINES, STATUS_MAX_AGENT_READS, status } from "./src/intents/status.ts";
 import { createLifecycle, type LifecycleNotification } from "./src/lifecycle/lifecycle.ts";
 import { createSetupRunner } from "./src/lifecycle/setup.ts";
@@ -411,17 +412,42 @@ const CloseParams = Type.Object(
 	{ $id: "HerdrCloseParams" },
 );
 
+// #62: one target per call — an agent (its settle) or a pane (a predicate on its shell). No `required`: exactly one of agent/pane is checked in the handler.
 const WatchParams = Type.Object(
 	{
-		targets: Type.Array(Type.String(), { description: "Nombres de agentes o pane_ids (w1:p2), tal como salen en herdr_status." }),
+		agent: Type.Optional(
+			Type.String({
+				description: "Nombre de agente o pane_id (w1:p2) con agente, tal como salen en herdr_status. Su settle (o su IDLE) te llega como aviso.",
+			}),
+		),
+		pane: Type.Optional(
+			Type.String({
+				description: "pane_id (w1:p2) de un panel con un shell: el predicado por defecto es «su comando terminó». Si el panel tiene agente, prefiere `agent`.",
+			}),
+		),
 		keep: Type.Optional(
 			Type.Boolean({
 				description:
-					"false (default): tras el primer settle se deja de vigilar. true: sigue vigilado y se te notifica en cada settle (retíralo con herdr_unwatch).",
+					"false (default): el job termina tras su primer aviso. true: sigue vigilando y te avisa en cada settle del agente / cada fin de comando del panel, hasta que lo pares con monitor_stop. No con match/regex.",
 			}),
 		),
-		label: Type.Optional(
-			Type.String({ description: "Texto con el que se nombran sus avisos (default: kind del agente + nombre de su directorio de trabajo)." }),
+		match: Type.Optional(
+			Type.String({
+				description: "Solo con pane (sin keep): substring que debe aparecer en una línea de la salida del panel (semántica de herdr_run waitOutput; excluyente con regex).",
+			}),
+		),
+		regex: Type.Optional(
+			Type.String({
+				description:
+					"Solo con pane (sin keep): expresión regular (sintaxis Rust regex) que debe casar una línea entera por anywhere-match (excluyente con match). Anclada (^FIN$): la línea del comando tecleado también es salida.",
+			}),
+		),
+		lines: Type.Optional(
+			Type.Integer({
+				minimum: 1,
+				maximum: 12,
+				description: "Últimas líneas limpias del objetivo que lleva el aviso tras la línea de protocolo (default 10; máximo 12: el presupuesto del aviso).",
+			}),
 		),
 	},
 	{ $id: "HerdrWatchParams" },
@@ -433,6 +459,33 @@ const UnwatchParams = Type.Object(
 	},
 	{ $id: "HerdrUnwatchParams" },
 );
+
+/** The slice of pi's execute context that the monitor seam needs (#60, #62). */
+interface MonitorContext {
+	tools: ReadonlyArray<{ name: string }>;
+	executeTool(name: string, args: unknown): Promise<{ isError?: boolean; result?: { content?: unknown; details?: unknown } }>;
+}
+
+/**
+ * The seam: pi-monitor's `monitor` tool, when this pi loaded it. The nested call goes through pi's own validation and
+ * hooks; `details.logs` (the job's stdout/stderr files) is passed through for the tools that return it.
+ */
+function monitorSeam(ctx: MonitorContext): MonitorSeam {
+	return {
+		hasMonitor: ctx.tools.some((t) => t.name === "monitor"),
+		async startJob(args) {
+			const outcome = await ctx.executeTool("monitor", args);
+			const details = isRecord(outcome.result?.details) ? outcome.result.details : {};
+			const content = outcome.result?.content;
+			return {
+				isError: outcome.isError === true,
+				taskId: typeof details.taskId === "string" ? details.taskId : undefined,
+				logs: details.logs,
+				text: Array.isArray(content) ? content.map((c) => (isRecord(c) && c.type === "text" && typeof c.text === "string" ? c.text : "")).join("\n") : "",
+			};
+		},
+	};
+}
 
 export interface HerdrToolsDeps {
 	env: Record<string, string | undefined>;
@@ -743,15 +796,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		parameters: DelegateParams,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			// The seam (#60): pi-monitor's `monitor` tool, when this pi loaded it; the nested call goes through pi's own validation and hooks.
-			const hasMonitor = ctx.tools.some((t) => t.name === "monitor");
-			const seam: MonitorSeam = {
-				hasMonitor,
-				async startJob(args) {
-					const outcome = await ctx.executeTool("monitor", args);
-					const details = isRecord(outcome.result?.details) ? outcome.result.details : {};
-					return { isError: outcome.isError, taskId: typeof details.taskId === "string" ? details.taskId : undefined, text: outcome.result?.content.map((c) => (c.type === "text" ? c.text : "")).join("\n") ?? "" };
-				},
-			};
+			const seam = monitorSeam(ctx);
 			const result = await delegate({ client, args: params, env: { env, cwd, agentDir, selfExtension, launches, registry, git: { run: git } }, seam, opts: { herdrBin: env.HERDR_BIN_PATH } });
 			await rearmFeed();
 			return { content: [{ type: "text", text: result.text }], details: { entries: result.entries } };
@@ -844,20 +889,20 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		name: "herdr_watch",
 		label: "Herdr Watch",
 		description:
-			"Vigila agentes de herdr que esta sesión NO despachó (abiertos a mano, por otro pi u otra herramienta) y recibe sus avisos como mensajes que disparan tu turno: " +
-			"`settled (idle|done)` con su salida limpia, `blocked` (espera a un humano; nunca se cierra solo) y `gone` (su pane desapareció o su agente salió). " +
-			" Nunca cierra nada. " +
-			"`targets` = nombres de agente o pane_ids (w1:p2), tal como salen en herdr_status; los que no existen se nombran en la respuesta junto a los disponibles, y los que existen se vigilan igualmente. " +
-			"Con `keep` (default false) se deja de vigilar tras el primer settle; con `keep:true` se avisa en cada settle. " +
-			"Un despacho de esta sesión (herdr_dispatch ya te avisa) y tu propio panel son error. " +
-			"Un agente que ya está working avisa cuando asienta; si ya está blocked, avisa en el acto. Si ya está idle|done no avisa nada hasta que trabaje y asienta.",
-		promptSnippet: "que te avisen de un agente de herdr que no despachaste (settled / blocked / gone)",
+			"Suscripción no bloqueante sobre UN agente o UN panel de herdr, como un job de pi-monitor (tool `monitor`): la llamada vuelve enseguida con el `taskId` y el aviso te llega como mensaje que dispara tu turno. " +
+			"Agente (`agent`: nombre o pane_id con agente, tal como salen en herdr_status): si ya está idle|done|blocked → aviso en el acto `IDLE <nombre> <estado>` (nunca se fabrica un settle); si está working → `SETTLED <estado> <nombre> <panel> <seq>` + sus últimas `lines` líneas limpias cuando asienta (blocked cuenta como settle). Con `keep:true` espera el siguiente turno sea cual sea el estado y te avisa en cada settle. " +
+			"Panel (`pane`: pane_id con un shell), predicado por defecto «su comando terminó»: sondea `pane process-info` cada 2 s hasta que el shell vuelve a ser el foreground → `DONE <panel>` + sus últimas líneas limpias; si ya estaba en el prompt → `IDLE <panel>` en el acto; con `keep:true`, tras cada DONE vuelve a esperar. Límite conocido: un comando que no hace fork (builtin, source, read) deja el shell en el foreground → usa match/regex. " +
+			"Con `match` o `regex` (solo pane, sin keep): `pane wait-output` con la semántica de herdr_run (la línea del comando tecleado también es salida; ancla con ^…$) → `MATCH <panel> <línea>` + últimas líneas; para otra línea, vuelve a llamar. " +
+			"Un objetivo por llamada. Si no existe al llamar → error en el acto con lo disponible y no se arranca nada; si desaparece después → `GONE`. Nunca mata, cierra ni interrumpe nada; sin timeout: para con `monitor_stop <taskId>` (TTL 7 días). Sin pi-monitor cargado no se arranca nada: una línea con la instalación y la receta (README).",
+		promptSnippet: "que te avisen cuando asiente un agente de herdr, o cuando termine el comando de un panel / saque una línea (sin bloquear)",
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
 		parameters: WatchParams,
-		async execute(_id, params) {
-			const result = await watch(client, params, { lifecycle, registry, env });
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			// #62: the subscription is a job; the notice (protocol line + the target's last clean lines) arrives as a message.
+			const result = await watchJob({ client, args: params, seam: monitorSeam(ctx), opts: { herdrBin: env.HERDR_BIN_PATH, env } });
 			await rearmFeed();
-			return { content: [{ type: "text", text: result.text }], details: { watching: result.watching, notFound: result.notFound } };
+			const { text, ...identity } = result;
+			return { content: [{ type: "text", text }], details: identity };
 		},
 	});
 
@@ -865,7 +910,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		name: "herdr_unwatch",
 		label: "Herdr Unwatch",
 		description:
-			"Deja de vigilar agentes de herdr (los que herdr_status marca como `(vigilado)`): por nombre o pane_id, o TODOS si omites `targets`. " +
+			"Deja de vigilar agentes de herdr (los que herdr_status marca como `(vigilado)`): resto del contrato v1 de herdr_watch; los jobs de herdr_watch (v2) se paran con `monitor_stop <taskId>`. Por nombre o pane_id, o TODOS si omites `targets`. " +
 			"Tras la llamada no te llega ningún aviso más de esos paneles. No cierra nada.",
 		promptSnippet: "dejar de vigilar agentes de herdr",
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
