@@ -6,7 +6,7 @@ Spec: #54 (kcurtet/pi-herdr) "herdr-tools v2 — launch, delegate, watch: thin t
 
 | Ticket | Estado | Rama / commit | Notas |
 |---|---|---|---|
-| #56 herdr_launch (no worktree) | en curso | `hd/t56-launch` | frontera 1 |
+| #56 herdr_launch (no worktree) | **fusionado** | `hd/t56-launch` → `4d4f72d` | 2 rondas de review (spec MERGE, std FIX→pulido); suite verde en main 533/533 |
 | #57 herdr_layout | en curso | `hd/t57-layout` | frontera 1 |
 | #58 máquinas remotas: lecturas | en curso | `hd/t58-remote-reads` | frontera 1 |
 | #59 launch con worktree + setup | pendiente | — | ← #56 |
@@ -25,3 +25,6 @@ Spec: #54 (kcurtet/pi-herdr) "herdr-tools v2 — launch, delegate, watch: thin t
 - 2026-12-27 (spec): `--trust-repository` se pasa **siempre** en `worktree create` (el repo es el cwd del llamador; nunca como reintento de un comando fallido) — Kevin, 2026-12-27. Coste: un clic de confianza en la UI si herdr cambia la semántica del flag.
 - 2026-12-27 (spec): sin lote en `launch` (un hijo por llamada); sin `herdr_unwatch` en el contrato final (lo sustituye `monitor_stop`); la guardia «una pregunta en vuelo por receptor» se retira con el buzón como jobs (#63).
 - 2026-12-27 (#56): nombre por defecto sin `task` = `pi` con el mismo sufijo anticolisión (`-2…-99`) — decisión del orquestador en el brief. Coste: cambiar el nombre por defecto; ninguna dependencia.
+- 2026-12-27 (#56, review ronda 1): R1 el tráiler del buzón va con **todo** hijo pi, también con `extensions: true`; solo falta `HERDR_PANE_ID` lo suprime (sin guard `existsSync(selfExtension)`: en producción es `import.meta.filename`). R2 hijo ya `blocked` al enviar el prompt → no se envía nada, se conserva y el resultado es **normal** con `blocked: true` + pane (no error: el agente es el entregable). R3 tiers builtin hasta el ticket de config.
+- 2026-12-27 (#56, review ronda 2): la etiqueta del rollback lleva `<topology> <id> · <name>` (el modelo cierra por nombre); un record sin localización (`targetId: ""` entre `add` y `markCreated`) no llega a herdr en un `herdr_close` → «aún no existe en herdr — se está creando; reinténtalo» (`LaunchRegistry.find`/`pending`); el tracer bullet fija el tráiler con un hijo que **lleva** la extensión. Diferido: dos `liveNames` (launch/dispatch) y el ≤3 args → #65 (borra la capa v1 y reescribe ese código); `LaunchEnv.registry` lee el registro v1 de dispatch → #65 lo retira. Residual (forma compartida con v1, no del delta): reply malformado de `workspace.create` tras crear → sin rollback → fuga que `herdr_close` no encuentra → issue nuevo.
+
