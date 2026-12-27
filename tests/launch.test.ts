@@ -271,6 +271,15 @@ describe("herdr_launch: error labels", () => {
 		expect(methods(fake)).toEqual([]);
 	});
 
+	it("topology given as whitespace → not given: no note, the default topology (lenient, as an absent one)", async () => {
+		fake = await startFakeHerdr();
+		const r = worktreeRig(fake);
+		const result = await r.run({ task: "x", cwd: r.repo, topology: "  ", setupCommand: "none" });
+		expect(result).not.toHaveProperty("note");
+		expect(result.text).not.toContain("topology se ignora");
+		expect(fake.requests.find((q) => q.method === "worktree.create")?.params).toMatchObject({ label: result.name });
+	});
+
 	it("an unknown topology → named like the rest of the tools", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
@@ -493,18 +502,25 @@ function setupRequests(server: FakeHerdr, paneId: string) {
 	return server.requests.filter((q) => (q.method === "pane.send_text" || q.method === "pane.wait_for_output") && q.params.pane_id === paneId);
 }
 
+/** The error a launch rejected with (undefined when it did not), to read its message. */
+function rejection(p: Promise<unknown>): Promise<HerdrToolsError | undefined> {
+	return p.then(
+		() => undefined,
+		(e: unknown) => e as HerdrToolsError,
+	);
+}
+
 /**
  * Scripts the setup's outcome in the pane herdr opens for the worktree the fake creates: the pane id is
- * read from the `worktree.create` reply (`after` hook), never assumed (`w3:p1` was), and scripted before
- * the client can send the typed line (the hook runs before the reply reaches the socket).
+ * read from the `worktree.create` reply (`after` hook), never assumed, and scripted before the client
+ * can send the typed line (the hook runs before the reply reaches the socket). `never` scripts nothing:
+ * the fake prints no sentinel unless told to. Resolves the pane id.
  */
 function scriptSetupInCreatedPane(server: FakeHerdr, outcome: "OK" | "FAIL" | "never", output?: string): Promise<string> {
 	const pane = new Promise<string>((resolve) => {
 		server.after("worktree.create", (_req, reply) => resolve((reply.result as { root_pane: { pane_id: string } }).root_pane.pane_id));
 	});
-	// The outcome needs the pane id: `never` (no script) is set up front; OK/FAIL once the reply is in.
-	if (outcome === "never") server.scriptSetup("w3:p1", "never");
-	else void pane.then((paneId) => server.scriptSetup(paneId, outcome, output));
+	if (outcome !== "never") void pane.then((paneId) => server.scriptSetup(paneId, outcome, output));
 	return pane;
 }
 
@@ -558,11 +574,14 @@ describe("herdr_launch: worktree by default (#59)", () => {
 		expect(fake.requests.find((q) => q.method === "worktree.create")?.params).toMatchObject({ cwd: linked, path: worktreesPath("pi-herdr", "pi") });
 	});
 
-	it("base: origin/HEAD names another branch → worktree.create.base is it; no origin/HEAD → \"main\"", async () => {
+	it("base: origin/HEAD names another branch → worktree.create.base is it", async () => {
 		fake = await startFakeHerdr();
 		const develop = worktreeRig(fake, { base: "develop" });
 		await develop.run({ task: "x", cwd: develop.repo, setupCommand: "none" });
 		expect(fake.requests.find((q) => q.method === "worktree.create")?.params.base).toBe("develop");
+	});
+
+	it("base: no origin/HEAD → \"main\"", async () => {
 		fake = await startFakeHerdr();
 		const noHead = worktreeRig(fake, { base: undefined });
 		await noHead.run({ task: "x", cwd: noHead.repo, setupCommand: "none" });
@@ -605,10 +624,7 @@ describe("herdr_launch: worktree by default (#59)", () => {
 		fake = await startFakeHerdr();
 		const r = worktreeRig(fake);
 		void scriptSetupInCreatedPane(fake, "FAIL", "❯ npm ci && printf '__HERDR_SETUP_%s__\\n' OK || printf '__HERDR_SETUP_%s__\\n' FAIL\nnpm error code E404\nnpm error 404 Not Found\n__HERDR_SETUP_FAIL__\n❯");
-		const err = await r.run({ task: "responde solo OK", cwd: r.repo }).then(
-			() => undefined,
-			(e: unknown) => e as HerdrToolsError,
-		);
+		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo }));
 		expect(err?.message.replace(/^herdr-tools: /, "")).toMatch(/^herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_launch setup "npm ci" — falló \(FAIL en el panel \S+\); salida del panel:\n❯ npm ci && printf[\s\S]*npm error code E404\nnpm error 404 Not Found\n__HERDR_SETUP_FAIL__[\s\S]*; worktree responde-solo eliminado \(rama responde-solo eliminada\), workspace \1 · responde-solo cerrado$/);
 		expect(methods(fake)).not.toContain("agent.start");
 		expect(fake.requests.filter((q) => q.method === "worktree.remove").map((q) => q.params)).toEqual([{ workspace_id: expect.any(String), force: true }]);
@@ -621,10 +637,7 @@ describe("herdr_launch: worktree by default (#59)", () => {
 		// Longer than the tail: the quoted end is cut to a line start.
 		const noise = Array.from({ length: 400 }, (_, i) => `línea ruidosa ${i} ${"x".repeat(100)}`).join("\n");
 		void scriptSetupInCreatedPane(fake, "FAIL", `${noise}\n__HERDR_SETUP_FAIL__`);
-		const err = await r.run({ task: "responde solo OK", cwd: r.repo }).then(
-			() => undefined,
-			(e: unknown) => e as HerdrToolsError,
-		);
+		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo }));
 		const quoted = err?.message.split("salida del panel:\n")[1]?.split("; worktree responde-solo eliminado")[0] ?? "";
 		expect(quoted.length).toBeLessThanOrEqual(SETUP_OUTPUT_TAIL_CHARS);
 		expect(quoted.endsWith("__HERDR_SETUP_FAIL__\n❯")).toBe(true);
@@ -640,7 +653,7 @@ describe("herdr_launch: worktree by default (#59)", () => {
 		expect(fake.requests.filter((q) => q.method === "worktree.remove").map((q) => q.params)).toEqual([{ workspace_id: expect.any(String), force: true }]);
 	});
 
-	it("agent.start fails after a good setup → undone WITHOUT force (the agent may have run), branch -d still runs", async () => {
+	it("agent.start fails after a good setup → undone WITHOUT force (the agent may already have written to the checkout; a checkout the setup left dirty is refused and the error carries the by-hand commands), branch -d still runs", async () => {
 		fake = await startFakeHerdr();
 		const r = worktreeRig(fake);
 		void scriptSetupInCreatedPane(fake, "OK");
@@ -650,15 +663,25 @@ describe("herdr_launch: worktree by default (#59)", () => {
 		expect(r.git.calls.at(-1)).toEqual(["branch", "-d", "responde-solo"]);
 	});
 
+	it("the pane and the workspace are gone before the undo (the setup's pane vanishes; worktree.remove answers workspace_not_found) → treated as already closed: branch -d still runs, the record is closed, the error notes the checkout may remain with the command to remove it", async () => {
+		fake = await startFakeHerdr();
+		const r = worktreeRig(fake);
+		// The pane vanishes while the setup runs (closed by hand, herdr cleaned it up) and the workspace with it.
+		void scriptSetupInCreatedPane(fake, "never").then((paneId) => fake?.removePane(paneId));
+		fake.failOnce("worktree.remove", { code: "workspace_not_found", message: "workspace w3 not found" });
+		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo }));
+		expect(err?.message).toMatch(/^herdr-tools: herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_run pane "\S+" — no existe[\s\S]*; workspace \1 ya no existía \(el checkout puede seguir: git worktree remove --force \S+\); rama responde-solo eliminada, workspace \1 · responde-solo cerrado$/);
+		expect(methods(fake)).not.toContain("agent.start");
+		expect(r.git.calls.at(-1)).toEqual(["branch", "-d", "responde-solo"]);
+		expect(r.launches.live()).toEqual([]);
+	});
+
 	it("the undo itself fails → the error names the by-hand commands (herdr_close never touches a checkout) and the record stays", async () => {
 		fake = await startFakeHerdr();
 		const r = worktreeRig(fake);
 		void scriptSetupInCreatedPane(fake, "FAIL", "__HERDR_SETUP_FAIL__");
 		fake.failOnce("worktree.remove", { code: "internal_error", message: "git died" });
-		const err = await r.run({ task: "responde solo OK", cwd: r.repo }).then(
-			() => undefined,
-			(e: unknown) => e as HerdrToolsError,
-		);
+		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo }));
 		const workspaceId = r.launches.live()[0]?.workspaceId;
 		const text = err?.message.replace(/^herdr-tools: /, "") ?? "";
 		expect(text).toMatch(/^herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_launch setup "npm ci" — falló \(FAIL en el panel \S+\); salida del panel:\n❯ npm ci && printf[\s\S]*__HERDR_SETUP_FAIL__\n❯; workspace w\d+ · responde-solo TAMBIÉN/);

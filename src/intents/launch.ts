@@ -145,10 +145,12 @@ interface LaunchPlan {
 
 /**
  * What undid a launch (R-59a). The setup failed → the agent was never started, so the checkout holds
- * only the setup's leftovers and the undo forces its removal; the agent did not come up → the undo
- * is conservative (no force). A discriminated union, not a flag: the two are never confused.
+ * only the setup's leftovers and the undo forces its removal. The agent did not come up after a good
+ * setup → the undo is conservative (no force): the agent may already have written to the checkout, and a
+ * checkout the setup left dirty is refused — the error carries the by-hand commands. A discriminated
+ * union, not a flag: the two are never confused.
  */
-export type LaunchFailure = { kind: "setup"; cause: unknown } | { kind: "start"; cause: unknown };
+type LaunchFailure = { kind: "setup"; cause: unknown } | { kind: "start"; cause: unknown };
 
 /** Everything checked before any side effect: a bad input never reaches herdr. */
 function planLaunch(args: LaunchArgs, env: LaunchEnv): LaunchPlan {
@@ -269,7 +271,7 @@ export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchE
 	const record = env.launches.add({ name, topology, cwd: worktreePath ?? plan.cwd, ...(wt ? { branch: name } : {}), createdAt: Date.now() });
 	let created: CreatedTopology;
 	try {
-		created = wt ? await client.createWorktree({ cwd: wt.repo.root, branch: name, base: wt.base, path: worktreePath ?? record.cwd, label: name, trustRepository: true }) : await createTopology(client, plan, { name, env: env.env });
+		created = wt ? await client.createWorktree({ cwd: wt.repo.root, branch: name, base: wt.base, path: conventionWorktreePathFor(wt.repo.name, name), label: name, trustRepository: true }) : await createTopology(client, plan, { name, env: env.env });
 	} catch (cause) {
 		// Nothing was created: nothing to undo — herdr's own error, as it came.
 		env.launches.markClosed(record);
@@ -277,11 +279,12 @@ export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchE
 	}
 	env.launches.markCreated(record, created);
 	// D7: the dependency is installed in the checkout before any agent runs there (R-59a: a failed setup undoes everything and the agent never starts).
-	if (wt?.setup.command) {
+	const setup = wt?.setup;
+	if (setup && "command" in setup) {
 		try {
-			await runSetup(client, env, { record, command: wt.setup.command });
+			await runSetup(client, env, { record, command: setup.command });
 		} catch (cause) {
-			return rollback(client, env, record, { kind: "setup", cause }, wt.repo.root);
+			return rollback(client, env, record, { failure: { kind: "setup", cause }, repoRoot: wt.repo.root });
 		}
 	}
 	try {
@@ -302,7 +305,7 @@ export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchE
 		}
 		return launchResult(name, { record, plan, wt, created, blocked, note: place.note });
 	} catch (cause) {
-		return rollback(client, env, record, { kind: "start", cause }, wt?.repo.root); // always throws: the error says what was undone
+		return rollback(client, env, record, { failure: { kind: "start", cause }, repoRoot: wt?.repo.root }); // always throws: the error says what was undone
 	}
 }
 
@@ -312,7 +315,7 @@ function launchResult(name: string, ctx: { record: LaunchRecord; plan: LaunchPla
 	const cwd = hasWorktree(created) ? created.worktree.path : plan.cwd;
 	// Said only when `topology` was passed: a worktree always lives in a workspace of its own.
 	const note = wt ? (plan.topologyGiven ? "topology se ignora: el worktree vive en una workspace de herdr propia" : undefined) : ctx.note;
-	const setup = wt ? (wt.setup.command ?? "none") : undefined;
+	const setup = wt ? ("command" in wt.setup ? wt.setup.command : "none") : undefined;
 	const state = blocked ? "blocked" : plan.task ? "prompted" : "none";
 	return { name, ...created, cwd, blocked, ...(record.branch ? { branch: record.branch } : {}), ...(setup ? { setup } : {}), ...(note ? { note } : {}), text: launchedText(name, { cwd, topology: record.topology, setup: wt?.setup, note }, created, state) };
 }
@@ -325,6 +328,8 @@ function launchResult(name: string, ctx: { record: LaunchRecord; plan: LaunchPla
 async function runSetup(client: HerdrClient, env: LaunchEnv, ctx: { record: LaunchRecord; command: string }): Promise<void> {
 	const { record, command } = ctx;
 	const timeoutMs = env.setupTimeoutMs ?? SETUP_TIMEOUT_MS;
+	// A throwaway registry: `runCommand` writes to it only when it splits a pane of its own (run.ts), and the
+	// setup always names the worktree's pane — so nothing is ever recorded, nothing needs closing by it.
 	const result = await runCommand(client, { command: setupCommandLine(command), pane: record.paneId, waitOutput: { regex: SETUP_SENTINEL_RE, timeoutMs, lines: SETUP_LINES } }, { env: env.env, cwd: record.cwd, owned: new OwnedRegistry() });
 	const outcome = lastSetupOutcome(result.output);
 	const output = `salida del panel:\n${setupOutputTail(result.output.join("\n"))}`;
@@ -337,18 +342,27 @@ async function runSetup(client: HerdrClient, env: LaunchEnv, ctx: { record: Laun
  * the undo, both naming `topology id · name` (the model closes by name). A worktree goes with
  * `worktree.remove` — forced only when the agent was never started (`LaunchFailure.kind === "setup"`: the
  * checkout holds nothing but the setup's leftovers, often an untracked `node_modules`) — and then its branch
- * with `branch -d` (never `-D`: unmerged work stays, said). When herdr refuses the undo too, the error names
- * both, the by-hand commands, and the record stays live — `herdr_close` still closes the workspace.
+ * with `branch -d` (never `-D`: unmerged work stays, said). A workspace herdr no longer knows
+ * (`workspace_not_found`) is already closed: the branch is deleted and the record closed all the same, with a
+ * note that the checkout may remain. When herdr refuses the undo otherwise, the error names both, the
+ * by-hand commands, and the record stays live — `herdr_close` still closes the workspace.
  */
-async function rollback(client: HerdrClient, env: LaunchEnv, record: LaunchRecord, failure: LaunchFailure, repoRoot: string | undefined): Promise<never> {
+async function rollback(client: HerdrClient, env: LaunchEnv, record: LaunchRecord, ctx: { failure: LaunchFailure; repoRoot: string | undefined }): Promise<never> {
+	const { failure, repoRoot } = ctx;
 	const where = `${record.topology} ${record.targetId} · ${record.name}`;
 	let undone: string;
 	try {
 		if (record.branch) {
-			await client.removeWorktree(record.workspaceId, { force: failure.kind === "setup" });
+			let gone: string | undefined;
+			try {
+				await client.removeWorktree(record.workspaceId, { force: failure.kind === "setup" });
+			} catch (err) {
+				if (!(err instanceof HerdrMethodError && err.code === "workspace_not_found")) throw err;
+				gone = record.workspaceId;
+			}
 			const branch = await deleteBranch(env.git, repoRoot ?? record.cwd, record.branch);
 			const branchNote = branch.deleted ? `rama ${record.branch} eliminada` : `rama ${record.branch} conservada: ${branch.reason}`;
-			undone = `worktree ${record.name} eliminado (${branchNote}), ${where} cerrado`;
+			undone = gone ? `workspace ${gone} ya no existía (el checkout puede seguir: git worktree remove --force ${record.cwd}); ${branchNote}, ${where} cerrado` : `worktree ${record.name} eliminado (${branchNote}), ${where} cerrado`;
 		} else {
 			await closeTopology(client, record);
 			undone = `${where} cerrado`;
@@ -373,9 +387,9 @@ function launchedText(name: string, plan: { cwd: string; topology: Topology; set
 	return `${head} No espera nada: consulta su estado con herdr_status, lee su salida con herdr_read, ciérralo con herdr_close.`;
 }
 
-/** The setup's outcome in one sentence: ran OK, asked none, or nothing known to run. */
+/** The setup's outcome in one sentence: ran OK, asked none, or nothing known to run (the union leaves no other case). */
 function setupText(setup: LaunchSetup | undefined): string {
 	if (setup === undefined) return "";
-	if (setup.command !== undefined) return `Setup "${setup.command}" terminó OK antes de arrancar.`;
+	if ("command" in setup) return `Setup "${setup.command}" terminó OK antes de arrancar.`;
 	return setup.none === "none" ? 'Sin setup: "none" pedido.' : "Sin setup: sin lockfile conocido.";
 }

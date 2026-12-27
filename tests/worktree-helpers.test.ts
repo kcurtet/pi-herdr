@@ -43,19 +43,27 @@ function repo(): string {
 }
 
 describe("launch setup (pure)", () => {
-	it("absent or \"auto\" → the lockfile's command by priority; a literal → itself", () => {
+	it("absent or \"auto\" → the lockfile's command by priority (pnpm over npm)", () => {
 		const dir = tmpDir("herdr-helpers-setup-");
-		expect(launchSetup(undefined, dir)).toEqual({ command: undefined, none: "no-lockfile" });
+		expect(launchSetup(undefined, dir)).toEqual({ none: "no-lockfile" });
 		writeFileSync(join(dir, "package-lock.json"), "{}");
 		expect(launchSetup(undefined, dir)).toEqual({ command: "npm ci" });
 		writeFileSync(join(dir, "pnpm-lock.yaml"), "");
 		expect(launchSetup("auto", dir)).toEqual({ command: "pnpm install --frozen-lockfile" });
+	});
+
+	it("a literal → itself, trimmed", () => {
+		const dir = repo();
 		expect(launchSetup("  npm ci --ignore-scripts ", dir)).toEqual({ command: "npm ci --ignore-scripts" });
 	});
 
-	it("\"none\" → no setup, said; an empty setupCommand → a validation error that names the way out", () => {
+	it("\"none\" → no setup, said", () => {
 		const dir = repo();
-		expect(launchSetup("none", dir)).toEqual({ command: undefined, none: "none" });
+		expect(launchSetup("none", dir)).toEqual({ none: "none" });
+	});
+
+	it("an empty setupCommand → a validation error that names the way out", () => {
+		const dir = repo();
 		expect(() => launchSetup("", dir)).toThrow(/^herdr-tools: herdr_launch setupCommand — vacío: usa "none" para desactivar el setup o da un comando real$/);
 	});
 
@@ -118,6 +126,7 @@ describe("worktree helpers against real git", () => {
 		mkdirSync(join(main, "sub"));
 		expect(await findRepoRoot(realGit, join(main, "sub"))).toEqual({ root: main, name: repoName });
 		// A linked worktree: its toplevel is its own directory; its common dir is the main checkout's `.git`.
+		// `git worktree add` refuses an existing directory: the one mkdtempSync made goes first.
 		const linked = tmpDir("herdr-helpers-linked-");
 		rmSync(linked, { recursive: true, force: true });
 		git(main, "worktree", "add", "-q", "-b", "feat", linked, "main");
@@ -135,15 +144,20 @@ describe("worktree helpers against real git", () => {
 		expect(await defaultBranch(realGit, dir)).toBe("develop");
 	});
 
-	it("branchExists / deleteBranch: a merged branch goes; an unmerged one stays, with git's reason (never -D)", async () => {
+	it("branchExists: false on a branch the repository lacks, true once it has it", async () => {
 		const dir = repo();
 		expect(await branchExists(realGit, dir, "feat")).toBe(false);
+		git(dir, "checkout", "-q", "-b", "feat", "main");
+		expect(await branchExists(realGit, dir, "feat")).toBe(true);
+		expect(await branchExists(realGit, dir, "main")).toBe(true);
+	});
+
+	it("deleteBranch: a merged branch goes; an unmerged one stays, with git's reason (never -D)", async () => {
+		const dir = repo();
 		git(dir, "branch", "merged", "main");
 		git(dir, "checkout", "-q", "-b", "feat", "main");
 		git(dir, "commit", "-q", "--allow-empty", "-m", "unmerged work");
 		git(dir, "checkout", "-q", "main");
-		expect(await branchExists(realGit, dir, "feat")).toBe(true);
-		expect(await branchExists(realGit, dir, "merged")).toBe(true);
 		expect(await deleteBranch(realGit, dir, "merged")).toEqual({ deleted: true });
 		expect(await branchExists(realGit, dir, "merged")).toBe(false);
 		const refused = await deleteBranch(realGit, dir, "feat");

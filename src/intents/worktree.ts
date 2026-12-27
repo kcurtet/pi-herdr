@@ -54,7 +54,7 @@ export async function findRepoRoot(git: Git, cwd: string): Promise<Repo | undefi
 	if (root === "") return undefined;
 	const common = await git.run(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd });
 	// The common dir is `<main checkout>/.git` (absolute); a git that does not know the flag leaves the toplevel's name.
-	const name = common.code === 0 ? basename(dirname(common.stdout.trim().split("\n")[0] ?? "")) : basename(root);
+	const name = common.code === 0 ? basename(dirname(common.stdout.trim().split("\n")[0])) : basename(root);
 	return { root, name };
 }
 
@@ -151,12 +151,8 @@ export function assertSetupLiteral(raw: string, tool: string): string {
 /** Why a worktree launch runs no setup: the user asked for none, or the repository has no known lockfile. */
 export type NoSetup = "none" | "no-lockfile";
 
-export interface LaunchSetup {
-	/** The one line to run in the worktree's pane; undefined → no setup (see `none`). */
-	command: string | undefined;
-	/** Set when `command` is undefined: which of the two ways of running nothing applied. */
-	none?: NoSetup;
-}
+/** What a launch runs in the worktree's pane before the agent starts: one command, or none — said which way (as `BranchDeletion`, a real union). */
+export type LaunchSetup = { command: string } | { none: NoSetup };
 
 /**
  * What a launch runs in the worktree before the agent starts: absent or `"auto"` → what the
@@ -168,13 +164,13 @@ export function launchSetup(setupCommand: string | undefined, repoRoot: string):
 	if (command === "") {
 		throw HerdrToolsError.validation("herdr_launch setupCommand", `vacío: usa "${SETUP_NONE}" para desactivar el setup o da un comando real`);
 	}
-	if (command === SETUP_NONE) return { command: undefined, none: "none" };
+	if (command === SETUP_NONE) return { none: "none" };
 	if (command === SETUP_AUTO) return noSetup(detectSetupCommand(repoRoot), "no-lockfile");
 	return { command: assertSetupLiteral(setupCommand, "herdr_launch") };
 }
 
 function noSetup(command: string | undefined, none: NoSetup): LaunchSetup {
-	return command === undefined ? { command: undefined, none } : { command };
+	return command === undefined ? { none } : { command };
 }
 
 /** The setup's own timeout (spec: 10 min); herdr's control commands stay at 15 s. Injected, so tests use milliseconds (R-59d). */
