@@ -28,7 +28,8 @@ export interface MachineTransportOptions {
 	binary?: string;
 }
 
-export type RunOutcome = { kind: "exit"; code: number | null; stdout: string; stderr: string } | { kind: "timeout" };
+/** `code` is null when the child died by a `signal` (then the signal is the reason, node's `close` carries both). */
+export type RunOutcome = { kind: "exit"; code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string } | { kind: "timeout" };
 
 interface RunOptions {
 	env: Record<string, string | undefined>;
@@ -60,9 +61,9 @@ export function runHerdr(args: readonly string[], opts: RunOptions): Promise<Run
 			clearTimeout(timer);
 			reject(missingBinary(err));
 		});
-		child.once("close", (code) => {
+		child.once("close", (code, signal) => {
 			clearTimeout(timer);
-			resolve(timedOut ? { kind: "timeout" } : { kind: "exit", code, stdout, stderr });
+			resolve(timedOut ? { kind: "timeout" } : { kind: "exit", code, signal, stdout, stderr });
 		});
 	});
 }
@@ -137,13 +138,15 @@ export function machineTransport(opts: MachineTransportOptions): Transport {
 		const cmd = `${what} ${command.args.join(" ")}`;
 		// Exit 0 is the answer whatever stderr says: a text read is its stdout, empty included (a pane with nothing on screen).
 		if (run.code === 0 && command.output === "text") return readEnvelope(method, params, stripFinalNewline(run.stdout));
+		if (run.code === 0) {
+			// A reply-less exit 0 (a warning on stderr, nothing else) is said, not retried: the machine answered.
+			if (run.stdout) return parseReply(run.stdout.trim(), { method, source: what });
+			throw HerdrToolsError.validation(cmd, run.stderr ? `sin respuesta (exit 0; stderr: ${run.stderr.trim()})` : "sin respuesta (exit 0; stdout y stderr vacíos)");
+		}
 		// Any other exit is a failure even with a reply on stdout (the code decides, not the stdout): stderr says why.
-		if (run.code === 0 && run.stdout) return parseReply(run.stdout.trim(), { method, source: what });
 		if (run.stderr) throw stderrError(method, command, run.stderr);
-		throw HerdrToolsError.validation(
-			cmd,
-			run.code === 0 ? "sin respuesta (exit 0; stdout y stderr vacíos)" : `exit ${run.code} sin stderr (${run.stdout ? "stdout no vacío" : "stdout y stderr vacíos"})`,
-		);
+		const stdio = run.stdout ? "stdout no vacío" : "stdout y stderr vacíos";
+		throw HerdrToolsError.validation(cmd, run.signal ? `muerto por ${run.signal} sin stderr (${stdio})` : `exit ${run.code} sin stderr (${stdio})`);
 	}
 
 	/** Reads (and only reads, D13) get one more chance when the wire failed — a machine that did not answer. A missing herdr binary is this session's own problem: once is enough. */
@@ -177,7 +180,7 @@ function readEnvelope(method: string, params: Record<string, unknown>, text: str
 	};
 }
 
-/** Rust's `Error: Custom { kind: …, error: "…" }`: the quoted text after the `error: ` anchor is the reason worth reading — `"` inside it is escaped, so the reason runs to the real closing quote; anything quoted earlier on the wire (a remote banner) is not the reason. */
+/** Rust's `Error: Custom { kind: …, error: "…" }`: the quoted text is the reason worth reading, anchored after `error: ` so a banner's quotes do not win; `"` inside it is escaped, so the reason runs to the real closing quote. */
 function wireReason(stderr: string): string {
 	return /error: "((?:[^"\\]|\\.)*)"/.exec(stderr)?.[1] ?? stderr.trim().split("\n")[0];
 }

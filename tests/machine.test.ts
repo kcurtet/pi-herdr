@@ -1,4 +1,5 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import extension from "../index.ts";
 import { machineReadClient } from "../src/client/machine.ts";
@@ -49,6 +50,20 @@ const fakeCli = (rules: FakeCliRule[] = baseRules): FakeHerdrCli => (cli = start
 const transport = (timeoutMs?: number) => machineTransport({ machine: PANTHER, env: cli!.env, timeoutMs });
 const message = (err: unknown) => (err instanceof HerdrToolsError ? err.message : String(err));
 
+/** A child that dies by a signal — node reports it as `close(null, signal)` — after printing `stdout`. */
+function signalledChild(signal: NodeJS.Signals, stdout = ""): ChildProcess {
+	const pipe = () => {
+		const stream = new EventEmitter();
+		return Object.assign(stream, { setEncoding: () => stream });
+	};
+	const child = Object.assign(new EventEmitter(), { pid: 4242, stdout: pipe(), stderr: pipe() });
+	process.nextTick(() => {
+		if (stdout) child.stdout.emit("data", stdout);
+		child.emit("close", null, signal);
+	});
+	return child as unknown as ChildProcess;
+}
+
 describe("saved machines", () => {
 	it("listSavedMachines parses `herdr machine list --json` and runs nothing else", async () => {
 		cli = startFakeHerdrCli(baseRules);
@@ -60,6 +75,12 @@ describe("saved machines", () => {
 	it("listSavedMachines fails as unavailable when herdr is not there", async () => {
 		cli = startFakeHerdrCli([], { PATH: "/nonexistent" });
 		await expect(listSavedMachines(cli.env)).rejects.toBeInstanceOf(HerdrUnavailableError);
+	});
+
+	it("listSavedMachines names the signal when herdr died by one, not «exit null»", async () => {
+		cli = startFakeHerdrCli([]);
+		vi.mocked(spawn).mockReturnValueOnce(signalledChild("SIGTERM"));
+		await expect(listSavedMachines(cli.env)).rejects.toThrow("herdr-tools: sin herdr (herdr machine list --json — muerto por SIGTERM sin stderr)");
 	});
 
 	it("resolveMachine takes the label or the id", () => {
@@ -200,6 +221,15 @@ describe("machine transport", () => {
 		expect(message(err)).toBe("herdr-tools: herdr --machine panther api snapshot — sin respuesta (exit 0; stdout y stderr vacíos)");
 	});
 
+	it("exit 0 with an empty stdout and a warning on stderr is «sin respuesta» naming the warning, not retried", async () => {
+		fakeCli([{ args: [...REMOTE, "api", "snapshot"], stdout: "", stderr: "warning: ignoring an unreadable config file\n" }]);
+		const t = transport();
+		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(HerdrToolsError);
+		expect(err).not.toBeInstanceOf(HerdrUnavailableError);
+		expect(message(err)).toBe("herdr-tools: herdr --machine panther api snapshot — sin respuesta (exit 0; stderr: warning: ignoring an unreadable config file)");
+		expect(cli!.invocations()).toHaveLength(1);
+	});
 
 	it("a non-zero exit is a failure even with a reply on stdout: the code decides, not the stdout", async () => {
 		fakeCli([{ ...UNREACHABLE, stdout: SNAPSHOT }]);
@@ -218,6 +248,19 @@ describe("machine transport", () => {
 		expect(err).not.toBeInstanceOf(HerdrUnavailableError);
 		expect(message(err)).toBe("herdr-tools: herdr --machine panther api snapshot — exit 7 sin stderr (stdout no vacío)");
 		expect(cli!.invocations()).toHaveLength(1);
+	});
+
+	it("a child killed by a signal is reported naming the signal — never «exit null» — and not retried", async () => {
+		fakeCli();
+		const spawnCalls = vi.mocked(spawn);
+		spawnCalls.mockClear();
+		spawnCalls.mockReturnValueOnce(signalledChild("SIGKILL", SNAPSHOT));
+		const t = transport();
+		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(HerdrToolsError);
+		expect(err).not.toBeInstanceOf(HerdrUnavailableError);
+		expect(message(err)).toBe("herdr-tools: herdr --machine panther api snapshot — muerto por SIGKILL sin stderr (stdout no vacío)");
+		expect(spawnCalls.mock.calls).toHaveLength(1);
 	});
 
 	it("a text read with exit 0 and an empty stdout is an empty read (a pane with nothing on screen)", async () => {

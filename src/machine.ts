@@ -25,7 +25,9 @@ export async function listSavedMachines(env: Record<string, string | undefined>,
 	const what = "herdr machine list --json";
 	const run = await runHerdr(["machine", "list", "--json"], { env, timeoutMs: CONTROL_TIMEOUT_MS, binary });
 	if (run.kind === "timeout" || run.code !== 0) {
-		const why = run.kind === "timeout" ? "timeout" : `exit ${run.code}: ${run.stderr.trim().split("\n")[0]}`;
+		// A signalled death has no exit code (`null`): the signal is the reason, with stderr's first line when there is one.
+		const line = run.kind === "timeout" ? "" : run.stderr.trim().split("\n")[0];
+		const why = run.kind === "timeout" ? "timeout" : run.signal ? `muerto por ${run.signal}${line ? `: ${line}` : " sin stderr"}` : `exit ${run.code}: ${line}`;
 		throw new HerdrUnavailableError(`${what} — ${why}`);
 	}
 	return parseMachineList(run.stdout);
