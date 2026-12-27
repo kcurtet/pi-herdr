@@ -165,11 +165,20 @@ describe("interrupt job", () => {
 		expect(r.calls.filter(probes).length).toBeGreaterThanOrEqual(2);
 	});
 
-	it("not working at the job's own verification → INTERRUPT_FAILED, exit 4, nothing typed and no esc", () => {
+	it("settled at the job's own verification (the tool's was stale by the time the job ran) → the message as a new turn, no esc: DELIVERED beta idle, exit 0", () => {
 		const f = fake();
 		writeFileSync(f.gets, `${status("idle")}\n`);
 		const r = run(f, interrupt().command);
-		expect(r.lines).toEqual(["INTERRUPT_FAILED beta — no está working (idle): nada tecleado, sin esc"]);
+		expect(r.lines).toEqual(["DELIVERED beta idle"]);
+		expect(r.code).toBe(0);
+		expect(steps(r)).toEqual(["agent get w2:p1", "agent prompt w2:p1 [Mensaje de alpha w1:p1] para ya"]);
+	});
+
+	it("blocked at the job's own verification → INTERRUPT_FAILED says so, exit 4, nothing typed and no esc", () => {
+		const f = fake();
+		writeFileSync(f.gets, `${status("blocked")}\n`);
+		const r = run(f, interrupt().command);
+		expect(r.lines).toEqual(["INTERRUPT_FAILED beta — está bloqueado: nada tecleado, sin esc"]);
 		expect(r.code).toBe(EXIT_FAILED);
 		expect(steps(r)).toEqual(["agent get w2:p1"]);
 	});

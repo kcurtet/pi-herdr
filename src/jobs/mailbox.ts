@@ -15,12 +15,13 @@
  *              agent wait <pane> --until idle --until done → agent get → pane send-keys enter
  *     INTERRUPTED <r> <state>   the abort settled, the receiver verified idle|done, enter sent: a new turn
  *     INTERRUPT_FAILED <r> — …  the step and the reason; whether the message is still in the editor is said
+ *     DELIVERED <r> <idle|done>  the receiver had settled by the time the job ran: the message as a new turn, no esc
  *
  * Exit codes as the settle job's: 0 the expected outcome; 3 gone; 4 herdr refused or the receiver's state
  * stopped the sequence (the line says which).
  */
 
-import { EXIT_FAILED, EXIT_GONE, MONITOR_MAX_TTL_MS, REJECTED, STATE_BLOCKED, STATE_DONE, STATE_IDLE, STATE_WORKING } from "./protocol.ts";
+import { EXIT_FAILED, EXIT_GONE, MONITOR_MAX_TTL_MS, REJECTED, STATE_DONE, STATE_IDLE, STATE_WORKING } from "./protocol.ts";
 import { shellQuote } from "./settle.ts";
 import { watchdog, type Watchdog } from "./watch.ts";
 
@@ -28,7 +29,7 @@ export const DELIVERED = "DELIVERED";
 export const INTERRUPTED = "INTERRUPTED";
 export const INTERRUPT_FAILED = "INTERRUPT_FAILED";
 
-/** v1's grace between the `esc` and the wait for the settle (spec D9: 5 s; tests shorten it). */
+/** The grace between the `esc` and the wait for the settle (spec D9: 5 s; tests shorten it). */
 export const INTERRUPT_GRACE_MS = 5_000;
 /** The watchdog's poll while the job waits (spec: 2 s; tests shorten it). */
 export const MAILBOX_POLL_MS = 2_000;
@@ -139,11 +140,16 @@ export function queuedSendJob(input: QueuedSendInput): MailboxJob {
 }
 
 /**
- * The interrupt (spec D9, v1's sequence as a job): the message in the receiver's editor (no enter), `esc`
- * aborts the tool call in course, a grace, the settle waited for, then `enter` — with pi 1.12 the abort
- * leaves the message in the editor unsent, so the enter makes it a new turn. Two guards, both v1's: only a
- * receiver VERIFIED working gets its editor touched (an esc to an idle or blocked pi would clear it), and
- * the enter goes only to one VERIFIED idle|done after the wait.
+ * The interrupt (spec D9): the message in the receiver's editor (no enter), `esc` aborts the tool call in
+ * course, a grace, the settle waited for, then `enter` — with pi 1.12 the abort leaves the message in the editor
+ * unsent, so the enter makes it a new turn. Two guards: only a receiver VERIFIED working gets its editor touched
+ * (an esc to an idle or blocked pi would clear it), and the enter goes only to one VERIFIED idle|done after the wait.
+ *
+ * Why the job verifies the state again at step 0: the tool verified `working` before starting the job, but
+ * pi-monitor starts it asynchronously, and by the time its first command runs that verification is stale (the
+ * receiver may have settled in between). So step 0 is the job's own authority, and it does what the tool does
+ * for a receiver that is not working: idle|done → the message as a new turn (`DELIVERED`, no esc); blocked →
+ * nothing typed, `INTERRUPT_FAILED` (the orchestrator decides).
  */
 export function interruptJob(input: InterruptInput): MailboxJob {
 	const vars = base(input);
@@ -156,14 +162,23 @@ export function interruptJob(input: InterruptInput): MailboxJob {
 		`grace=${grace}`,
 		...failFn(INTERRUPT_FAILED, r),
 		...STATUS_OF,
-		// 0. Only a receiver verified working: nothing is typed to another (the state was verified by the tool too; this is the job's own).
+		// 0. The job's own verification (the tool's is stale by now). working → the interrupt; idle|done → the message as a new turn, as the tool delivers it; anything else → nothing typed.
 		`info_of`,
 		`if [ "$code" -ne 0 ]; then`,
 		`  if printf '%s' "$info" | grep -q '"code":"agent_not_found"'; then echo 'GONE ${r} ${pane}'; exit ${EXIT_GONE}; fi`,
 		`  fail "agent get (exit $code)" "$info"`,
 		"fi",
 		`status_of "$info"`,
-		`if [ "$status" != '${STATE_WORKING}' ]; then echo "${INTERRUPT_FAILED} ${r} — no está working (\${status:-unknown}): nada tecleado, sin esc"; exit ${EXIT_FAILED}; fi`,
+		`case "$status" in`,
+		`  ${STATE_WORKING}) ;;`,
+		`  ${STATE_IDLE} | ${STATE_DONE})`,
+		`    if "$herdr" agent prompt "$pane" "$text" >"$out" 2>&1; then echo "${DELIVERED} ${r} $status"; exit 0; fi`,
+		`    if grep -q '"code":"agent_blocked"' "$out"; then echo '${REJECTED} agent_blocked ${r}'; exit ${EXIT_FAILED}; fi`,
+		`    fail "agent prompt (nada tecleado)" "$(cat "$out")"`,
+		`    ;;`,
+		`  blocked) echo "${INTERRUPT_FAILED} ${r} — está bloqueado: nada tecleado, sin esc"; exit ${EXIT_FAILED};;`,
+		`  *) echo "${INTERRUPT_FAILED} ${r} — está \${status:-unknown}: nada tecleado, sin esc"; exit ${EXIT_FAILED};;`,
+		"esac",
 		// 1. The message in the editor, no enter.
 		`"$herdr" pane send-text "$pane" "$text" >"$out" 2>&1 || fail "pane send-text (exit $?)" "$(cat "$out")"`,
 		// 2. The esc aborts the tool call in course: the turn settles with the message still in the editor.
