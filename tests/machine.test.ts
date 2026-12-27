@@ -4,7 +4,7 @@ import extension from "../index.ts";
 import { machineReadClient } from "../src/client/machine.ts";
 import { type HerdrReadClient } from "../src/client/herdr.ts";
 import { readPane } from "../src/client/pane.ts";
-import { HerdrMethodError, HerdrToolsError, HerdrUnavailableError } from "../src/errors.ts";
+import { HerdrMethodError, HerdrToolsError, HerdrUnavailableError, MachineUnreachableError } from "../src/errors.ts";
 import { describeMachines, listSavedMachines, resolveMachine, type SavedMachine } from "../src/machine.ts";
 import { machineTransport } from "../src/transport/cli.ts";
 import { startFakeHerdrCli, type FakeCliRule, type FakeHerdrCli } from "./fake-herdr-cli.ts";
@@ -109,9 +109,9 @@ describe("machine transport", () => {
 	it("an unreachable machine rejects naming it and herdr's reason, after one retry", async () => {
 		const t = (fakeCli([UNREACHABLE, ...baseRules]), transport());
 		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
-		expect(err).toBeInstanceOf(HerdrUnavailableError);
+		expect(err).toBeInstanceOf(MachineUnreachableError);
 		expect(message(err)).toBe(
-			"herdr-tools: sin herdr (machine panther (panther-wifi) inaccesible — machine 'panther' (session default): remote SSH connection failed: ssh: connect to host 192.168.1.100 port 22: No route to host)",
+			"herdr-tools: machine panther (panther-wifi) inaccesible — machine 'panther' (session default): remote SSH connection failed: ssh: connect to host 192.168.1.100 port 22: No route to host",
 		);
 		expect(cli!.invocations()).toEqual([[...REMOTE, "api", "snapshot"], [...REMOTE, "api", "snapshot"]]);
 	});
@@ -119,7 +119,7 @@ describe("machine transport", () => {
 	it("a command still running at the deadline is killed and reported as unreachable", async () => {
 		const t = (fakeCli([{ args: [...REMOTE, "api", "snapshot"], stdout: SNAPSHOT, delayMs: 2_000 }]), transport(50));
 		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
-		expect(message(err)).toBe("herdr-tools: sin herdr (machine panther (panther-wifi) inaccesible — timeout tras 50 ms sin respuesta)");
+		expect(message(err)).toBe("herdr-tools: machine panther (panther-wifi) inaccesible — timeout tras 50 ms sin respuesta");
 		// The retry hung too: two invocations, both cut at the deadline, well before the 2 s they asked for.
 		expect(cli!.invocations()).toHaveLength(2);
 	});
@@ -265,7 +265,7 @@ describe("herdr_status and herdr_read with a machine", () => {
 	it("an unreachable machine fails naming it — never the local tree", async () => {
 		const tools = registerTools(fakeCli([UNREACHABLE, ...baseRules]).env);
 		const err = await run(tools.get("herdr_status"), { machine: "panther" }).catch((e: unknown) => e);
-		expect(message(err)).toMatch(/^herdr-tools: sin herdr \(machine panther \(panther-wifi\) inaccesible — machine 'panther' \(session default\): remote SSH connection failed/);
+		expect(message(err)).toMatch(/^herdr-tools: machine panther \(panther-wifi\) inaccesible — machine 'panther' \(session default\): remote SSH connection failed/);
 		expect(cli!.invocations()).toHaveLength(3);
 	});
 

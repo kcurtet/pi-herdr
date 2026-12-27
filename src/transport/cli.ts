@@ -8,7 +8,7 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 
-import { HerdrToolsError, HerdrUnavailableError } from "../errors.ts";
+import { HerdrToolsError, HerdrUnavailableError, MachineUnreachableError } from "../errors.ts";
 import { parseReply } from "./envelope.ts";
 import { CONTROL_TIMEOUT_MS, type Transport } from "./socket.ts";
 
@@ -120,8 +120,7 @@ export function machineTransport(opts: MachineTransportOptions): Transport {
 	const env = opts.env ?? process.env;
 	const what = `herdr --machine ${opts.machine.label}`;
 
-	const unreachable = (reason: string): HerdrUnavailableError =>
-		new HerdrUnavailableError(`machine ${opts.machine.label} (${opts.machine.target}) inaccesible — ${reason}`);
+	const unreachable = (reason: string): MachineUnreachableError => new MachineUnreachableError(opts.machine.label, opts.machine.target, reason);
 
 	async function runOnce(method: string, command: Command, params: Record<string, unknown>): Promise<unknown> {
 		const run = await runHerdr(["--machine", opts.machine.id, ...command.args], { env, timeoutMs, binary: opts.binary });
@@ -171,7 +170,7 @@ function readEnvelope(method: string, params: Record<string, unknown>, text: str
 }
 
 /** herdr's stderr: a JSON `{id, error}` (a method error), a usage error, or the wire failing. */
-function stderrError(what: string, method: string, args: readonly string[], stderr: string, unreachable: (reason: string) => HerdrUnavailableError): HerdrToolsError {
+function stderrError(what: string, method: string, args: readonly string[], stderr: string, unreachable: (reason: string) => MachineUnreachableError): HerdrToolsError {
 	const line = stderr.trim();
 	if (line.startsWith("{")) {
 		try {
