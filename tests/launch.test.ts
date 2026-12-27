@@ -80,13 +80,18 @@ describe("herdr_launch: tracer bullet (workspace)", () => {
 			tabId: result.tabId,
 			workspaceId: result.workspaceId,
 			cwd: "/tmp",
+			blocked: false,
 			text: `Lanzado responde-solo en ${result.paneId} (workspace ${result.workspaceId} "${result.name}" · tab ${result.tabId} · cwd /tmp). No espera nada: consulta su estado con herdr_status, lee su salida con herdr_read, ciérralo con herdr_close.`,
 		});
 		expect(methods(fake).slice(0, 6)).toEqual(["ping", "session.snapshot", "workspace.create", "agent.start", "agent.get", "agent.prompt"]);
 		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "responde-solo", focus: false });
 		expect(fake.requests[3]?.params).toEqual({ name: "responde-solo", kind: "pi", pane_id: result.paneId, args: ["--no-skills", "--no-extensions", "--no-context-files"], timeout_ms: 60_000 });
 		expect(fake.requests[4]?.params).toEqual({ target: "responde-solo" });
-		expect(fake.requests[5]?.params).toEqual({ target: "responde-solo", text: "responde solo OK" }); // interactive_ready at once in the default fake
+		// Every pi child gets the mailbox trailer (R1): the fake's snapshot names this session's agent (w1:p1) `alpha`.
+		expect(fake.requests[5]?.params).toEqual({
+			target: "responde-solo",
+			text: 'responde solo OK\n\n---\n[herdr] Orquestador: alpha — to ask, herdr_ask({ to: "alpha" }); to report without blocking, herdr_send({ to: "alpha" }). Answer briefly, only the answer.',
+		}); // interactive_ready at once in the default fake
 		expect(r.launches.live()).toEqual([expect.objectContaining({ name: "responde-solo", topology: "workspace", targetId: result.workspaceId, paneId: result.paneId, tabId: result.tabId, workspaceId: result.workspaceId, cwd: "/tmp", status: "live" })]);
 		// The launch does not follow the agent: no subscription, no agent.wait.
 		expect(methods(fake)).not.toContain("events.subscribe");
@@ -236,13 +241,31 @@ describe("herdr_launch: rollback", () => {
 });
 
 describe("herdr_launch: close and status hints", () => {
-	it("herdr_close by name closes it without force; a second close says it no longer exists", async () => {
+	it("herdr_close by name closes it without force; a second close says it no longer exists (the record is closed once)", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		const { name, workspaceId } = await r.run({ task: "x", cwd: "/tmp" });
 		expect(await r.close({ targets: [name] })).toBe(`${name} cerrado (workspace ${workspaceId})`);
 		expect(r.launches.live()).toEqual([]);
 		expect(fake.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: workspaceId }]);
+		// Idempotent: the second close finds no live record of this session and asks herdr — nothing is closed twice.
+		expect(await r.close({ targets: [name] })).toMatch(new RegExp(`^${name} no existe — workspaces: .*`));
+		expect(fake.requests.filter((q) => q.method === "workspace.close")).toHaveLength(1);
+	});
+
+	// R2: a child blocked when the prompt is submitted waits for a human — closing it would destroy the wait.
+	it("agent.prompt refused with agent_blocked → nothing is sent, the agent and its workspace are KEPT, the result says so with the pane id", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.after("agent.start", (req) => fake!.setStatus(String(req.params.pane_id), "blocked"));
+		const result = await r.run({ task: "responde solo OK", cwd: "/tmp" });
+		expect(result.blocked).toBe(true);
+		expect(result.text).toBe(
+			`Lanzado responde-solo en ${result.paneId} (workspace ${result.workspaceId} "responde-solo" · tab ${result.tabId} · cwd /tmp). ATENCIÓN: el encargo NO se envió — herdr lo rechazó con agent_blocked: responde-solo espera aprobación o input de un humano en ${result.paneId}. Decide ahí; cuando pase a idle, pásale el encargo con herdr_send.`,
+		);
+		expect(fake.turnsOf(result.paneId)).toEqual([]);
+		expect(methods(fake)).not.toContain("workspace.close");
+		expect(r.launches.live()).toMatchObject([{ name: "responde-solo", status: "live" }]);
 	});
 
 	it("herdr_status marks it as launched by this session", async () => {
@@ -266,11 +289,23 @@ describe("herdr_launch: trailer", () => {
 		expect(text).toBe(`x\n\n---\n[herdr] Orquestador: alpha — to ask, herdr_ask({ to: "alpha" }); to report without blocking, herdr_send({ to: "alpha" }). Answer briefly, only the answer.`);
 	});
 
-	it("extensions: true → nothing is injected, so no trailer", async () => {
+	// R1 (spec text over the v1 ledger ruling): with `extensions: true` nothing is injected, but the child inherits
+	// this package from the user's settings — so it has the tools and the trailer goes all the same.
+	it("extensions: true → nothing is injected (no self extension on disk either), and the trailer goes all the same", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		withSelfExtension(r);
 		await r.run({ task: "x", extensions: true });
-		expect((fake.requests.find((q) => q.method === "agent.prompt")?.params.text as string).startsWith("x\n\n---")).toBe(false);
+		expect(fake.requests.find((q) => q.method === "agent.start")?.params.args).toEqual(["--no-skills", "--no-context-files"]); // no `-e`: nothing injected
+		const text = fake.requests.find((q) => q.method === "agent.prompt")?.params.text as string;
+		expect(text).toMatch(/^x\n\n---\n\[herdr\] Orquestador: alpha — to ask, herdr_ask\(\{ to: "alpha" \}\)/);
+	});
+
+	// Ruling #40, as in v1: without HERDR_PANE_ID the orchestrator has no address to put in the trailer.
+	it("no HERDR_PANE_ID (not under herdr's pane) → no trailer", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake, { HERDR_PANE_ID: undefined });
+		withSelfExtension(r);
+		await r.run({ task: "x" });
+		expect(fake.requests.find((q) => q.method === "agent.prompt")?.params.text).toBe("x");
 	});
 });

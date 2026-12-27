@@ -412,7 +412,7 @@ describe("extension glue: dispatch lifecycle end to end", () => {
 		const result = await tool.execute("call-1", { task: "responde solo OK", cwd: "/tmp" });
 		const text = (result.content as { text: string }[])[0]!.text;
 		expect(text).toMatch(/^Lanzado responde-solo en w\d+:p\d+ \(workspace \w+ "responde-solo"/);
-		expect(result.details).toEqual({ name: "responde-solo", paneId: expect.stringMatching(/^w\d+:p\d+$/), tabId: expect.stringMatching(/^w\d+:t\d+$/), workspaceId: expect.stringMatching(/^w\d+$/), cwd: "/tmp" });
+		expect(result.details).toEqual({ name: "responde-solo", paneId: expect.stringMatching(/^w\d+:p\d+$/), tabId: expect.stringMatching(/^w\d+:t\d+$/), workspaceId: expect.stringMatching(/^w\d+$/), cwd: "/tmp", blocked: false });
 		expect(methods()).toContain("agent.prompt");
 		// Nothing waits and nothing follows it: no agent.wait, no subscription for it.
 		expect(methods()).not.toContain("agent.wait");

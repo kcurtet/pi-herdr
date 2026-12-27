@@ -616,7 +616,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		description:
 			"Lanza un agente en herdr en UNA llamada y vuelve enseguida: no espera nada, no lo cierra luego, no persiste nada. " +
 			"Sin encargo (ni task ni taskRef) el agente arranca idle. Default: workspace nueva con label = nombre del agente (slug de la task; sin task, pi); también tab o pane (split a la derecha del tuyo). " +
-			"Devuelve sus ids (name, paneId, tabId, workspaceId, cwd). Si un paso falla, se deshace lo creado y el error nombra el paso y el motivo de herdr. " +
+			"Devuelve sus ids (name, paneId, tabId, workspaceId, cwd) y `blocked`: true cuando herdr rechazó el encargo con agent_blocked — nada se envió y el agente se queda, esperando a un humano en su panel. Si un paso falla, se deshace lo creado y el error nombra el paso y el motivo de herdr. " +
 			"Lo lanzado queda en memoria de esta sesión: herdr_close lo cierra por nombre sin force y herdr_status lo marca (lanzado por esta sesión).",
 		promptSnippet: "lanzar un agente en herdr sin esperar (workspace propia, sin encargo si quieres)",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
@@ -624,7 +624,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		async execute(_id, params) {
 			const result = await launch(client, params, { env, cwd, agentDir, selfExtension, launches });
 			await rearmFeed();
-			return { content: [{ type: "text", text: result.text }], details: { name: result.name, paneId: result.paneId, tabId: result.tabId, workspaceId: result.workspaceId, cwd: result.cwd } };
+			return { content: [{ type: "text", text: result.text }], details: { name: result.name, paneId: result.paneId, tabId: result.tabId, workspaceId: result.workspaceId, cwd: result.cwd, blocked: result.blocked } };
 		},
 	});
 

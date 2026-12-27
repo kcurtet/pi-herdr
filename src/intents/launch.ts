@@ -11,16 +11,16 @@
  */
 import { existsSync } from "node:fs";
 
-import { AGENT_READY_WAIT_MS, type HerdrClient } from "../client/herdr.ts";
-import { closeTopology, type CreatedTopology } from "../client/topology.ts";
+import { AGENT_BLOCKED, AGENT_READY_WAIT_MS, type HerdrClient } from "../client/herdr.ts";
+import { type CreatedTopology, closeTopology } from "../client/topology.ts";
 import { mergeInput } from "../config.ts";
-import { HerdrToolsError, withoutPrefix } from "../errors.ts";
+import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, SessionSnapshot, Topology } from "../herdr-types.ts";
 import { buildPiArgs } from "../piargs.ts";
 import { effectiveTiers } from "../tiers.ts";
 import type { LaunchRecord, LaunchRegistry } from "../lifecycle/launches.ts";
 import { PANE_READY_RETRY_MS, PANE_READY_WAIT_MS, PROMPT_RETRY_MS, PROMPT_WAIT_MS, READY_POLL_MS, promptWhenReady, startWhenPaneReady, waitInteractive } from "./agent-start.ts";
-import { DEFAULT_KIND, PI_FLAG_KEYS, assertNoPiFlags } from "./dispatch.ts";
+import { DEFAULT_KIND, assertNoPiFlags } from "./dispatch.ts";
 import { launchTrailer, orchestratorIdentity } from "./identity.ts";
 import { assertValidName, freeName, slugify, withSuffix } from "./names.ts";
 import { assertDirectory, effectiveTask } from "./task.ts";
@@ -74,6 +74,8 @@ export interface LaunchResult {
 	tabId: string;
 	workspaceId: string;
 	cwd: string;
+	/** R2: herdr refused the prompt with `agent_blocked` — nothing was sent, the agent stays (it waits for a human). */
+	blocked: boolean;
 	text: string;
 }
 
@@ -85,7 +87,7 @@ interface LaunchPlan {
 	topology: Topology;
 	kind: string;
 	piArgs: string[];
-	/** The child carries this extension (kind pi, extensions not inherited, entry on disk): the task gets the trailer. */
+	/** The child has this extension (any kind pi: injected, or inherited from the user's settings with `extensions: true` — R1): the task gets the trailer. */
 	carriesSelf: boolean;
 }
 
@@ -110,7 +112,8 @@ export function planLaunch(args: LaunchArgs, env: LaunchEnv): LaunchPlan {
 					{ agentDir: env.agentDir, home: env.env.HOME, cwd: env.cwd, selfExtension: env.selfExtension },
 				).args
 			: [];
-	const carriesSelf = kind === DEFAULT_KIND && merged.extensions !== true && !!env.selfExtension && existsSync(env.selfExtension);
+	// R1: with `extensions: true` nothing is injected, but the child inherits this package from the user's settings: it has the tools all the same.
+	const carriesSelf = kind === DEFAULT_KIND;
 	const task = hasTask(args) ? launchTask(args, env) : "";
 	const name = args.name === undefined || args.name.trim() === "" ? undefined : assertValidName(args.name.trim(), `herdr_launch name \"${args.name.trim()}\"`);
 	return { task, name, cwd, topology, kind, piArgs, carriesSelf };
@@ -187,13 +190,22 @@ export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchE
 	try {
 		created = await createTopology(client, plan, env, name);
 		Object.assign(record, { targetId: targetOf(plan.topology, created), ...created });
-		await startWhenPaneReady(client, { name, kind: plan.kind, paneId: created.paneId, args: plan.piArgs, timeoutMs: 60_000, retryMs: env.paneReadyRetryMs ?? PANE_READY_RETRY_MS }, env.paneReadyWaitMs ?? PANE_READY_WAIT_MS);
+		await startWhenPaneReady(client, { name, kind: plan.kind, paneId: created.paneId, args: plan.piArgs, timeoutMs: AGENT_READY_WAIT_MS, retryMs: env.paneReadyRetryMs ?? PANE_READY_RETRY_MS }, env.paneReadyWaitMs ?? PANE_READY_WAIT_MS);
 		await waitInteractive(client, { name, waitMs: env.readyWaitMs ?? AGENT_READY_WAIT_MS, pollMs: env.readyPollMs ?? READY_POLL_MS, tool: "herdr_launch" });
-		if (plan.task) {
-			const text = plan.carriesSelf ? `${plan.task}\n\n${launchTrailer(orchestratorIdentity(snapshot, env.env))}` : plan.task;
+	let blocked = false;
+	if (plan.task) {
+		// The trailer names the orchestrator as herdr sees it now; ruling #40 as in v1: no pane of its own, no trailer.
+		const self = orchestratorIdentity(snapshot, env.env);
+		const text = plan.carriesSelf && self.paneId ? `${plan.task}\n\n${launchTrailer(self)}` : plan.task;
+		try {
 			await promptWhenReady(client, { target: name, text, retryMs: env.promptRetryMs ?? PROMPT_RETRY_MS }, env.promptWaitMs ?? PROMPT_WAIT_MS);
+		} catch (err) {
+			// R2: blocked when the prompt is submitted — nothing was sent; the agent waits for a human, so it is kept.
+			if (!(err instanceof HerdrMethodError && err.code === AGENT_BLOCKED)) throw err;
+			blocked = true;
 		}
-		return { name, ...created, cwd: plan.cwd, text: launchedText(name, plan, created, Boolean(plan.task)) };
+	}
+		return { name, ...created, cwd: plan.cwd, blocked, text: launchedText(name, plan, created, blocked ? "blocked" : plan.task ? "prompted" : "none") };
 	} catch (cause) {
 		if (created) await rollback(client, env, record, cause);
 		else env.launches.markClosed(record);
@@ -218,9 +230,13 @@ async function rollback(client: HerdrClient, env: LaunchEnv, record: LaunchRecor
 	}
 }
 
-function launchedText(name: string, plan: LaunchPlan, created: CreatedTopology, prompted: boolean): string {
+/** What became of the launch: no task (idle), prompted, or kept blocked (R2). */
+function launchedText(name: string, plan: LaunchPlan, created: CreatedTopology, state: "none" | "prompted" | "blocked"): string {
 	const where = plan.topology === "workspace" ? `workspace ${created.workspaceId} "${name}" · tab ${created.tabId}` : plan.topology === "tab" ? `tab ${created.tabId} en la workspace ${created.workspaceId}` : `panel ${created.paneId} junto al tuyo`;
 	const head = `Lanzado ${name} en ${created.paneId} (${where} · cwd ${plan.cwd}).`;
-	if (!prompted) return `${head} Sin encargo: queda idle, listo para que le escribas (herdr_send) o para un humano.`;
+	if (state === "blocked") {
+		return `${head} ATENCIÓN: el encargo NO se envió — herdr lo rechazó con agent_blocked: ${name} espera aprobación o input de un humano en ${created.paneId}. Decide ahí; cuando pase a idle, pásale el encargo con herdr_send.`;
+	}
+	if (state === "none") return `${head} Sin encargo: queda idle, listo para que le escribas (herdr_send) o para un humano.`;
 	return `${head} No espera nada: consulta su estado con herdr_status, lee su salida con herdr_read, ciérralo con herdr_close.`;
 }
