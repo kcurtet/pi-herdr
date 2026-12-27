@@ -6,12 +6,14 @@
  *   ← {id, result}\n            → resolves with `result`
  *   ← {id, error:{code,message}}\n  → rejects with HerdrMethodError (format §10)
  *
- * Everything above this file sees `Transport` and `unknown` results.
+ * Everything above this file sees `Transport` and `unknown` results; the reply line is
+ * parsed by `./envelope.ts`, shared with the `--machine` transport.
  */
 import { createConnection, type Socket } from "node:net";
 
-import { HerdrMethodError, HerdrToolsError, HerdrUnavailableError } from "../errors.ts";
+import { HerdrToolsError, HerdrUnavailableError } from "../errors.ts";
 import { isRecord, type RequestEnvelope } from "../herdr-types.ts";
+import { parseReply } from "./envelope.ts";
 
 /** Timeout per control command (spec §3). */
 export const CONTROL_TIMEOUT_MS = 15_000;
@@ -97,28 +99,5 @@ function transportError(err: NodeJS.ErrnoException, socketPath: string, method: 
 }
 
 function unwrap(method: string, line: string, socketPath: string, requestId: string): unknown {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(line);
-	} catch {
-		return throwMalformed(method, "respuesta no es JSON", line);
-	}
-	if (!isRecord(parsed)) return throwMalformed(method, "respuesta no es un objeto JSON", line);
-	// One connection per request, but never trust a reply that is not ours.
-	if (parsed.id !== requestId) {
-		throw HerdrToolsError.validation(`herdr ${method}`, `respuesta con id ${JSON.stringify(parsed.id)} ≠ ${JSON.stringify(requestId)}`);
-	}
-	if (isRecord(parsed.error)) {
-		const code = typeof parsed.error.code === "string" ? parsed.error.code : "unknown";
-		const message = typeof parsed.error.message === "string" ? parsed.error.message : JSON.stringify(parsed.error);
-		throw new HerdrMethodError(method, code, message);
-	}
-	if (!("result" in parsed)) {
-		return throwMalformed(method, `respuesta sin result ni error (${socketPath})`, line);
-	}
-	return parsed.result;
-}
-
-function throwMalformed(method: string, why: string, line: string): never {
-	throw HerdrToolsError.validation(`herdr ${method}`, `${why}: ${line.slice(0, 120)}`);
+	return parseReply(line, { method, source: socketPath, requestId });
 }
