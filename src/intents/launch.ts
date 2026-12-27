@@ -193,11 +193,11 @@ export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchE
 
 /**
  * Closes what the launch created and throws the error that says what was undone: the step's failure, then
- * the close, both naming `topology id`. When herdr refuses the close too, the error names BOTH and the
- * record stays live — `herdr_close` can retry.
+ * the close, both naming `topology id · name` (the model closes by name). When herdr refuses the close too,
+ * the error names both and the record stays live — `herdr_close` can retry.
  */
 async function rollback(client: HerdrClient, env: LaunchEnv, record: LaunchRecord, cause: unknown): Promise<never> {
-	const where = `${record.topology} ${record.targetId}`;
+	const where = `${record.topology} ${record.targetId} · ${record.name}`;
 	let undone: string;
 	try {
 		await closeTopology(client, record);

@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
+import type { SessionSnapshot } from "../src/herdr-types.ts";
 import { HerdrToolsError } from "../src/errors.ts";
 import { closeTargets } from "../src/intents/close.ts";
 import { launch, type LaunchEnv } from "../src/intents/launch.ts";
@@ -285,37 +286,45 @@ describe("herdr_launch: rollback", () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		fake.failOnce("agent.start", { code: "agent_start_failed", message: "binario de pi no encontrado" });
-		await expect(r.run({ task: "x", cwd: "/tmp" })).rejects.toThrow(/herdr_launch rollback \(workspace [^)]+\) — herdr agent.start: agent_start_failed — binario de pi no encontrado; workspace [^,]+ cerrado/);
+		await expect(r.run({ task: "x", cwd: "/tmp" })).rejects.toThrow(/^herdr-tools: herdr_launch rollback \(workspace (\S+) · pi\) — herdr agent\.start: agent_start_failed — binario de pi no encontrado; workspace \1 · pi cerrado$/);
 		expect(fake.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: expect.any(String) }]);
 		expect(r.launches.live()).toEqual([]);
 	});
 
-	// AC4: whatever the topology, nothing of the launch remains after a rollback.
-	it("agent.start fails in a tab → the tab is closed: no agent, no tab of the launch remains", async () => {
+	// AC4: whatever the topology, nothing of the launch remains after a rollback. The error names topology, id AND
+	// name in both halves (the model closes by name) — the same id twice, pinned with a backreference.
+	it.each([
+		["tab", "tab.close", "tab_id", (s: SessionSnapshot) => s.tabs.map((t) => t.tab_id)],
+		["pane", "pane.close", "pane_id", (s: SessionSnapshot) => s.panes.map((p) => p.pane_id)],
+	] as const)("agent.start fails in a %s → it is closed: no agent, no %s of the launch remains", async (topology, closeMethod, idParam, idsOf) => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		fake.failOnce("agent.start", { code: "agent_start_failed", message: "binario de pi no encontrado" });
-		await expect(r.run({ task: "x", topology: "tab", cwd: "/tmp" })).rejects.toThrow(/herdr_launch rollback \(tab \S+\) — herdr agent\.start: agent_start_failed — binario de pi no encontrado; tab \S+ cerrado$/);
-		const closes = fake.requests.filter((q) => q.method === "tab.close").map((q) => q.params);
-		expect(closes).toEqual([{ tab_id: expect.any(String) }]);
-		expect(fake.requests.filter((q) => /\.(close|remove)$/.test(q.method)).map((q) => q.method)).toEqual(["tab.close"]);
+		await expect(r.run({ task: "x", topology, cwd: "/tmp" })).rejects.toThrow(
+			new RegExp(`^herdr-tools: herdr_launch rollback \\(${topology} (\\S+) · pi\\) — herdr agent\\.start: agent_start_failed — binario de pi no encontrado; ${topology} \\1 · pi cerrado$`),
+		);
+		const closes = fake.requests.filter((q) => q.method === closeMethod).map((q) => q.params);
+		expect(closes).toEqual([{ [idParam]: expect.any(String) }]);
+		expect(fake.requests.filter((q) => /\.(close|remove)$/.test(q.method)).map((q) => q.method)).toEqual([closeMethod]);
 		const snapshot = await r.client.snapshot();
 		expect(snapshot.agents.some((a) => a.name === "pi")).toBe(false);
-		expect(snapshot.tabs.map((t) => t.tab_id)).not.toContain(closes[0]?.tabId);
+		expect(idsOf(snapshot)).not.toContain(closes[0]?.[idParam]);
 		expect(r.launches.live()).toEqual([]);
 	});
 
-	it("agent.start fails in a pane → the pane is closed: no agent, no pane of the launch remains", async () => {
+	it("the close fails too → the error names both failures (topology, id and name in each), the record stays live and herdr_close by name closes it", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		fake.failOnce("agent.start", { code: "agent_start_failed", message: "binario de pi no encontrado" });
-		await expect(r.run({ task: "x", topology: "pane", cwd: "/tmp" })).rejects.toThrow(/herdr_launch rollback \(pane \S+\) — herdr agent\.start: agent_start_failed — binario de pi no encontrado; pane \S+ cerrado$/);
-		const closes = fake.requests.filter((q) => q.method === "pane.close").map((q) => q.params);
-		expect(closes).toEqual([{ pane_id: expect.any(String) }]);
-		expect(fake.requests.filter((q) => /\.(close|remove)$/.test(q.method)).map((q) => q.method)).toEqual(["pane.close"]);
-		const snapshot = await r.client.snapshot();
-		expect(snapshot.agents.some((a) => a.name === "pi")).toBe(false);
-		expect(snapshot.panes.map((p) => p.pane_id)).not.toContain(closes[0]?.pane_id);
+		fake.failOnce("workspace.close", { code: "internal_error", message: "boom" });
+		await expect(r.run({ task: "x", cwd: "/tmp" })).rejects.toThrow(
+			/^herdr-tools: herdr_launch rollback \(workspace (\S+) · pi\) — herdr agent\.start: agent_start_failed — binario de pi no encontrado; workspace \1 · pi TAMBIÉN falló al cerrar: herdr workspace\.close: internal_error — boom — sigue siendo de esta sesión: ciérralo con herdr_close$/,
+		);
+		const [record] = r.launches.live();
+		expect(record).toMatchObject({ name: "pi", topology: "workspace", status: "live" });
+		// The retry through herdr_close works (no force needed) and closes the record then.
+		expect(await r.close({ targets: ["pi"] })).toBe(`pi cerrado (workspace ${record?.targetId})`);
+		expect(fake.requests.filter((q) => q.method === "workspace.close")).toHaveLength(2);
 		expect(r.launches.live()).toEqual([]);
 	});
 
