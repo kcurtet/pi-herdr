@@ -13,17 +13,13 @@ import { HerdrMethodError, HerdrToolsError } from "../src/errors.ts";
 import {
 	createSetupQueue,
 	createSetupRunner,
-	detectSetupCommand,
-	LOCKFILE_COMMANDS,
 	parseSetupMode,
 	resolveSetupCommand,
 	SETUP_OUTPUT_TAIL_CHARS,
-	SETUP_SENTINEL_RE,
-	setupCommandLine,
 	SetupError,
 	setupNote,
-	SETUP_TIMEOUT_MS,
 } from "../src/lifecycle/setup.ts";
+import { detectSetupCommand, LOCKFILE_COMMANDS, SETUP_SENTINEL_RE, SETUP_TIMEOUT_MS, setupCommandLine } from "../src/intents/worktree.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 
 let fake: FakeHerdr | undefined;
