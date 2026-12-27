@@ -179,8 +179,8 @@ export function interruptJob(input: InterruptInput): MailboxJob {
 		`  blocked) echo "${INTERRUPT_FAILED} ${r} — está bloqueado: nada tecleado, sin esc"; exit ${EXIT_FAILED};;`,
 		`  *) echo "${INTERRUPT_FAILED} ${r} — está \${status:-unknown}: nada tecleado, sin esc"; exit ${EXIT_FAILED};;`,
 		"esac",
-		// 1. The message in the editor, no enter.
-		`"$herdr" pane send-text "$pane" "$text" >"$out" 2>&1 || fail "pane send-text (exit $?)" "$(cat "$out")"`,
+		// 1. The message in the editor, no enter. Refused: nothing was typed, the editor untouched (said: the line always says whether the message is in the editor).
+		`"$herdr" pane send-text "$pane" "$text" >"$out" 2>&1 || fail "pane send-text (exit $?) — nada tecleado" "$(cat "$out")"`,
 		// 2. The esc aborts the tool call in course: the turn settles with the message still in the editor.
 		`"$herdr" pane send-keys "$pane" esc >"$out" 2>&1 || fail "pane send-keys esc (exit $?) — el mensaje quedó en su editor" "$(cat "$out")"`,
 		// 3. The grace, then the settle (under the gone watchdog).

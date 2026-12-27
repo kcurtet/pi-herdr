@@ -39,6 +39,12 @@ function run(f: FakeHerdrBin, command: string): Run {
 /** Without the watchdog's `agent get` probes: they race the wait in the fake's log, 0..n times. */
 const probes = (c: string): boolean => c.startsWith("agent get ");
 
+/** The job's process group id (its pid: it is spawned detached); a guard, not an assertion. */
+function pgidOf(child: ChildProcess): number {
+	if (child.pid === undefined) throw new Error("the job never spawned: no pid");
+	return child.pid;
+}
+
 /** Resolves on `close`, not `exit`: Node may emit `exit` before the pipes' last data. */
 const exited = (child: ChildProcess): Promise<string> =>
 	new Promise((resolve) => {
@@ -196,11 +202,31 @@ describe("interrupt job", () => {
 	it("the esc refused by herdr → INTERRUPT_FAILED with its code, the message said to be in the editor, no wait", () => {
 		const f = fake();
 		writeFileSync(f.gets, `${status("working")}\n`);
-		writeFileSync(f.keysFail, "");
+		f.failOnce("pane.sendKeys");
 		const r = run(f, interrupt().command);
 		expect(r.lines).toEqual(["INTERRUPT_FAILED beta — pane send-keys esc (exit 1) — el mensaje quedó en su editor: pane_not_found"]);
 		expect(r.code).toBe(EXIT_FAILED);
 		expect(r.calls.some((c) => c.startsWith("agent wait"))).toBe(false);
+	});
+
+	it("the send-text refused by herdr → INTERRUPT_FAILED with its code, saying nothing was typed: no esc, no wait", () => {
+		const f = fake();
+		writeFileSync(f.gets, `${status("working")}\n`);
+		f.failOnce("pane.sendText");
+		const r = run(f, interrupt().command);
+		expect(r.lines).toEqual(["INTERRUPT_FAILED beta — pane send-text (exit 1) — nada tecleado: pane_not_found"]);
+		expect(r.code).toBe(EXIT_FAILED);
+		expect(steps(r)).toEqual(["agent get w2:p1", "pane send-text w2:p1 [Mensaje de alpha w1:p1] para ya"]);
+	});
+
+	it("the enter refused by herdr → INTERRUPT_FAILED with its code, the message said to be still in the editor (herdr_keys sends it)", () => {
+		const f = fake();
+		writeFileSync(f.waits, `${DONE}\n`);
+		writeFileSync(f.gets, `${status("working")}\n${status("done")}\n`);
+		f.failOnce("pane.sendKeys", "enter");
+		const r = run(f, interrupt().command);
+		expect(r.lines).toEqual(["INTERRUPT_FAILED beta — pane send-keys enter — el mensaje sigue en su editor: un enter con herdr_keys lo envía: pane_not_found"]);
+		expect(r.code).toBe(EXIT_FAILED);
 	});
 
 	it("gone while it waits for the settle → GONE beta w2:p1, exit 3", async () => {
@@ -216,8 +242,18 @@ describe("interrupt job", () => {
 		const f = fake();
 		writeFileSync(f.gets, `${status("working")}\n`);
 		const { child, herdrPid, out } = await spawnUntilChild(f, interrupt().command);
-		process.kill(-child.pid!, "SIGTERM");
+		process.kill(-pgidOf(child), "SIGTERM");
 		await out;
+		expect(await dead(herdrPid)).toBe(true);
+	});
+
+	it("a TERM to the job's shell alone: its trap kills the herdr child and it exits 143 — the child is never orphaned", async () => {
+		const f = fake();
+		writeFileSync(f.gets, `${status("working")}\n`);
+		const { child, herdrPid, out } = await spawnUntilChild(f, interrupt().command);
+		child.kill("SIGTERM");
+		await out;
+		expect(child.exitCode).toBe(143);
 		expect(await dead(herdrPid)).toBe(true);
 	});
 

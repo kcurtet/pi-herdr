@@ -178,11 +178,10 @@ async function interrupt(ctx: Ctx, message: Message, receiver: Receiver, state: 
 /** The job started through pi-monitor: its task id; a job that does not start is an error of this call. */
 async function startJob(ctx: Ctx, job: MailboxJob): Promise<string> {
 	const started = await ctx.seam.startJob(job.monitorArgs);
-	if (started.isError || !started.taskId) {
-		const reason = started.text.trim() || (started.isError ? "pi-monitor devolvió isError sin texto" : "pi-monitor no devolvió taskId");
-		throw HerdrToolsError.validation(ctx.what, `el job de herdr_send no arrancó: ${reason}`);
-	}
-	return started.taskId;
+	if (!started.isError && started.taskId) return started.taskId;
+	// A refusal carries its text (or nothing, and it is said); a success text without a task id is pi-monitor not starting it either — nothing to stop later.
+	const reason = started.isError ? started.text.trim() || "pi-monitor devolvió isError sin texto" : "pi-monitor no devolvió taskId";
+	throw HerdrToolsError.validation(ctx.what, `el job de herdr_send no arrancó: ${reason}`);
 }
 
 /** The line when pi-monitor is not loaded (R5, as herdr_delegate and herdr_watch): the install line and the recipe; nothing is started. */

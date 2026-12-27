@@ -35,6 +35,12 @@ afterEach(async () => {
 /** This pi lives in `w1:p1` = `alpha` of the sample snapshot. */
 const IN_HERDR = { HERDR_ENV: "1", HERDR_SOCKET_PATH: "x", HERDR_PANE_ID: "w1:p1", HERDR_WORKSPACE_ID: "w1" };
 
+/** A receiver still launching (`launch_pending`, not `interactive_ready`): `agent.prompt` would answer `agent_not_ready`, typing nothing. */
+function launching(snapshot: SessionSnapshot, paneId: string): SessionSnapshot {
+	const patch = <T extends { pane_id: string; launch_pending?: boolean; interactive_ready?: boolean }>(a: T): T => (a.pane_id === paneId ? { ...a, launch_pending: true, interactive_ready: false } : a);
+	return { ...snapshot, agents: snapshot.agents.map(patch) };
+}
+
 /** A pi without pi-monitor: the immediate forms work, the job forms answer with the recipe. */
 const NO_MONITOR: SendEnv["seam"] = { hasMonitor: false, startJob: async () => ({ isError: true, text: "" }) };
 
@@ -222,6 +228,36 @@ describe("herdr_send: mailbox as jobs (#63)", () => {
 		expect(out.text).toBe(
 			"Enviado a beta (w2:p1, blocked): NO en cola — está blocked (espera aprobación o input de un humano). pi-monitor no está cargado en este pi (no hay tool `monitor`). Instálalo con `pi install git:github.com/kcurtet/pi-monitor` y reinicia pi (o /reload), y vuelve a llamar a herdr_send. Receta sin pi-monitor (README, herdr_send): herdr agent wait w2:p1 --until working --until idle --until done && herdr agent prompt w2:p1 <texto>.",
 		);
+	});
+
+	it("still launching (launch_pending) → as blocked: nothing typed, `queued` with the job id and the queued send shell", async () => {
+		const server = await startFakeHerdr({ snapshot: launching(sampleSnapshot(), "w2:p1") });
+		fake = server;
+		const r = rig(server);
+		const m = monitorRig();
+		const out = await send(r.client, { to: "beta", text: "ahora no" }, { env: r.env, seam: m.seam });
+		expect(prompts(server)).toEqual([]);
+		expect(out).toMatchObject({ outcome: "queued", taskId: "mon-7", target: "beta", paneId: "w2:p1" });
+		expect(out.text).toBe(
+			"Enviado a beta (w2:p1, idle): en cola — está arrancando (aún no acepta prompts); el job mon-7 lo entrega en cuanto pase a working (steering) o idle|done (turno nuevo); su aviso dirá DELIVERED, REJECTED agent_blocked (se puso blocked antes: nada tecleado, no se reencola) o GONE.",
+		);
+		expect(m.jobs.map((j) => j.description)).toEqual(["herdr_send → beta (w2:p1)"]);
+	});
+
+	it.each([
+		["with its text", { isError: true, text: "monitor: command too long" }, "monitor: command too long"],
+		["isError without text", { isError: true, text: "  " }, "pi-monitor devolvió isError sin texto"],
+		["no taskId", { isError: false, text: "started" }, "pi-monitor no devolvió taskId"],
+	])("a job that does not start (%s) → the call fails saying why, and nothing is typed", async (_case, started, reason) => {
+		const server = await startFakeHerdr();
+		fake = server;
+		const r = rig(server);
+		server.setStatus("w2:p1", "blocked");
+		const seam: SendEnv["seam"] = { hasMonitor: true, startJob: async () => started };
+		const err = await send(r.client, { to: "beta", text: "cuando puedas" }, { env: r.env, seam }).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(HerdrToolsError);
+		expect((err as HerdrToolsError).message).toBe(`herdr-tools: herdr_send to "beta" — el job de herdr_send no arrancó: ${reason}`);
+		expect(prompts(server)).toEqual([]);
 	});
 
 	it("interrupt on a verified working receiver → `interrupting`: the job types it (no prompt by the tool), the interrupt shell for that pane", async () => {
