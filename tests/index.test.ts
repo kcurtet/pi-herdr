@@ -52,10 +52,11 @@ async function setStatusRead(paneId: string, status: AgentStatus): Promise<void>
 /** The panes the open subscriptions carry a status entry for. */
 const subscribedPanes = () => fake!.subscriptions.flat().map((s) => s.pane_id);
 
-const TOOL_NAMES = ["herdr_status", "herdr_read", "herdr_dispatch", "herdr_close", "herdr_open", "herdr_launch", "herdr_delegate", "herdr_run", "herdr_keys", "herdr_send", "herdr_ask", "herdr_watch", "herdr_unwatch"];
+// v1 (eleven) + herdr_layout (#57) + herdr_launch (#56) + herdr_delegate (#60), in registration order.
+const TOOL_NAMES = ["herdr_status", "herdr_read", "herdr_dispatch", "herdr_close", "herdr_open", "herdr_layout", "herdr_launch", "herdr_delegate", "herdr_run", "herdr_keys", "herdr_send", "herdr_ask", "herdr_watch", "herdr_unwatch"];
 
 describe("extension glue", () => {
-	it("registers the thirteen tools with $id schemas and model-facing descriptions", () => {
+	it("registers the fourteen tools with $id schemas and model-facing descriptions", () => {
 		const f = fakePi();
 		extension(f.pi, { env: {}, ...AGENT });
 		expect([...f.tools.keys()]).toEqual(TOOL_NAMES);
@@ -100,6 +101,20 @@ describe("extension glue", () => {
 		expect(open.parameters.$id).toBe("HerdrOpenParams");
 		expect(open.parameters.required).toBeUndefined();
 		expect(open.description).toMatch(/sin robar el foco/);
+		const layout = f.tools.get("herdr_layout")!;
+		expect(layout.parameters.$id).toBe("HerdrLayoutParams");
+		expect(layout.parameters.required).toEqual(["action"]);
+		expect((layout.parameters.properties as Record<string, { anyOf?: { const?: string }[] }>).action?.anyOf?.map((v) => v.const)).toEqual([
+			"move",
+			"swap",
+			"resize",
+			"zoom",
+			"split",
+			"rename",
+			"focus",
+		]);
+		expect(layout.description).toMatch(/tal como los imprime herdr_status/);
+		expect(layout.description).toMatch(/Nunca cierra, reinicia ni interrumpe nada/);
 		const run = f.tools.get("herdr_run")!;
 		expect(run.parameters.$id).toBe("HerdrRunParams");
 		expect(run.parameters.required).toEqual(["command"]);
@@ -139,7 +154,7 @@ describe("extension glue", () => {
 		expect(message.display).toBe(true);
 		expect(message.content).toMatch(/^herdr-tools: sin herdr \(HERDR_ENV ausente\)/);
 		expect(options?.triggerTurn).not.toBe(true);
-		expect(f.tools.size).toBe(13);
+		expect(f.tools.size).toBe(TOOL_NAMES.length);
 		await expect(f.tools.get("herdr_status")!.execute("c1", {})).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
 		await expect(f.tools.get("herdr_read")!.execute("c2", { target: "alpha" })).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
 		await expect(f.tools.get("herdr_dispatch")!.execute("c3", { task: "x y z" })).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
@@ -218,7 +233,7 @@ describe("extension glue", () => {
 		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, ...AGENT });
 		await f.emit("session_start");
 		expect(f.sendMessage).toHaveBeenCalledTimes(1);
-		expect(f.sent[0]?.message.content).toBe("herdr-tools: sin herdr (protocolo 21 ≠ 22) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_launch, herdr_delegate, herdr_run, herdr_keys, herdr_send y herdr_ask devolverán este error.");
+		expect(f.sent[0]?.message.content).toBe("herdr-tools: sin herdr (protocolo 21 ≠ 22) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_layout, herdr_launch, herdr_delegate, herdr_run, herdr_keys, herdr_send y herdr_ask devolverán este error.");
 		expect(fake.requests.map((r) => r.method)).toEqual(["ping"]);
 	});
 
@@ -284,7 +299,7 @@ describe("extension glue", () => {
 		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/tmp", transport, ...AGENT });
 		await f.emit("session_start");
 		// herdr was not there at startup: one notice, no subscription attempted, the feed stays idle
-		expect(f.sent.map((s) => s.message.content)).toEqual(["herdr-tools: sin herdr (socket inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_launch, herdr_delegate, herdr_run, herdr_keys, herdr_send y herdr_ask devolverán este error."]);
+		expect(f.sent.map((s) => s.message.content)).toEqual(["herdr-tools: sin herdr (socket inaccesible — ENOENT) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_layout, herdr_launch, herdr_delegate, herdr_run, herdr_keys, herdr_send y herdr_ask devolverán este error."]);
 		expect(fake.requests.some((r) => r.method === "events.subscribe")).toBe(false);
 		down = false;
 		fake.failOnce("events.subscribe", { code: "invalid_request", message: "nope" });
