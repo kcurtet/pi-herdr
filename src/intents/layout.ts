@@ -17,9 +17,7 @@ export const SPLIT_DIRECTIONS = ["right", "down"] as const;
 export const ANY_DIRECTIONS = ["left", "right", "up", "down"] as const;
 export const ZOOM_MODES = ["on", "off", "toggle"] as const;
 
-type SplitDirection = (typeof SPLIT_DIRECTIONS)[number];
 type AnyDirection = (typeof ANY_DIRECTIONS)[number];
-type ZoomMode = (typeof ZOOM_MODES)[number];
 
 export interface LayoutArgs {
 	action: string;
@@ -123,14 +121,20 @@ async function singleTarget(args: LayoutArgs, action: LayoutAction, snapshotOf: 
 
 /** A value that may be omitted (then the caller's default applies); any other value must be one of `allowed`. */
 function oneOf<T extends string>(value: string | undefined, allowed: readonly T[], action: LayoutAction, what: string): T | undefined {
-	if (value !== undefined && !(allowed as readonly string[]).includes(value)) throw HerdrToolsError.validation(`herdr_layout ${action}`, `${what} "${value}" no vale (${allowed.join("|")})`);
-	return value as T | undefined;
+	const found = allowed.find((candidate) => candidate === value);
+	if (value !== undefined && found === undefined) throw invalid(action, what, value, allowed);
+	return found;
 }
 
 /** A value that must be given and be one of `allowed`. */
 function requiredOneOf<T extends string>(value: string | undefined, allowed: readonly T[], action: LayoutAction, what: string): T {
 	if (value === undefined || value === "") throw HerdrToolsError.validation(`herdr_layout ${action}`, `falta ${what} (${allowed.join("|")})`);
-	return oneOf(value, allowed, action, what) as T;
+	return oneOf(value, allowed, action, what) ?? invalid(action, what, value, allowed);
+}
+
+/** The refusal of a value outside `allowed`; returns `never`, so a `??` on it needs no cast. */
+function invalid(action: LayoutAction, what: string, value: string | undefined, allowed: readonly string[]): never {
+	throw HerdrToolsError.validation(`herdr_layout ${action}`, `${what} "${value}" no vale (${allowed.join("|")})`);
 }
 
 /** `swap` and `resize`: the direction must be given. */
@@ -155,7 +159,7 @@ async function move(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
 	else refuseBesides("tab", given({ workspace: args.workspace, label: args.label }));
 	const paneId = await paneTarget(args.pane, "move", ctx.snapshotOf);
 	const destination = args.newTab ? newTabDestination(args) : await tabDestination(args, ctx.snapshotOf);
-	return movedLine(await ctx.client.movePane({ paneId, destination }), args, destination);
+	return movedLine(await ctx.client.movePane({ paneId, destination }), destination);
 }
 
 /** `--tab <id> --split <right|down>`: herdr 0.9.5 always splits inside the destination tab (right unless told otherwise). */
@@ -183,7 +187,7 @@ function newTabDestination(args: LayoutArgs): PaneMoveDestination {
 	return destination;
 }
 
-function movedLine(result: PaneMoveResult, args: LayoutArgs, destination: PaneMoveDestination): string {
+function movedLine(result: PaneMoveResult, destination: PaneMoveDestination): string {
 	const { pane } = result;
 	if (!result.changed) return `pane ${pane.pane_id} no movido (${result.reason ?? "sin cambio"})`;
 	const where = destination.type === "new_tab"
