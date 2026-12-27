@@ -263,7 +263,7 @@ One **action** per call over the ids exactly as `herdr_status` prints them — p
 What herdr refuses **without** an error is a result, not a throw: `pane w6V:p3 no movido (same_tab)`, `pane w6V:p1 sin cambio (unchanged)`. An id of the wrong kind, or one that does not exist, is the server's reason, the id that was sent, plus the valid ids of the kind that was expected — nothing is decided locally (lists reduced here):
 
 ```
-herdr-tools: herdr_layout — pane.move: pane_not_found — pane w6V:p2: source pane not found; paneles válidos: w6V:p1, w6V:p2, w6V:p3; agentes: t57-probe (w6V:p2), …
+herdr-tools: herdr_layout — pane.move: pane_not_found — pane w6V:t1: source pane not found; paneles válidos: w6V:p1, w6V:p2, w6V:p3; agentes: t57-probe (w6V:p2), …
 herdr-tools: herdr_layout — pane.move: workspace_not_found — workspace w9Z: workspace w9Z not found; workspaces válidos: w5Q "pi-herdr", w6V "t57-scratch"
 ```
 
@@ -317,23 +317,24 @@ Layout is one tool, `herdr_layout`, over the ids `herdr_status` prints. Two reci
 **Separate a workspace in two.** `w5Q` holds the agents of two concerns; the second one gets a workspace of its own. Open it empty and move each pane that belongs there; the pane the opening left stays, and the `herdr_status` that proves it says so:
 
 1. `herdr_open({ topology: "workspace", cwd: "/tmp", label: "t57-scratch" })` → `Abierto workspace w6V "t57-scratch" (tab w6V:t1, pane w6V:p1), sin foco, cwd /tmp. …`
-2. `herdr_layout({ action: "move", pane: "t57-probe", newTab: true, workspace: "w6V", label: "probe" })` — by name, from another workspace → `pane w6V:p2 movido a tab nueva w6V:t2 "probe" (workspace w6V) (antes w5Q:p4D) · tab w5Q:t3V cerrado (quedó vacío)`. The process kept running: nothing was killed or restarted, only the pane id changed (the name did not).
+2. `herdr_layout({ action: "move", pane: "t57-probe", newTab: true, workspace: "w6V", label: "probe" })` — by name, from another workspace → `pane w6V:p2 movido a tab nueva w6V:t2 "probe" (workspace w6V) (antes w5Q:p4Q) · tab w5Q:t44 cerrado (quedó vacío)`. The process kept running: nothing was killed or restarted, only the pane id changed (the name did not).
 
 ```
 herdr_status({ scope: "w6V" })
-workspace w6V "t57-scratch" (focused) · 2 tabs · 2 paneles · idle
-  tab w6V:t1 · 1 paneles
-    ○ w6V:p1 (sin agente)
-  tab w6V:t2 "probe" (focused) · 1 paneles
-    ● t57-probe pi w6V:p2 idle ~/dev/.hd-worktrees/t57-layout
-      (sin salida)
+workspace w6V "t57-scratch" · 2 tabs · 2 paneles · done
+  tab w6V:t1 "1" · 1 paneles
+    ○ w6V:p1 (sin agente) /tmp (abierto por esta sesión)
+  tab w6V:t2 "probe" · 1 paneles
+    ● t57-probe pi w6V:p2 done ~/dev/.hd-worktrees/t57-layout
+      …
+      READY
 ```
 
 `w6V:p1` is the pane `herdr_open` opened and nobody used, and it stays: a workspace this session opened is closed **whole** by its `herdr_close` (the record it keeps is the workspace, not its panes — refused while an agent lives in it), and a pane of it cannot be closed on its own. Pane-level closing of an opened workspace is not in the extension yet.
 
 **Move an agent with its pane to another workspace.** The same move on its own, for one agent that has outgrown its workspace: `herdr_layout({ action: "move", pane: "t57-probe", newTab: true, workspace: "w6V", label: "probe" })` → the line above. Afterwards `herdr_status` shows the agent under the new workspace, and its name still resolves everywhere a pane is expected (`herdr_layout({ action: "rename", pane: "t57-probe", label: "probe-moved" })` → `pane w6V:p2 renombrado "probe-moved"`).
 
-**Gotcha (verified live):** a **dispatched** agent moved this way is reported `gone — pane cerrado` by this session's lifecycle: the dispatch record follows the pane id herdr renumbered, and the feed takes its disappearance for the agent's. The agent is alive where the line said it went (`herdr_status` proves it), but it is no longer covered by the registry — closing it takes `herdr_close` with `force` on its new pane or workspace. For a dispatched agent **with a worktree** it is worse: the `gone` path runs the worktree cleanup before it marks the record closed (`src/lifecycle/lifecycle.ts:440-441`), so the worktree the agent is still working in is cleaned under it. That is a lifecycle bug, not `herdr_layout`'s — the fix belongs to [#65](https://github.com/kcurtet/pi-herdr/issues/65); until it lands, do not move a worktree dispatch across workspaces this way.
+**Gotcha (verified live):** a **dispatched** agent moved this way is reported `gone — pane cerrado` by this session's lifecycle: the dispatch record follows the pane id herdr renumbered, and the feed takes its disappearance for the agent's. The agent is alive where the line said it went (`herdr_status` proves it), but it is no longer covered by the registry — closing it takes `herdr_close` with `force` on its new pane or workspace. For a dispatched agent **with a worktree** it is worse: the `gone` path runs the worktree cleanup before it marks the record closed (the `gone` path of the dispatch lifecycle, `cleanupWorktreeOf`; see #65), so the worktree the agent is still working in is cleaned under it. That is a lifecycle bug, not `herdr_layout`'s — the fix belongs to [#65](https://github.com/kcurtet/pi-herdr/issues/65); until it lands, do not move a worktree dispatch across workspaces this way.
 
 ## Messaging between agents: the honest contract
 
