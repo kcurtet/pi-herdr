@@ -7,6 +7,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import extension, { DISPATCH_NOTE_TYPE } from "../index.ts";
 import { allConfigKeys } from "../src/config.ts";
 import { HerdrUnavailableError } from "../src/errors.ts";
+import type { AgentStatus } from "../src/herdr-types.ts";
 import { socketTransport, type Transport } from "../src/transport/socket.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 
@@ -93,6 +94,17 @@ async function until(check: () => boolean): Promise<void> {
 		await new Promise((r) => setTimeout(r, 10));
 	}
 }
+
+/** The snapshot re-reads the lifecycle asked herdr for so far. */
+const snapshotReads = () => fake!.requests.filter((r) => r.method === "session.snapshot").length;
+/** `setStatus`, then the feed's debounced re-read that takes it as the pane's baseline: an observable condition, never a fixed sleep. */
+async function setStatusRead(paneId: string, status: AgentStatus): Promise<void> {
+	const before = snapshotReads();
+	fake!.setStatus(paneId, status);
+	await until(() => snapshotReads() > before);
+}
+/** The panes the open subscriptions carry a status entry for. */
+const subscribedPanes = () => fake!.subscriptions.flat().map((s) => s.pane_id);
 
 const TOOL_NAMES = ["herdr_status", "herdr_read", "herdr_dispatch", "herdr_close", "herdr_open", "herdr_run", "herdr_keys", "herdr_send", "herdr_ask", "herdr_watch", "herdr_unwatch"];
 
@@ -362,8 +374,7 @@ describe("extension glue: dispatch lifecycle end to end", () => {
 		expect(res.details).toEqual({ agent: "responde-solo", taskId: "hd-1", paneId: "w1:p3", tabId: "w1:t2", workspaceId: "w1", keepOpen: false, initialBlocked: false });
 		expect(f.sendMessage).not.toHaveBeenCalled(); // nothing yet: the result is a notification, not the reply
 
-		fake.setStatus("w1:p3", "working");
-		await new Promise((r) => setTimeout(r, 120));
+		await setStatusRead("w1:p3", "working");
 		fake.setStatus("w1:p3", "done");
 		await until(() => f.sent.length === 1);
 		expect(f.sent[0]?.message).toEqual({ customType: DISPATCH_NOTE_TYPE, content: "[responde-solo] settled (done)\n\nOK", display: true, details: { agent: "responde-solo", kind: "settled", state: "done", keepOpen: false } });
@@ -385,10 +396,10 @@ describe("extension glue: dispatch lifecycle end to end", () => {
 		const aDetails = a.details as { paneId: string; tabId: string };
 		const bDetails = b.details as { paneId: string; tabId: string };
 		expect(aDetails.tabId).not.toBe(bDetails.tabId);
-		await new Promise((r) => setTimeout(r, 150));
+		// both panes are followed: the rebuilt subscription carries their status entries
+		await until(() => [aDetails.paneId, bDetails.paneId].every((id) => subscribedPanes().includes(id)));
 
-		fake.setStatus(aDetails.paneId, "working");
-		await new Promise((r) => setTimeout(r, 120));
+		await setStatusRead(aDetails.paneId, "working");
 		fake.setStatus(aDetails.paneId, "done");
 		await until(() => f.sent.length === 1);
 		expect(f.sent[0]?.message.content).toBe("[keep-uno] settled (done)\n\nOK\n\n(keepOpen: el pane queda abierto — para otra ronda usa herdr_send y recibirás otro settled; ciérralo con herdr_close)");
