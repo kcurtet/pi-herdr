@@ -52,6 +52,12 @@ export interface LayoutResult {
 	text: string;
 }
 
+/** What every action needs: the client to send its one command with, and the snapshot read on demand (agent names, valid ids). */
+export interface LayoutContext {
+	client: HerdrClient;
+	snapshotOf: () => Promise<SessionSnapshot>;
+}
+
 export interface LayoutDeps {
 	env: Record<string, string | undefined>;
 }
@@ -59,30 +65,30 @@ export interface LayoutDeps {
 export async function layout(client: HerdrClient, args: LayoutArgs, deps: LayoutDeps): Promise<LayoutResult> {
 	await client.ensureAvailable();
 	const action = parseAction(args.action);
-	const snapshotOf = lazySnapshot(client);
+	const ctx: LayoutContext = { client, snapshotOf: lazySnapshot(client) };
 	try {
-		return { action, text: await run(action, client, args, snapshotOf) };
+		return { action, text: await run(action, ctx, args) };
 	} catch (err) {
-		throw await withValidIds(err, snapshotOf, args);
+		throw await withValidIds(err, ctx.snapshotOf, args);
 	}
 }
 
-async function run(action: LayoutAction, client: HerdrClient, args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
+async function run(action: LayoutAction, ctx: LayoutContext, args: LayoutArgs): Promise<string> {
 	switch (action) {
 		case "move":
-			return move(client, args, snapshotOf);
+			return move(ctx, args);
 		case "swap":
-			return swap(client, args, snapshotOf);
+			return swap(ctx, args);
 		case "resize":
-			return resize(client, args, snapshotOf);
+			return resize(ctx, args);
 		case "zoom":
-			return zoom(client, args, snapshotOf);
+			return zoom(ctx, args);
 		case "split":
-			return split(client, args, snapshotOf);
+			return split(ctx, args);
 		case "rename":
-			return rename(client, args, snapshotOf);
+			return rename(ctx, args);
 		case "focus":
-			return focus(client, args, snapshotOf);
+			return focus(ctx, args);
 	}
 }
 
@@ -142,14 +148,14 @@ const SIDE = { right: "a la derecha", down: "debajo" } as const;
 
 // ---- move ----
 
-async function move(client: HerdrClient, args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
+async function move(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
 	// The two forms of a move are exclusive: a parameter of the other one is a slip, refused by name before anything is sent.
 	const given = (names: Record<string, unknown>) => Object.keys(names).filter((name) => names[name] !== undefined);
 	if (args.newTab) refuseBesides("newTab", given({ tab: args.tab, targetPane: args.targetPane, direction: args.direction, ratio: args.ratio }));
 	else refuseBesides("tab", given({ workspace: args.workspace, label: args.label }));
-	const paneId = await paneTarget(args.pane, "move", snapshotOf);
-	const destination = args.newTab ? newTabDestination(args) : await tabDestination(args, snapshotOf);
-	return movedLine(await client.movePane({ paneId, destination }), args, destination);
+	const paneId = await paneTarget(args.pane, "move", ctx.snapshotOf);
+	const destination = args.newTab ? newTabDestination(args) : await tabDestination(args, ctx.snapshotOf);
+	return movedLine(await ctx.client.movePane({ paneId, destination }), args, destination);
 }
 
 /** `--tab <id> --split <right|down>`: herdr 0.9.5 always splits inside the destination tab (right unless told otherwise). */
@@ -206,32 +212,32 @@ function closed(kind: "tab" | "workspace", id: string): string {
 
 // ---- swap, resize ----
 
-async function swap(client: HerdrClient, args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
+async function swap(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
 	const hasDirection = args.direction !== undefined;
 	const hasTarget = args.targetPane !== undefined;
 	if (!hasDirection && !hasTarget) throw HerdrToolsError.validation("herdr_layout swap", "falta direction (left|right|up|down) o targetPane");
 	if (hasDirection && hasTarget) throw HerdrToolsError.validation("herdr_layout swap", "direction y targetPane a la vez: uno de los dos");
 	const result = hasTarget
-		? await client.swapPane({ sourcePaneId: await paneTarget(args.pane, "swap", snapshotOf), targetPaneId: await paneTarget(args.targetPane, "swap", snapshotOf) })
-		: await client.swapPane({ paneId: await paneTarget(args.pane, "swap", snapshotOf), direction: requiredDirection(args.direction, ANY_DIRECTIONS, "swap") });
+		? await ctx.client.swapPane({ sourcePaneId: await paneTarget(args.pane, "swap", ctx.snapshotOf), targetPaneId: await paneTarget(args.targetPane, "swap", ctx.snapshotOf) })
+		: await ctx.client.swapPane({ paneId: await paneTarget(args.pane, "swap", ctx.snapshotOf), direction: requiredDirection(args.direction, ANY_DIRECTIONS, "swap") });
 	if (!result.changed) return `pane ${result.sourcePaneId} no intercambiado (${result.reason ?? "sin cambio"})`;
 	return `pane ${result.sourcePaneId} intercambiado con ${result.targetPaneId ?? result.reason ?? "?"}`;
 }
 
-async function resize(client: HerdrClient, args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
-	const paneId = await paneTarget(args.pane, "resize", snapshotOf);
+async function resize(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
+	const paneId = await paneTarget(args.pane, "resize", ctx.snapshotOf);
 	const way = requiredDirection(args.direction, ANY_DIRECTIONS, "resize");
-	const result = await client.resizePane({ paneId, direction: way, amount: args.amount });
+	const result = await ctx.client.resizePane({ paneId, direction: way, amount: args.amount });
 	if (!result.changed) return `pane ${result.paneId} sin cambio (${result.reason ?? "sin cambio"})`;
 	return `pane ${result.paneId} redimensionado hacia ${way}${args.amount !== undefined ? ` (${args.amount})` : ""}`;
 }
 
 // ---- zoom ----
 
-async function zoom(client: HerdrClient, args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
-	const paneId = await paneTarget(args.pane, "zoom", snapshotOf);
+async function zoom(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
+	const paneId = await paneTarget(args.pane, "zoom", ctx.snapshotOf);
 	const mode = oneOf(args.mode, ZOOM_MODES, "zoom", "mode") ?? "toggle";
-	return zoomLine(await client.zoomPane({ paneId, mode }));
+	return zoomLine(await ctx.client.zoomPane({ paneId, mode }));
 }
 
 function zoomLine(result: PaneZoomResult): string {
@@ -242,26 +248,26 @@ function zoomLine(result: PaneZoomResult): string {
 
 // ---- split ----
 
-async function split(client: HerdrClient, args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
-	const origin = await paneTarget(args.pane, "split", snapshotOf);
+async function split(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
+	const origin = await paneTarget(args.pane, "split", ctx.snapshotOf);
 	const way = oneOf(args.direction, SPLIT_DIRECTIONS, "split", "direction") ?? "right";
 	const size = ratio(args.ratio, "split");
-	const created = await client.splitPane({ targetPaneId: origin, direction: way, ratio: size, cwd: args.cwd });
+	const created = await ctx.client.splitPane({ targetPaneId: origin, direction: way, ratio: size, cwd: args.cwd });
 	return `pane ${created.paneId} creado ${SIDE[way]} de ${origin}${size !== undefined ? ` (${size})` : ""} en tab ${created.tabId}, sin foco`;
 }
 
 // ---- rename, focus ----
 
-async function rename(client: HerdrClient, args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
+async function rename(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
 	if (!args.label) throw HerdrToolsError.validation("herdr_layout rename", "falta label");
-	const { kind, id } = await singleTarget(args, "rename", snapshotOf);
-	const target = await client.renameTarget({ kind, id, label: args.label });
+	const { kind, id } = await singleTarget(args, "rename", ctx.snapshotOf);
+	const target = await ctx.client.renameTarget({ kind, id, label: args.label });
 	return `${kind} ${target.id} renombrado${quoted(target.label)}`;
 }
 
-async function focus(client: HerdrClient, args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
-	const { kind, id } = await singleTarget(args, "focus", snapshotOf);
-	const target = await client.focusTarget(kind, id);
+async function focus(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
+	const { kind, id } = await singleTarget(args, "focus", ctx.snapshotOf);
+	const target = await ctx.client.focusTarget(kind, id);
 	return `foco en ${kind} ${target.id}`;
 }
 
