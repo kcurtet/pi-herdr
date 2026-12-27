@@ -50,23 +50,34 @@ function parseMachine(value: unknown): SavedMachine {
 	return { id: value.id, label: value.label, target: value.target, session: typeof value.session === "string" ? value.session : "default", enabled: value.enabled };
 }
 
-/** The saved machine a tool's `machine` names (label or id), enabled; anything else is an error that lists what is saved. */
+/** The saved machine a tool's `machine` names: an id first (it disambiguates), else a label that must be unique; enabled. Anything else is an error that lists what is saved. */
 export function resolveMachine(machines: readonly SavedMachine[], machine: string): SavedMachine {
-	const found = machines.find((m) => m.label === machine || m.id === machine);
 	const what = `herdr --machine ${machine}`;
-	if (!found) {
-		throw HerdrToolsError.validation(
-			what,
-			machines.length ? `máquina desconocida: guardadas ${describeMachines(machines)}` : "máquina desconocida: no hay máquinas guardadas (herdr machine add <ssh-target>)",
-		);
+	const found = machines.find((m) => m.id === machine);
+	if (found) return enabledOrThrow(found, what, machines);
+	const byLabel = machines.filter((m) => m.label === machine);
+	if (byLabel.length > 1) {
+		throw HerdrToolsError.validation(what, `etiqueta ambigua: ${byLabel.map((m) => `${describeMachine(m)} id ${m.id}`).join(", ")}; el id desambigua`);
 	}
-	if (!found.enabled) throw HerdrToolsError.validation(what, `máquina deshabilitada: guardadas ${describeMachines(machines)}`);
-	return found;
+	if (byLabel[0]) return enabledOrThrow(byLabel[0], what, machines);
+	throw HerdrToolsError.validation(
+		what,
+		machines.length ? `máquina desconocida: guardadas ${describeMachines(machines)}` : "máquina desconocida: no hay máquinas guardadas (herdr machine add <ssh-target>)",
+	);
+}
+
+function enabledOrThrow(machine: SavedMachine, what: string, machines: readonly SavedMachine[]): SavedMachine {
+	if (!machine.enabled) throw HerdrToolsError.validation(what, `máquina deshabilitada: guardadas ${describeMachines(machines)}`);
+	return machine;
 }
 
 /** `label (target, enabled|disabled)`, comma separated. */
 export function describeMachines(machines: readonly SavedMachine[]): string {
-	return machines.map((m) => `${m.label} (${m.target}, ${m.enabled ? "enabled" : "disabled"})`).join(", ");
+	return machines.map(describeMachine).join(", ");
+}
+
+export function describeMachine(m: SavedMachine): string {
+	return `${m.label} (${m.target}, ${m.enabled ? "enabled" : "disabled"})`;
 }
 
 /** The last line of the local tree: the saved machines, not probed; a listing failure is said, never hidden. */

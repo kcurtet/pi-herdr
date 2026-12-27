@@ -67,6 +67,14 @@ describe("saved machines", () => {
 		expect(message(none)).toBe("herdr-tools: herdr --machine panther — máquina desconocida: no hay máquinas guardadas (herdr machine add <ssh-target>)");
 	});
 
+	it("resolveMachine: a label shared by two machines is an error listing both with their ids — the id disambiguates", () => {
+		const wifi: SavedMachine = { ...PANTHER, id: "aaa1", target: "panther-wifi" };
+		const lan: SavedMachine = { ...PANTHER, id: "bbb2", target: "panther-lan" };
+		expect(resolveMachine([wifi, lan], "bbb2")).toBe(lan);
+		const err = (() => { try { resolveMachine([wifi, lan], "panther"); return undefined; } catch (e) { return e; } })();
+		expect(message(err)).toBe("herdr-tools: herdr --machine panther — etiqueta ambigua: panther (panther-wifi, enabled) id aaa1, panther (panther-lan, enabled) id bbb2; el id desambigua");
+	});
+
 	it("describeMachines renders `label (target, enabled|disabled)`", () => {
 		expect(describeMachines([PANTHER, { ...PANTHER, id: "x", label: "other", target: "h", enabled: false }])).toBe("panther (panther-wifi, enabled), other (h, disabled)");
 	});
