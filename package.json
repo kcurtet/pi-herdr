@@ -16,6 +16,7 @@
 	"scripts": {
 		"test": "vitest run",
 		"typecheck": "tsc --noEmit",
+		"typecheck:pi": "node scripts/typecheck-pi.mjs",
 		"lint": "eslint ."
 	},
 	"peerDependencies": {

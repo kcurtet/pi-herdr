@@ -1,0 +1,78 @@
+import { afterAll, describe, expect, it } from "vitest";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildTsconfig, compareVersions, findInstallDir, runTypecheck } from "../scripts/typecheck-pi.mjs";
+
+/** A fake pi install: `<home>/.pi/agent/install/releases/<version>/node_modules/<pkg>` with the `package.json` fields that carry the types. */
+function fakeHome(versions: Record<string, Record<string, object>>, env: Record<string, string> = {}): string {
+	const home = mkdtempSync(join(tmpdir(), "typecheck-pi-"));
+	for (const [version, packages] of Object.entries(versions)) {
+		for (const [name, pkg] of Object.entries(packages)) {
+			const dir = join(home, ".pi", "agent", "install", "releases", version, "node_modules", ...name.split("/"));
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, "package.json"), JSON.stringify(pkg));
+		}
+	}
+	homes.push(home);
+	return home;
+}
+const homes: string[] = [];
+afterAll(() => {
+	for (const h of homes) rmSync(h, { recursive: true, force: true });
+});
+
+const CODING_AGENT = { name: "@earendil-works/pi-coding-agent", version: "1.12.0", types: "./dist/index.d.ts", exports: { ".": { types: "./dist/index.d.ts", import: "./dist/index.js" } } };
+const TYPEBOX = { name: "typebox", version: "1.3.27", types: "./build/index.d.mts", exports: { ".": { import: "./build/index.mjs" } } };
+
+describe("typecheck:pi — discovering the install", () => {
+	it("picks the HIGHEST version under ~/.pi/agent/install/releases (semver, not lexicographic), ignoring dirs without node_modules", () => {
+		const home = fakeHome({ "1.9.0": { typebox: TYPEBOX }, "1.12.0": { "@earendil-works/pi-coding-agent": CODING_AGENT }, "1.10.1": { typebox: TYPEBOX } });
+		mkdirSync(join(home, ".pi", "agent", "install", "releases", "9.0.0"), { recursive: true }); // no node_modules: not an install
+		expect(findInstallDir({ home })).toBe(join(home, ".pi", "agent", "install", "releases", "1.12.0"));
+	});
+
+	it("PI_INSTALL_DIR wins over the discovery, and must hold a node_modules", () => {
+		const home = fakeHome({ "1.12.0": { typebox: TYPEBOX } });
+		const other = fakeHome({ "1.4.0": { typebox: TYPEBOX } });
+		expect(findInstallDir({ home, env: { PI_INSTALL_DIR: join(other, ".pi", "agent", "install", "releases", "1.4.0") } })).toBe(join(other, ".pi", "agent", "install", "releases", "1.4.0"));
+		expect(() => findInstallDir({ home, env: { PI_INSTALL_DIR: home } })).toThrow(/PI_INSTALL_DIR .* has no node_modules/);
+	});
+
+	it("fails with a clear message when there is no install at all", () => {
+		const home = fakeHome({});
+		expect(() => findInstallDir({ home })).toThrow(/no pi install found .*PI_INSTALL_DIR/);
+	});
+
+	it("compareVersions orders semver numerically", () => {
+		expect(["1.9.0", "1.12.0", "1.10.1"].sort(compareVersions)).toEqual(["1.9.0", "1.10.1", "1.12.0"]);
+	});
+});
+
+describe("typecheck:pi — the temporary tsconfig", () => {
+	it("extends the repo's tsconfig and maps each pi package to its types entry (exports['.'].types, else top-level types), absolute paths; a package the install lacks is skipped", () => {
+		const home = fakeHome({ "1.12.0": { "@earendil-works/pi-coding-agent": CODING_AGENT, typebox: TYPEBOX } });
+		const installDir = findInstallDir({ home });
+		const config = buildTsconfig({ repo: "/repo", installDir, packages: ["@earendil-works/pi-coding-agent", "typebox", "@earendil-works/pi-tui"] });
+		expect(config.extends).toBe("/repo/tsconfig.json");
+		expect(config.include).toEqual(["/repo/index.ts", "/repo/src", "/repo/tests"]);
+		expect(config.compilerOptions.paths).toEqual({
+			"@earendil-works/pi-coding-agent": [join(installDir, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "index.d.ts")],
+			typebox: [join(installDir, "node_modules", "typebox", "build", "index.d.mts")],
+		});
+	});
+
+	it("a package with no types anywhere is an error, not a silent skip", () => {
+		const home = fakeHome({ "1.12.0": { typebox: { name: "typebox", version: "1.0.0", main: "./index.js" } } });
+		expect(() => buildTsconfig({ repo: "/repo", installDir: findInstallDir({ home }), packages: ["typebox"] })).toThrow(/typebox .* declares no types/);
+	});
+});
+
+describe("typecheck:pi — against the real install", () => {
+	const hasInstall = existsSync(join(process.env.HOME ?? "", ".pi", "agent", "install", "releases"));
+	it.skipIf(!hasInstall)("exits 0 on this tree (the repo typechecks against the installed pi)", async () => {
+		const result = await runTypecheck({ repo: process.cwd() });
+		expect(result).toMatchObject({ exitCode: 0 });
+		expect(result.stdout).toContain("typecheck:pi");
+	}, 30_000);
+});

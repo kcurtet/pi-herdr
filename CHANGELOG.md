@@ -7,6 +7,7 @@ Read by pi ("Extension Updates" at startup after a package update): one `## [<ve
 ### Tooling
 
 - `npm run lint` (#26): ESLint with the single rule `no-extra-semi` as an error — `tsc` accepts `const a = 1;;` and the `};;` typo has already happened twice in this repo. Nothing else is linted on purpose.
+- `npm run typecheck:pi` (#43): typechecks `index.ts`, `src/` and `tests/` against the real installed pi (highest release under `~/.pi/agent/install/releases`, or `PI_INSTALL_DIR`) through a temporary tsconfig with `paths` — the step builders used to do by hand.
 
 ## [1.0.0] - 2026-12-26
 

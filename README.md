@@ -413,30 +413,14 @@ Inside herdr this cannot happen by accident: herdr puts `HERDR_ENV=1` (and the p
 
 ```bash
 npm ci
-npm test            # vitest, 20 files / 483 tests against a fake herdr — no real herdr, no pi
+npm test            # vitest, 21 files / 490 tests against a fake herdr — no real herdr, no pi
 npm run typecheck   # tsc --noEmit against the repo's own (older) pi types
 npm run lint        # eslint, ONE rule: no-extra-semi (`;;` escapes tsc and has happened twice here)
+npm run typecheck:pi # tsc against the REAL installed pi (see below) — what runs in herdr
 ```
 
-**Typecheck against the real pi.** The worktree installs an older `@earendil-works/pi-coding-agent`; the extension runs on pi 1.12.0. Before closing a ticket, typecheck against the installed pi with a temporary tsconfig whose `paths` point at the install (`<pi install dir>` = `~/.pi/agent/install/releases/<version>`):
-
-```json
-{
-  "extends": "<repo>/tsconfig.json",
-  "compilerOptions": {
-    "typeRoots": ["<pi install dir>/node_modules/@types"],
-    "paths": {
-      "@earendil-works/pi-coding-agent": ["<pi install dir>/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts"],
-      "@earendil-works/pi-tui": ["<pi install dir>/node_modules/@earendil-works/pi-tui/dist/index.d.ts"],
-      "typebox": ["<pi install dir>/node_modules/typebox/build/index.d.mts"],
-      "@types/node": ["<pi install dir>/node_modules/@types/node"]
-    }
-  },
-  "include": ["<repo>/index.ts", "<repo>/src", "<repo>/tests"]
-}
-```
-
-`npx tsc --noEmit -p <that file>` must exit 0. There is no automated integration test against a real herdr: that verification is manual, per ticket, with the real binary (two pi at most, everything closed afterwards, `herdr agent list` clean).
+**Typecheck against the real pi.** The worktree installs an older `@earendil-works/pi-coding-agent` (1.4.0); the extension runs on pi 1.12.0, whose API differs. `npm run typecheck:pi` (`scripts/typecheck-pi.mjs`) typechecks `index.ts`, `src/` and `tests/` against the installed pi: it takes the highest version under `~/.pi/agent/install/releases/<version>` (or `PI_INSTALL_DIR=<that directory>`), writes a temporary tsconfig that extends the repo's one and maps the pi packages through `paths` to the types entry each declares (`exports["."].types`, else `types`: `pi-coding-agent/dist/index.d.ts`, `typebox/build/index.d.mts`, …), and runs `tsc --noEmit` on it. It prints the install it used; the exit code is tsc's (2 when no install is found). Before closing a ticket it must exit 0.
+There is no automated integration test against a real herdr: that verification is manual, per ticket, with the real binary (two pi at most, everything closed afterwards, `herdr agent list` clean).
 
 ### The fake herdr (`tests/fake-herdr.ts`)
 
