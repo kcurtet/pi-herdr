@@ -91,7 +91,7 @@ describe("settle job: one submission, a settle, the agent's lines, the tab close
 		// the LATEST 10 clean lines: the reply at the end, the TUI chrome under it dropped (seen live: separators, prompt, statusline, time line)
 		expect(agentLines).toEqual([" line 7", " line 8", " line 9", " line 10", " line 11", " line 12", " line 13", " line 14", " line 15", "READY"]);
 		expect(r.lines.join("\n")).not.toMatch(/↑|left \(|\$\n|──/);
-		expect(r.calls.find((c) => c.startsWith("agent read"))).toMatch(/^agent read \| t-1 \| --source recent-unwrapped --lines 50 /);
+		expect(r.calls.find((c) => c.startsWith("agent read"))).toMatch(/^agent read \| t-1 \| --source \| recent-unwrapped \| --lines \| 50 $/);
 		expect(agentLines.join("\n")).not.toContain(BLOCKED_MARKER);
 		expect(agentLines.every((l) => l.length <= 500)).toBe(true);
 		expect(r.calls.map((c) => c.split(" |")[0]).slice(0, 2).sort()).toEqual(["agent get", "agent prompt"]);
