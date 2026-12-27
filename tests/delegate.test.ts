@@ -338,16 +338,26 @@ describe("herdr_delegate: the job params — keep, timeoutMinutes (#61)", () => 
 		expect(result.entries.map((e) => e.error)).toEqual([undefined, undefined]);
 		expect(r.jobs).toHaveLength(2);
 		expect(r.jobs[0]).toMatchObject({ untilExit: false, persistent: true, ttl_ms: MONITOR_MAX_TTL_MS });
-		expect(r.jobs[0]!.command).toContain("keep=yes");
+		expect(r.jobs[0]!.command).toContain("while :;"); // the keep rounds
 		expect(r.jobs[0]!.command).toContain(`echo 'KEPT ${result.entries[0]!.tabId}'`);
 		expect(r.jobs[0]!.command).toContain(`agent wait "$name" --until working --until blocked`);
 		expect(result.entries[0]).toMatchObject({ keep: true });
 		expect(result.text).toContain("herdr_close");
 		expect(r.jobs[1]).toMatchObject({ untilExit: true });
-		expect(r.jobs[1]!.command).toContain("keep=no");
+		expect(r.jobs[1]!.command).not.toContain("while :;");
 		expect(result.entries[1]).not.toHaveProperty("keep");
 		// The param belongs to the job, not to the launch: nothing of it reaches herdr's agent.start.
 		expect(JSON.stringify(fake.requests)).not.toContain('"keep"');
+	});
+
+	it("`keep` is normalised like `timeoutMinutes`: only the boolean `true` keeps — a model bypassing the schema with `keep: \"yes\"` gets a one-shot job and no `keep` in the entry", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ tasks: [{ task: "one", keep: "yes" }] } as never);
+		expect(result.entries.map((e) => e.error)).toEqual([undefined]);
+		expect(result.entries[0]).not.toHaveProperty("keep");
+		expect(r.jobs[0]).toMatchObject({ untilExit: true });
+		expect(r.jobs[0]!.command).not.toContain("while :;");
 	});
 
 	it("`timeoutMinutes` is the job's own clock: minutes × 60, rounded up to the second, never a pi-monitor `timeout_ms`; an item overrides the top level", async () => {

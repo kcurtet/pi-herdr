@@ -101,7 +101,7 @@ function pendingText(item: LaunchArgs, env: LaunchEnv): string | undefined {
 const LAUNCH_DEFAULT_KEYS = ["cwd", "kind", "topology", "skills", "extensions", "contextFiles", "appendSystemPrompt", "tier", "model", "thinking"] as const;
 const JOB_DEFAULT_KEYS: readonly (keyof JobParams)[] = ["keep", "timeoutMinutes"];
 
-function launchDefaults(args: DelegateArgs): Partial<LaunchArgs & JobParams> {
+function itemDefaults(args: DelegateArgs): Partial<LaunchArgs & JobParams> {
 	const defaults: Partial<LaunchArgs & JobParams> = {};
 	for (const key of [...LAUNCH_DEFAULT_KEYS, ...JOB_DEFAULT_KEYS]) {
 		if (args[key] !== undefined) Object.assign(defaults, { [key]: args[key] });
@@ -131,7 +131,7 @@ export async function delegate({ client, args, env, seam, opts = {} }: DelegateC
 	const tasks = Array.isArray(args.tasks) ? args.tasks : [];
 	if (tasks.length === 0) throw HerdrToolsError.validation("herdr_delegate tasks", "al menos un item");
 	// Only the launch keys of the top level are every item's defaults; a top-level name is dropped (per item only).
-	const defaults = launchDefaults(args);
+	const defaults = itemDefaults(args);
 	const entries: DelegateEntry[] = [];
 	for (const [index, raw] of tasks.entries()) {
 		const item: LaunchArgs & JobParams = { ...defaults, ...(raw ?? {}) };
@@ -178,13 +178,14 @@ async function delegateOne({ client, item, index, env, seam, opts }: ItemCommand
 		if (bytes > MAX_TASK_BYTES) throw HerdrToolsError.validation(`herdr_delegate tasks[${index}]`, tooBig(bytes));
 		// The cwd and the topology as they came out (a worktree launch, #59, changes both), not as planned.
 		// The job's clock is the job's own (never pi-monitor's `timeout_ms`): the settle job takes it in ms, rounded up to the second.
-		const job = settleJob({ name: prepared.name, paneId: prepared.created.paneId, tabId: prepared.created.tabId, cwd: prepared.cwd, task: prepared.text, topology: prepared.record.topology, herdrBin: opts.herdrBin, pollMs: opts.pollMs, keep, timeoutMs: timeoutMinutes === undefined ? undefined : timeoutMinutes * 60_000 });
+		// `keep` is normalised like `timeoutMinutes` is validated: only the boolean `true` keeps (a model bypassing the schema with `keep: "yes"` gets a one-shot job and no `keep` in the entry).
+		const job = settleJob({ name: prepared.name, paneId: prepared.created.paneId, tabId: prepared.created.tabId, cwd: prepared.cwd, task: prepared.text, topology: prepared.record.topology, herdrBin: opts.herdrBin, pollMs: opts.pollMs, keep: keep === true, timeoutMs: timeoutMinutes === undefined ? undefined : timeoutMinutes * 60_000 });
 		const started = await seam.startJob(job.monitorArgs);
 		if (started.isError || !started.taskId) {
 			const reason = started.text.trim() || (started.isError ? "pi-monitor devolvió isError sin texto" : "pi-monitor no devolvió taskId");
 			throw HerdrToolsError.validation(`herdr_delegate tasks[${index}]`, `el job de asentamiento no arrancó: ${reason}`);
 		}
-		return { index, name: prepared.name, ...prepared.created, cwd: prepared.cwd, taskId: started.taskId, ...(keep ? { keep: true } : {}) };
+		return { index, name: prepared.name, ...prepared.created, cwd: prepared.cwd, taskId: started.taskId, ...(keep === true ? { keep: true } : {}) };
 	} catch (cause) {
 		if (prepared) {
 			// The launch stood (the agent came up, so the undo is conservative, as after a failed start) and the job did not: undo it (always throws).
