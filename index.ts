@@ -227,9 +227,9 @@ const LayoutParams = Type.Object(
 			{ description: "Qué hacer con el objetivo (un comando herdr por acción)." },
 		),
 		pane: Type.Optional(Type.String({ description: "Objetivo: pane_id (w1:p2) o nombre de agente (su pane) donde se espera un pane." })),
-		tab: Type.Optional(Type.String({ description: "Tab de destino del move (el pane entra como split en ese tab), o el tab de rename/focus (w1:t2)." })),
+		tab: Type.Optional(Type.String({ description: "Tab de destino del move (el pane entra como split en ese tab; sin newTab/workspace/label), o el tab de rename/focus (w1:t2)." })),
 		workspace: Type.Optional(Type.String({ description: "Workspace (w3) donde va el newTab del move, o el workspace de rename/focus." })),
-		newTab: Type.Optional(Type.Boolean({ description: "move: a un tab nuevo (en `workspace`, si no en la workspace del pane). Con `label` como su label." })),
+		newTab: Type.Optional(Type.Boolean({ description: "move: a un tab nuevo (en `workspace`, si no en la workspace del pane; sin tab/targetPane/direction/ratio). Con `label` como su label." })),
 		targetPane: Type.Optional(
 			Type.String({ description: "move: junto a qué pane del tab de destino (requiere tab). swap: el otro pane de la pareja explícita (en vez de direction). En ambos: id de pane o nombre de agente." }),
 		),
@@ -647,7 +647,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		label: "Herdr Layout",
 		description:
 			"Organiza herdr con UNA acción por llamada sobre los ids tal como los imprime herdr_status (pane w1:p2, tab w1:t2, workspace w1; un nombre de agente donde se espera un pane): " +
-			"move (a un `tab` como split, o a un `newTab` de una `workspace`; `targetPane` + `direction` + `ratio` dicen junto a qué pane y cómo), swap (con el vecino en `direction`, o con `targetPane`), " +
+			"move (a un `tab` como split — en esa forma, `targetPane` + `direction` + `ratio` dicen junto a qué pane y cómo —, o a un `newTab` de una `workspace`; las dos formas a la vez: error), swap (con el vecino en `direction`, o con `targetPane`), " +
 			"resize (`direction`, `amount`), zoom (`mode` on|off|toggle), split (pane nuevo a la `direction` de `pane`), rename y focus (de un pane, un tab o una workspace). " +
 			"Un comando herdr por acción, respuesta de una línea con los ids resultantes (un move entre workspaces renumera el pane: la línea dice el nuevo y el anterior; " +
 			"si el move vacía un tab, herdr lo cierra y la línea lo dice). Un id de otro tipo o inexistente → el motivo del servidor más los ids válidos del tipo esperado. " +

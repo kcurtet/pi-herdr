@@ -134,13 +134,14 @@ export async function zoomPane(transport: Transport, params: { paneId: string; m
 }
 
 /** What a rename / focus answers: the target as it is now (herdr 0.9.5: `pane_info.pane`, `tab_info.tab`, `workspace_info.workspace`). */
-export type TargetKind = "pane" | "tab" | "workspace";
-
 export interface LabeledTarget {
 	kind: TargetKind;
 	id: string;
 	label: string | undefined;
 }
+
+/** The three things rename and focus work on; each maps to its own herdr method and answer shape below. */
+export type TargetKind = "pane" | "tab" | "workspace";
 
 const RENAME_METHOD = { pane: "pane.rename", tab: "tab.rename", workspace: "workspace.rename" } as const;
 const FOCUS_METHOD = { pane: "pane.focus", tab: "tab.focus", workspace: "workspace.focus" } as const;

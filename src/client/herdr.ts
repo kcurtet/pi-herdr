@@ -38,11 +38,11 @@ import {
 	type MovePaneParams,
 	type PaneMoveResult,
 	type PaneResizeResult,
-	type RenameTargetParams,
-	type TargetKind,
 	type PaneSwapResult,
 	type PaneZoomResult,
+	type RenameTargetParams,
 	type SwapPaneParams,
+	type TargetKind,
 } from "./layout.ts";
 import { closeTarget, createTab, createWorkspace, splitPane, type CreateTabOptions, type CreateWorkspaceOptions, type CreatedTopology, type SplitPaneOptions } from "./topology.ts";
 import { createWorktree, removeWorktree, type CreateWorktreeOptions, type CreatedWorktree, type WorktreeRemoved } from "./worktree.ts";
