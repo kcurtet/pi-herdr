@@ -7,7 +7,8 @@ export interface Registered {
 	label: string;
 	description: string;
 	parameters: { $id?: string; required?: string[]; properties: Record<string, unknown> };
-	execute: (id: string, params: Record<string, unknown>) => Promise<{ content: { type: string; text: string }[]; details: unknown }>;
+	/** pi's arity: (toolCallId, params, signal, onUpdate, ctx). `params` is `unknown` because each tool's is its own schema's. */
+	execute: (id: string, params: unknown, signal?: unknown, onUpdate?: unknown, ctx?: unknown) => Promise<{ content: { type: string; text: string }[]; details: unknown }>;
 }
 
 export interface Sent {

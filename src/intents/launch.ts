@@ -93,37 +93,37 @@ interface LaunchPlan {
 }
 
 /** Everything checked before any side effect: a bad input never reaches herdr. */
-function planLaunch(args: LaunchArgs, env: LaunchEnv): LaunchPlan {
-	const kind = parseKind(args.kind, "herdr_launch");
-	assertNoPiFlags(args, kind, "herdr_launch");
-	const topology = args.topology === undefined || args.topology === "" ? LAUNCH_DEFAULT_TOPOLOGY : parseTopology(args.topology);
+function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan {
+	const kind = parseKind(args.kind, tool);
+	assertNoPiFlags(args, kind, tool);
+	const topology = args.topology === undefined || args.topology === "" ? LAUNCH_DEFAULT_TOPOLOGY : parseTopology(args.topology, tool);
 	if (topology === "tab" && !env.env.HERDR_WORKSPACE_ID) {
-		throw HerdrToolsError.validation("herdr_launch topology tab", "HERDR_WORKSPACE_ID ausente — no se puede anclar la tab a la workspace de esta sesión");
+		throw HerdrToolsError.validation(`${tool} topology tab`, "HERDR_WORKSPACE_ID ausente — no se puede anclar la tab a la workspace de esta sesión");
 	}
 	if (topology === "pane" && !env.env.HERDR_PANE_ID) {
-		throw HerdrToolsError.validation("herdr_launch topology pane", "HERDR_PANE_ID ausente — no se sabe de qué panel hacer el split");
+		throw HerdrToolsError.validation(`${tool} topology pane`, "HERDR_PANE_ID ausente — no se sabe de qué panel hacer el split");
 	}
 	const cwd = (args.cwd ?? "").trim() || env.cwd;
-	assertDirectory(cwd, "herdr_launch");
+	assertDirectory(cwd, tool);
 	const merged = mergeInput(args, {});
 	const piArgs =
 		kind === DEFAULT_KIND
 			? buildPiArgs(
 					{ skills: merged.skills, extensions: merged.extensions, contextFiles: merged.contextFiles, appendSystemPrompt: merged.appendSystemPrompt, tier: args.tier, model: args.model, thinking: args.thinking, tiers: effectiveTiers() },
-					{ agentDir: env.agentDir, home: env.env.HOME, cwd: env.cwd, selfExtension: env.selfExtension, tool: "herdr_launch" },
+					{ agentDir: env.agentDir, home: env.env.HOME, cwd: env.cwd, selfExtension: env.selfExtension, tool },
 				).args
 			: [];
 	// R1: with `extensions: true` nothing is injected, but the child inherits this package from the user's settings: it has the tools all the same.
 	const carriesSelf = kind === DEFAULT_KIND;
-	const task = hasTask(args) ? effectiveTask(args, { cwd: env.cwd, home: env.env.HOME }, "herdr_launch") : "";
-	const name = args.name === undefined || args.name.trim() === "" ? undefined : assertValidName(args.name.trim(), `herdr_launch name \"${args.name.trim()}\"`);
+	const task = hasTask(args) ? effectiveTask(args, { cwd: env.cwd, home: env.env.HOME }, tool) : "";
+	const name = args.name === undefined || args.name.trim() === "" ? undefined : assertValidName(args.name.trim(), `${tool} name \"${args.name.trim()}\"`);
 	return { task, name, cwd, topology, kind, piArgs, carriesSelf };
 }
 
 /** The three of v1 (config.ts `TOPOLOGIES`), named like every other refused value. */
-function parseTopology(value: string): Topology {
+function parseTopology(value: string, tool: string): Topology {
 	const t = value.trim();
-	if (!isTopology(t)) throw HerdrToolsError.validation(`herdr_launch topology "${t}"`, `debe ser uno de ${TOPOLOGIES.join("|")}`);
+	if (!isTopology(t)) throw HerdrToolsError.validation(`${tool} topology "${t}"`, `debe ser uno de ${TOPOLOGIES.join("|")}`);
 	return t;
 }
 
@@ -141,14 +141,21 @@ function liveNames(agents: AgentInfo[], env: LaunchEnv): Set<string> {
 }
 
 /** Explicit: validated, and a collision is an error with the `-2` suggestion. Default: slug of the task (or `pi`), then `-2`..`-99`. */
-function resolveName(plan: LaunchPlan, snapshot: SessionSnapshot, env: LaunchEnv): string {
+interface NameCommand {
+	plan: LaunchPlan;
+	snapshot: SessionSnapshot;
+	env: LaunchEnv;
+	tool: string;
+}
+
+function resolveName({ plan, snapshot, env, tool }: NameCommand): string {
 	const taken = liveNames(snapshot.agents, env);
 	if (plan.name !== undefined) {
-		if (taken.has(plan.name)) throw HerdrToolsError.validation(`herdr_launch name "${plan.name}"`, `ya existe un agente vivo con ese nombre; prueba "${withSuffix(plan.name, "-2")}"`);
+		if (taken.has(plan.name)) throw HerdrToolsError.validation(`${tool} name "${plan.name}"`, `ya existe un agente vivo con ese nombre; prueba "${withSuffix(plan.name, "-2")}"`);
 		return plan.name;
 	}
 	const base = slugify(plan.task) || LAUNCH_DEFAULT_NAME;
-	return freeName(base, taken, `herdr_launch name "${base}"`);
+	return freeName(base, taken, `${tool} name "${base}"`);
 }
 
 /**
@@ -158,46 +165,83 @@ function resolveName(plan: LaunchPlan, snapshot: SessionSnapshot, env: LaunchEnv
  * is created — so a concurrent launch never takes the same name.
  */
 export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchEnv): Promise<LaunchResult> {
-	const plan = planLaunch(args, env);
+	const { name, created, plan, record, text } = await launchWithoutPrompt({ client, args, env });
+	let blocked = false;
+	if (text) {
+		try {
+			await promptWhenReady(client, { target: name, text, retryMs: env.promptRetryMs ?? PROMPT_RETRY_MS }, env.promptWaitMs ?? PROMPT_WAIT_MS);
+		} catch (cause) {
+			// R2: blocked when the prompt is submitted — nothing was sent; the agent waits for a human, so it is kept.
+			if (!(cause instanceof HerdrMethodError && cause.code === AGENT_BLOCKED)) await rollbackLaunch({ client, env, record, cause, tool: "herdr_launch" });
+			blocked = true;
+		}
+	}
+	return { name, ...created, cwd: plan.cwd, blocked, text: launchedText(name, plan, created, blocked ? "blocked" : plan.task ? "prompted" : "none") };
+}
+
+/** A launch up to an interactive agent, before anything is submitted: what `herdr_delegate` (#60) hands its settle job. */
+export interface PreparedLaunch {
+	name: string;
+	created: CreatedTopology;
+	plan: LaunchPlan;
+	record: LaunchRecord;
+	/** The task with the mailbox trailer when the child carries this extension ("" without a task). */
+	text: string;
+}
+
+/**
+ * The launch steps up to an interactive, un-prompted agent: validate → snapshot → name → create →
+ * start → wait. A failed step undoes what the previous ones created. The session's record is taken
+ * when the name is resolved — before anything is created — so a concurrent launch never takes the
+ * same name. `herdr_launch` prompts from here; `herdr_delegate` (#60) leaves the one submission to
+ * its settle job (D3).
+ */
+export interface LaunchCommand {
+	client: HerdrClient;
+	args: LaunchArgs;
+	env: LaunchEnv;
+	tool?: string;
+}
+
+export async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }: LaunchCommand): Promise<PreparedLaunch> {
+	const plan = planLaunch(args, env, tool);
 	const snapshot = await client.snapshot();
-	const name = resolveName(plan, snapshot, env);
+	const name = resolveName({ plan, snapshot, env, tool });
 	const record = env.launches.add({ name, topology: plan.topology, cwd: plan.cwd, createdAt: Date.now() });
 	let created: CreatedTopology | undefined;
 	try {
 		created = await createTopology(client, plan, { name, env: env.env });
 		env.launches.markCreated(record, created);
 		await startWhenPaneReady(client, { name, kind: plan.kind, paneId: created.paneId, args: plan.piArgs, timeoutMs: AGENT_READY_WAIT_MS, retryMs: env.paneReadyRetryMs ?? PANE_READY_RETRY_MS }, env.paneReadyWaitMs ?? PANE_READY_WAIT_MS);
-		await waitInteractive(client, { name, waitMs: env.readyWaitMs ?? AGENT_READY_WAIT_MS, pollMs: env.readyPollMs ?? READY_POLL_MS, tool: "herdr_launch" });
-		let blocked = false;
-		if (plan.task) {
-			// The trailer names the orchestrator as herdr sees it now; ruling #40 as in v1: no pane of its own, no trailer.
-			const self = orchestratorIdentity(snapshot, env.env);
-			const text = plan.carriesSelf && self.paneId ? `${plan.task}\n\n${launchTrailer(self)}` : plan.task;
-			try {
-				await promptWhenReady(client, { target: name, text, retryMs: env.promptRetryMs ?? PROMPT_RETRY_MS }, env.promptWaitMs ?? PROMPT_WAIT_MS);
-			} catch (err) {
-				// R2: blocked when the prompt is submitted — nothing was sent; the agent waits for a human, so it is kept.
-				if (!(err instanceof HerdrMethodError && err.code === AGENT_BLOCKED)) throw err;
-				blocked = true;
-			}
-		}
-		return { name, ...created, cwd: plan.cwd, blocked, text: launchedText(name, plan, created, blocked ? "blocked" : plan.task ? "prompted" : "none") };
+		await waitInteractive(client, { name, waitMs: env.readyWaitMs ?? AGENT_READY_WAIT_MS, pollMs: env.readyPollMs ?? READY_POLL_MS, tool });
+		// The trailer names the orchestrator as herdr sees it now; ruling #40 as in v1: no pane of its own, no trailer.
+		const self = orchestratorIdentity(snapshot, env.env);
+		const text = plan.carriesSelf && self.paneId && plan.task ? `${plan.task}\n\n${launchTrailer(self)}` : plan.task;
+		return { name, created, plan, record, text };
 	} catch (cause) {
 		// Nothing was created: nothing to undo — herdr's own error, as it came.
 		if (!created) {
 			env.launches.markClosed(record);
 			throw cause;
 		}
-		return rollback(client, env, record, cause); // always throws: the error says what was undone
+		return rollbackLaunch({ client, env, record, cause, tool }); // always throws: the error says what was undone
 	}
 }
 
 /**
  * Closes what the launch created and throws the error that says what was undone: the step's failure, then
- * the close, both naming `topology id · name` (the model closes by name). When herdr refuses the close too,
+ * the close, both naming `topology id · name` (the model closes by name). Exported for `herdr_delegate` (#60). When herdr refuses the close too,
  * the error names both and the record stays live — `herdr_close` can retry.
  */
-async function rollback(client: HerdrClient, env: LaunchEnv, record: LaunchRecord, cause: unknown): Promise<never> {
+export interface RollbackCommand {
+	client: HerdrClient;
+	env: LaunchEnv;
+	record: LaunchRecord;
+	cause: unknown;
+	tool?: string;
+}
+
+export async function rollbackLaunch({ client, env, record, cause, tool = "herdr_launch" }: RollbackCommand): Promise<never> {
 	const where = `${record.topology} ${record.targetId} · ${record.name}`;
 	let undone: string;
 	try {
@@ -207,7 +251,7 @@ async function rollback(client: HerdrClient, env: LaunchEnv, record: LaunchRecor
 	} catch (closeErr) {
 		undone = `${where} TAMBIÉN falló al cerrar: ${withoutPrefix(closeErr)} — sigue siendo de esta sesión: ciérralo con herdr_close`;
 	}
-	throw HerdrToolsError.validation(`herdr_launch rollback (${where})`, `${withoutPrefix(cause)}; ${undone}`);
+	throw HerdrToolsError.validation(`${tool} rollback (${where})`, `${withoutPrefix(cause)}; ${undone}`);
 }
 
 /** What became of the launch: no task (idle), prompted, or kept blocked (R2). */

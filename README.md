@@ -183,6 +183,32 @@ The typed line is `<cmd> && printf '__HERDR_SETUP_%s__\n' OK || printf '__HERDR_
 
 What became of the worktree always travels as a note: in the `settled`/`gone` event, in the `herdr_close` line, or in the shutdown notice. When herdr no longer knows the workspace (closed by hand, herdr restarted) nothing removes the checkout: the note says so and gives the command to run by hand. A cleanup that throws is a `⚠` note, never a lost notification.
 
+### `herdr_delegate` — one-shot delegation, in a batch (spec D3/D4, #60)
+
+```
+herdr_delegate({ tasks: [ { task | taskRef, name?, cwd?, topology?, tier?, kind?, skills?,
+                           extensions?, contextFiles?, appendSystemPrompt?, model?, thinking? }, … ],
+                 …any launch param as the default of every item })
+```
+
+A one-shot errand is a dispatch whose final output is all you want, not a live agent. Per item it does what `herdr_launch` does **without sending anything** (agent.start, registry, never `agent.prompt`) and starts a **pi-monitor job** through the `monitor` tool — a nested call from inside the tool, through pi's own validation and hooks — which is the only one that submits the task (D3): `herdr agent prompt <name> <text> --wait --until idle --until done --until blocked` in the background, with its watchdog. When the agent settles the job prints a short protocol and closes what was launched:
+
+```
+SETTLED <idle|done> <name> <pane> <tab> <completion_seq>
+<up to 10 clean lines of the agent: the last ones, without rules, statusline, prompt or blank lines, 500 characters each>
+CLOSED <tab | pane>
+```
+
+The other endings: `BLOCKED <name> <pane> <tab>` (two cases, the tab stays): the prompt was not sent because the agent was already waiting for a human, or it went blocked mid-turn (a tool approval) — nothing is read, its turn is intact; `STALLED …` (not `working` within 5 s; the tab stays), `TIMEOUT …` (exit 4), `GONE …` (the agent disappeared while waiting; exit 3), `REJECTED <name> … — <herdr code>` (exit 4). The job ends on all of them; on SETTLED it also closes: `herdr pane close <pane>` for a pane launch (it is a split of the orchestrator's own tab), `herdr tab close <tab>` for a tab or workspace. If herdr refuses the close: `TAB-CLOSE-FAILED <id> — …` (exit 1): close it with `herdr_close`.
+
+- **What the call returns**: one entry per item, in order — `{ index, name, paneId, tabId, workspaceId, cwd, taskId }` or `{ index, error }` — and a text `N de M encargos en marcha (…)`. Each job's notice does **not** come in the call: it arrives as a pi-monitor message when the job ends and triggers your turn (R-60e). Until then the agents show in `herdr_status` as launched by this session; `monitor_list` lists the jobs (`taskId`).
+- **In order, one at a time, each on its own** (R-60c): a failed item is undone alone — `herdr_launch`'s rollback (closes its workspace, drops the record) — and the next one runs; its entry carries the `error`. An item without `task` nor `taskRef` is that item's `error`, not the batch's. Same for a task over 100 KiB once encoded for the job's command (backslashes doubled, newlines as `\n`; `taskRef` content included): it travels inside that command, and a larger one would die with E2BIG (Linux's MAX_ARG_STRLEN, 128 KiB) after the agent was launched.
+- `name` is per item only (not a default of the batch: it could only collide). A task that starts with `-` reaches herdr as the text (`herdr agent prompt` takes it; `--` is not accepted).
+- **Without pi-monitor nothing is launched** (R-60a): every entry carries the install line (`pi install git:github.com/kcurtet/pi-monitor`, then `/reload` or restart pi) and the pure-CLI recipe: `herdr_launch` **with** the task, `herdr agent wait <name>` until it settles, `herdr_read`, `herdr_close`.
+- Not there yet: `keepOpen` and `timeoutMinutes` arrive with #61; `worktree`/`setupCommand` are `herdr_launch`/`herdr_dispatch` params and arrive for a one-shot errand with #64.
+- The task travels inside the job's command encoded for `printf '%b'` (backslashes doubled, newlines as `\n`), plus the same `[herdr] Orquestador: …` trailer `herdr_launch` adds: the child knows whom to ask (`herdr_ask`) without blocking anyone.
+- Why the agent's lines are read with a window of `3·lines + 20` lines and not `lines`: the snapshot queue of `herdr agent read` is the TUI's chrome (rules, prompt with the cwd, statusline, timeline) and the agent's reply sits above; seen live in #60's first verification.
+
 ### `herdr_open({ cwd?, label?, topology?, direction? })`
 
 Opens an **empty** workspace, tab or pane without stealing the focus. `tab` (default) in this session's workspace; `pane` = split of this session's pane, `direction` `right` (default) or `down`; `workspace` = new. `cwd` defaults to your cwd and must exist; `label` defaults to the basename of `cwd` (panes carry no label).
