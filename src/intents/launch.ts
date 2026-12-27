@@ -9,11 +9,10 @@
  * interactive → prompt it (when there is a task). A failed step undoes what the
  * previous ones created. No worktree and no setup here (#59 adds them).
  */
-import { existsSync } from "node:fs";
 
 import { AGENT_BLOCKED, AGENT_READY_WAIT_MS, type HerdrClient } from "../client/herdr.ts";
 import { type CreatedTopology, closeTopology } from "../client/topology.ts";
-import { mergeInput } from "../config.ts";
+import { isTopology, mergeInput, TOPOLOGIES } from "../config.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, SessionSnapshot, Topology } from "../herdr-types.ts";
 import { buildPiArgs } from "../piargs.ts";
@@ -25,7 +24,6 @@ import { launchTrailer, orchestratorIdentity } from "./identity.ts";
 import { assertValidName, freeName, slugify, withSuffix } from "./names.ts";
 import { assertDirectory, effectiveTask } from "./task.ts";
 
-export const LAUNCH_TOPOLOGIES = ["workspace", "tab", "pane"] as const satisfies readonly Topology[];
 /** Spec D8: the agent gets a workspace of its own, labelled with its name. */
 export const LAUNCH_DEFAULT_TOPOLOGY: Topology = "workspace";
 /** Without a task there is no slug to name the agent after. */
@@ -95,34 +93,34 @@ interface LaunchPlan {
 export function planLaunch(args: LaunchArgs, env: LaunchEnv): LaunchPlan {
 	const kind = parseKind(args.kind);
 	assertNoPiFlags(args, kind, "herdr_launch");
-	const topology = args.topology === undefined || args.topology === "" ? LAUNCH_DEFAULT_TOPOLOGY : parseTopology(args.topology);
-	if (topology === "tab" && !env.env.HERDR_WORKSPACE_ID) {
+	const topology = args.topology === undefined || args.topology === "" ? LAUNCH_DEFAULT_TOPOLOGY : parseTopology(args.topology);	if (topology === "tab" && !env.env.HERDR_WORKSPACE_ID) {
 		throw HerdrToolsError.validation("herdr_launch topology tab", "HERDR_WORKSPACE_ID ausente — no se puede anclar la tab a la workspace de esta sesión");
 	}
 	if (topology === "pane" && !env.env.HERDR_PANE_ID) {
 		throw HerdrToolsError.validation("herdr_launch topology pane", "HERDR_PANE_ID ausente — no se sabe de qué panel hacer el split");
 	}
 	const cwd = (args.cwd ?? "").trim() || env.cwd;
-	assertDirectory(cwd);
+	assertDirectory(cwd, "herdr_launch");
 	const merged = mergeInput(args, {});
 	const piArgs =
 		kind === DEFAULT_KIND
 			? buildPiArgs(
 					{ skills: merged.skills, extensions: merged.extensions, contextFiles: merged.contextFiles, appendSystemPrompt: merged.appendSystemPrompt, tier: args.tier, model: args.model, thinking: args.thinking, tiers: effectiveTiers() },
-					{ agentDir: env.agentDir, home: env.env.HOME, cwd: env.cwd, selfExtension: env.selfExtension },
+					{ agentDir: env.agentDir, home: env.env.HOME, cwd: env.cwd, selfExtension: env.selfExtension, tool: "herdr_launch" },
 				).args
 			: [];
 	// R1: with `extensions: true` nothing is injected, but the child inherits this package from the user's settings: it has the tools all the same.
 	const carriesSelf = kind === DEFAULT_KIND;
-	const task = hasTask(args) ? launchTask(args, env) : "";
+	const task = hasTask(args) ? effectiveTask(args, { cwd: env.cwd, home: env.env.HOME }, "herdr_launch") : "";
 	const name = args.name === undefined || args.name.trim() === "" ? undefined : assertValidName(args.name.trim(), `herdr_launch name \"${args.name.trim()}\"`);
 	return { task, name, cwd, topology, kind, piArgs, carriesSelf };
 }
 
+/** The three of v1 (config.ts `TOPOLOGIES`), in the launch's own order; named like every other refused value. */
 function parseTopology(value: string): Topology {
 	const t = value.trim();
-	if (!LAUNCH_TOPOLOGIES.some((x) => x === t)) throw HerdrToolsError.validation("herdr_launch topology", `debe ser ${LAUNCH_TOPOLOGIES.join(" | ")}`);
-	return t as Topology;
+	if (!isTopology(t)) throw HerdrToolsError.validation(`herdr_launch topology "${t}"`, `debe ser uno de ${TOPOLOGIES.join("|")}`);
+	return t;
 }
 
 function parseKind(value: unknown): string {
@@ -133,16 +131,6 @@ function parseKind(value: unknown): string {
 
 function hasTask(args: LaunchArgs): boolean {
 	return (args.task?.trim() ?? "") !== "" || (args.taskRef?.trim() ?? "") !== "";
-}
-
-/** The task text (task.ts), with the errors relabelled for the launch. */
-function launchTask(args: LaunchArgs, env: LaunchEnv): string {
-	try {
-		return effectiveTask(args, { cwd: env.cwd, home: env.env.HOME });
-	} catch (err) {
-		if (!(err instanceof HerdrToolsError)) throw err;
-		throw HerdrToolsError.validation(err.message.replace("herdr-tools: herdr_dispatch ", "herdr_launch ").split(" — ")[0] as string, err.message.slice(err.message.indexOf(" — ") + 3));
-	}
 }
 
 /** The live names a new agent must not take: herdr's agents and what this session launched. */

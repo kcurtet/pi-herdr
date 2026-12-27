@@ -220,6 +220,37 @@ describe("herdr_launch: pi knobs", () => {
 	);
 });
 
+describe("herdr_launch: error labels", () => {
+	// The shared validators (task.ts, piargs.ts) label their errors with the tool that asked: never herdr_dispatch from here.
+	it("an invalid cwd → herdr_launch cwd, zero herdr requests", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await expect(r.run({ task: "x", cwd: "/no/such/dir" })).rejects.toThrow(/^herdr-tools: herdr_launch cwd — \/no\/such\/dir no es un directorio existente$/);
+		expect(methods(fake)).toEqual([]);
+	});
+
+	it("an unknown tier → herdr_launch tier (the pi-knob path), zero herdr requests", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await expect(r.run({ task: "x", tier: "bogus" })).rejects.toThrow(/^herdr-tools: herdr_launch tier — "bogus" desconocido — válidos: frontier\|standard\|fast$/);
+		expect(methods(fake)).toEqual([]);
+	});
+
+	it("an unreadable taskRef → herdr_launch taskRef", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await expect(r.run({ taskRef: "/no/such/file.md" })).rejects.toThrow(/^herdr-tools: herdr_launch taskRef — ilegible \(\/no\/such\/file\.md\)/);
+		expect(methods(fake)).toEqual([]);
+	});
+
+	it("an unknown topology → named like the rest of the tools", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await expect(r.run({ task: "x", topology: "grid" })).rejects.toThrow(/^herdr-tools: herdr_launch topology "grid" — debe ser uno de tab\|pane\|workspace$/);
+		expect(methods(fake)).toEqual([]);
+	});
+});
+
 describe("herdr_launch: rollback", () => {
 	it("agent.start fails → the workspace is closed, nothing stays, the error names the step and herdr's reason", async () => {
 		fake = await startFakeHerdr();

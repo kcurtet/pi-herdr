@@ -31,6 +31,8 @@ export interface PiArgsContext {
 	cwd?: string;
 	/** This extension's entry file as it was loaded: injected into the child so it gets the herdr tools. */
 	selfExtension: string;
+	/** The tool that asks: it labels every error (default `herdr_dispatch`; `herdr_launch` for #56). */
+	tool?: string;
 }
 
 export const STATE_EXTENSION_FILE = "herdr-agent-state.ts";
@@ -53,7 +55,7 @@ export interface PiFlagsInput {
 	tiers: TierMap;
 }
 
-const invalid = (key: string, why: string): HerdrToolsError => HerdrToolsError.validation(`herdr_dispatch ${key}`, why);
+const invalid = (ctx: PiArgsContext, key: string, why: string): HerdrToolsError => HerdrToolsError.validation(`${ctx.tool ?? "herdr_dispatch"} ${key}`, why);
 
 function describe(v: unknown): string {
 	return JSON.stringify(v) ?? String(v);
@@ -63,33 +65,33 @@ function isNameList(v: unknown): v is string[] {
 	return Array.isArray(v) && v.every((x) => typeof x === "string" && x.trim().length > 0);
 }
 
-function parseListOrBool(key: "skills" | "extensions", v: unknown): boolean | string[] {
+function parseListOrBool(ctx: PiArgsContext, key: "skills" | "extensions", v: unknown): boolean | string[] {
 	if (v === true || v === false) return v;
 	if (isNameList(v)) return v;
-	throw invalid(key, `debe ser true, false o una lista de nombres (recibido ${describe(v)})`);
+	throw invalid(ctx, key, `debe ser true, false o una lista de nombres (recibido ${describe(v)})`);
 }
 
-function parseBool(key: string, v: unknown): boolean {
+function parseBool(ctx: PiArgsContext, key: string, v: unknown): boolean {
 	if (typeof v === "boolean") return v;
-	throw invalid(key, `debe ser true o false (recibido ${describe(v)})`);
+	throw invalid(ctx, key, `debe ser true o false (recibido ${describe(v)})`);
 }
 
-function parseText(key: string, v: unknown): string {
+function parseText(ctx: PiArgsContext, key: string, v: unknown): string {
 	if (typeof v === "string" && v.trim().length > 0) return v;
-	throw invalid(key, "vacío — quítalo o da un valor");
+	throw invalid(ctx, key, "vacío — quítalo o da un valor");
 }
 
 /** `tier` / `model` / `thinking` as the tool receives them: anything outside the lists is refused by name. */
-function parseTierInput(input: PiFlagsInput): { tier?: (typeof TIERS)[number]; model?: string; thinking?: (typeof THINKING_LEVELS)[number] } {
+function parseTierInput(ctx: PiArgsContext, input: PiFlagsInput): { tier?: (typeof TIERS)[number]; model?: string; thinking?: (typeof THINKING_LEVELS)[number] } {
 	if (input.tier !== undefined && !isTier(input.tier)) {
-		throw invalid("tier", `"${String(input.tier)}" desconocido — válidos: ${TIERS.join("|")}`);
+		throw invalid(ctx, "tier", `"${String(input.tier)}" desconocido — válidos: ${TIERS.join("|")}`);
 	}
 	if (input.thinking !== undefined && !isThinkingLevel(input.thinking)) {
-		throw invalid("thinking", `"${String(input.thinking)}" fuera de lista — válidos: ${THINKING_LEVELS.join("|")}`);
+		throw invalid(ctx, "thinking", `"${String(input.thinking)}" fuera de lista — válidos: ${THINKING_LEVELS.join("|")}`);
 	}
 	return {
 		...(isTier(input.tier) ? { tier: input.tier } : {}),
-		...(input.model !== undefined ? { model: parseText("model", input.model) } : {}),
+		...(input.model !== undefined ? { model: parseText(ctx, "model", input.model) } : {}),
 		...(isThinkingLevel(input.thinking) ? { thinking: input.thinking } : {}),
 	};
 }
@@ -192,7 +194,7 @@ function resolveSkill(item: string, ctx: PiArgsContext): string {
 	const path = expandPath(item, ctx);
 	if (path !== undefined) {
 		if (existsSync(path)) return path;
-		throw invalid("skills", `path inexistente: ${item} (${path})`);
+		throw invalid(ctx, "skills", `path inexistente: ${item} (${path})`);
 	}
 	const dirs = skillDirs(ctx);
 	for (const dir of dirs) {
@@ -204,17 +206,17 @@ function resolveSkill(item: string, ctx: PiArgsContext): string {
 		if (existsSync(file)) return file;
 	}
 	const available = listSkillNames(ctx);
-	throw invalid("skills", `"${item}" no encontrada (buscada en ${dirs.join(", ")}) — disponibles: ${available.length > 0 ? available.join(", ") : "ninguna"}; o pasa un path`);
+	throw invalid(ctx, "skills", `"${item}" no encontrada (buscada en ${dirs.join(", ")}) — disponibles: ${available.length > 0 ? available.join(", ") : "ninguna"}; o pasa un path`);
 }
 
 function resolveExtension(item: string, ctx: PiArgsContext): string {
 	if (item.startsWith("builtin:")) return item;
 	const extensionsDir = join(ctx.agentDir, "extensions");
-	const asEntry = (path: string): string => entryFile(path) ?? invalidEntry(item, path);
+	const asEntry = (path: string): string => entryFile(path) ?? invalidEntry(ctx, item, path);
 	const path = expandPath(item, ctx);
 	if (path !== undefined) {
 		if (existsSync(path)) return asEntry(path);
-		throw invalid("extensions", `path inexistente: ${item} (${path})`);
+		throw invalid(ctx, "extensions", `path inexistente: ${item} (${path})`);
 	}
 	// 1. <agentDir>/extensions/<name> (file, directory, or with .ts/.js)
 	for (const cand of [join(extensionsDir, item), `${join(extensionsDir, item)}.ts`, `${join(extensionsDir, item)}.js`]) {
@@ -251,11 +253,11 @@ function resolveExtension(item: string, ctx: PiArgsContext): string {
 		}
 	}
 	const available = listExtensionNames(ctx);
-	throw invalid("extensions", `"${item}" no encontrada (buscada en ${extensionsDir}, settings.json y ${join(ctx.agentDir, "git")}) — disponibles: ${available.length > 0 ? available.join(", ") : "ninguna"}; o pasa un path`);
+	throw invalid(ctx, "extensions", `"${item}" no encontrada (buscada en ${extensionsDir}, settings.json y ${join(ctx.agentDir, "git")}) — disponibles: ${available.length > 0 ? available.join(", ") : "ninguna"}; o pasa un path`);
 }
 
-function invalidEntry(item: string, dir: string): never {
-	throw invalid("extensions", `"${item}" (${dir}) no tiene entrada: se esperaba package.json con pi.extensions o index.ts`);
+function invalidEntry(ctx: PiArgsContext, item: string, dir: string): never {
+	throw invalid(ctx, "extensions", `"${item}" (${dir}) no tiene entrada: se esperaba package.json con pi.extensions o index.ts`);
 }
 
 /** Skill names available to a list / to the completions: pi's dir first, no duplicates. */
@@ -311,11 +313,11 @@ export function listExtensionNames(ctx: PiArgsContext): string[] {
  * `extensions: true` nothing is injected: pi's native discovery is the user's.
  */
 export function buildPiArgs(input: PiFlagsInput, ctx: PiArgsContext): { args: string[] } {
-	const skills = parseListOrBool("skills", input.skills);
-	const extensions = parseListOrBool("extensions", input.extensions);
-	const contextFiles = parseBool("contextFiles", input.contextFiles);
-	const appendSystemPrompt = input.appendSystemPrompt === undefined ? undefined : parseText("appendSystemPrompt", input.appendSystemPrompt);
-	const spec = resolveTierSpec(parseTierInput(input), input.tiers);
+	const skills = parseListOrBool(ctx, "skills", input.skills);
+	const extensions = parseListOrBool(ctx, "extensions", input.extensions);
+	const contextFiles = parseBool(ctx, "contextFiles", input.contextFiles);
+	const appendSystemPrompt = input.appendSystemPrompt === undefined ? undefined : parseText(ctx, "appendSystemPrompt", input.appendSystemPrompt);
+	const spec = resolveTierSpec(parseTierInput(ctx, input), input.tiers);
 	const skillPaths = Array.isArray(skills) ? skills.map((item) => resolveSkill(item, ctx)) : undefined;
 	const extensionPaths = Array.isArray(extensions) ? extensions.map((item) => resolveExtension(item, ctx)) : undefined;
 
