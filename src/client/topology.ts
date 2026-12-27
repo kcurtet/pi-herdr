@@ -30,10 +30,13 @@ export interface CreateTabOptions {
 }
 
 export interface SplitPaneOptions {
-	cwd: string;
+	/** cwd of the new pane; omitted, herdr copies the split pane's (herdr_layout split). */
+	cwd?: string;
 	/** Split from the orchestrator's pane (not the focused one). */
 	targetPaneId: string;
 	direction?: "right" | "down";
+	/** Size of the new pane, 0..1 (herdr's default when omitted). */
+	ratio?: number;
 }
 
 export interface CreateWorkspaceOptions {
@@ -55,6 +58,7 @@ export async function splitPane(transport: Transport, opts: SplitPaneOptions): P
 		cwd: opts.cwd,
 		target_pane_id: opts.targetPaneId,
 		focus: false,
+		ratio: opts.ratio,
 	});
 	if (!isRecord(result) || result.type !== "pane_info" || !isRecord(result.pane)) {
 		throw HerdrToolsError.validation("herdr pane.split", `respuesta malformada (esperado pane_info.pane): ${peek(result)}`);

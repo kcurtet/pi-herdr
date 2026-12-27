@@ -60,6 +60,7 @@ import { send } from "./src/intents/send.ts";
 import { openPanel } from "./src/intents/open.ts";
 import { launch } from "./src/intents/launch.ts";
 import { runCommand } from "./src/intents/run.ts";
+import { layout } from "./src/intents/layout.ts";
 import { dispatch, type DispatchResult } from "./src/intents/dispatch.ts";
 import { readAgentOutput } from "./src/intents/read.ts";
 import { READ_DEFAULT_LINES } from "./src/readclean.ts";
@@ -76,6 +77,8 @@ import { type CloseOutcome, type DispatchRecord, DispatchRegistry } from "./src/
 import { startSession } from "./src/lifecycle/start.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription } from "./src/state/feed.ts";
 import { listExtensionNames, listSkillNames } from "./src/piargs.ts";
+import { delegate, type MonitorSeam } from "./src/intents/delegate.ts";
+import { isRecord } from "./src/herdr-types.ts";
 
 const MACHINE_DESCRIPTION =
 	"Máquina guardada en herdr (etiqueta o id de `herdr machine list`): el resultado es el de esa máquina, leído por `herdr --machine` sin tocar la local. " +
@@ -219,6 +222,34 @@ const OpenParams = Type.Object(
 	{ $id: "HerdrOpenParams" },
 );
 
+const LayoutParams = Type.Object(
+	{
+		action: Type.Union(
+			[Type.Literal("move"), Type.Literal("swap"), Type.Literal("resize"), Type.Literal("zoom"), Type.Literal("split"), Type.Literal("rename"), Type.Literal("focus")],
+			{ description: "Qué hacer con el objetivo (un comando herdr por acción)." },
+		),
+		pane: Type.Optional(Type.String({ description: "Objetivo: pane_id (w1:p2) o nombre de agente (su pane) donde se espera un pane." })),
+		tab: Type.Optional(Type.String({ description: "Tab de destino del move (el pane entra como split en ese tab; sin newTab/workspace/label), o el tab de rename/focus (w1:t2)." })),
+		workspace: Type.Optional(Type.String({ description: "Workspace (w3) donde va el newTab del move, o el workspace de rename/focus." })),
+		newTab: Type.Optional(Type.Boolean({ description: "move: a un tab nuevo (en `workspace`, si no en la workspace del pane; sin tab/targetPane/direction/ratio). Con `label` como su label." })),
+		targetPane: Type.Optional(
+			Type.String({ description: "move: junto a qué pane del tab de destino (requiere tab). swap: el otro pane de la pareja explícita (en vez de direction). En ambos: id de pane o nombre de agente." }),
+		),
+		direction: Type.Optional(
+			Type.Union(
+				[Type.Literal("left"), Type.Literal("right"), Type.Literal("up"), Type.Literal("down")],
+				{ description: "move/split: right|down (default right). swap/resize: left|right|up|down (obligatorio)." },
+			),
+		),
+		ratio: Type.Optional(Type.Number({ description: "move/split: tamaño del pane nuevo, entre 0 y 1 (default de herdr)." })),
+		amount: Type.Optional(Type.Number({ description: "resize: cuánto (default de herdr)." })),
+		mode: Type.Optional(Type.Union([Type.Literal("on"), Type.Literal("off"), Type.Literal("toggle")], { description: "zoom (default toggle)." })),
+		label: Type.Optional(Type.String({ description: "rename: el label nuevo (obligatorio). move + newTab: el label del tab nuevo." })),
+		cwd: Type.Optional(Type.String({ description: "split: cwd del pane nuevo (default: el del pane partido)." })),
+	},
+	{ $id: "HerdrLayoutParams" },
+);
+
 /** `herdr_launch` (#56): the shared params, with its own task (optional), name, topology (default: workspace) and tier text (R3: builtin tiers only). */
 const LaunchParams = Type.Object(
 	{
@@ -261,6 +292,42 @@ const LaunchParams = Type.Object(
 		),
 	},
 	{ $id: "HerdrLaunchParams" },
+);
+
+/** The launch params an item may carry, or the whole batch as defaults: `AGENT_PARAMS` without its own task fields — and without `name`, which is per item only (it could only collide as a default). */
+const DELEGATE_FIELDS = {
+	kind: AGENT_PARAMS.kind,
+	cwd: AGENT_PARAMS.cwd,
+	skills: AGENT_PARAMS.skills,
+	extensions: AGENT_PARAMS.extensions,
+	contextFiles: AGENT_PARAMS.contextFiles,
+	appendSystemPrompt: AGENT_PARAMS.appendSystemPrompt,
+	model: AGENT_PARAMS.model,
+	thinking: AGENT_PARAMS.thinking,
+	topology: LaunchParams.properties.topology,
+	tier: LaunchParams.properties.tier,
+};
+
+const DelegateItemParams = Type.Object({ ...AGENT_PARAMS, ...DELEGATE_FIELDS, name: LaunchParams.properties.name }, { $id: "HerdrDelegateItemParams" });
+
+/**
+ * `herdr_delegate` (#60; spec D3/D4): one-shot delegation in a batch. Every launch param at the top level
+ * is the default of each item; an item overrides what it wants. `keep` and `timeoutMinutes` belong to the
+ * next ticket (#61): they are left out on purpose. The task is required per item (checked in the handler,
+ * so one bad item does not stop the others). `name` is per item only: as a
+ * default it could only collide (every item would want the same name), and the handler drops it if a model
+ * sends it at the top level anyway.
+ */
+const DelegateParams = Type.Object(
+	{
+		...DELEGATE_FIELDS,
+		tasks: Type.Array(DelegateItemParams, {
+			minItems: 1,
+			description:
+				"Encargos, en orden, uno cada vez (R-60c). Cada item: task o taskRef (obligatorio) y cualquier parámetro de lanzamiento que quiera cambiar; los parámetros de arriba valen para todos.",
+		}),
+	},
+	{ $id: "HerdrDelegateParams" },
 );
 
 const RunParams = Type.Object(
@@ -626,6 +693,26 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	});
 
 	pi.registerTool({
+		name: "herdr_layout",
+		label: "Herdr Layout",
+		description:
+			"Organiza herdr con UNA acción por llamada sobre los ids tal como los imprime herdr_status (pane w1:p2, tab w1:t2, workspace w1; un nombre de agente donde se espera un pane): " +
+			"move (a un `tab` como split — en esa forma, `targetPane` + `direction` + `ratio` dicen junto a qué pane y cómo —, o a un `newTab` de una `workspace`; las dos formas a la vez: error), swap (con el vecino en `direction`, o con `targetPane`), " +
+			"resize (`direction`, `amount`), zoom (`mode` on|off|toggle), split (pane nuevo a la `direction` de `pane`), rename y focus (de un pane, un tab o una workspace). " +
+			"Un comando herdr por acción, respuesta de una línea con los ids resultantes (un move entre workspaces renumera el pane: la línea dice el nuevo y el anterior; " +
+			"si el move vacía un tab, herdr lo cierra y la línea lo dice). Un id de otro tipo o inexistente → el motivo del servidor más los ids válidos del tipo esperado. " +
+			"Nunca cierra, reinicia ni interrumpe nada (para cerrar, herdr_close); el zoom sí pone el foco en el pane (así funciona en herdr). Fuera de herdr: sin herdr.",
+		promptSnippet: "mover, intercambiar, redimensionar, zoom, partir, renombrar o enfocar paneles, tabs y workspaces de herdr",
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+		parameters: LayoutParams,
+		async execute(_id, params) {
+			const result = await layout(client, params, { env });
+			await rearmFeed();
+			return { content: [{ type: "text", text: result.text }], details: { action: result.action } };
+		},
+	});
+
+	pi.registerTool({
 		name: "herdr_launch",
 		label: "Herdr Launch",
 		description:
@@ -641,6 +728,33 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			const result = await launch(client, params, { env, cwd, agentDir, selfExtension, launches, registry, git: { run: git } });
 			await rearmFeed();
 			return { content: [{ type: "text", text: result.text }], details: { name: result.name, paneId: result.paneId, tabId: result.tabId, workspaceId: result.workspaceId, cwd: result.cwd, ...(result.branch ? { branch: result.branch } : {}), ...(result.setup ? { setup: result.setup } : {}), ...(result.note ? { note: result.note } : {}), blocked: result.blocked } };
+		},
+	});
+
+	pi.registerTool({
+		name: "herdr_delegate",
+		label: "Herdr Delegate",
+		description:
+			"Encargos de una sola vez, en lote: por cada item lanza un agente (como herdr_launch, SIN enviar nada) y arranca su job de asentamiento con la tool `monitor` de pi-monitor — el job es el único que envía el encargo (D3), espera a que asiente, imprime el protocolo (SETTLED <estado> <nombre> <panel> <tab> <seq>, sus últimas líneas limpias, CLOSED <tab | panel>) y cierra lo que lanzó: la tab, o solo el panel cuando fue un split del tuyo. " +
+			"Los items van en orden, uno cada vez e independientes: un item que falla se deshace solo (rollback de herdr_launch) y no detiene a los demás. Devuelve una entrada por item: { index, name, paneId, tabId, taskId } o { index, error }; el aviso de cada job llega como mensaje cuando asienta, no dentro de esta llamada (R-60e). " +
+			"Sin pi-monitor cargado no se lanza nada: cada entrada trae la línea de instalación y la receta (README). Requiere la extensión pi-monitor (pi install git:github.com/kcurtet/pi-monitor).",
+		promptSnippet: "delegar encargos de una vez a varios agentes y recibir su salida al asentar (lote, en orden)",
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+		parameters: DelegateParams,
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			// The seam (#60): pi-monitor's `monitor` tool, when this pi loaded it; the nested call goes through pi's own validation and hooks.
+			const hasMonitor = ctx.tools.some((t) => t.name === "monitor");
+			const seam: MonitorSeam = {
+				hasMonitor,
+				async startJob(args) {
+					const outcome = await ctx.executeTool("monitor", args);
+					const details = isRecord(outcome.result?.details) ? outcome.result.details : {};
+					return { isError: outcome.isError, taskId: typeof details.taskId === "string" ? details.taskId : undefined, text: outcome.result?.content.map((c) => (c.type === "text" ? c.text : "")).join("\n") ?? "" };
+				},
+			};
+			const result = await delegate({ client, args: params, env: { env, cwd, agentDir, selfExtension, launches, registry, git: { run: git } }, seam, opts: { herdrBin: env.HERDR_BIN_PATH } });
+			await rearmFeed();
+			return { content: [{ type: "text", text: result.text }], details: { entries: result.entries } };
 		},
 	});
 

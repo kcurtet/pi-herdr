@@ -27,6 +27,23 @@ import {
 } from "./agent.ts";
 import { readPane, sendKeys, sendText, waitForOutput, type PaneReadOptions, type WaitOutputOptions } from "./pane.ts";
 import { fetchSnapshot } from "./session.ts";
+import {
+	focusTarget,
+	movePane,
+	renameTarget,
+	resizePane,
+	swapPane,
+	zoomPane,
+	type LabeledTarget,
+	type MovePaneParams,
+	type PaneMoveResult,
+	type PaneResizeResult,
+	type PaneSwapResult,
+	type PaneZoomResult,
+	type RenameTargetParams,
+	type SwapPaneParams,
+	type TargetKind,
+} from "./layout.ts";
 import { closeTarget, createTab, createWorkspace, splitPane, type CreateTabOptions, type CreateWorkspaceOptions, type CreatedTopology, type SplitPaneOptions } from "./topology.ts";
 import { createWorktree, removeWorktree, type CreateWorktreeOptions, type CreatedWorktree, type RemoveWorktreeOptions, type WorktreeRemoved } from "./worktree.ts";
 import { HerdrMethodError, HerdrScreenUnreadableError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
@@ -44,6 +61,12 @@ export interface HerdrClient {
 	explainAgent(target: string): Promise<Record<string, unknown>>;
 	readAgent(target: string, opts: AgentReadOptions): Promise<PaneReadResult>;
 	readPane(paneId: string, opts: PaneReadOptions): Promise<PaneReadResult>;
+	movePane(params: MovePaneParams): Promise<PaneMoveResult>;
+	swapPane(params: SwapPaneParams): Promise<PaneSwapResult>;
+	resizePane(params: { paneId: string; direction: string; amount?: number }): Promise<PaneResizeResult>;
+	zoomPane(params: { paneId: string; mode: "on" | "off" | "toggle" }): Promise<PaneZoomResult>;
+	renameTarget(params: RenameTargetParams): Promise<LabeledTarget>;
+	focusTarget(kind: TargetKind, id: string): Promise<LabeledTarget>;
 	createTab(opts: CreateTabOptions): Promise<CreatedTopology>;
 	splitPane(opts: SplitPaneOptions): Promise<CreatedTopology>;
 	createWorkspace(opts: CreateWorkspaceOptions): Promise<CreatedTopology>;
@@ -158,6 +181,12 @@ export function createClient(deps: HerdrClientDeps): HerdrClient {
 		explainAgent: (target) => guarded(() => explainAgent(transport, target)),
 		readAgent: (target, opts) => guarded(() => readAgent(transport, target, opts)),
 		readPane: (paneId, opts) => guarded(() => readPane(transport, paneId, opts)),
+		movePane: (params) => guarded(() => movePane(transport, params)),
+		swapPane: (params) => guarded(() => swapPane(transport, params)),
+		resizePane: (params) => guarded(() => resizePane(transport, params)),
+		zoomPane: (params) => guarded(() => zoomPane(transport, params)),
+		renameTarget: (params) => guarded(() => renameTarget(transport, params)),
+		focusTarget: (kind, id) => guarded(() => focusTarget(transport, kind, id)),
 		createTab: (opts) => guarded(() => createTab(transport, opts)),
 		splitPane: (opts) => guarded(() => splitPane(transport, opts)),
 		createWorkspace: (opts) => guarded(() => createWorkspace(transport, opts)),

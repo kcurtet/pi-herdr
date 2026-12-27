@@ -30,7 +30,7 @@ pi -e /path/to/checkout/index.ts              # try a branch for one invocation,
 
 The package is `pi-herdr` (`pi.extensions: ["./index.ts"]`). A pi dispatched by `herdr_dispatch` gets this extension too by default (see [pi flags](#pi-flags-of-the-child-skills-extensions-contextfiles-appendsystemprompt-tiermodelthinking)), so children can `herdr_ask` their orchestrator.
 
-## The eleven tools
+## The tools
 
 Every tool returns text meant to be read by the model and fails by **throwing** one `Error` with a single format (spec §10):
 
@@ -48,6 +48,7 @@ herdr-tools: sin herdr (<reason>)                HERDR_ENV ausente · HERDR_SOCK
 | `herdr_read` | Clean output of an agent or pane | `target`, `lines?` (200), `source?` | the last `lines` clean lines | unknown target; screen unreadable while working |
 | `herdr_dispatch` | Launch an agent with a task, in one call | see [Dispatch](#herdr_dispatch--one-call-one-agent-one-life) | ids + task id; **the result arrives as an event** | everything is validated before any effect |
 | `herdr_open` | Open an empty workspace / tab / pane | `cwd?`, `label?`, `topology?` (tab), `direction?` (right) | `{workspaceId, tabId, paneId}` | `cwd` that does not exist; unknown topology |
+| `herdr_layout` | Organize what exists: move, swap, resize, zoom, split, rename, focus — one action per call | `action`, then `pane?` / `tab?` / `workspace?` / `newTab?` / `targetPane?` / `direction?` / `ratio?` / `amount?` / `mode?` / `label?` / `cwd?` | one line with the ids as they are now | id of the wrong kind (the server's reason + the valid ids); never closes anything |
 | `herdr_run` | Type a command in a pane, optionally wait for a line | `command`, `pane?`, `cwd?`, `waitOutput?`, `keep?` | the matched line + the last clean lines, or TIMEOUT (not an error) | `match`+`regex` at once, invalid regex, unknown pane |
 | `herdr_keys` | Send key presses to a pane or agent | `target`, `keys: string[]` | `ok` | invalid key (lists the grammar), unknown target |
 | `herdr_close` | Close what this session created (anything with `force`) | `targets: string[]`, `force?` | one line per target | never throws per target; own pane is refused |
@@ -205,6 +206,31 @@ A failed setup (FAIL, the 10-min cap, the pane gone) undoes everything — `work
 The result carries `cwd` (the worktree path), `branch`, `setup` and `note`; the agent's `cwd` is the worktree.
 
 Verified live on herdr 0.9.5 (Lynx, #59): `worktree.create {cwd, branch, base, path, label, focus:false, trust_repository:true}` answered `worktree_created`; the worktree at the convention path on branch `<name>` from `main`; `npm ci` ran in the worktree's pane before the agent started; the agent's cwd was the worktree. Not verified live: the rollback path (setup failure, cap) and the `-2` suffix on an existing branch — covered by the fake only.
+### `herdr_delegate` — one-shot delegation, in a batch (spec D3/D4, #60)
+
+```
+herdr_delegate({ tasks: [ { task | taskRef, name?, cwd?, topology?, tier?, kind?, skills?,
+                           extensions?, contextFiles?, appendSystemPrompt?, model?, thinking? }, … ],
+                 …any launch param as the default of every item })
+```
+
+A one-shot errand is a dispatch whose final output is all you want, not a live agent. Per item it does what `herdr_launch` does **without sending anything** (agent.start, registry, never `agent.prompt`) and starts a **pi-monitor job** through the `monitor` tool — a nested call from inside the tool, through pi's own validation and hooks — which is the only one that submits the task (D3): `herdr agent prompt <name> <text> --wait --until idle --until done --until blocked` in the background, with its watchdog. When the agent settles the job prints a short protocol and closes what was launched:
+
+```
+SETTLED <idle|done> <name> <pane> <tab> <completion_seq>
+<up to 10 clean lines of the agent: the last ones, without rules, statusline, prompt or blank lines, 500 characters each>
+CLOSED <tab | pane>
+```
+
+The other endings: `BLOCKED <name> <pane> <tab>` (two cases, the tab stays): the prompt was not sent because the agent was already waiting for a human, or it went blocked mid-turn (a tool approval) — nothing is read, its turn is intact; `STALLED …` (not `working` within 5 s; the tab stays), `TIMEOUT …` (exit 4), `GONE …` (the agent disappeared while waiting; exit 3), `REJECTED <name> … — <herdr code>` (exit 4). The job ends on all of them; on SETTLED it also closes: `herdr pane close <pane>` for a pane launch (it is a split of the orchestrator's own tab), `herdr tab close <tab>` for a tab or workspace. If herdr refuses the close: `TAB-CLOSE-FAILED <id> — …` (exit 1): close it with `herdr_close`.
+
+- **What the call returns**: one entry per item, in order — `{ index, name, paneId, tabId, workspaceId, cwd, taskId }` or `{ index, error }` — and a text `N de M encargos en marcha (…)`. Each job's notice does **not** come in the call: it arrives as a pi-monitor message when the job ends and triggers your turn (R-60e). Until then the agents show in `herdr_status` as launched by this session; `monitor_list` lists the jobs (`taskId`).
+- **In order, one at a time, each on its own** (R-60c): a failed item is undone alone — `herdr_launch`'s rollback (closes its workspace, drops the record) — and the next one runs; its entry carries the `error`. An item without `task` nor `taskRef` is that item's `error`, not the batch's. Same for a task over 100 KiB once encoded for the job's command (backslashes doubled, newlines as `\n`; `taskRef` content included): it travels inside that command, and a larger one would die with E2BIG (Linux's MAX_ARG_STRLEN, 128 KiB) after the agent was launched.
+- `name` is per item only (not a default of the batch: it could only collide). A task that starts with `-` reaches herdr as the text (`herdr agent prompt` takes it; `--` is not accepted).
+- **Without pi-monitor nothing is launched** (R-60a): every entry carries the install line (`pi install git:github.com/kcurtet/pi-monitor`, then `/reload` or restart pi) and the pure-CLI recipe: `herdr_launch` **with** the task, `herdr agent wait <name>` until it settles, `herdr_read`, `herdr_close`.
+- Not there yet: `keepOpen` and `timeoutMinutes` arrive with #61; `worktree`/`setupCommand` are `herdr_launch`/`herdr_dispatch` params and arrive for a one-shot errand with #64.
+- The task travels inside the job's command encoded for `printf '%b'` (backslashes doubled, newlines as `\n`), plus the same `[herdr] Orquestador: …` trailer `herdr_launch` adds: the child knows whom to ask (`herdr_ask`) without blocking anyone.
+- Why the agent's lines are read with a window of `3·lines + 20` lines and not `lines`: the snapshot queue of `herdr agent read` is the TUI's chrome (rules, prompt with the cwd, statusline, timeline) and the agent's reply sits above; seen live in #60's first verification.
 
 ### `herdr_open({ cwd?, label?, topology?, direction? })`
 
@@ -269,6 +295,29 @@ nobody no existe — workspaces: w1 "pi-herdr"…; tabs: …; paneles sin agente
 
 Anything this session did **not** create (opened by hand, by another pi, another session's dispatch) needs `force: true`; without it nothing of theirs is closed and the response says what lives there. A blocked dispatched agent can be closed this way. Your own pane is never closed, not even with `force`. After a resume, panes opened before it are no longer "ours": closing them takes `force`.
 
+### `herdr_layout({ action, pane?, tab?, workspace?, newTab?, targetPane?, direction?, ratio?, amount?, mode?, label?, cwd? })`
+
+One **action** per call over the ids exactly as `herdr_status` prints them — pane (`w6V:p2`), tab (`w6V:t2`), workspace (`w6V`) — or an **agent name wherever a pane is expected**. One herdr command per action; the answer is one line with the ids **as they are now** (a move between workspaces renumbers the pane: the line says the new id and `antes` the old one). Nothing here closes, restarts or interrupts a process — to close, `herdr_close`; the only exception is what herdr does by itself when a move empties a tab, and the line reports it (`tab w5Q:t3V cerrado (quedó vacío)`). The zoom focuses its pane: that is how herdr works, nothing else takes the focus.
+
+| `action` | Takes | Answer (verbatim) |
+|---|---|---|
+| `move` | `pane` + `tab` — it enters that tab as a split: `direction` `right` (default) / `down`, `targetPane` to anchor it beside one pane of that tab, `ratio` 0..1; **or** `pane` + `newTab: true` (+ `workspace`, `label`) | `pane w6V:p3 movido a tab w6V:t1 debajo de w6V:p1 (0.3)` · `pane w6V:p2 movido a tab nueva w6V:t2 "2" (workspace w6V)` |
+| `swap` | `pane` + `direction` (the neighbour that way: `left|right|up|down`), **or** `pane` + `targetPane` (the explicit pair) | `pane w6V:p1 intercambiado con w6V:p3` |
+| `resize` | `pane` + `direction` (any), `amount?` | `pane w6V:p1 redimensionado hacia up (0.1)` |
+| `zoom` | `pane`, `mode?` `toggle` (default) / `on` / `off` | `pane w6V:p1 zoom on` · `pane w6V:p1 zoom off` |
+| `split` | `pane`, `direction?` (right), `ratio?`, `cwd?` (the split pane's) | `pane w6V:p2 creado a la derecha de w6V:p1 (0.4) en tab w6V:t1, sin foco` |
+| `rename` | exactly one of `pane`, `tab`, `workspace`, + `label` | `tab w6V:t2 renombrado "second"` |
+| `focus` | exactly one of `pane`, `tab`, `workspace` | `foco en workspace w6V` |
+
+What herdr refuses **without** an error is a result, not a throw: `pane w6V:p3 no movido (same_tab)`, `pane w6V:p1 sin cambio (unchanged)`. An id of the wrong kind, or one that does not exist, is the server's reason, the id that was sent, plus the valid ids of the kind that was expected — nothing is decided locally (lists reduced here):
+
+```
+herdr-tools: herdr_layout — pane.move: pane_not_found — pane w6V:t1: source pane not found; paneles válidos: w6V:p1, w6V:p2, w6V:p3; agentes: t57-probe (w6V:p2), …
+herdr-tools: herdr_layout — pane.move: workspace_not_found — workspace w9Z: workspace w9Z not found; workspaces válidos: w5Q "pi-herdr", w6V "t57-scratch"
+```
+
+Verified live on herdr 0.9.5: a move to a tab always splits inside it (right unless told otherwise, beside `targetPane` when given); a cross-workspace move renumbers the pane; a tab left empty by a move is closed by herdr and the line says so; a zoom `toggle` on a tab with a single pane is **not** an error — herdr answers `changed: true` with the pane simply focused and unzoomed, and the line reads `pane w6V:p1 zoom off · foco en el pane`. The behaviour on a **blocked** agent (every action works on its pane, nothing closes, stops or interrupts) is proven by the fake-server tests only: pi never reports `blocked`, so it was not verified live. See [Organizing herdr](#organizing-herdr).
+
 ### `herdr_watch({ targets, keep?, label? })` / `herdr_unwatch({ targets? })`
 
 Get the events of agents this session did **not** dispatch (opened by hand, by another pi, by another tool) — the same notifications as a dispatch (`settled (idle|done)` with the clean output, `blocked` with its last lines, `gone`), addressed by a label — **without anything ever being closed**.
@@ -309,6 +358,32 @@ Lifecycle events are **the only messages that start a turn** of an idle orchestr
 **Resume.** Every dispatch is an entry of the pi session (`herdr-dispatch` when it opens or moves, `herdr-dispatch-close` when it closes; never sent to the LLM). On `session_start` the registry is rebuilt from the branch, herdr is pinged, **reconciled** with one snapshot — a record whose agent is gone is closed (its worktree cleaned up exactly once), one found `done` settles now (you get the event you missed), any other is watched again — and then the subscription opens. A one-line notice summarises it (`herdr-tools: vigilancia re-armada para: …`). Sessions written by the previous extension are read the same way (`dispatch-record` / `dispatch-close` and their `herdr-` variants). If herdr is down at start, the records stay live and unwatched and the notice says so.
 
 **Shutdown.** On `session_shutdown` with reason `quit` or `new` everything live is closed, idempotently, one failure never stopping the rest; what could not be closed and which worktrees were kept is reported (`herdr-tools: despachos que NO se cerraron en el shutdown — ciérralos a mano: …`, `herdr-tools: worktrees conservados al cerrar — …`). Those two notices are written to the session, but with pi 1.12.0 **they are not painted in the TUI before the runtime is torn down** (verified live, [#52](https://github.com/kcurtet/pi-herdr/issues/52)): after a `/quit`, look for a kept worktree on disk, not on the screen. On `reload`, `resume` and `fork` the dispatches stay live for the next start to reconcile. Watchers are released at every shutdown. Panes opened by `herdr_open`/`herdr_run` are not closed at shutdown.
+
+## Organizing herdr
+
+Layout is one tool, `herdr_layout`, over the ids `herdr_status` prints. Two recipes; each ends with the `herdr_status` that proves it (both run live on herdr 0.9.5, [#57](https://github.com/kcurtet/pi-herdr/issues/57) — the lines as herdr answered, the ids reduced to the recipe's own steps).
+
+**Separate a workspace in two.** `w5Q` holds the agents of two concerns; the second one gets a workspace of its own. Open it empty and move each pane that belongs there; the pane the opening left stays, and the `herdr_status` that proves it says so:
+
+1. `herdr_open({ topology: "workspace", cwd: "/tmp", label: "t57-scratch" })` → `Abierto workspace w6V "t57-scratch" (tab w6V:t1, pane w6V:p1), sin foco, cwd /tmp. …`
+2. `herdr_layout({ action: "move", pane: "t57-probe", newTab: true, workspace: "w6V", label: "probe" })` — by name, from another workspace → `pane w6V:p2 movido a tab nueva w6V:t2 "probe" (workspace w6V) (antes w5Q:p4Q) · tab w5Q:t44 cerrado (quedó vacío)`. The process kept running: nothing was killed or restarted, only the pane id changed (the name did not).
+
+```
+herdr_status({ scope: "w6V" })
+workspace w6V "t57-scratch" · 2 tabs · 2 paneles · done
+  tab w6V:t1 "1" · 1 paneles
+    ○ w6V:p1 (sin agente) /tmp (abierto por esta sesión)
+  tab w6V:t2 "probe" · 1 paneles
+    ● t57-probe pi w6V:p2 done ~/dev/.hd-worktrees/t57-layout
+      …
+      READY
+```
+
+`w6V:p1` is the pane `herdr_open` opened and nobody used, and it stays: a workspace this session opened is closed **whole** by its `herdr_close` (the record it keeps is the workspace, not its panes — refused while an agent lives in it), and a pane of it cannot be closed on its own. Pane-level closing of an opened workspace is not in the extension yet.
+
+**Move an agent with its pane to another workspace.** The same move on its own, for one agent that has outgrown its workspace: `herdr_layout({ action: "move", pane: "t57-probe", newTab: true, workspace: "w6V", label: "probe" })` → the line above. Afterwards `herdr_status` shows the agent under the new workspace, and its name still resolves everywhere a pane is expected (`herdr_layout({ action: "rename", pane: "t57-probe", label: "probe-moved" })` → `pane w6V:p2 renombrado "probe-moved"`).
+
+**Gotcha (verified live):** a **dispatched** agent moved this way is reported `gone — pane cerrado` by this session's lifecycle: the dispatch record follows the pane id herdr renumbered, and the feed takes its disappearance for the agent's. The agent is alive where the line said it went (`herdr_status` proves it), but it is no longer covered by the registry — closing it takes `herdr_close` with `force` on its new pane or workspace. For a dispatched agent **with a worktree** it is worse: the `gone` path runs the worktree cleanup before it marks the record closed (the `gone` path of the dispatch lifecycle, `cleanupWorktreeOf`; see #65), so the worktree the agent is still working in is cleaned under it. That is a lifecycle bug, not `herdr_layout`'s — the fix belongs to [#65](https://github.com/kcurtet/pi-herdr/issues/65); until it lands, do not move a worktree dispatch across workspaces this way.
 
 ## Messaging between agents: the honest contract
 
@@ -426,7 +501,7 @@ herdr-tools: sin herdr (protocolo 23 ≠ 22)
 At `session_start` one visible notice says so, without a turn (custom type `herdr-tools-unavailable`):
 
 ```
-herdr-tools: sin herdr (HERDR_ENV ausente) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_run, herdr_keys, herdr_send y herdr_ask devolverán este error.
+herdr-tools: sin herdr (HERDR_ENV ausente) — herdr_status, herdr_read, herdr_dispatch, herdr_close, herdr_watch, herdr_unwatch, herdr_open, herdr_layout, herdr_launch, herdr_run, herdr_keys, herdr_send y herdr_ask devolverán este error.
 ```
 
 If the session had live dispatches they stay live and unwatched, and the notice names them (`… — ciérralos con herdr_close cuando herdr responda.`). When herdr comes back mid-session, the next successful tool call re-arms the subscription. `/herdr` works without herdr (it only reads and writes the file).
