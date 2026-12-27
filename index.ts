@@ -480,7 +480,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
 		parameters: StatusParams,
 		async execute(_id, params) {
-			const remote = params.machine ? await machineReadClientFor({ env, machine: params.machine }) : undefined;
+			const remote = params.machine !== undefined ? await machineReadClientFor({ env, machine: params.machine }) : undefined;
 			const text = await status(
 				remote?.client ?? client,
 				params,
@@ -507,7 +507,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
 		parameters: ReadParams,
 		async execute(_id, params) {
-			const remote = params.machine ? await machineReadClientFor({ env, machine: params.machine }) : undefined;
+			const remote = params.machine !== undefined ? await machineReadClientFor({ env, machine: params.machine }) : undefined;
 			const text = await readAgentOutput(remote?.client ?? client, params);
 			await rearmFeed();
 			return { content: [{ type: "text", text }], details: { target: params.target, lines: params.lines ?? READ_DEFAULT_LINES, machine: remote?.machine.label ?? null } };

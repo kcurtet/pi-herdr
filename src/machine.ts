@@ -53,6 +53,14 @@ function parseMachine(value: unknown): SavedMachine {
 /** The saved machine a tool's `machine` names: an id first (it disambiguates), else a label that must be unique; enabled. Anything else is an error that lists what is saved. */
 export function resolveMachine(machines: readonly SavedMachine[], machine: string): SavedMachine {
 	const what = `herdr --machine ${machine}`;
+	if (!machine.trim()) {
+		throw HerdrToolsError.validation(
+			"parámetro machine",
+			machines.length
+				? `vacío; pasa la etiqueta o el id de una guardada (${describeMachines(machines)}) u omítelo para la máquina local`
+				: "vacío; no hay máquinas guardadas (herdr machine add <ssh-target>); omítelo para la máquina local",
+		);
+	}
 	const found = machines.find((m) => m.id === machine);
 	if (found) return enabledOrThrow(found, what, machines);
 	const byLabel = machines.filter((m) => m.label === machine);

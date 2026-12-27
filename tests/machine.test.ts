@@ -229,6 +229,15 @@ describe("herdr_status and herdr_read with a machine", () => {
 		expect(cli!.invocations()).toEqual([["machine", "list", "--json"]]);
 	});
 
+	it("an empty machine is an error naming the saved ones, never the local tree", async () => {
+		const tools = registerTools(fakeCli().env);
+		const status = await run(tools.get("herdr_status"), { machine: "" }).catch((e: unknown) => e);
+		expect(message(status)).toBe("herdr-tools: parámetro machine — vacío; pasa la etiqueta o el id de una guardada (panther (panther-wifi, enabled)) u omítelo para la máquina local");
+		const read = await run(tools.get("herdr_read"), { machine: "", target: "w4T:p1" }).catch((e: unknown) => e);
+		expect(message(read)).toBe(message(status));
+		expect(cli!.invocations()).toEqual([["machine", "list", "--json"], ["machine", "list", "--json"]]);
+	});
+
 	it("an unreachable machine fails naming it — never the local tree", async () => {
 		const tools = registerTools(fakeCli([UNREACHABLE, ...baseRules]).env);
 		const err = await run(tools.get("herdr_status"), { machine: "panther" }).catch((e: unknown) => e);
