@@ -90,8 +90,8 @@ export function fakeHerdrBin(opts: { spaced?: boolean } = {}): FakeHerdrBin {
 			// gone answers agent_not_found with no handshake: the watchdog may kill the prompt before it could write its pid, so it writes none
 			'      gone) exec sleep 2;;',
 			'      hang) echo $$ >"$FAKE_CHILD"; exec sleep 30;;',
-		  // a child blocked on a human (a tool approval): it hangs, and the clock jumps once it is there
-		  '      blocked-hang) echo $$ >"$FAKE_CHILD"; : >"$FAKE_BLOCKED"; exec sleep 30;;',
+			// a child blocked on a human (a tool approval): it hangs, and the clock jumps once it is there
+			'      blocked-hang) echo $$ >"$FAKE_CHILD"; : >"$FAKE_BLOCKED"; exec sleep 30;;',
 			'      done-slow) echo \'{"id":"cli:agent:prompt","result":{"agent":{"agent_status":"done","completion_seq":9}}}\'; : >"$FAKE_DONE"; exit 0;;',
 			'      blocked-midturn) sleep 0.05; echo \'{"id":"cli:agent:prompt","result":{"agent":{"agent_status":"blocked"}}}\'; exit 0;;',
 			'      busy) echo \'{"error":{"code":"agent_busy","message":"refused"},"id":"cli:agent:prompt"}\' >&2; exit 1;;',
