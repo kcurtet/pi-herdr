@@ -144,6 +144,11 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 			lines.push(await closeLaunched(client, deps.launches, launched));
 			continue;
 		}
+		// One whose creation is still in flight has no location yet (`find` skips it): nothing to close — not even with `force`.
+		if (deps.launches.pending(target)) {
+			lines.push(`${target} aún no existe en herdr — se está creando; reinténtalo`);
+			continue;
+		}
 		// 4. Anything else in herdr.
 		const found = findIn(await snapshotOf(), target, deps.env?.HERDR_PANE_ID);
 		if (!found) {

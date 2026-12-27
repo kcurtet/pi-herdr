@@ -43,13 +43,20 @@ export class LaunchRegistry {
 	/**
 	 * The live record `target` names: the agent's name, its pane, or — for a tab or
 	 * workspace launch — anything inside what it created. A pane launch is never matched
-	 * by the tab or workspace that contains it (same rule as an owned opening).
+	 * by the tab or workspace that contains it (same rule as an owned opening). A record
+	 * still without its location (between `add` and `markCreated`: its creation is in
+	 * flight) is skipped — nothing in herdr can be closed yet (`pending` says so).
 	 */
 	find(target: string): LaunchRecord | undefined {
-		const live = this.live();
+		const live = this.live().filter((r) => r.targetId !== "");
 		const mine = live.find((r) => r.name === target || r.targetId === target || (r.topology === "pane" && r.paneId === target));
 		if (mine) return mine;
 		return live.find((r) => r.topology !== "pane" && (r.tabId === target || r.workspaceId === target || r.paneId === target));
+	}
+
+	/** True while the live record named `target` is still being created: it has no location yet, so there is nothing to close. */
+	pending(target: string): boolean {
+		return this.live().some((r) => r.name === target && r.targetId === "");
 	}
 
 	live(): LaunchRecord[] {

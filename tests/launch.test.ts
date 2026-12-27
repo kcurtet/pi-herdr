@@ -351,6 +351,22 @@ describe("herdr_launch: close and status hints", () => {
 		expect(fake.requests.filter((q) => q.method === "workspace.close")).toHaveLength(1);
 	});
 
+	it("herdr_close by name while the launch is still creating its workspace → no close reaches herdr with an empty target; it says it does not exist yet", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		// Between `launches.add` and `markCreated` the record has no location: a close in that window must not reach herdr with "".
+		let closing: Promise<string> | undefined;
+		fake.after("workspace.create", () => {
+			expect(r.launches.live()[0]).toMatchObject({ name: "lento", targetId: "" });
+			closing = r.close({ targets: ["lento"] });
+		});
+		const result = await r.run({ name: "lento", cwd: "/tmp" });
+		expect(await closing).toBe("lento aún no existe en herdr — se está creando; reinténtalo");
+		expect(fake.requests.filter((q) => /\.close$/.test(q.method)).map((q) => q.params)).toEqual([]);
+		// The launch went on untouched: its record has its location now.
+		expect(r.launches.live()[0]).toMatchObject({ name: "lento", targetId: result.workspaceId, status: "live" });
+	});
+
 	// R2: a child blocked when the prompt is submitted waits for a human — closing it would destroy the wait.
 	it("agent.prompt refused with agent_blocked → nothing is sent, the agent and its workspace are KEPT, the result says so with the pane id", async () => {
 		fake = await startFakeHerdr();
