@@ -303,4 +303,20 @@ describe("herdr_status and herdr_read with a machine", () => {
 		// `--lines` carries the raw window of the 5 clean lines asked (rawWindowFor), like the socket's `lines`.
 		expect(cli!.invocations()).toEqual([["machine", "list", "--json"], [...REMOTE, "pane", "read", "w4T:p1", "--source", "recent-unwrapped", "--lines", "35", "--format", "text"]]);
 	});
+
+	it("herdr_read of a working agent: `agent read` refused with agent_not_idle → its visible screen, behind the marker", async () => {
+		const notIdle = { args: [...REMOTE, "agent", "read"], exitCode: 1, stderr: '{"error":{"code":"agent_not_idle","message":"agent alpha is working; read its visible screen"},"id":"cli:agent:read"}\n' };
+		const tools = registerTools(fakeCli([notIdle, ...baseRules]).env);
+		const { content, details } = await run(tools.get("herdr_read"), { machine: "panther", target: "alpha", lines: 5 });
+		expect(content[0].text.split("\n")[0]).toBe("(agente working — pantalla visible)");
+		expect(content[0].text).toContain(" pane line 1");
+		expect(details).toEqual({ target: "alpha", lines: 5, machine: "panther" });
+		// The refusal is not retried: a snapshot locates alpha's pane and the visible read follows at once (an idle agent costs no snapshot).
+		expect(cli!.invocations()).toEqual([
+			["machine", "list", "--json"],
+			[...REMOTE, "agent", "read", "alpha", "--source", "recent-unwrapped", "--lines", "35", "--format", "text"],
+			[...REMOTE, "api", "snapshot"],
+			[...REMOTE, "pane", "read", "w1:p1", "--source", "visible", "--lines", "35", "--format", "text"],
+		]);
+	});
 });
