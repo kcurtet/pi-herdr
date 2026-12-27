@@ -66,7 +66,7 @@ function failFn(target: string): string[] {
 	];
 }
 
-interface Watchdog {
+export interface Watchdog {
 	herdr: string;
 	/** The herdr call whose stderr says not-found once the target is gone (`agent get <pane>` / `pane process-info --pane <pane>`). */
 	probe: string;
@@ -79,7 +79,7 @@ interface Watchdog {
 }
 
 /** A backgrounded herdr call under the watchdog: while it runs, `probe` (a herdr call whose stderr says not-found) must keep silent; else the call is killed and the job is `GONE`. Leaves the call's output in $out and its exit code in $code. */
-function watchdog(w: Watchdog): string[] {
+export function watchdog(w: Watchdog): string[] {
 	const { herdr, probe, notFound, gone, sleep } = w;
 	return [
 		'while kill -0 "$pid" 2>/dev/null; do',

@@ -12,6 +12,9 @@ import { BLOCKED_MARKER } from "../src/jobs/protocol.ts";
  *   `noWaits`      exists → `agent get` answers gone once a wait HANGS with `waits` exhausted (the keep rounds, after the scripted ones)
  *   `waits`        one JSON answer per line: each `agent wait` consumes the next; `hang`, or none left → it never matches
  *   `closeFail`    exists → the next close exits 1
+ *   `gets`         `agent get` answers for the #63 mailbox jobs, by phase (the watchdog probes too, so not per call): line 1 before any
+ *                 `agent wait`, line 2 once one was called; absent → working
+ *   `keysFail`     exists → the next `pane send-keys` exits 1 with an envelope (#63)
  *   `child`        written by `hang` and `blocked-hang`: the pid of the `sleep` that stands in for a waiting herdr (must die with the job)
  *   `blocked`      written by `blocked-hang` (a child that waits for a human, like a tool approval): once it exists the fake `date` jumps 1000 s
  * The directory also holds a fake `date`: `now` is the time, and once `agent wait` has been called `clockPast`
@@ -29,6 +32,8 @@ export interface FakeHerdrBin {
 	noWaits: string;
 	blocked: string;
 	waits: string;
+	gets: string;
+	keysFail: string;
 	closeFail: string;
 	done: string;
 	child: string;
@@ -63,7 +68,7 @@ export function fakeHerdrBin(opts: { spaced?: boolean } = {}): FakeHerdrBin {
 	// The binaries (`herdr`, `date`) live in `binDir`: under a directory with a space when `spaced`, like a HERDR_BIN_PATH that has one.
 	const binDir = opts.spaced ? join(dir, "with space") : dir;
 	if (binDir !== dir) mkdirSync(binDir);
-	const paths = { log: file("calls.log"), blocked: file("blocked"), mode: file("mode"), gone: file("gone"), noWaits: file("no-waits"), waits: file("waits"), closeFail: file("close-fail"), done: file("done"), child: file("child"), hanging: file("hanging"), now: file("now"), clockPast: file("clock-past"), waitsSeen: file("waits-seen") };
+	const paths = { log: file("calls.log"), blocked: file("blocked"), mode: file("mode"), gone: file("gone"), noWaits: file("no-waits"), waits: file("waits"), gets: file("gets"), keysFail: file("keys-fail"), closeFail: file("close-fail"), done: file("done"), child: file("child"), hanging: file("hanging"), now: file("now"), clockPast: file("clock-past"), waitsSeen: file("waits-seen") };
 	writeFileSync(paths.now, String(1_800_000_000));
 	const bin = join(binDir, "herdr");
 	writeFileSync(
@@ -74,6 +79,9 @@ export function fakeHerdrBin(opts: { spaced?: boolean } = {}): FakeHerdrBin {
 			'mode=$(cat "$FAKE_MODE" 2>/dev/null)',
 			'case "$1 $2" in',
 			'  "agent get")',
+			'    n=$(cat "$FAKE_WAITS_SEEN" 2>/dev/null || echo 0)',
+			'    if [ "$n" -ge 1 ]; then gets=$(sed -n 2p "$FAKE_GETS" 2>/dev/null); else gets=$(sed -n 1p "$FAKE_GETS" 2>/dev/null); fi',
+			'    if [ -n "$gets" ]; then echo "$gets"; exit 0; fi',
 			'    if [ -f "$FAKE_GONE" ] || { [ -f "$FAKE_NO_WAITS" ] && [ -f "$FAKE_HANGING" ]; }; then',
 			'      if [ "$mode" = done-slow ]; then',
 			'        i=0; until [ -f "$FAKE_DONE" ] || [ "$i" -ge 500 ]; do sleep 0.01; i=$((i + 1)); done',
@@ -104,6 +112,11 @@ export function fakeHerdrBin(opts: { spaced?: boolean } = {}): FakeHerdrBin {
 			'    tail -n +2 "$FAKE_WAITS" >"$FAKE_WAITS.tmp" 2>/dev/null; mv "$FAKE_WAITS.tmp" "$FAKE_WAITS"',
 			'    echo "$ans"; exit 0;;',
 			...AGENT_READ,
+			'  "pane send-text")',
+			'    exit 0;;',
+			'  "pane send-keys")',
+			'    if [ -f "$FAKE_KEYS_FAIL" ]; then rm -f "$FAKE_KEYS_FAIL"; echo \'{"error":{"code":"pane_not_found","message":"no pane"},"id":"cli:pane:send-keys"}\' >&2; exit 1; fi',
+			'    exit 0;;',
 			'  "tab close" | "pane close")',
 			'    if [ -f "$FAKE_CLOSE_FAIL" ]; then rm -f "$FAKE_CLOSE_FAIL"; exit 1; fi',
 			'    exit 0;;',
@@ -119,7 +132,7 @@ export function fakeHerdrBin(opts: { spaced?: boolean } = {}): FakeHerdrBin {
 		bin,
 		dir,
 		...paths,
-		env: (extra) => ({ PATH: `${binDir}:${process.env.PATH ?? ""}`, FAKE_LOG: paths.log, FAKE_MODE: paths.mode, FAKE_BLOCKED: paths.blocked, FAKE_GONE: paths.gone, FAKE_NO_WAITS: paths.noWaits, FAKE_WAITS: paths.waits, FAKE_CLOSE_FAIL: paths.closeFail, FAKE_DONE: paths.done, FAKE_CHILD: paths.child, FAKE_HANGING: paths.hanging, FAKE_NOW: paths.now, FAKE_CLOCK_PAST: paths.clockPast, FAKE_WAITS_SEEN: paths.waitsSeen, HOME: process.env.HOME ?? "", ...extra }),
+		env: (extra) => ({ PATH: `${binDir}:${process.env.PATH ?? ""}`, FAKE_LOG: paths.log, FAKE_MODE: paths.mode, FAKE_BLOCKED: paths.blocked, FAKE_GONE: paths.gone, FAKE_NO_WAITS: paths.noWaits, FAKE_WAITS: paths.waits, FAKE_GETS: paths.gets, FAKE_KEYS_FAIL: paths.keysFail, FAKE_CLOSE_FAIL: paths.closeFail, FAKE_DONE: paths.done, FAKE_CHILD: paths.child, FAKE_HANGING: paths.hanging, FAKE_NOW: paths.now, FAKE_CLOCK_PAST: paths.clockPast, FAKE_WAITS_SEEN: paths.waitsSeen, HOME: process.env.HOME ?? "", ...extra }),
 		setMode: (mode) => writeFileSync(paths.mode, mode),
 	};
 	return fake;
