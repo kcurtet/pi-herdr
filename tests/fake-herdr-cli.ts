@@ -23,7 +23,6 @@ export interface FakeCliRule {
 export interface FakeHerdrCli {
 	/** The environment to hand the extension: its PATH resolves `herdr` to the shim. */
 	env: Record<string, string | undefined>;
-	setRules(rules: readonly FakeCliRule[]): void;
 	/** Every invocation so far, as argv tokens (without the binary name). */
 	invocations(): string[][];
 	close(): void;
@@ -65,9 +64,6 @@ export function startFakeHerdrCli(rules: readonly FakeCliRule[] = [], baseEnv: R
 	chmodSync(shimPath, 0o755);
 	return {
 		env: { ...baseEnv, PATH: `${binDir}:${baseEnv.PATH ?? ""}`, FAKE_HERDR_RULES: rulesPath, FAKE_HERDR_LOG: logPath },
-		setRules(next) {
-			writeFileSync(rulesPath, JSON.stringify(next));
-		},
 		invocations() {
 			return readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as string[]);
 		},

@@ -19,7 +19,7 @@ export interface SavedMachine {
 
 export type MachineLister = () => Promise<SavedMachine[]>;
 
-export const MACHINES_LINE = "máquinas guardadas: ";
+const MACHINES_LINE = "máquinas guardadas: ";
 
 export async function listSavedMachines(env: Record<string, string | undefined>, binary?: string): Promise<SavedMachine[]> {
 	const what = "herdr machine list --json";
