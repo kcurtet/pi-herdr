@@ -50,8 +50,30 @@ function printfArg(text: string): string {
 	return shellQuote(text.replaceAll("\\", "\\\\").replaceAll("\n", "\\n"));
 }
 
-/** The lines the job prints for the agent: the marker dropped (R-60d), blank ones dropped, at most `lines`, `NOTICE_LINE_CHARS` each. */
-const AGENT_LINES_FILTER = `grep -v '${BLOCKED_MARKER}' | grep -v '^[[:space:]]*$' | head -n LINES | cut -c1-${NOTICE_LINE_CHARS}`;
+/**
+ * The raw window asked of `herdr agent read`: like `herdr_read`, a few times the wanted lines, because the
+ * snapshot's tail is the TUI's chrome (separators, the input prompt, the statusline, the time line) and
+ * the agent's last words sit above it (seen live: a 10-line window held only chrome).
+ */
+const RAW_WINDOW_FACTOR = 3;
+const RAW_WINDOW_MARGIN = 20;
+
+/**
+ * The lines the job prints for the agent: chrome, the marker (R-60d) and blank lines dropped, then the
+ * LATEST `lines` (the reply is at the end), `NOTICE_LINE_CHARS` each. Chrome = rules and spinners (`─…`),
+ * the statusline (`↑…`), the time line (`5h:19% left …`), the input prompt (`~/dir (branch) $`).
+ */
+const AGENT_LINES_FILTER = [
+	`grep -v '${BLOCKED_MARKER}'`,
+	`grep -vE '^[[:space:]]*[─━]+$'`,
+	`grep -vE '^[[:space:]]*─.*─[[:space:]]*$'`,
+	`grep -vE '^[[:space:]]*(↑|↓)'`,
+	`grep -vE '^[[:space:]]*[0-9]+(h|m|d)[0-9:%]+ left'`,
+	`grep -vE '^[[:space:]]*[~/][^ ]*( \\([^)]*\\))?\\$?[[:space:]]*$'`,
+	`grep -v '^[[:space:]]*$'`,
+	`tail -n LINES`,
+	`cut -c1-${NOTICE_LINE_CHARS}`,
+].join(" | ");
 
 export function settleJob(input: SettleJobInput): SettleJob {
 	const lines = Math.max(1, Math.min(MAX_LINES, input.lines ?? DEFAULT_LINES));
@@ -95,7 +117,7 @@ export function settleJob(input: SettleJobInput): SettleJob {
 		`seq=$(grep -o '"completion_seq":[0-9]*' "$out" | head -n 1 | cut -d: -f2)`,
 		`[ -n "$seq" ] || seq=$(grep -o '"state_change_seq":[0-9]*' "$out" | head -n 1 | cut -d: -f2)`,
 		`echo "SETTLED \${status:-unknown} ${where} \${seq:--}"`,
-		`${herdr} agent read ${name} --source recent-unwrapped --lines ${lines} 2>/dev/null | ${AGENT_LINES_FILTER.replaceAll("LINES", String(lines))}`,
+		`${herdr} agent read ${name} --source recent-unwrapped --lines ${lines * RAW_WINDOW_FACTOR + RAW_WINDOW_MARGIN} 2>/dev/null | ${AGENT_LINES_FILTER.replaceAll("LINES", String(lines))}`,
 		`if ${herdr} tab close ${tab} >/dev/null 2>&1; then echo 'CLOSED ${tab}'; else echo 'TAB-CLOSE-FAILED ${tab} — herdr refused the close: close it with herdr_close'; exit 1; fi`,
 	].join("\n");
 	return { description, command, monitorArgs: { description, command, persistent: true, ttl_ms: MONITOR_MAX_TTL_MS, untilExit: true } };

@@ -41,6 +41,8 @@ function fakeHerdr(): { bin: string; log: string; gone: string; mode: string; se
 			`    printf ' ${"x".repeat(700)}\\n'`,
 			`    printf ' ${BLOCKED_MARKER} a question\\n'`,
 			'    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do printf " line %s\\n" "$i"; done',
+			// the TUI chrome that sits under the reply in a snapshot (seen live): dropped by the job
+			`    printf '%s\\n' 'READY' '${"─".repeat(16)}' '~/dev/x (main)$' '↑11k ↓5 R768 CH6% $0.015 1.0%/1.0M (auto)   (zai) glm-5.4 • high' '5h:19% left (↺in 1h 25m) Web / month:1000/1000'`,
 			'    exit 0;;',
 			'  "tab close") exit 0;;',
 			'esac',
@@ -75,7 +77,7 @@ describe("settle job: the shell text survives quoting", () => {
 });
 
 describe("settle job: one submission, a settle, the agent's lines, the tab closed", () => {
-	it("prints SETTLED <status> <name> <pane> <tab> <seq>, ≤lines agent lines (blocked marker dropped, 500 chars each), CLOSED <tab>", () => {
+	it("prints SETTLED <status> <name> <pane> <tab> <seq>, the latest ≤lines clean agent lines (chrome, blocked marker, blanks dropped; 500 chars each), CLOSED <tab>", () => {
 		const fake = fakeHerdr();
 		const job = settleJob({ name: "t-1", paneId: "w9:p3", tabId: "w9:t2", cwd: "/tmp", task: "say READY-1", lines: 10, pollMs: 20 });
 		expect(job.description).toBe("herdr_delegate t-1 (/tmp)");
@@ -86,7 +88,10 @@ describe("settle job: one submission, a settle, the agent's lines, the tab close
 		expect(r.lines.at(-1)).toBe("CLOSED w9:t2");
 		const agentLines = r.lines.slice(1, -1);
 		expect(agentLines).toHaveLength(10);
-		expect(agentLines).toEqual([" todo listo", " 186 passed", ` ${"x".repeat(499)}`, " line 1", " line 2", " line 3", " line 4", " line 5", " line 6", " line 7"]);
+		// the LATEST 10 clean lines: the reply at the end, the TUI chrome under it dropped (seen live: separators, prompt, statusline, time line)
+		expect(agentLines).toEqual([" line 7", " line 9", " line 10", " line 11", " line 12", " line 13", " line 14", " line 15", "READY"]);
+		expect(r.lines.join("\n")).not.toMatch(/↑|left \(|\$\n|──/);
+		expect(r.calls.find((c) => c.startsWith("agent read"))).toMatch(/^agent read \| t-1 \| --source recent-unwrapped --lines 50 /);
 		expect(agentLines.join("\n")).not.toContain(BLOCKED_MARKER);
 		expect(agentLines.every((l) => l.length <= 500)).toBe(true);
 		expect(r.calls.map((c) => c.split(" |")[0]).slice(0, 2).sort()).toEqual(["agent get", "agent prompt"]);
@@ -103,7 +108,7 @@ describe("settle job: one submission, a settle, the agent's lines, the tab close
 
 	it("lines default to 10", () => {
 		const job = settleJob({ name: "t-1", paneId: "w9:p3", tabId: "w9:t2", cwd: "/tmp", task: "x" });
-		expect(job.command).toContain(`--lines ${DEFAULT_LINES}`);
+		expect(job.command).toContain(`--lines ${DEFAULT_LINES * 3 + 20} `);
 	});
 });
 
