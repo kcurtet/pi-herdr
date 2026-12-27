@@ -33,6 +33,8 @@
 import { type ExtensionAPI, type ExtensionCommandContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { createClient, type HerdrClient } from "./src/client/herdr.ts";
+import { machineReadClientFor } from "./src/client/machine.ts";
+import { listSavedMachines, type MachineLister } from "./src/machine.ts";
 import {
 	allConfigKeys,
 	configCompletions,
@@ -76,6 +78,11 @@ import { startSession } from "./src/lifecycle/start.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription } from "./src/state/feed.ts";
 import { listExtensionNames, listSkillNames } from "./src/piargs.ts";
 
+const MACHINE_DESCRIPTION =
+	"Máquina guardada en herdr (etiqueta o id de `herdr machine list`): el resultado es el de esa máquina, leído por `herdr --machine` sin tocar la local. " +
+	"Desconocida o deshabilitada → error con las guardadas; inalcanzable → error explícito con el motivo, nunca el árbol local.";
+const machineParam = () => Type.Optional(Type.String({ description: MACHINE_DESCRIPTION }));
+
 const StatusParams = Type.Object(
 	{
 		scope: Type.Optional(
@@ -90,6 +97,7 @@ const StatusParams = Type.Object(
 				description: `Últimas N líneas limpias por agente (default ${STATUS_DEFAULT_LINES}; 0 = solo el árbol, sin leer salidas).`,
 			}),
 		),
+		machine: machineParam(),
 	},
 	{ $id: "HerdrStatusParams" },
 );
@@ -105,6 +113,7 @@ const ReadParams = Type.Object(
 				description: "Válido para nombres de agente y pane_ids (default recent_unwrapped; visible = pantalla visible). Valores: visible|recent|recent_unwrapped|detection.",
 			}),
 		),
+		machine: machineParam(),
 	},
 	{ $id: "HerdrReadParams" },
 );
@@ -401,6 +410,8 @@ export const DISPATCH_NOTE_TYPE = "herdr-dispatch";
 export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrToolsInject = {}) {
 	const env = inject.env ?? process.env;
 	const home = env.HOME;
+	/** The saved machines of the local tree's last line: read from herdr's config, never probed (#58). */
+	const listMachines: MachineLister = () => listSavedMachines(env);
 	const cwd = inject.cwd ?? process.cwd();
 	// pi's own notion of its config dir (`--agent-dir` / PI_CODING_AGENT_DIR aware; today ~/.pi/agent). The
 	// child inherits the environment, so it resolves the same resources.
@@ -533,14 +544,24 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Estados: idle | working | blocked (espera aprobación/input de un humano — nunca se resuelve solo) | done (terminado y aún no visto) | unknown. " +
 			"Sin scope = todo; con scope (workspace_id / tab_id / pane_id / nombre) = solo esa rama con el detalle del agente. " +
 			`lines = líneas por agente (default ${STATUS_DEFAULT_LINES}, 0 = ninguna). Lee como máximo ${STATUS_MAX_AGENT_READS} agentes por llamada: usa scope si hay más. ` +
-			"Un agente working se lee por su pantalla visible, marcado con '(agente working — pantalla visible)'.",
+			"Un agente working se lee por su pantalla visible, marcado con '(agente working — pantalla visible)'. " +
+			`machine: el árbol de esa máquina guardada, con el mismo renderer, los mismos límites y paths absolutos. Sin machine, el árbol local termina con una línea \`máquinas guardadas: label (target, enabled|disabled)\` (de \`herdr machine list\`, sin sondearlas).`,
 		promptSnippet: "ver cómo van los agentes y paneles de herdr (árbol completo o una rama)",
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
 		parameters: StatusParams,
 		async execute(_id, params) {
-			const text = await status(client, params, { home, watches: lifecycle.watches(), owned: owned.live(), launched: launches.live() });
+			const remote = params.machine !== undefined ? await machineReadClientFor({ env, machine: params.machine }) : undefined;
+			const text = await status(
+				remote?.client ?? client,
+				params,
+				// A remote tree keeps absolute paths (D15): the local $HOME must not abbreviate paths of another machine.
+				remote ? { home: undefined } : { home, watches: lifecycle.watches(), owned: owned.live(), launched: launches.live(), machines: listMachines },
+			);
 			await rearmFeed();
-			return { content: [{ type: "text", text }], details: { scope: params.scope ?? null, lines: params.lines ?? STATUS_DEFAULT_LINES } };
+			return {
+				content: [{ type: "text", text }],
+				details: { scope: params.scope ?? null, lines: params.lines ?? STATUS_DEFAULT_LINES, machine: remote?.machine.label ?? null },
+			};
 		},
 	});
 
@@ -551,14 +572,16 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Salida limpia (recent-unwrapped) de un agente por nombre, o de un panel por pane_id (w1:p2). " +
 			`Devuelve exactamente las últimas \`lines\` líneas limpias (default ${READ_DEFAULT_LINES}) — sin reglas, statusline ni spinners del TUI. ` +
 			"Si el objetivo no existe, el error lista los agentes disponibles. " +
-			"Fuera de herdr falla con `herdr-tools: sin herdr (…)`.",
+			"Fuera de herdr falla con `herdr-tools: sin herdr (…)`. " +
+			"machine: lee el agente o panel de esa máquina guardada, con la misma semántica que en local.",
 		promptSnippet: "leer la salida limpia de un agente o panel de herdr",
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
 		parameters: ReadParams,
 		async execute(_id, params) {
-			const text = await readAgentOutput(client, params);
+			const remote = params.machine !== undefined ? await machineReadClientFor({ env, machine: params.machine }) : undefined;
+			const text = await readAgentOutput(remote?.client ?? client, params);
 			await rearmFeed();
-			return { content: [{ type: "text", text }], details: { target: params.target, lines: params.lines ?? READ_DEFAULT_LINES } };
+			return { content: [{ type: "text", text }], details: { target: params.target, lines: params.lines ?? READ_DEFAULT_LINES, machine: remote?.machine.label ?? null } };
 		},
 	});
 

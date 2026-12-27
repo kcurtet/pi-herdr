@@ -11,8 +11,9 @@
  * "Recent events" in this ticket = the agent's last lines; the event
  * subscription that will feed a real event log arrives with `src/state/` (#34).
  */
-import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
+import { readWithWorkingFallback, type HerdrReadClient } from "../client/herdr.ts";
 import { HerdrToolsError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
+import { machinesLine, type MachineLister } from "../machine.ts";
 import type { AgentInfo, PaneInfo, SessionSnapshot } from "../herdr-types.ts";
 import { agentDetailLines, agentLine, barePaneLine, parseLines, tabLine, watchedMark, workspaceLine, WORKING_MARKER } from "./format.ts";
 import { lastCleanLines, rawWindowFor } from "../readclean.ts";
@@ -34,6 +35,8 @@ export interface StatusEnv {
 	owned?: readonly { paneId: string; kind: "opening" | "run" }[];
 	/** Agents this session launched (#56): marked `(lanzado por esta sesión)`. */
 	launched?: readonly { paneId: string }[];
+	/** The saved machines for the last line of the full tree (#58); absent → no such line (a machine's own tree). */
+	machines?: MachineLister;
 }
 
 type View = { kind: "all" } | { kind: "workspace"; id: string } | { kind: "tab"; id: string } | { kind: "pane"; id: string };
@@ -44,7 +47,7 @@ interface Reads {
 	truncated: number;
 }
 
-export async function status(client: HerdrClient, args: StatusArgs, env: StatusEnv = {}): Promise<string> {
+export async function status(client: HerdrReadClient, args: StatusArgs, env: StatusEnv = {}): Promise<string> {
 	const lines = parseLines(args.lines, STATUS_DEFAULT_LINES, "herdr_status lines");
 	const snapshot = await client.snapshot();
 	const scope = (args.scope ?? "").trim();
@@ -74,6 +77,7 @@ export async function status(client: HerdrClient, args: StatusArgs, env: StatusE
 	if (reads.truncated > 0) {
 		out.push(`(+${reads.truncated} agentes sin leer: herdr_status lee como máximo ${STATUS_MAX_AGENT_READS} — usa scope)`);
 	}
+	if (view.kind === "all" && env.machines) out.push(await machinesLine(env.machines));
 	return out.join("\n");
 }
 
@@ -101,7 +105,7 @@ function agentsByPane(snapshot: SessionSnapshot): Map<string, AgentInfo> {
 }
 
 /** Reads the agents of the view in tree order (≤ STATUS_MAX_AGENT_READS); one failure never hides the tree. */
-async function readAgentsInView(client: HerdrClient, snapshot: SessionSnapshot, view: View, lines: number): Promise<Reads> {
+async function readAgentsInView(client: HerdrReadClient, snapshot: SessionSnapshot, view: View, lines: number): Promise<Reads> {
 	const reads: Reads = { byPane: new Map(), truncated: 0 };
 	if (lines === 0) return reads;
 	let paneIds: string[];

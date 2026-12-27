@@ -101,6 +101,9 @@ export interface HerdrClient {
 	subscribe(subscriptions: Subscription[], handlers: EventStreamHandlers): EventConnection;
 }
 
+/** The reads the status and read intents need: what the local client and a machine's client (#58) both answer. */
+export type HerdrReadClient = Pick<HerdrClient, "snapshot" | "readAgent" | "readPane">;
+
 export interface HerdrClientDeps {
 	/** The environment of this pi; the socket path is read from it once, here. */
 	env: Record<string, string | undefined>;
@@ -217,7 +220,7 @@ export type AgentOutput = { kind: "history" | "visible"; text: string };
  * Reused by #34 for settle output.
  */
 export async function readWithWorkingFallback(
-	client: HerdrClient,
+	client: Pick<HerdrClient, "readPane">,
 	opts: { rawLines: number; paneId: string } | { rawLines: number; locatePane: () => Promise<string> },
 	attempt: () => Promise<PaneReadResult>,
 ): Promise<AgentOutput> {

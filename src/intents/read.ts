@@ -10,7 +10,7 @@
  * (`agent_not_idle`): then its visible screen is read instead, behind one marker
  * line, so the model knows what it is looking at.
  */
-import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
+import { readWithWorkingFallback, type HerdrReadClient } from "../client/herdr.ts";
 import { HerdrMethodError, HerdrScreenUnreadableError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { looksLikePaneId } from "../herdr-types.ts";
 import { barePaneIds, describeAgents, parseLines, parseSource, WORKING_MARKER } from "./format.ts";
@@ -24,7 +24,7 @@ export interface ReadArgs {
 
 const NOT_FOUND = new Set(["agent_not_found", "pane_not_found"]);
 
-export async function readAgentOutput(client: HerdrClient, args: ReadArgs): Promise<string> {
+export async function readAgentOutput(client: HerdrReadClient, args: ReadArgs): Promise<string> {
 	const target = (args.target ?? "").trim();
 	if (!target) throw HerdrToolsError.validation("herdr_read target", "vacío — pasa un nombre de agente o un pane_id (w1:p2)");
 	const lines = parseLines(args.lines, READ_DEFAULT_LINES, "herdr_read lines");
@@ -57,14 +57,14 @@ export function renderCleanRead(kept: string[], working: boolean): string {
 }
 
 /** Pane of a named agent; unknown names get the listing instead of a confusing not-idle error. */
-async function paneIdOf(client: HerdrClient, name: string): Promise<string> {
+async function paneIdOf(client: HerdrReadClient, name: string): Promise<string> {
 	const agent = (await client.snapshot()).agents.find((a) => a.name === name);
 	if (!agent) throw await notFound(client, `herdr_read target "${name}"`);
 	return agent.pane_id;
 }
 
 /** Lists what IS available so the model can retry with a valid target. */
-async function notFound(client: HerdrClient, what: string): Promise<HerdrToolsError> {
+async function notFound(client: HerdrReadClient, what: string): Promise<HerdrToolsError> {
 	let listing: string;
 	try {
 		const snapshot = await client.snapshot();

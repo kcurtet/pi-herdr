@@ -569,7 +569,7 @@ interface Sent {
 	options: { triggerTurn?: boolean } | undefined;
 }
 
-/** Structural stand-in for the pi API surface the extension uses (same as tests/index.test.ts). */
+/** Structural stand-in for the pi API surface the watch tools use; kept local on purpose, not tests/fake-pi.ts (the index and machine tests' one). */
 function fakePi() {
 	const tools = new Map<string, Registered>();
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
