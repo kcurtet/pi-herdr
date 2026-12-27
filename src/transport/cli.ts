@@ -43,7 +43,7 @@ export function runHerdr(args: readonly string[], opts: RunOptions): Promise<Run
 		try {
 			child = spawn(opts.binary ?? "herdr", [...args], { env: opts.env, stdio: ["ignore", "pipe", "pipe"], detached: true });
 		} catch (err) {
-			reject(new HerdrUnavailableError(`herdr no disponible en PATH (${(err as NodeJS.ErrnoException).code ?? String(err)})`));
+			reject(missingBinary(err));
 			return;
 		}
 		let stdout = "";
@@ -58,13 +58,20 @@ export function runHerdr(args: readonly string[], opts: RunOptions): Promise<Run
 		}, opts.timeoutMs);
 		child.once("error", (err) => {
 			clearTimeout(timer);
-			reject(new HerdrUnavailableError(`herdr no disponible en PATH (${(err as NodeJS.ErrnoException).code ?? err.message})`));
+			reject(missingBinary(err));
 		});
 		child.once("close", (code) => {
 			clearTimeout(timer);
 			resolve(timedOut ? { kind: "timeout" } : { kind: "exit", code, stdout, stderr });
 		});
 	});
+}
+
+/** spawn's synchronous throw and the child's `error` event: the binary is not on PATH — a node system error carries the `code` (ENOENT, EACCES…), anything else is said by its message. */
+function missingBinary(err: unknown): HerdrUnavailableError {
+	const code = typeof err === "object" && err !== null && "code" in err ? err.code : undefined;
+	const why = code !== undefined ? String(code) : err instanceof Error ? err.message : String(err);
+	return new HerdrUnavailableError(`herdr no disponible en PATH (${why})`);
 }
 
 /** The group leader is the child (`detached`): the negative pid reaches ssh too. */
@@ -84,7 +91,7 @@ interface Command {
 	output: "envelope" | "text";
 }
 
-export function commandFor(method: string, params: Record<string, unknown>): Command | undefined {
+function commandFor(method: string, params: Record<string, unknown>): Command | undefined {
 	switch (method) {
 		case "session.snapshot":
 			return { args: ["api", "snapshot"], kind: "read", output: "envelope" };
@@ -110,15 +117,29 @@ export function machineTransport(opts: MachineTransportOptions): Transport {
 
 	const unreachable = (reason: string): MachineUnreachableError => new MachineUnreachableError(opts.machine.label, opts.machine.target, reason);
 
+	/** herdr's stderr: a JSON `{id, error}` (a method error), a usage error, or the wire failing (then it is the machine that is unreachable). */
+	function stderrError(method: string, command: Command, stderr: string): HerdrToolsError {
+		const line = stderr.trim();
+		if (line.startsWith("{")) {
+			try {
+				parseReply(line, { method, source: what });
+			} catch (err) {
+				if (err instanceof HerdrToolsError) return err;
+			}
+		}
+		if (line.startsWith("error: ")) return HerdrToolsError.validation(`${what} ${command.args.join(" ")}`, line);
+		return unreachable(wireReason(stderr));
+	}
+
 	async function runOnce(method: string, command: Command, params: Record<string, unknown>): Promise<unknown> {
 		const run = await runHerdr(["--machine", opts.machine.id, ...command.args], { env, timeoutMs, binary: opts.binary });
 		if (run.kind === "timeout") throw unreachable(`timeout tras ${timeoutMs} ms sin respuesta`);
 		const cmd = `${what} ${command.args.join(" ")}`;
-		// Exit 0 is the answer whatever stderr says: a text read is its stdout, `"` included (a pane with nothing on screen).
+		// Exit 0 is the answer whatever stderr says: a text read is its stdout, empty included (a pane with nothing on screen).
 		if (run.code === 0 && command.output === "text") return readEnvelope(method, params, stripFinalNewline(run.stdout));
 		// Any other exit is a failure even with a reply on stdout (the code decides, not the stdout): stderr says why.
 		if (run.code === 0 && run.stdout) return parseReply(run.stdout.trim(), { method, source: what });
-		if (run.stderr) throw stderrError(what, method, command.args, run.stderr, unreachable);
+		if (run.stderr) throw stderrError(method, command, run.stderr);
 		throw HerdrToolsError.validation(
 			cmd,
 			run.code === 0 ? "sin respuesta (exit 0; stdout y stderr vacíos)" : `exit ${run.code} sin stderr (${run.stdout ? "stdout no vacío" : "stdout y stderr vacíos"})`,
@@ -154,20 +175,6 @@ function readEnvelope(method: string, params: Record<string, unknown>, text: str
 			text,
 		},
 	};
-}
-
-/** herdr's stderr: a JSON `{id, error}` (a method error), a usage error, or the wire failing. */
-function stderrError(what: string, method: string, args: readonly string[], stderr: string, unreachable: (reason: string) => MachineUnreachableError): HerdrToolsError {
-	const line = stderr.trim();
-	if (line.startsWith("{")) {
-		try {
-			parseReply(line, { method, source: what });
-		} catch (err) {
-			if (err instanceof HerdrToolsError) return err;
-		}
-	}
-	if (line.startsWith("error: ")) return HerdrToolsError.validation(`${what} ${args.join(" ")}`, line);
-	return unreachable(wireReason(stderr));
 }
 
 /** Rust's `Error: Custom { kind: …, error: "…" }`: the quoted text is the reason worth reading — `"` inside it is escaped, so the reason runs to the real closing quote. */

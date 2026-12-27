@@ -84,7 +84,7 @@ export function describeMachines(machines: readonly SavedMachine[]): string {
 	return machines.map(describeMachine).join(", ");
 }
 
-export function describeMachine(m: SavedMachine): string {
+function describeMachine(m: SavedMachine): string {
 	return `${m.label} (${m.target}, ${m.enabled ? "enabled" : "disabled"})`;
 }
 
