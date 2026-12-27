@@ -22,8 +22,9 @@
  *
  * Without pi-monitor (no `monitor` tool) the immediate form works as is; the other two answer one
  * line with the install line and the recipe (as herdr_delegate and herdr_watch do). On the interrupt
- * that line matters: the message went as steering, but no `esc` follows — without the job nobody
- * would send the `enter` after the abort, and the message would stay in the editor.
+ * that line matters: the message went as steering and no `esc` follows (nothing is aborted, nothing
+ * stays in the editor), so the recipe is only the continuation — `esc`, the grace, the wait, `enter` —
+ * never the `send-text` again, which would deliver the message twice.
  */
 import { type HerdrClient } from "../client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
@@ -123,11 +124,15 @@ export async function send(client: HerdrClient, args: SendArgs, env: SendEnv): P
 	return { ...result(message), outcome: "delivered", text: deliveredText(receiver, state.agent_status) };
 }
 
-/** `interrupt: true` on a working receiver WITHOUT pi-monitor, after the prompt went as steering: no `esc` follows, and the ⚠ line says why. */
+/**
+ * `interrupt: true` without the job: a receiver that is not working got the message as any other (no `esc` ever:
+ * it would only clear its editor); a working one WITHOUT pi-monitor got it as steering and no `esc` follows, so
+ * nothing is aborted — the ⚠ line says so and gives only the continuation (the text is already in).
+ */
 function interruptNotes(ctx: Ctx, message: Message, receiver: Receiver, state: AgentStatus): SendResult {
 	if (state !== "working") return { ...result(message), outcome: "delivered", text: [note(deliveredText(receiver, state)), noEscNote(message.label, state)].map(render).join(" ") };
-	const recipe = `herdr pane send-text ${message.paneId} <texto> && herdr pane send-keys ${message.paneId} esc && sleep ${INTERRUPT_GRACE_MS / 1000} && herdr agent wait ${message.paneId} --until idle --until done && herdr pane send-keys ${message.paneId} enter`;
-	const warn = `interrupt sin job: el mensaje quedó como steering, pero sin esc — sin pi-monitor nadie enviaría el enter tras el abort y el mensaje quedaría en su editor. ${missingMonitor(recipe)}`;
+	const recipe = `herdr pane send-keys ${message.paneId} esc && sleep ${INTERRUPT_GRACE_MS / 1000} && herdr agent wait ${message.paneId} --until idle --until done && herdr pane send-keys ${message.paneId} enter`;
+	const warn = `interrupt sin job: el mensaje entró como steering y no se aborta nada — sin pi-monitor nadie envía el esc, así que nada queda en su editor; para interrumpir a mano el texto ya está en su turno, va solo el resto. ${missingMonitor(recipe)}`;
 	return { ...result(message), outcome: "delivered", text: [note(deliveredText(receiver, state)), warnNote(warn)].map(render).join(" ") };
 }
 

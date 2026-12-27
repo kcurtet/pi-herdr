@@ -133,7 +133,9 @@ describe("extension glue", () => {
 		expect(send.description).toMatch(/sustituye la consigna/);
 		expect(send.description).toMatch(/jamás se le envía esc/);
 		expect(send.description).toMatch(/queda en el editor del receptor/);
-		expect(send.description).toMatch(/interrupted/);
+		// Since the interrupt is a job nothing emits the receiver's `interrupted` state: the description must not promise it.
+		expect(send.description).not.toMatch(/interrupted/);
+		expect(send.description).toMatch(/`DELIVERED <r> <estado>`/);
 		const ask = f.tools.get("herdr_ask")!;
 		expect(ask.parameters.$id).toBe("HerdrAskParams");
 		expect(ask.parameters.required).toEqual(["to", "text"]);
@@ -218,8 +220,9 @@ describe("extension glue", () => {
 		await until(() => reads() > before); // the debounced snapshot read that takes `working` as the baseline
 		const sent = await f.tools.get("herdr_send")!.execute("s1", { to: "t-int", text: "cambio de plan", interrupt: true });
 		expect(sent.details).toMatchObject({ outcome: "delivered", target: "t-int", paneId });
-		expect(sent.content[0]?.text).toMatch(/^Enviado a t-int \([^)]+, working\): entregado — entra como steering: .*⚠ interrupt sin job: el mensaje quedó como steering, pero sin esc/);
-		expect(fake.requests.filter((r) => r.method === "agent.send_keys")).toEqual([]); // no esc without the job: nothing would send the `enter` after the abort
+		expect(sent.content[0]?.text).toMatch(/^Enviado a t-int \([^)]+, working\): entregado — entra como steering: .*⚠ interrupt sin job: el mensaje entró como steering y no se aborta nada .*herdr pane send-keys \S+ esc && sleep 5 && herdr agent wait \S+ --until idle --until done && herdr pane send-keys \S+ enter\.$/);
+		expect(sent.content[0]?.text).not.toContain("send-text"); // the text is already in: the recipe never types it again
+		expect(fake.requests.filter((r) => r.method === "agent.send_keys")).toEqual([]); // no esc without the job: nothing is aborted, so nothing waits for an `enter`
 		const beforeNote = f.sent.length;
 		fake.setStatus(paneId, "done");
 		await until(() => f.sent.length > beforeNote);
