@@ -45,7 +45,7 @@ Spec: #32 (kcurtet/pi-herdr) · Rama de integración: `feat/herdr-api` (main int
 
 ## Verificación por ticket
 
-`npm test` (vitest + fake herdr sobre socket unix) · `npm run typecheck` · typecheck contra el pi real 1.12.0 (tsconfig temporal con `paths` al install; los worktrees instalan pi 1.4.0) · greps: sin `as any`/`console.` en src, sin import de pi en src, sin CLI/child_process — excepción #38: `src/lifecycle/git.ts` corre `git` con `execFile` sin shell (spec §5.4: git real desde el proceso), única puerta a git.
+`npm test` (vitest + fake herdr sobre socket unix) · `npm run typecheck` · `npm run typecheck:pi` (contra el pi real instalado, 1.12.0; `scripts/typecheck-pi.mjs`, desde el lote 1) · `npm run lint` (ESLint, sola regla `no-extra-semi`) · greps: sin `as any`/`console.` en src, sin import de pi en src, sin CLI/child_process — excepción #38: `src/lifecycle/git.ts` corre `git` con `execFile` sin shell (spec §5.4: git real desde el proceso), única puerta a git.
 
 ## Cierre del ciclo (2026-12-26)
 
@@ -64,4 +64,6 @@ Lotes (un builder por lote en worktree propio, review de contexto fresco, merge 
 
 | Lote | Estado | Rama / commit | Notas |
 |---|---|---|---|
-| 1 herramientas (#26, #43) | en curso | `hd/res-lot1-tools` sobre `main` | worktree `/home/kx/dev/.hd-worktrees/herdr-res-lot1` |
+| 1 herramientas (#26, #43) | **fusionado** 2026-12-27 | `main` `a02ef1a` (ff desde `hd/res-lot1-tools`) | suite 494/494 en `main`, `typecheck` 0, `typecheck:pi` 0 (pi 1.12.0), `lint` 0; worktree y rama eliminados |
+- 2026-12-27 (lote 1, #26): `oxlint` 1.99.0 no tiene `no-extra-semi` (verificado con `-D all`), así que el linter es ESLint con esa única regla core a `error` + `@typescript-eslint/parser`, flat config sin `typescript-eslint` recomendado; `files: ["**/*.{js,mjs,cjs,ts,mts,cts}"]` (con solo `.ts`, un `;;` en `.mjs` daba «File ignored», exit 0). Ruling publicado en #26.
+- 2026-12-27 (lote 1, #43): `npm run typecheck:pi` (`scripts/typecheck-pi.mjs`) descubre el install de pi (o `PI_INSTALL_DIR`, relativo **resuelto** a absoluto — antes un relativo daba un verde falso contra `../../../../../../tmp/…`) y valida que el directorio tenga `node_modules/@earendil-works/pi-coding-agent/package.json` (un `node_modules` sin pi es «not a pi install», exit 2, no un ENOENT crudo); escribe con `process.exitCode`, nunca `process.exit()` tras `stdout.write` (puede cortar la tubería) — eso destapó que la rama de error dependía de `exit()` para parar. Test del install real: se salta si `findInstallDir()` no encuentra install y saca el repo de `import.meta.url`. En tests: esperas por condición (`tests/index.test.ts`), `settled()` espera a que el feed esté en reposo (contador de invalidaciones) y `tests/feed-harness.ts` (`waitUntil`, `trackFeed`) sustituye los 15 ms de `send-ask`/`dispatch`; se conserva el sleep negativo de 30 ms de `lifecycle.test.ts` (comprueba que NO hay settle). Sin hacer → issue: los 10–20 ms fijos que quedan en `client-mutations`/`dispatch-worktree`/`index.test.ts:94` y los flakes preexistentes (`dispatch-worktree` 1/3, `lifecycle` 1/6); limpieza del tsconfig temporal bajo SIGINT/SIGTERM.
