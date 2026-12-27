@@ -911,7 +911,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		try {
 			return hook(req, reply) ?? reply;
 		} catch (err) {
-			return { error: { code: "fake_hook_failed", message: `${req.method}: ${(err as Error).message}` } };
+			return { error: { code: "fake_hook_failed", message: `${req.method}: ${err instanceof Error ? err.message : String(err)}` } };
 		}
 	}
 
