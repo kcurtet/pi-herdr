@@ -1,20 +1,20 @@
 /**
  * Native worktree workspaces (spec §5.3/§5.4, built by #38): `worktree.create`
  * always opens a workspace of its own — a pane whose cwd is the checkout — and
- * `worktree.remove` closes it. Verified live (herdr 0.9.5, #38 Fase 0):
+ * `worktree.remove` closes it. Verified live (herdr 0.9.5, #38 Fase 0 and #59):
  *
- *   worktree.create {cwd, branch, path, label, focus:false}
+ *   worktree.create {cwd, branch, base?, path, label, focus:false, trust_repository?}
  *     → {type:"worktree_created", workspace, tab, root_pane, worktree}
  *       `workspace.worktree` = {repo_root, checkout_path, is_linked_worktree, …}
- *   worktree.remove {workspace_id}
- *     → {type:"worktree_removed", workspace_id, path, forced:false}
- *       NEVER deletes the branch (the extension does, with `git branch -d`);
- *       a dirty checkout is refused with code `dirty_worktree_requires_force`;
- *       an unknown workspace with `workspace_not_found`.
+ *   worktree.remove {workspace_id, force?:bool}
+ *     → {type:"worktree_removed", workspace_id, path, forced}
+ *       NEVER deletes the branch (the extension does, with `git branch -d` after it);
+ *       a dirty checkout is refused with code `dirty_worktree_requires_force` unless
+ *       `force` is sent; an unknown workspace with `workspace_not_found`.
  *
- * `trust_repository` is not sent: the spec's call does not carry it and it made
- * no observable difference live (with it, without it, false). `force` is never
- * sent either: cleanup is conservative (src/lifecycle/worktree.ts).
+ * `trust_repository` is optional per call (#59): v1's dispatch leaves it out, a launch
+ * passes `true` — the repository is the caller's own cwd. `force` is sent by the launch's
+ * undo only (intents/launch.ts, when the agent was never started); v1's cleanup never sends it.
  */
 import { HerdrToolsError } from "../errors.ts";
 import { isRecord, peek } from "../herdr-types.ts";
@@ -22,7 +22,7 @@ import type { Transport } from "../transport/socket.ts";
 import { type CreatedTopology, requiredString } from "./topology.ts";
 
 export interface CreateWorktreeOptions {
-	/** The repository (herdr resolves its root): the branch is created from its HEAD. */
+	/** The repository (herdr resolves its root; its main checkout or any linked worktree of it). */
 	cwd: string;
 	/** The branch the checkout is born on. */
 	branch: string;
@@ -30,7 +30,7 @@ export interface CreateWorktreeOptions {
 	base?: string;
 	/** Per-request git trust (#59): a launch passes it always — the repository is the caller's own cwd. */
 	trustRepository?: boolean;
-	/** `<repo>/../.hd-worktrees/<name>`: where the checkout lives. */
+	/** Where the checkout lives: v1 `<repo>/../.hd-worktrees/<name>`; a launch the convention path `~/.local/share/herdr/worktrees/<repo>/<name>` (#59). */
 	path: string;
 	label: string;
 }
@@ -78,9 +78,17 @@ export async function createWorktree(transport: Transport, opts: CreateWorktreeO
 	};
 }
 
-/** Without `force`: a dirty checkout is herdr's refusal, travelled as `HerdrMethodError`. */
-export async function removeWorktree(transport: Transport, workspaceId: string): Promise<WorktreeRemoved> {
-	const result: unknown = await transport.request("worktree.remove", { workspace_id: workspaceId });
+export interface RemoveWorktreeOptions {
+	/**
+	 * Remove a checkout with modified or untracked files too (herdr's `--force`; verified live on the wire,
+	 * #59). Only the launch's undo sends it, and only when the agent was never started: v1's cleanup never does.
+	 */
+	force?: boolean;
+}
+
+/** Without `force`: a dirty checkout is herdr's refusal (`dirty_worktree_requires_force`), travelled as `HerdrMethodError`. */
+export async function removeWorktree(transport: Transport, workspaceId: string, opts: RemoveWorktreeOptions = {}): Promise<WorktreeRemoved> {
+	const result: unknown = await transport.request("worktree.remove", { workspace_id: workspaceId, ...(opts.force ? { force: true } : {}) });
 	if (!isRecord(result) || result.type !== "worktree_removed" || typeof result.workspace_id !== "string" || typeof result.path !== "string") {
 		throw HerdrToolsError.validation("herdr worktree.remove", `respuesta malformada (esperado worktree_removed): ${peek(result)}`);
 	}

@@ -24,7 +24,8 @@
  */
 import type { HerdrClient } from "../client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
-import { assertSetupLiteral, detectSetupCommand, formatDuration, lockfileNames, SETUP_AUTO, SETUP_LINES, SETUP_NONE, SETUP_SENTINEL_RE, SETUP_TIMEOUT_MS, setupCommandLine } from "../intents/worktree.ts";
+import { formatDuration } from "../intents/format.ts";
+import { assertSetupLiteral, detectSetupCommand, lockfileNames, SENTINEL_FAIL, SENTINEL_FAIL_RE, SETUP_AUTO, SETUP_LINES, SETUP_NONE, SETUP_OUTPUT_TAIL_CHARS, SETUP_SENTINEL_RE, SETUP_TIMEOUT_MS, setupCommandLine, setupOutputTail } from "../intents/worktree.ts";
 
 export type SetupMode = { kind: "none" } | { kind: "auto" } | { kind: "literal"; command: string };
 
@@ -67,8 +68,8 @@ export function resolveSetupCommand(mode: SetupMode, ctx: { repoRoot: string }):
 	return detected;
 }
 
-/** About how much of the pane's output an error carries (spec). */
-export const SETUP_OUTPUT_TAIL_CHARS = 2_000;
+/** About how much of the pane's output an error carries (spec): one rule with the launch, re-exported for v1's tests. */
+export { SETUP_OUTPUT_TAIL_CHARS };
 /** A queue wait of at least this long is said in the setup note (spec: "si la cola fue ≥1 s"). */
 export const QUEUE_NOTE_MIN_MS = 1_000;
 
@@ -87,9 +88,6 @@ export function setupNote(timing: SetupTiming): string {
 	return `Setup OK (${timing.command}, ${duration}${queued}).`;
 }
 
-const SENTINEL_FAIL = `__HERDR_SETUP_FAIL__`;
-/** The same in JS, for the line herdr matched: a FAIL decides the setup. */
-const SENTINEL_FAIL_RE = new RegExp(`^__HERDR_SETUP_FAIL__\\s*$`);
 /** herdr's error code when `pane.wait_for_output` saw no match before `timeout_ms` (verified live, #37 and #38). */
 export const WAIT_TIMEOUT_CODE = "timeout";
 
@@ -163,7 +161,7 @@ async function runInPane(client: HerdrClient, opts: { paneId: string; command: s
 	// NEVER the line herdr matched (the first sentinel in the window: a literal that prints `__HERDR_SETUP_OK__`
 	// then fails would read as OK): the LAST sentinel of the pane is the printf's, by construction.
 	if (!SENTINEL_FAIL_RE.test(lastSentinelOf(matched.read.text))) return;
-	throw new SetupError(command, `falló en el panel ${paneId} (${SENTINEL_FAIL})`, `salida del panel:\n${tail(matched.read.text)}`);
+	throw new SetupError(command, `falló en el panel ${paneId} (${SENTINEL_FAIL})`, `salida del panel:\n${setupOutputTail(matched.read.text)}`);
 }
 
 /** The last sentinel line of a pane read: the one that decides the setup — the typed line only ever has the `%s` form. */
@@ -175,16 +173,8 @@ function lastSentinelOf(text: string): string {
 async function timedOut(client: HerdrClient, ctx: { paneId: string; command: string; timeoutMs: number }): Promise<SetupError> {
 	const output = await client
 		.readPane(ctx.paneId, { rawLines: SETUP_LINES, source: "recent" })
-		.then((read) => `última salida del panel:\n${tail(read.text)}`, (err: unknown) => `sin lectura del panel: ${withoutPrefix(err)}`)
+		.then((read) => `última salida del panel:\n${setupOutputTail(read.text)}`, (err: unknown) => `sin lectura del panel: ${withoutPrefix(err)}`)
 		.catch(() => "sin lectura del panel");
 	return new SetupError(ctx.command, `no terminó en ${formatDuration(ctx.timeoutMs)} (panel ${ctx.paneId})`, output);
 }
 
-/** The end of the pane's output, about `SETUP_OUTPUT_TAIL_CHARS`, cut at a line start when it can. */
-function tail(text: string): string {
-	const trimmed = text.trim();
-	if (trimmed.length <= SETUP_OUTPUT_TAIL_CHARS) return trimmed;
-	const cut = trimmed.slice(trimmed.length - SETUP_OUTPUT_TAIL_CHARS);
-	const nl = cut.indexOf("\n");
-	return nl < 0 ? cut : cut.slice(nl + 1);
-}

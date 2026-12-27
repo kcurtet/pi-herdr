@@ -28,7 +28,7 @@ import {
 import { readPane, sendKeys, sendText, waitForOutput, type PaneReadOptions, type WaitOutputOptions } from "./pane.ts";
 import { fetchSnapshot } from "./session.ts";
 import { closeTarget, createTab, createWorkspace, splitPane, type CreateTabOptions, type CreateWorkspaceOptions, type CreatedTopology, type SplitPaneOptions } from "./topology.ts";
-import { createWorktree, removeWorktree, type CreateWorktreeOptions, type CreatedWorktree, type WorktreeRemoved } from "./worktree.ts";
+import { createWorktree, removeWorktree, type CreateWorktreeOptions, type CreatedWorktree, type RemoveWorktreeOptions, type WorktreeRemoved } from "./worktree.ts";
 import { HerdrMethodError, HerdrScreenUnreadableError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, EventEnvelope, OutputMatched, PaneReadResult, Pong, SessionSnapshot, Subscription } from "../herdr-types.ts";
 
@@ -49,8 +49,8 @@ export interface HerdrClient {
 	createWorkspace(opts: CreateWorkspaceOptions): Promise<CreatedTopology>;
 	/** Native worktree (#38, spec §5.3): always a workspace of its own, the pane's cwd = the checkout. */
 	createWorktree(opts: CreateWorktreeOptions): Promise<CreatedWorktree>;
-	/** Closes that workspace; never forces, never touches the branch (spec §5.4). */
-	removeWorktree(workspaceId: string): Promise<WorktreeRemoved>;
+	/** Closes that workspace; never touches the branch (spec §5.4). `force` only from the launch's undo of a failed setup (#59). */
+	removeWorktree(workspaceId: string, opts?: RemoveWorktreeOptions): Promise<WorktreeRemoved>;
 	closeTab(tabId: string): Promise<void>;
 	closePane(paneId: string): Promise<void>;
 	closeWorkspace(workspaceId: string): Promise<void>;
@@ -162,7 +162,7 @@ export function createClient(deps: HerdrClientDeps): HerdrClient {
 		splitPane: (opts) => guarded(() => splitPane(transport, opts)),
 		createWorkspace: (opts) => guarded(() => createWorkspace(transport, opts)),
 		createWorktree: (opts) => guarded(() => createWorktree(transport, opts)),
-		removeWorktree: (workspaceId) => guarded(() => removeWorktree(transport, workspaceId)),
+		removeWorktree: (workspaceId, opts) => guarded(() => removeWorktree(transport, workspaceId, opts)),
 		closeTab: (tabId) => guarded(() => closeTarget(transport, { topology: "tab", id: tabId })),
 		closePane: (paneId) => guarded(() => closeTarget(transport, { topology: "pane", id: paneId })),
 		closeWorkspace: (workspaceId) => guarded(() => closeTarget(transport, { topology: "workspace", id: workspaceId })),

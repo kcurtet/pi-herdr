@@ -2,12 +2,12 @@
  * A launch inside a git repository (#59; spec D7): where the worktree lives, which
  * branch it is born from, what installs the dependency in it — and the line typed
  * into its pane to run that setup. Pure helpers behind the injectable `Git` interface
- * (tests never spawn git; the one production runner is v1's `gitRunner`). Everything
- * that talks to herdr goes through the transports.
+ * (tests never spawn git, except the one on-disk test; the one production runner is
+ * v1's `gitRunner`). Everything that talks to herdr goes through the transports.
  */
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 import { HerdrToolsError } from "../errors.ts";
 
@@ -17,7 +17,11 @@ export interface GitResult {
 	stderr: string;
 }
 
-/** The local git calls a worktree launch needs: `rev-parse`, `symbolic-ref`, `show-ref` (R-59c); v1's `gitRunner` satisfies it. */
+/**
+ * The local git calls a worktree launch needs (R-59c): `rev-parse`, `symbolic-ref`,
+ * `show-ref` — four reads — plus `branch -d` in the undo of a failed launch (never `-D`;
+ * a refusal is a note, not a failure). v1's `gitRunner` satisfies it.
+ */
 export interface Git {
 	run(args: string[], opts: { cwd: string }): Promise<GitResult>;
 }
@@ -27,14 +31,31 @@ export function worktreesHome(): string {
 	return join(homedir(), ".local", "share", "herdr", "worktrees");
 }
 
-export function worktreePathFor(repoRoot: string, name: string): string {
-	return join(worktreesHome(), basename(repoRoot), name);
+/** The repository that contains a cwd: its toplevel, and the name of the main checkout (the path segment). */
+export interface Repo {
+	/** `git rev-parse --show-toplevel`: where the lockfile is read and git runs. Inside a linked worktree, that worktree's root. */
+	root: string;
+	/**
+	 * The repository's own name (`--git-common-dir` → dirname → basename): the same from the main
+	 * checkout and from any linked worktree of it, so launches from all of them nest in one directory.
+	 */
+	name: string;
 }
 
-/** The repository that contains `cwd` (`git rev-parse --show-toplevel`), or undefined outside a repository. */
-export async function repoRootOf(git: Git, cwd: string): Promise<string | undefined> {
+/** `~/.local/share/herdr/worktrees/<repo>/<name>`: the checkout of a launch named `name` in a repository named `repoName`. */
+export function conventionWorktreePathFor(repoName: string, name: string): string {
+	return join(worktreesHome(), repoName, name);
+}
+
+/** The repository that contains `cwd`, or undefined outside a repository. */
+export async function findRepoRoot(git: Git, cwd: string): Promise<Repo | undefined> {
 	const top = await git.run(["rev-parse", "--show-toplevel"], { cwd });
-	return top.code === 0 ? (top.stdout.trim().split("\n")[0] || undefined) : undefined;
+	const root = top.code === 0 ? top.stdout.trim().split("\n")[0] : "";
+	if (root === "") return undefined;
+	const common = await git.run(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd });
+	// The common dir is `<main checkout>/.git` (absolute); a git that does not know the flag leaves the toplevel's name.
+	const name = common.code === 0 ? basename(dirname(common.stdout.trim().split("\n")[0] ?? "")) : basename(root);
+	return { root, name };
 }
 
 /** The branch a worktree is born from: the repository's `HEAD` on `origin/HEAD`, else `main`. */
@@ -49,6 +70,21 @@ export async function defaultBranch(git: Git, repoRoot: string): Promise<string>
 export async function branchExists(git: Git, repoRoot: string, branch: string): Promise<boolean> {
 	const ref = await git.run(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: repoRoot });
 	return ref.code === 0;
+}
+
+/** What `git branch -d` said: the branch deleted, or git's reason for keeping it (first line: «not fully merged»). */
+export type BranchDeletion = { deleted: true } | { deleted: false; reason: string };
+
+/**
+ * Deletes the branch of a launch that was undone (`git branch -d`, never `-D`: unmerged work stays).
+ * Run it after `worktree.remove` succeeded — git refuses while the worktree is still mounted.
+ * A refusal is an answer, not a throw.
+ */
+export async function deleteBranch(git: Git, repoRoot: string, branch: string): Promise<BranchDeletion> {
+	const res = await git.run(["branch", "-d", branch], { cwd: repoRoot });
+	if (res.code === 0) return { deleted: true };
+	const reason = res.stderr.trim().split("\n")[0] || res.stdout.trim().split("\n")[0] || `git salió con código ${res.code}`;
+	return { deleted: false, reason };
 }
 
 /** Whether a worktree directory of that name is already there (left by an earlier launch, or mounted). */
@@ -112,17 +148,50 @@ export function assertSetupLiteral(raw: string, tool: string): string {
 	return literal;
 }
 
+/** Why a worktree launch runs no setup: the user asked for none, or the repository has no known lockfile. */
+export type NoSetup = "none" | "no-lockfile";
+
+export interface LaunchSetup {
+	/** The one line to run in the worktree's pane; undefined → no setup (see `none`). */
+	command: string | undefined;
+	/** Set when `command` is undefined: which of the two ways of running nothing applied. */
+	none?: NoSetup;
+}
+
+/**
+ * What a launch runs in the worktree before the agent starts: absent or `"auto"` → what the
+ * repository's lockfile says (nothing known → nothing); `"none"` → nothing; anything else → that one line.
+ */
+export function launchSetup(setupCommand: string | undefined, repoRoot: string): LaunchSetup {
+	if (setupCommand === undefined) return noSetup(detectSetupCommand(repoRoot), "no-lockfile");
+	const command = setupCommand.trim();
+	if (command === "") {
+		throw HerdrToolsError.validation("herdr_launch setupCommand", `vacío: usa "${SETUP_NONE}" para desactivar el setup o da un comando real`);
+	}
+	if (command === SETUP_NONE) return { command: undefined, none: "none" };
+	if (command === SETUP_AUTO) return noSetup(detectSetupCommand(repoRoot), "no-lockfile");
+	return { command: assertSetupLiteral(setupCommand, "herdr_launch") };
+}
+
+function noSetup(command: string | undefined, none: NoSetup): LaunchSetup {
+	return command === undefined ? { command: undefined, none } : { command };
+}
+
 /** The setup's own timeout (spec: 10 min); herdr's control commands stay at 15 s. Injected, so tests use milliseconds (R-59d). */
 export const SETUP_TIMEOUT_MS = 600_000;
 /** Raw lines of the pane the wait searches and the error quotes (spec). */
 export const SETUP_LINES = 40;
+/** About how much of the pane's output a failed setup's error carries (spec): the END of it, one rule for v1 and the launch. */
+export const SETUP_OUTPUT_TAIL_CHARS = 2_000;
 /** What the typed command prints last (spec §5.3): the shell's printf wraps it into the sentinel — never typed whole. */
 const OUTCOME_OK = "OK";
 const OUTCOME_FAIL = "FAIL";
 /** The sentinel's final line, alone on its line: OK or FAIL, optional trailing whitespace. Rust regex (herdr's). */
 export const SETUP_SENTINEL_RE = `^__HERDR_SETUP_(${OUTCOME_OK}|${OUTCOME_FAIL})__\\s*$`;
+/** The FAIL sentinel as the pane prints it. */
+export const SENTINEL_FAIL = `__HERDR_SETUP_${OUTCOME_FAIL}__`;
 /** The same in JS, for the line herdr matched: a FAIL decides the setup. */
-const SENTINEL_FAIL_RE = new RegExp(`^__HERDR_SETUP_${OUTCOME_FAIL}__\\s*$`);
+export const SENTINEL_FAIL_RE = new RegExp(`^${SENTINEL_FAIL}\\s*$`);
 
 /** The line typed into the root pane: the command, then the sentinel — portable `a && b || c`. */
 export function setupCommandLine(command: string): string {
@@ -137,23 +206,11 @@ export function lastSetupOutcome(lines: readonly string[]): "OK" | "FAIL" | unde
 	return SENTINEL_FAIL_RE.test(last.trim()) ? "FAIL" : "OK";
 }
 
-/**
- * What a launch runs in the worktree before the agent starts: `"none"` → nothing; absent → what the
- * repository's lockfile says (nothing known → nothing); anything else → that one line.
- */
-export function launchSetupCommand(setupCommand: string | undefined, repoRoot: string): string | undefined {
-	if (setupCommand === undefined) return detectSetupCommand(repoRoot);
-	const command = setupCommand.trim();
-	if (command === "") {
-		throw HerdrToolsError.validation("herdr_launch setupCommand", `vacío: usa "${SETUP_NONE}" para desactivar el setup o da un comando real`);
-	}
-	if (command === SETUP_NONE) return undefined;
-	return assertSetupLiteral(setupCommand, "herdr_launch");
-}
-
-/** Shorter than a second reads as milliseconds; from a minute on, in minutes. */
-export function formatDuration(ms: number): string {
-	if (ms < 1_000) return `${Math.max(0, Math.round(ms))} ms`;
-	if (ms < 60_000) return `${(ms / 1_000).toFixed(1)} s`;
-	return `${(ms / 60_000).toFixed(1)} min`;
+/** The end of a pane's output, about `SETUP_OUTPUT_TAIL_CHARS`, cut at a line start when it can. */
+export function setupOutputTail(text: string): string {
+	const trimmed = text.trim();
+	if (trimmed.length <= SETUP_OUTPUT_TAIL_CHARS) return trimmed;
+	const cut = trimmed.slice(trimmed.length - SETUP_OUTPUT_TAIL_CHARS);
+	const nl = cut.indexOf("\n");
+	return nl < 0 ? cut : cut.slice(nl + 1);
 }

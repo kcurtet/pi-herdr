@@ -8,11 +8,10 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 
-export interface GitResult {
-	code: number;
-	stdout: string;
-	stderr: string;
-}
+import type { GitResult } from "../intents/worktree.ts";
+
+/** One git call's outcome: exit code and both streams (declared once, in `intents/worktree.ts`). */
+export type { GitResult };
 
 export interface GitOptions {
 	cwd?: string;

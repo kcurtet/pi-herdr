@@ -11,6 +11,13 @@ import { isReadSource, READ_SOURCES, type AgentInfo, type PaneInfo, type ReadSou
 export const WORKING_MARKER = "(agente working — pantalla visible)";
 
 
+/** A duration as the model reads it: `250 ms`, `5.0 s`, `2.3 min` (setup notes, timeouts). */
+export function formatDuration(ms: number): string {
+	if (ms < 1_000) return `${Math.max(0, Math.round(ms))} ms`;
+	if (ms < 60_000) return `${(ms / 1_000).toFixed(1)} s`;
+	return `${(ms / 60_000).toFixed(1)} min`;
+}
+
 /** `lines` argument: integer ≥ 0 (default when undefined). */
 export function parseLines(value: unknown, fallback: number, what: string): number {
 	if (value === undefined || value === null) return fallback;
