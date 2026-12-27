@@ -195,27 +195,31 @@ export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchE
 	}
 		return { name, ...created, cwd: plan.cwd, blocked, text: launchedText(name, plan, created, blocked ? "blocked" : plan.task ? "prompted" : "none") };
 	} catch (cause) {
-		if (created) await rollback(client, env, record, cause);
-		else env.launches.markClosed(record);
-		throw HerdrToolsError.validation(`herdr_launch rollback (${plan.topology} ${name})`, `${withoutPrefix(cause)}; ${plan.topology} ${targetLabel(plan, created)} cerrado`);
+		// Nothing was created: nothing to undo — herdr's own error, as it came.
+		if (!created) {
+			env.launches.markClosed(record);
+			throw cause;
+		}
+		return rollback(client, env, record, cause); // always throws: the error says what was undone
 	}
 }
 
-function targetLabel(plan: LaunchPlan, created: CreatedTopology | undefined): string {
-	return created ? targetOf(plan.topology, created) : "(nada creado)";
-}
-
-/** Closes what the launch created; when herdr refuses, the record stays live so `herdr_close` can retry. */
-async function rollback(client: HerdrClient, env: LaunchEnv, record: LaunchRecord, cause: unknown): Promise<void> {
+/**
+ * Closes what the launch created and throws the error that says what was undone: the step's failure, then
+ * the close, both naming `topology id`. When herdr refuses the close too, the error names BOTH and the
+ * record stays live — `herdr_close` can retry.
+ */
+async function rollback(client: HerdrClient, env: LaunchEnv, record: LaunchRecord, cause: unknown): Promise<never> {
+	const where = `${record.topology} ${record.targetId}`;
+	let undone: string;
 	try {
 		await closeTopology(client, record);
 		env.launches.markClosed(record);
+		undone = `${where} cerrado`;
 	} catch (closeErr) {
-		throw HerdrToolsError.validation(
-			`herdr_launch rollback (${record.topology} ${record.targetId})`,
-			`${withoutPrefix(cause)}; ${record.topology} ${record.targetId} TAMBIÉN falló al cerrar: ${withoutPrefix(closeErr)} — sigue siendo de esta sesión: ciérralo con herdr_close`,
-		);
+		undone = `${where} TAMBIÉN falló al cerrar: ${withoutPrefix(closeErr)} — sigue siendo de esta sesión: ciérralo con herdr_close`;
 	}
+	throw HerdrToolsError.validation(`herdr_launch rollback (${where})`, `${withoutPrefix(cause)}; ${undone}`);
 }
 
 /** What became of the launch: no task (idle), prompted, or kept blocked (R2). */

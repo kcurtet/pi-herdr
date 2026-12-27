@@ -252,6 +252,14 @@ describe("herdr_launch: error labels", () => {
 });
 
 describe("herdr_launch: rollback", () => {
+	it("workspace.create itself fails → nothing was created: nothing is closed, herdr's own error is rethrown as it came (no rollback claim), nothing stays live", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.failOnce("workspace.create", { code: "workspace_create_failed", message: "cwd ilegible" });
+		await expect(r.run({ task: "x", cwd: "/tmp" })).rejects.toThrow(/^herdr-tools: herdr workspace\.create: workspace_create_failed — cwd ilegible$/);
+		expect(methods(fake)).toEqual(["ping", "session.snapshot", "workspace.create"]);
+		expect(r.launches.live()).toEqual([]);
+	});
 	it("agent.start fails → the workspace is closed, nothing stays, the error names the step and herdr's reason", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
