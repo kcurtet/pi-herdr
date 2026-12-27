@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BLOCKED_MARKER } from "../src/jobs/protocol.ts";
@@ -7,14 +7,16 @@ import { BLOCKED_MARKER } from "../src/jobs/protocol.ts";
  * A fake `herdr` BINARY for the settle job's shell (the socket fake, `fake-herdr.ts`, serves the extension's
  * own client; this one serves the script the job runs): sh, records every call on `log`, answers like the real CLI
  * (JSON; refusals on stderr, exit 1). Driven by files so a test can change an answer while the job runs:
- *   `mode`         the prompt's answer: blocked | stalled | timeout | gone | busy | done-slow | blocked-midturn | hang
+ *   `mode`         the prompt's answer: blocked | stalled | timeout | gone | busy | done-slow | blocked-midturn | blocked-hang | hang
  *   `gone`         exists → `agent get` answers agent_not_found (in `done-slow`: only once `done` exists — a handshake)
  *   `noWaits`      exists → `agent get` answers gone once a wait HANGS with `waits` exhausted (the keep rounds, after the scripted ones)
  *   `waits`        one JSON answer per line: each `agent wait` consumes the next; `hang`, or none left → it never matches
  *   `closeFail`    exists → the next close exits 1
- *   `child`        written by `hang`: the pid of the `sleep` that stands in for a waiting herdr (must die with the job)
+ *   `child`        written by `hang`, `gone` and `blocked-hang`: the pid of the `sleep` that stands in for a waiting herdr (must die with the job)
+ *   `blocked`      written by `blocked-hang` (a child that waits for a human, like a tool approval): once it exists the fake `date` jumps 1000 s
  * The directory also holds a fake `date`: `now` is the time, and once `agent wait` has been called `clockPast`
  * times it jumps 1000 s ahead — the job's clock fires "later" without a test sleeping.
+ * `fakeHerdrBin({ spaced: true })` puts the binaries under `dir/with space/`: the job must quote the path of `herdr` everywhere it runs it.
  * `done-slow` is a handshake, not a sleep: the prompt writes `done` once its answer is out, and `agent get` answers gone
  * only after that file exists (bounded, so a prompt that never ends cannot hang the suite).
  */
@@ -25,6 +27,7 @@ export interface FakeHerdrBin {
 	mode: string;
 	gone: string;
 	noWaits: string;
+	blocked: string;
 	waits: string;
 	closeFail: string;
 	done: string;
@@ -54,12 +57,15 @@ const AGENT_READ = [
 	'    exit 0;;',
 ];
 
-export function fakeHerdrBin(): FakeHerdrBin {
+export function fakeHerdrBin(opts: { spaced?: boolean } = {}): FakeHerdrBin {
 	const dir = mkdtempSync(join(tmpdir(), "jobs-"));
 	const file = (n: string) => join(dir, n);
-	const paths = { log: file("calls.log"), mode: file("mode"), gone: file("gone"), noWaits: file("no-waits"), waits: file("waits"), closeFail: file("close-fail"), done: file("done"), child: file("child"), hanging: file("hanging"), now: file("now"), clockPast: file("clock-past"), waitsSeen: file("waits-seen") };
+	// The binaries (`herdr`, `date`) live in `binDir`: under a directory with a space when `spaced`, like a HERDR_BIN_PATH that has one.
+	const binDir = opts.spaced ? join(dir, "with space") : dir;
+	if (binDir !== dir) mkdirSync(binDir);
+	const paths = { log: file("calls.log"), blocked: file("blocked"), mode: file("mode"), gone: file("gone"), noWaits: file("no-waits"), waits: file("waits"), closeFail: file("close-fail"), done: file("done"), child: file("child"), hanging: file("hanging"), now: file("now"), clockPast: file("clock-past"), waitsSeen: file("waits-seen") };
 	writeFileSync(paths.now, String(1_800_000_000));
-	const bin = file("herdr");
+	const bin = join(binDir, "herdr");
 	writeFileSync(
 		bin,
 		[
@@ -81,8 +87,10 @@ export function fakeHerdrBin(): FakeHerdrBin {
 			'      stalled) echo \'{"error":{"code":"agent_prompt_stalled","message":"no working within 5000ms"},"id":"cli:agent:prompt"}\' >&2; exit 1;;',
 			'      timeout) echo \'{"error":{"code":"timeout","message":"deadline"},"id":"cli:agent:prompt"}\' >&2; exit 1;;',
 			// exec: the pid the job knows IS the sleep, so a kill of the child is observable (no orphaned `sleep` behind a dead sh)
-			'      gone) exec sleep 2;;',
+			'      gone) echo $$ >"$FAKE_CHILD"; exec sleep 2;;',
 			'      hang) echo $$ >"$FAKE_CHILD"; exec sleep 30;;',
+		  // a child blocked on a human (a tool approval): it hangs, and the clock jumps once it is there
+		  '      blocked-hang) echo $$ >"$FAKE_CHILD"; : >"$FAKE_BLOCKED"; exec sleep 30;;',
 			'      done-slow) echo \'{"id":"cli:agent:prompt","result":{"agent":{"agent_status":"done","completion_seq":9}}}\'; : >"$FAKE_DONE"; exit 0;;',
 			'      blocked-midturn) sleep 0.05; echo \'{"id":"cli:agent:prompt","result":{"agent":{"agent_status":"blocked"}}}\'; exit 0;;',
 			'      busy) echo \'{"error":{"code":"agent_busy","message":"refused"},"id":"cli:agent:prompt"}\' >&2; exit 1;;',
@@ -103,14 +111,14 @@ export function fakeHerdrBin(): FakeHerdrBin {
 		].join("\n"),
 	);
 	chmodSync(bin, 0o755);
-	const date = file("date");
-	writeFileSync(date, ['#!/bin/sh', 'now=$(cat "$FAKE_NOW")', 'if [ -f "$FAKE_CLOCK_PAST" ] && [ "$(cat "$FAKE_WAITS_SEEN" 2>/dev/null || echo 0)" -ge "$(cat "$FAKE_CLOCK_PAST")" ]; then now=$((now + 1000)); fi', 'echo "$now"', ''].join("\n"));
+	const date = join(binDir, "date");
+	writeFileSync(date, ['#!/bin/sh', 'now=$(cat "$FAKE_NOW")', 'if [ -f "$FAKE_BLOCKED" ] || { [ -f "$FAKE_CLOCK_PAST" ] && [ "$(cat "$FAKE_WAITS_SEEN" 2>/dev/null || echo 0)" -ge "$(cat "$FAKE_CLOCK_PAST")" ]; }; then now=$((now + 1000)); fi', 'echo "$now"', ''].join("\n"));
 	chmodSync(date, 0o755);
 	const fake: FakeHerdrBin = {
 		bin,
 		dir,
 		...paths,
-		env: (extra) => ({ PATH: `${dir}:${process.env.PATH ?? ""}`, FAKE_LOG: paths.log, FAKE_MODE: paths.mode, FAKE_GONE: paths.gone, FAKE_NO_WAITS: paths.noWaits, FAKE_WAITS: paths.waits, FAKE_CLOSE_FAIL: paths.closeFail, FAKE_DONE: paths.done, FAKE_CHILD: paths.child, FAKE_HANGING: paths.hanging, FAKE_NOW: paths.now, FAKE_CLOCK_PAST: paths.clockPast, FAKE_WAITS_SEEN: paths.waitsSeen, HOME: process.env.HOME ?? "", ...extra }),
+		env: (extra) => ({ PATH: `${binDir}:${process.env.PATH ?? ""}`, FAKE_LOG: paths.log, FAKE_MODE: paths.mode, FAKE_BLOCKED: paths.blocked, FAKE_GONE: paths.gone, FAKE_NO_WAITS: paths.noWaits, FAKE_WAITS: paths.waits, FAKE_CLOSE_FAIL: paths.closeFail, FAKE_DONE: paths.done, FAKE_CHILD: paths.child, FAKE_HANGING: paths.hanging, FAKE_NOW: paths.now, FAKE_CLOCK_PAST: paths.clockPast, FAKE_WAITS_SEEN: paths.waitsSeen, HOME: process.env.HOME ?? "", ...extra }),
 		setMode: (mode) => writeFileSync(paths.mode, mode),
 	};
 	return fake;

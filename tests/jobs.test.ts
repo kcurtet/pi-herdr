@@ -29,13 +29,15 @@ function run(f: FakeHerdrBin, job: ReturnType<typeof settleJob>, env: Record<str
 	return { code: r.status ?? -1, lines: r.stdout.split("\n").filter((l) => l !== ""), calls: callsOf(f) };
 }
 
-/** The job as pi-monitor runs it: its own process group (`detached: true`). Resolves when it has written its child's pid. */
-async function spawnUntilChild(f: FakeHerdrBin, job: ReturnType<typeof settleJob>, mode: string): Promise<{ child: ChildProcess; herdrPid: number }> {
+/** The job as pi-monitor runs it: its own process group (`detached: true`). Resolves when it has written its child's pid; `out` is the job's output once it exits (listened from the spawn: a job that ends before the test listens must not lose its exit). */
+async function spawnUntilChild(f: FakeHerdrBin, job: ReturnType<typeof settleJob>, mode: string): Promise<{ child: ChildProcess; herdrPid: number; out: Promise<string> }> {
 	f.setMode(mode);
 	const child = spawn("/bin/sh", ["-c", job.command], { env: f.env(), detached: true, stdio: ["ignore", "pipe", "pipe"] });
-	for (let i = 0; i < 500 && !existsSync(f.child); i++) await new Promise((r) => setTimeout(r, 10));
-	expect(existsSync(f.child), "the fake herdr never reached its sleep").toBe(true);
-	return { child, herdrPid: Number(readFileSync(f.child, "utf8").trim()) };
+	const out = exited(child);
+	const childPid = (): string => (existsSync(f.child) ? readFileSync(f.child, "utf8").trim() : "");
+	for (let i = 0; i < 500 && childPid() === ""; i++) await new Promise((r) => setTimeout(r, 10));
+	expect(childPid() !== "", "the fake herdr never reached its sleep").toBe(true);
+	return { child, herdrPid: Number(childPid()), out };
 }
 
 const exited = (child: ChildProcess): Promise<string> =>
@@ -156,14 +158,25 @@ describe("settle job: the prompt's own refusals end the job with the tab kept", 
 });
 
 describe("settle job: watchdog", () => {
-	it("the agent disappears while the prompt runs → prompt killed, GONE <name> <pane> <tab>, exit 3", () => {
+	it("the agent disappears while the prompt runs → prompt killed, GONE <name> <pane> <tab>, exit 3", async () => {
 		const f = fake();
 		f.setMode("gone");
 		writeFileSync(f.gone, "");
-		const started = Date.now();
 		const r = run(f, settleJob(input()));
 		expect(r).toMatchObject({ code: EXIT_GONE, lines: ["GONE t-1 w9:p3 w9:t2"] });
-		expect(Date.now() - started).toBeLessThan(1500); // the prompt (2 s) was killed, not waited out
+		// the prompt (a 2 s sleep) was killed by the watchdog, not waited out
+		expect(await dead(Number(readFileSync(f.child, "utf8").trim()))).toBe(true);
+	});
+
+	it("a herdr under a path with a space: the watchdog still runs it (the path quoted everywhere) → GONE, exit 3", async () => {
+		const f = fakeHerdrBin({ spaced: true });
+		fakes.push(f);
+		expect(f.bin).toContain("with space/herdr");
+		f.setMode("gone");
+		writeFileSync(f.gone, "");
+		const r = run(f, settleJob(input({ herdrBin: f.bin })));
+		expect(r).toMatchObject({ code: EXIT_GONE, lines: ["GONE t-1 w9:p3 w9:t2"] });
+		expect(await dead(Number(readFileSync(f.child, "utf8").trim()))).toBe(true);
 	});
 
 	it("a missing herdr binary → the job fails loudly, exit 4", () => {
@@ -184,11 +197,19 @@ describe("settle job: watchdog", () => {
 
 	it("monitor_stop while the job waits: the TERM to the process group kills the job AND its herdr child — nothing remains", async () => {
 		const f = fake();
-		const { child, herdrPid } = await spawnUntilChild(f, settleJob(input()), "hang");
-		const done = exited(child);
+		const { child, herdrPid, out } = await spawnUntilChild(f, settleJob(input()), "hang");
 		process.kill(-child.pid!, "SIGTERM");
-		await done;
+		await out;
 		// the sleep that stood in for `herdr agent prompt --wait` was in the job's group: it died with it
+		expect(await dead(herdrPid)).toBe(true);
+	});
+
+	it("a TERM to the job's shell alone: its trap kills the herdr child and it exits 143 — the child is never orphaned", async () => {
+		const f = fake();
+		const { child, herdrPid, out } = await spawnUntilChild(f, settleJob(input()), "hang");
+		child.kill("SIGTERM");
+		await out;
+		expect(child.exitCode).toBe(143);
 		expect(await dead(herdrPid)).toBe(true);
 	});
 });
@@ -275,10 +296,12 @@ describe("settle job: keep rounds", () => {
 
 	it("without keep the job ends on the first settle (one notice, the tab closed)", () => {
 		const f = fake();
-		const r = run(f, settleJob(input()));
+		const job = settleJob(input());
+		const r = run(f, job);
 		expect(r.code).toBe(0);
 		expect(r.lines.at(-1)).toBe("CLOSED w9:t2");
 		expect(r.calls.some((c) => c.startsWith("agent wait"))).toBe(false);
+		expect(job.command).not.toContain("while :;");
 	});
 
 	it("the child goes blocked between rounds (a human is needed): BLOCKED, the tab kept, the job ends", () => {
@@ -293,15 +316,15 @@ describe("settle job: keep rounds", () => {
 		expect(r.calls.some((c) => /close/.test(c))).toBe(false);
 	});
 
-	it("the agent vanishes while a round waits for its settle → the wait killed, GONE, exit 3", () => {
+	it("the agent vanishes while a round waits for its settle → the wait killed, GONE, exit 3", async () => {
 		const f = fake();
 		writeFileSync(f.waits, [WORKING, "hang"].join("\n"));
 		writeFileSync(f.noWaits, "");
-		const started = Date.now();
 		const r = run(f, settleJob(input({ keep: true })));
 		expect(r.code).toBe(EXIT_GONE);
 		expect(r.lines.at(-1)).toBe("GONE t-1 w9:p3 w9:t2");
-		expect(Date.now() - started).toBeLessThan(1500); // the hanging wait was killed by the watchdog, not waited out
+		// the hanging wait (a 30 s sleep) was killed by the watchdog, not waited out
+		expect(await dead(Number(readFileSync(f.child, "utf8").trim()))).toBe(true);
 	});
 
 	it("the clock ends a keep job too: TIMEOUT, the lines, CLOSED, exit 4 — no round follows", () => {
@@ -322,9 +345,8 @@ describe("settle job: keep rounds", () => {
 describe("settle job: the clock (timeoutMinutes)", () => {
 	it("a child still working at the deadline → prompt killed, TIMEOUT <name> <pane> <tab>, its last lines, the tab closed, exit 4", async () => {
 		const f = fake();
-		const { child, herdrPid } = await spawnUntilChild(f, settleJob(input({ timeoutMs: 0 })), "hang");
-		const out = await exited(child);
-		const lines = out.split("\n").filter((l) => l !== "");
+		const { herdrPid, out } = await spawnUntilChild(f, settleJob(input({ timeoutMs: 0 })), "hang");
+		const lines = (await out).split("\n").filter((l) => l !== "");
 		expect(lines).toHaveLength(1 + AGENT_LINES + 1);
 		expect(lines[0]).toBe("TIMEOUT t-1 w9:p3 w9:t2");
 		expect(lines.at(-1)).toBe("CLOSED w9:t2");
@@ -340,13 +362,15 @@ describe("settle job: the clock (timeoutMinutes)", () => {
 		expect(r.lines.at(-1)).toBe("CLOSED w9:t2");
 	});
 
-	it("the deadline passes while the child is blocked → the clock is not paused for it: TIMEOUT, the tab closed", () => {
+	it("the deadline passes while the child is blocked (waiting for a human) → the clock is not paused for it: the child killed, TIMEOUT, the tab closed", async () => {
 		const f = fake();
-		f.setMode("blocked-midturn");
-		const r = run(f, settleJob(input({ timeoutMs: 0 })));
-		expect(r.code).toBe(EXIT_FAILED);
-		expect(r.lines[0]).toBe("TIMEOUT t-1 w9:p3 w9:t2");
-		expect(r.lines.at(-1)).toBe("CLOSED w9:t2");
+		// the clock is 1 s ahead when the job starts; the fake `date` jumps 1000 s once the child is blocked
+		const { herdrPid, out } = await spawnUntilChild(f, settleJob(input({ timeoutMs: 1_000 })), "blocked-hang");
+		const lines = (await out).split("\n").filter((l) => l !== "");
+		expect(lines[0]).toBe("TIMEOUT t-1 w9:p3 w9:t2");
+		expect(lines.slice(1, -1)).toHaveLength(AGENT_LINES);
+		expect(lines.at(-1)).toBe("CLOSED w9:t2");
+		expect(await dead(herdrPid)).toBe(true);
 	});
 
 	it("no timeoutMinutes → no clock in the job", () => {

@@ -8,7 +8,7 @@
  *   submit → wait (idle|done) → SETTLED + the agent's last clean lines → what was launched closed → CLOSED
  *   refused (agent_blocked / agent_prompt_stalled) or blocked mid-turn → BLOCKED / STALLED, the tab is kept (a human decides)
  *   the agent vanishes while a child of the job waits → the watchdog kills it → GONE
- *   the job's clock (timeoutMinutes) runs out → the child killed, the lines, what was launched closed → TIMEOUT
+ *   the job's clock (timeoutMinutes), or the prompt's own timeout, runs out → the child killed, the lines, what was launched closed → TIMEOUT
  *   keep → SETTLED + the lines + KEPT, then every later turn the same (what was launched stays: herdr_close ends it)
  *
  * Every herdr child of the job is spawned directly, so `pid` IS the herdr process: a kill of it reaches herdr
@@ -120,6 +120,8 @@ export function settleJob(input: SettleJobInput): SettleJob {
 		"set -u",
 		`out=$(mktemp 2>/dev/null) || out=/tmp/herdr-delegate.$$.log`,
 		`end="$out.end"`,
+		// The path carries `$$`, so it is this job's alone: a stale one (a SIGKILLed earlier job whose pid was reused) must not make `mkdir` fail silently.
+		'rm -rf "$end"',
 		"pid=",
 		// The trap covers every exit this shell sees. A SIGKILL of the job (pi-monitor's ttl, a kill -9) cannot run it: that file stays for the OS's tmp cleaner.
 		`trap 'rm -f "$out"; rm -rf "$end"' EXIT`,
@@ -130,7 +132,6 @@ export function settleJob(input: SettleJobInput): SettleJob {
 		`pane=${pane}`,
 		`tab=${tab}`,
 		`poll=${sleep}`,
-		`keep=${keep ? "yes" : "no"}`,
 		hasClock ? `deadline=$(( $(date +%s) + ${clockSeconds} ))` : "deadline=0",
 		`text=$(printf '%b' ${printfArg(input.task)})`,
 		"",
@@ -159,13 +160,14 @@ export function settleJob(input: SettleJobInput): SettleJob {
 		'  while kill -0 "$pid" 2>/dev/null; do',
 		"    # Only its own agent_not_found counts: a herdr that cannot be run is not a gone agent. A child that ended by itself is not one",
 		"    # either — its own answer decides.",
-		`    if ${"$herdr"} agent get "$name" 2>&1 >/dev/null | grep -q '"code":"agent_not_found"'; then`,
+		// The one unquoted use of the binary was here: with a space in the path the watchdog never ran, and a gone agent settled as `SETTLED unknown`.
+		'    if "$herdr" agent get "$name" 2>&1 >/dev/null | grep -q \'"code":"agent_not_found"\'; then',
 		'      kill -0 "$pid" 2>/dev/null || break',
-		'      kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; hit=gone; return',
+		'      kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; pid=; hit=gone; return',
 		"    fi",
 		`    if [ "$deadline" -gt 0 ] && [ "$(date +%s)" -ge "$deadline" ]; then`,
 		'      kill -0 "$pid" 2>/dev/null || break',
-		'      kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; hit=timeout; return',
+		'      kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; pid=; hit=timeout; return',
 		"    fi",
 		'    kill -0 "$pid" 2>/dev/null || break',
 		'    sleep "$poll"',
@@ -212,7 +214,9 @@ export function settleJob(input: SettleJobInput): SettleJob {
 		`    timeout) line='${TIMEOUT} ${where}'; act;;`,
 		"  esac",
 		'  wait "$pid" 2>/dev/null',
-		"  outcome $?",
+		// `pid=` once the child is reaped: the TERM trap must never kill a stale pid (one the OS reused) while the lines are read or the tab closed.
+		'  code=$?; pid=',
+		'  outcome "$code"',
 		"}",
 		"",
 		"# 2. The one submission (D3).",
