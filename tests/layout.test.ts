@@ -102,9 +102,23 @@ describe("herdr_layout errors", () => {
 		fake.on("pane.move", (req) => ({ error: { code: "pane_not_found", message: `source pane ${req.params.pane_id} not found` } }));
 		const { client, env } = rig(fake);
 		await expect(layout(client, { action: "move", pane: "w1:t1", tab: "w1:t2" }, { env })).rejects.toThrow(
-			"herdr-tools: herdr_layout — pane.move: pane_not_found — source pane w1:t1 not found; paneles válidos: w1:p1, w1:p2, w2:p1, w2:p2; agentes: alpha (w1:p1), beta (w2:p1), w2:p2 (w2:p2)",
+			"herdr-tools: herdr_layout — pane.move: pane_not_found — pane w1:t1: source pane w1:t1 not found; paneles válidos: w1:p1, w1:p2, w2:p1, w2:p2; agentes: alpha (w1:p1), beta (w2:p1), w2:p2 (w2:p2)",
 		);
 		expect(commands(fake).map((c) => c.method)).toEqual(["pane.move"]);
+	});
+
+	it("herdr 0.9.5 answers `source pane not found` without the id: the line prefixes the id that was sent — the pane id, or the id a name resolved to", async () => {
+		fake = await startFakeHerdr();
+		fake.on("pane.move", () => ({ error: { code: "pane_not_found", message: "source pane not found" } }));
+		const { client, env } = rig(fake);
+		const sent = (pane: string) => layout(client, { action: "move", pane, tab: "w1:t2" }, { env }).then(
+			() => undefined,
+			(e: Error) => e.message,
+		);
+		expect(await sent("w9:p9")).toBe(
+			"herdr-tools: herdr_layout — pane.move: pane_not_found — pane w9:p9: source pane not found; paneles válidos: w1:p1, w1:p2, w2:p1, w2:p2; agentes: alpha (w1:p1), beta (w2:p1), w2:p2 (w2:p2)",
+		);
+		expect(await sent("alpha")).toMatch(/^herdr-tools: herdr_layout — pane\.move: pane_not_found — pane w1:p1: source pane not found; paneles válidos: /);
 	});
 
 	it("a workspace id where a tab is expected → the valid tabs; a pane id where a tab is expected → the valid tabs; an unknown workspace → the valid workspaces", async () => {
@@ -116,13 +130,13 @@ describe("herdr_layout errors", () => {
 		fake.on("workspace.focus", (req) => ({ error: { code: "workspace_not_found", message: `workspace ${req.params.workspace_id} not found` } }));
 		const { client, env } = rig(fake);
 		await expect(layout(client, { action: "move", pane: "w1:p2", tab: "w2" }, { env })).rejects.toThrow(
-			"herdr-tools: herdr_layout — pane.move: tab_not_found — tab w2 not found; tabs válidos: w1:t1 \"1\", w2:t1 \"nyx\"",
+			"herdr-tools: herdr_layout — pane.move: tab_not_found — tab w2: tab w2 not found; tabs válidos: w1:t1 \"1\", w2:t1 \"nyx\"",
 		);
 		await expect(layout(client, { action: "rename", tab: "w1:p1", label: "x" }, { env })).rejects.toThrow(
-			"herdr-tools: herdr_layout — tab.rename: tab_not_found — tab w1:p1 not found; tabs válidos: w1:t1 \"1\", w2:t1 \"nyx\"",
+			"herdr-tools: herdr_layout — tab.rename: tab_not_found — tab w1:p1: tab w1:p1 not found; tabs válidos: w1:t1 \"1\", w2:t1 \"nyx\"",
 		);
 		await expect(layout(client, { action: "focus", workspace: "w9" }, { env })).rejects.toThrow(
-			"herdr-tools: herdr_layout — workspace.focus: workspace_not_found — workspace w9 not found; workspaces válidos: w1 \"pi-herdr\", w2 \"nyx\"",
+			"herdr-tools: herdr_layout — workspace.focus: workspace_not_found — workspace w9: workspace w9 not found; workspaces válidos: w1 \"pi-herdr\", w2 \"nyx\"",
 		);
 		expect(commands(fake).map((c) => c.method)).toEqual(["pane.move", "tab.rename", "workspace.focus"]);
 	});
@@ -132,7 +146,7 @@ describe("herdr_layout errors", () => {
 		fake.on("pane.zoom", (req) => ({ error: { code: "pane_not_found", message: "pane not found" } }));
 		const { client, env } = rig(fake);
 		await expect(layout(client, { action: "zoom", pane: "nobody" }, { env })).rejects.toThrow(
-			"herdr-tools: herdr_layout — pane.zoom: pane_not_found — pane not found; paneles válidos: w1:p1, w1:p2, w2:p1, w2:p2; agentes: alpha (w1:p1), beta (w2:p1), w2:p2 (w2:p2)",
+			"herdr-tools: herdr_layout — pane.zoom: pane_not_found — pane nobody: pane not found; paneles válidos: w1:p1, w1:p2, w2:p1, w2:p2; agentes: alpha (w1:p1), beta (w2:p1), w2:p2 (w2:p2)",
 		);
 	});
 

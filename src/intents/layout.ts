@@ -59,7 +59,7 @@ export async function layout(client: HerdrClient, args: LayoutArgs, deps: Layout
 	try {
 		return { action, text: await run(action, client, args, snapshotOf) };
 	} catch (err) {
-		throw await withValidIds(err, snapshotOf);
+		throw await withValidIds(err, snapshotOf, args);
 	}
 }
 
@@ -265,15 +265,24 @@ const NOT_FOUND: Record<string, Kind> = { pane_not_found: "pane", tab_not_found:
  * purpose: when it fails, the server's own reason comes back bare rather than being masked by a secondary
  * failure (the human still learns which id herdr rejected; the list is a courtesy, not the diagnosis).
  */
-async function withValidIds(err: unknown, snapshotOf: () => Promise<SessionSnapshot>): Promise<unknown> {
+async function withValidIds(err: unknown, snapshotOf: () => Promise<SessionSnapshot>, args: LayoutArgs): Promise<unknown> {
 	if (!(err instanceof HerdrMethodError)) return err;
 	const kind = NOT_FOUND[err.code];
 	if (!kind) return err;
 	try {
-		return HerdrToolsError.validation("herdr_layout", `${err.method}: ${err.code} — ${err.herdrMessage}; ${describeKind(await snapshotOf(), kind)}`);
+		const snapshot = await snapshotOf();
+		// herdr 0.9.5's `source pane not found` names no id: the line prefixes the one that was sent.
+		return HerdrToolsError.validation("herdr_layout", `${err.method}: ${err.code} — ${kind} ${sentId(kind, args, snapshot)}: ${err.herdrMessage}; ${describeKind(snapshot, kind)}`);
 	} catch {
 		return err;
 	}
+}
+
+/** The id this call sent for `kind`: an id as given, or the pane a name resolved to (that snapshot is the one already taken). */
+function sentId(kind: Kind, args: LayoutArgs, snapshot: SessionSnapshot): string {
+	const given = { pane: args.pane, tab: args.tab, workspace: args.workspace }[kind] ?? "?";
+	if (kind !== "pane" || looksLikePaneId(given)) return given;
+	return snapshot.agents.find((a) => a.name === given)?.pane_id ?? given;
 }
 
 /** The ids of one kind as `herdr_status` names them, with their label: `w1:t1 "1", w2:t1 "nyx"`. */
