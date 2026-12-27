@@ -21,6 +21,11 @@ function commands(server: FakeHerdr): { method: string; params: unknown }[] {
 	return server.requests.filter((r) => r.method !== "ping" && r.method !== "session.snapshot").map((r) => ({ method: r.method, params: r.params }));
 }
 
+/** Every method the fake received, ping excepted: the snapshots a name reads included. */
+function methods(server: FakeHerdr): string[] {
+	return server.requests.map((r) => r.method).filter((m) => m !== "ping");
+}
+
 /** The pane a `pane.move` answers with (herdr 0.9.5, verified live): `pane_move.move_result`. */
 function moveResult(paneId: string, tabId: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
 	return {
@@ -79,21 +84,26 @@ describe("herdr_layout move (#57 a, b, c, f)", () => {
 		const { client, env } = rig(fake);
 		const out = await layout(client, { action: "move", pane: "w1:p2", tab: "w2:t1", targetPane: "beta", direction: "down" }, { env });
 		expect(out.text).toBe("pane w1:p2 movido a tab w2:t1 debajo de w2:p1");
-		expect(fake.requests.map((r) => r.method).filter((m) => m !== "ping")).toEqual(["session.snapshot", "pane.move"]);
+		expect(methods(fake)).toEqual(["session.snapshot", "pane.move"]);
 		expect(commands(fake)).toEqual([
 			{ method: "pane.move", params: { pane_id: "w1:p2", destination: { type: "tab", tab_id: "w2:t1", split: "down", target_pane_id: "w2:p1" }, focus: false } },
 		]);
 	});
 
-	it("one herdr command per action: a pane id sends exactly that command, no snapshot; an agent name reads the snapshot first and then exactly that command", async () => {
+	it("one herdr command per action: a pane id sends exactly that command, no snapshot", async () => {
 		fake = await startFakeHerdr();
 		fake.on("pane.move", (req) => ({ result: moveResult(String(req.params.pane_id), "w1:t2") }));
 		const { client, env } = rig(fake);
-		const methods = () => fake!.requests.map((r) => r.method).filter((m) => m !== "ping");
 		await layout(client, { action: "move", pane: "w1:p2", tab: "w1:t2" }, { env });
-		expect(methods()).toEqual(["pane.move"]);
+		expect(methods(fake)).toEqual(["pane.move"]);
+	});
+
+	it("one herdr command per action: an agent name reads the snapshot first and then exactly that command", async () => {
+		fake = await startFakeHerdr();
+		fake.on("pane.move", (req) => ({ result: moveResult(String(req.params.pane_id), "w1:t2") }));
+		const { client, env } = rig(fake);
 		await layout(client, { action: "move", pane: "alpha", tab: "w1:t2" }, { env });
-		expect(methods()).toEqual(["pane.move", "session.snapshot", "pane.move"]);
+		expect(methods(fake)).toEqual(["session.snapshot", "pane.move"]);
 	});
 
 	it("the line names the pane as it is now (a cross-workspace move renumbers it), what it was, and what herdr closed", async () => {
@@ -113,7 +123,6 @@ describe("herdr_layout move (#57 a, b, c, f)", () => {
 		const out = await layout(client, { action: "move", pane: "w1:p2", tab: "w2:t2" }, { env });
 		expect(out.text).toBe("pane w2:p3 movido a tab w2:t2 (antes w1:p2) · tab w1:t1 cerrado (quedó vacío) · workspace w1 cerrado (quedó vacío)");
 	});
-
 });
 
 describe("herdr_layout errors", () => {
@@ -127,18 +136,22 @@ describe("herdr_layout errors", () => {
 		expect(commands(fake).map((c) => c.method)).toEqual(["pane.move"]);
 	});
 
-	it("herdr 0.9.5 answers `source pane not found` without the id: the line prefixes the id that was sent — the pane id, or the id a name resolved to", async () => {
+	it("herdr 0.9.5 answers `source pane not found` without the id: the line prefixes the pane id that was sent", async () => {
 		fake = await startFakeHerdr();
 		fake.on("pane.move", () => ({ error: { code: "pane_not_found", message: "source pane not found" } }));
 		const { client, env } = rig(fake);
-		const sent = (pane: string) => layout(client, { action: "move", pane, tab: "w1:t2" }, { env }).then(
-			() => undefined,
-			(e: Error) => e.message,
-		);
-		expect(await sent("w9:p9")).toBe(
+		await expect(layout(client, { action: "move", pane: "w9:p9", tab: "w1:t2" }, { env })).rejects.toThrow(
 			"herdr-tools: herdr_layout — pane.move: pane_not_found — pane w9:p9: source pane not found; paneles válidos: w1:p1, w1:p2, w2:p1, w2:p2; agentes: alpha (w1:p1), beta (w2:p1), w2:p2 (w2:p2)",
 		);
-		expect(await sent("alpha")).toMatch(/^herdr-tools: herdr_layout — pane\.move: pane_not_found — pane w1:p1: source pane not found; paneles válidos: /);
+	});
+
+	it("herdr 0.9.5 answers `source pane not found` without the id: the line prefixes the pane id the name resolved to", async () => {
+		fake = await startFakeHerdr();
+		fake.on("pane.move", () => ({ error: { code: "pane_not_found", message: "source pane not found" } }));
+		const { client, env } = rig(fake);
+		await expect(layout(client, { action: "move", pane: "alpha", tab: "w1:t2" }, { env })).rejects.toThrow(
+			"herdr-tools: herdr_layout — pane.move: pane_not_found — pane w1:p1: source pane not found; paneles válidos: w1:p1, w1:p2, w2:p1, w2:p2; agentes: alpha (w1:p1), beta (w2:p1), w2:p2 (w2:p2)",
+		);
 	});
 
 	it("a missing targetPane (herdr 0.9.5: `target_pane_not_found`, naming the target) → the line prefixes the target that was sent, never the source", async () => {
@@ -227,7 +240,7 @@ describe("herdr_layout errors", () => {
 			(e: Error) => e,
 		);
 		expect(err?.message).toBe("herdr-tools: herdr pane.move: pane_not_found — source pane not found");
-		expect(fake.requests.map((r) => r.method).filter((m) => m !== "ping")).toEqual(["pane.move", "session.snapshot"]);
+		expect(methods(fake)).toEqual(["pane.move", "session.snapshot"]);
 	});
 
 	it("outside herdr → sin herdr, before any command", async () => {
@@ -281,7 +294,7 @@ describe("herdr_layout errors", () => {
 		await expect(layout(client, { action: "move", pane: "w1:p2", newTab: true, tab: "w1:t2" }, { env })).rejects.toThrow("herdr-tools: herdr_layout move — con newTab no vale tab");
 		// Refused before anything is sent: not even the snapshot a name would take.
 		await expect(layout(client, { action: "move", pane: "alpha", newTab: true, direction: "left" }, { env })).rejects.toThrow("herdr-tools: herdr_layout move — con newTab no vale direction");
-		expect(fake.requests.map((r) => r.method).filter((m) => m !== "ping")).toEqual([]);
+		expect(methods(fake)).toEqual([]);
 	});
 
 	it("move to a tab refuses the parameters of the newTab form (workspace, label)", async () => {
@@ -291,9 +304,8 @@ describe("herdr_layout errors", () => {
 			"herdr-tools: herdr_layout move — con tab no valen workspace ni label",
 		);
 		await expect(layout(client, { action: "move", pane: "w1:p2", tab: "w1:t2", label: "x" }, { env })).rejects.toThrow("herdr-tools: herdr_layout move — con tab no vale label");
-		expect(fake.requests.map((r) => r.method).filter((m) => m !== "ping")).toEqual([]);
+		expect(methods(fake)).toEqual([]);
 	});
-
 });
 
 describe("herdr_layout move to a new tab (#57 f)", () => {
@@ -330,7 +342,6 @@ describe("herdr_layout move to a new tab (#57 f)", () => {
 		const out = await layout(client, { action: "move", pane: "w1:p2", tab: "w1:t1" }, { env });
 		expect(out.text).toBe("pane w1:p2 no movido (zoomed_tab)");
 	});
-
 });
 
 describe("herdr_layout zoom (#57 d, e)", () => {
@@ -384,7 +395,6 @@ describe("herdr_layout zoom (#57 d, e)", () => {
 		await expect(layout(client, { action: "zoom", pane: "w1:p1", mode: "max" }, { env })).rejects.toThrow('herdr-tools: herdr_layout zoom — mode "max" no vale (on|off|toggle)');
 		expect(commands(fake)).toEqual([]);
 	});
-
 });
 
 describe("herdr_layout on a blocked agent (#57 e)", () => {
@@ -427,7 +437,6 @@ describe("herdr_layout on a blocked agent (#57 e)", () => {
 			{ method: "pane.focus", params: { pane_id: "w1:p1" } },
 		]);
 	});
-
 });
 
 describe("herdr_layout swap, resize, split", () => {
@@ -447,7 +456,17 @@ describe("herdr_layout swap, resize, split", () => {
 		const out = await layout(client, { action: "swap", pane: "alpha", targetPane: "beta" }, { env });
 		expect(out.text).toBe("pane w1:p1 intercambiado con w2:p1");
 		// One snapshot for both names, then exactly one layout command.
-		expect(fake.requests.map((r) => r.method).filter((m) => m !== "ping")).toEqual(["session.snapshot", "pane.swap"]);
+		expect(methods(fake)).toEqual(["session.snapshot", "pane.swap"]);
+		expect(commands(fake)).toEqual([{ method: "pane.swap", params: { source_pane_id: "w1:p1", target_pane_id: "w2:p1" } }]);
+	});
+
+	it("swap pane by agent name + targetPane by id → the pair (source resolved, target as given), one snapshot then exactly one command", async () => {
+		fake = await startFakeHerdr();
+		fake.on("pane.swap", () => ({ result: { type: "pane_swap", swap: { changed: true, source_pane_id: "w1:p1", target_pane_id: "w2:p1", focused_pane_id: "w1:p1" } } }));
+		const { client, env } = rig(fake);
+		const out = await layout(client, { action: "swap", pane: "alpha", targetPane: "w2:p1" }, { env });
+		expect(out.text).toBe("pane w1:p1 intercambiado con w2:p1");
+		expect(methods(fake)).toEqual(["session.snapshot", "pane.swap"]);
 		expect(commands(fake)).toEqual([{ method: "pane.swap", params: { source_pane_id: "w1:p1", target_pane_id: "w2:p1" } }]);
 	});
 
@@ -465,10 +484,16 @@ describe("herdr_layout swap, resize, split", () => {
 		expect((await layout(client, { action: "swap", pane: "w1:p1", direction: "up" }, { env })).text).toBe("pane w1:p1 no intercambiado (no_neighbor)");
 	});
 
-	it("swap without direction or targetPane, or with both, is refused before any command", async () => {
+	it("swap without direction or targetPane is refused before any command", async () => {
 		fake = await startFakeHerdr();
 		const { client, env } = rig(fake);
 		await expect(layout(client, { action: "swap", pane: "w1:p1" }, { env })).rejects.toThrow("herdr-tools: herdr_layout swap — falta direction (left|right|up|down) o targetPane");
+		expect(commands(fake)).toEqual([]);
+	});
+
+	it("swap with direction and targetPane at once is refused before any command", async () => {
+		fake = await startFakeHerdr();
+		const { client, env } = rig(fake);
 		await expect(layout(client, { action: "swap", pane: "w1:p1", direction: "up", targetPane: "w1:p2" }, { env })).rejects.toThrow("herdr-tools: herdr_layout swap — direction y targetPane a la vez: uno de los dos");
 		expect(commands(fake)).toEqual([]);
 	});
@@ -496,6 +521,13 @@ describe("herdr_layout swap, resize, split", () => {
 		expect(commands(fake)).toEqual([]);
 	});
 
+	it("resize with an empty direction is refused like a missing one", async () => {
+		fake = await startFakeHerdr();
+		const { client, env } = rig(fake);
+		await expect(layout(client, { action: "resize", pane: "w1:p1", direction: "" }, { env })).rejects.toThrow("herdr-tools: herdr_layout resize — falta direction (left|right|up|down)");
+		expect(commands(fake)).toEqual([]);
+	});
+
 	it("resize with a bad direction is refused before any command", async () => {
 		fake = await startFakeHerdr();
 		const { client, env } = rig(fake);
@@ -513,7 +545,6 @@ describe("herdr_layout swap, resize, split", () => {
 		expect(out.text).toBe("pane w1:p3 creado debajo de w1:p1 (0.25) en tab w1:t1, sin foco");
 		expect(commands(fake)).toEqual([{ method: "pane.split", params: { direction: "down", target_pane_id: "w1:p1", ratio: 0.25, focus: false } }]);
 	});
-
 });
 
 describe("herdr_layout rename and focus (pane, tab or workspace)", () => {
@@ -601,5 +632,4 @@ describe("herdr_layout rename and focus (pane, tab or workspace)", () => {
 		expect((await layout(client, { action: "focus", workspace: "w2" }, { env })).text).toBe("foco en workspace w2");
 		expect(commands(fake)).toEqual([{ method: "workspace.focus", params: { workspace_id: "w2" } }]);
 	});
-
 });
