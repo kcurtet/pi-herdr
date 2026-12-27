@@ -1,0 +1,272 @@
+/**
+ * herdr_layout (#57, spec D10): the seven organizing actions over the ids `herdr_status` prints, one herdr
+ * command per action. Targets come from the same snapshot (an agent name wherever a pane is expected); a
+ * wrong-kind id gets the server's reason plus the ids of the expected kind. Nothing here closes, restarts or
+ * interrupts anything: what herdr closes on its own (a tab emptied by a move) is reported, never asked for.
+ */
+import type { HerdrClient } from "../client/herdr.ts";
+import type { PaneMoveDestination, PaneMoveResult, PaneZoomResult } from "../client/layout.ts";
+import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
+import { looksLikePaneId, type SessionSnapshot } from "../herdr-types.ts";
+
+export const LAYOUT_ACTIONS = ["move", "swap", "resize", "zoom", "split", "rename", "focus"] as const;
+export type LayoutAction = (typeof LAYOUT_ACTIONS)[number];
+
+/** Directions as the CLI takes them: splits and tab moves go right|down; swaps and resizes go any way. */
+export const SPLIT_DIRECTIONS = ["right", "down"] as const;
+export const ANY_DIRECTIONS = ["left", "right", "up", "down"] as const;
+export const ZOOM_MODES = ["on", "off", "toggle"] as const;
+
+export interface LayoutArgs {
+	action: string;
+	/** Pane id, or an agent name wherever a pane is expected. */
+	pane?: string;
+	/** Destination tab (`move`), or the tab of `rename` / `focus`. */
+	tab?: string;
+	/** Workspace of the new tab (`move`), or the workspace of `rename` / `focus`. */
+	workspace?: string;
+	/** `move`: into a new tab (of `workspace`, else of the pane's workspace). */
+	newTab?: boolean;
+	/** `move`: beside this pane of the destination tab; `swap`: the other pane of an explicit pair. */
+	targetPane?: string;
+	direction?: string;
+	/** `move` / `split`: size of the new pane, 0..1. */
+	ratio?: number;
+	/** `resize`: how much (herdr's default when omitted). */
+	amount?: number;
+	/** `zoom`: on|off|toggle (default toggle). */
+	mode?: string;
+	/** `rename`: the new label; `move` + `newTab`: the new tab's label. */
+	label?: string;
+	/** `split`: cwd of the new pane (default: the split pane's). */
+	cwd?: string;
+}
+
+export interface LayoutResult {
+	action: LayoutAction;
+	/** The one-line answer. */
+	text: string;
+}
+
+export interface LayoutDeps {
+	env: Record<string, string | undefined>;
+}
+
+export async function layout(client: HerdrClient, args: LayoutArgs, deps: LayoutDeps): Promise<LayoutResult> {
+	await client.ensureAvailable();
+	const action = parseAction(args.action);
+	const snapshotOf = lazySnapshot(client);
+	try {
+		return { action, text: await run(action, client, args, snapshotOf) };
+	} catch (err) {
+		throw await withValidIds(err, snapshotOf);
+	}
+}
+
+async function run(action: LayoutAction, client: HerdrClient, args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
+	switch (action) {
+		case "move":
+			return move(client, args, snapshotOf);
+		case "swap":
+			return swap(client, args, snapshotOf);
+		case "resize":
+			return resize(client, args, snapshotOf);
+		case "zoom":
+			return zoom(client, args, snapshotOf);
+		case "split":
+			return split(client, args, snapshotOf);
+		case "rename":
+			return rename(client, args, snapshotOf);
+		case "focus":
+			return focus(client, args, snapshotOf);
+	}
+}
+
+function parseAction(value: string | undefined): LayoutAction {
+	if (value && (LAYOUT_ACTIONS as readonly string[]).includes(value)) return value as LayoutAction;
+	throw HerdrToolsError.validation("herdr_layout action", `desconocida: ${value ?? "(ausente)"}; válidas: ${LAYOUT_ACTIONS.join(", ")}`);
+}
+
+function lazySnapshot(client: HerdrClient): () => Promise<SessionSnapshot> {
+	let snapshot: SessionSnapshot | undefined;
+	return async () => (snapshot ??= await client.snapshot());
+}
+
+// ---- targets ----
+
+/** The pane an action works on: its id, or the pane of the agent with that name (herdr_status's snapshot). */
+async function paneTarget(target: string | undefined, action: LayoutAction, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
+	if (!target) throw HerdrToolsError.validation(`herdr_layout ${action}`, "falta el pane (id de pane o nombre de agente)");
+	if (looksLikePaneId(target)) return target;
+	const agent = (await snapshotOf()).agents.find((a) => a.name === target);
+	return agent ? agent.pane_id : target;
+}
+
+/** Exactly one of pane | tab | workspace (rename, focus). */
+async function singleTarget(args: LayoutArgs, action: LayoutAction, snapshotOf: () => Promise<SessionSnapshot>): Promise<{ kind: "pane" | "tab" | "workspace"; id: string }> {
+	const given = (["pane", "tab", "workspace"] as const).filter((kind) => args[kind] !== undefined);
+	if (given.length === 0) throw HerdrToolsError.validation(`herdr_layout ${action}`, "falta el objetivo: pane, tab o workspace (uno)");
+	if (given.length > 1) throw HerdrToolsError.validation(`herdr_layout ${action}`, `${given.slice(0, 2).join(" y ")} a la vez: un solo objetivo`);
+	const kind = given[0];
+	return { kind, id: kind === "pane" ? await paneTarget(args.pane, action, snapshotOf) : (args[kind] as string) };
+}
+
+/** A direction that may be omitted (then the caller's default applies); any other value must be one of `allowed`. */
+function optionalDirection(value: string | undefined, allowed: readonly string[], action: LayoutAction, what: string): string | undefined {
+	if (value !== undefined && !allowed.includes(value)) throw HerdrToolsError.validation(`herdr_layout ${action}`, `${what} "${value}" no vale (${allowed.join("|")})`);
+	return value;
+}
+
+function requiredDirection(value: string | undefined, allowed: readonly string[], action: LayoutAction, what: "direction" | "mode"): string {
+	if (value === undefined || value === "") throw HerdrToolsError.validation(`herdr_layout ${action}`, `falta ${what} (${allowed.join("|")})`);
+	return optionalDirection(value, allowed, action, what) as string;
+}
+
+function ratio(value: number | undefined, action: LayoutAction): number | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value >= 1) throw HerdrToolsError.validation(`herdr_layout ${action}`, `ratio ${value} fuera de (0, 1)`);
+	return value;
+}
+
+const SIDE = { right: "a la derecha", down: "debajo" } as const;
+
+// ---- move ----
+
+async function move(client: HerdrClient, args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
+	const paneId = await paneTarget(args.pane, "move", snapshotOf);
+	const destination = args.newTab ? newTabDestination(args) : tabDestination(args);
+	return movedLine(await client.movePane({ paneId, destination }), args);
+}
+
+/** `--tab <id> --split <right|down>`: herdr 0.9.5 always splits inside the destination tab (right unless told otherwise). */
+function tabDestination(args: LayoutArgs): PaneMoveDestination {
+	if (!args.tab) throw HerdrToolsError.validation("herdr_layout move", "falta el destino: tab (id de tab) o newTab: true");
+	const destination: PaneMoveDestination = { type: "tab", tab_id: args.tab, split: (optionalDirection(args.direction, SPLIT_DIRECTIONS, "move", "direction") ?? "right") as "right" | "down" };
+	if (args.targetPane) destination.target_pane_id = args.targetPane;
+	if (args.ratio !== undefined) destination.ratio = ratio(args.ratio, "move") as number;
+	return destination;
+}
+
+function newTabDestination(args: LayoutArgs): PaneMoveDestination {
+	const destination: PaneMoveDestination = { type: "new_tab" };
+	if (args.workspace) destination.workspace_id = args.workspace;
+	if (args.label) destination.label = args.label;
+	return destination;
+}
+
+function movedLine(result: PaneMoveResult, args: LayoutArgs): string {
+	const { pane } = result;
+	if (!result.changed) return `pane ${pane.pane_id} no movido (${result.reason ?? "sin cambio"})`;
+	const where = args.newTab
+		? `tab nueva ${pane.tab_id}${quoted(result.createdTab?.label)} (workspace ${pane.workspace_id})`
+		: `tab ${pane.tab_id}${beside(args)}`;
+	const before = result.previousPaneId && result.previousPaneId !== pane.pane_id ? ` (antes ${result.previousPaneId})` : "";
+	const parts = [`pane ${pane.pane_id} movido a ${where}${before}`];
+	if (result.closedTabId) parts.push(closed("tab", result.closedTabId));
+	if (result.closedWorkspaceId) parts.push(closed("workspace", result.closedWorkspaceId));
+	return parts.join(" · ");
+}
+
+/** The anchored split of a tab move: ` debajo de w1:p1 (0.3)`; empty for the plain form. */
+function beside(args: LayoutArgs): string {
+	const anchor = args.targetPane ? ` ${SIDE[args.direction === "down" ? "down" : "right"]} de ${args.targetPane}` : "";
+	return `${anchor}${args.ratio !== undefined ? ` (${args.ratio})` : ""}`;
+}
+
+function quoted(label: string | undefined): string {
+	return label ? ` "${label}"` : "";
+}
+
+function closed(kind: "tab" | "workspace", id: string): string {
+	return `${kind} ${id} cerrado (quedó vacío)`;
+}
+
+// ---- swap, resize ----
+
+async function swap(client: HerdrClient, args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
+	const hasDirection = args.direction !== undefined;
+	const hasTarget = args.targetPane !== undefined;
+	if (!hasDirection && !hasTarget) throw HerdrToolsError.validation("herdr_layout swap", "falta direction (left|right|up|down) o targetPane");
+	if (hasDirection && hasTarget) throw HerdrToolsError.validation("herdr_layout swap", "direction y targetPane a la vez: uno de los dos");
+	const result = hasTarget
+		? await client.swapPane({ sourcePaneId: await paneTarget(args.pane, "swap", snapshotOf), targetPaneId: args.targetPane })
+		: await client.swapPane({ paneId: await paneTarget(args.pane, "swap", snapshotOf), direction: requiredDirection(args.direction, ANY_DIRECTIONS, "swap", "direction") as "left" | "right" | "up" | "down" });
+	if (!result.changed) return `pane ${result.sourcePaneId} no intercambiado (${result.reason ?? "sin cambio"})`;
+	return `pane ${result.sourcePaneId} intercambiado con ${result.targetPaneId ?? result.reason ?? "?"}`;
+}
+
+async function resize(client: HerdrClient, args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
+	const paneId = await paneTarget(args.pane, "resize", snapshotOf);
+	const way = requiredDirection(args.direction, ANY_DIRECTIONS, "resize", "direction");
+	const result = await client.resizePane({ paneId, direction: way, amount: args.amount });
+	if (!result.changed) return `pane ${result.paneId} sin cambio (${result.reason ?? "sin cambio"})`;
+	return `pane ${result.paneId} redimensionado hacia ${way}${args.amount !== undefined ? ` (${args.amount})` : ""}`;
+}
+
+// ---- zoom ----
+
+async function zoom(client: HerdrClient, args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
+	const paneId = await paneTarget(args.pane, "zoom", snapshotOf);
+	const mode = (optionalDirection(args.mode, ZOOM_MODES, "zoom", "mode") ?? "toggle") as "on" | "off" | "toggle";
+	return zoomLine(await client.zoomPane({ paneId, mode }));
+}
+
+function zoomLine(result: PaneZoomResult): string {
+	const where = `pane ${result.paneId}`;
+	if (!result.changed) return `${where} ya estaba ${result.zoomed ? "con" : "sin"} zoom (${result.reason ?? "sin cambio"})`;
+	return `${where} zoom ${result.zoomed ? "on" : "off"}${result.focusChanged ? " · foco en el pane" : ""}`;
+}
+
+// ---- split ----
+
+async function split(client: HerdrClient, args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
+	const origin = await paneTarget(args.pane, "split", snapshotOf);
+	const way = optionalDirection(args.direction, SPLIT_DIRECTIONS, "split", "direction") ?? "right";
+	const size = ratio(args.ratio, "split");
+	const created = await client.splitPane({ targetPaneId: origin, direction: way as "right" | "down", ratio: size, cwd: args.cwd });
+	return `pane ${created.paneId} creado ${SIDE[way as "right" | "down"]} de ${origin}${size !== undefined ? ` (${size})` : ""} en tab ${created.tabId}, sin foco`;
+}
+
+// ---- rename, focus ----
+
+async function rename(client: HerdrClient, args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
+	if (!args.label) throw HerdrToolsError.validation("herdr_layout rename", "falta label");
+	const { kind, id } = await singleTarget(args, "rename", snapshotOf);
+	const target = await client.renameTarget(kind, id, args.label);
+	return `${kind} ${target.id} renombrado${quoted(target.label ?? args.label)}`;
+}
+
+async function focus(client: HerdrClient, args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
+	const { kind, id } = await singleTarget(args, "focus", snapshotOf);
+	const target = await client.focusTarget(kind, id);
+	return `foco en ${kind} ${target.id}`;
+}
+
+// ---- errors: the server's reason plus the ids of the kind it did not find ----
+
+type Kind = "pane" | "tab" | "workspace";
+
+const NOT_FOUND: Record<string, Kind> = { pane_not_found: "pane", tab_not_found: "tab", workspace_not_found: "workspace" };
+
+/** A `*_not_found` from herdr gets the valid ids of the expected kind appended (the snapshot is best effort). */
+async function withValidIds(err: unknown, snapshotOf: () => Promise<SessionSnapshot>): Promise<unknown> {
+	if (!(err instanceof HerdrMethodError)) return err;
+	const kind = NOT_FOUND[err.code];
+	if (!kind) return err;
+	try {
+		return HerdrToolsError.validation("herdr_layout", `${err.method}: ${err.code} — ${err.herdrMessage}; ${describeKind(await snapshotOf(), kind)}`);
+	} catch {
+		return err;
+	}
+}
+
+/** The ids of one kind as `herdr_status` names them, with their label: `w1:t1 "1", w2:t1 "nyx"`. */
+function describeKind(snapshot: SessionSnapshot, kind: Kind): string {
+	const withLabel = (id: string, label: string | undefined) => (label ? `${id} "${label}"` : id);
+	if (kind === "pane") {
+		const agents = snapshot.agents.map((a) => `${a.name ?? a.pane_id} (${a.pane_id})`).join(", ");
+		return `paneles válidos: ${snapshot.panes.map((p) => p.pane_id).join(", ")}; agentes: ${agents}`;
+	}
+	if (kind === "tab") return `tabs válidos: ${snapshot.tabs.map((t) => withLabel(t.tab_id, t.label)).join(", ")}`;
+	return `workspaces válidos: ${snapshot.workspaces.map((w) => withLabel(w.workspace_id, w.label)).join(", ")}`;
+}

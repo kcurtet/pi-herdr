@@ -57,6 +57,7 @@ import { ASK_LINES, ASK_TIMEOUT_MAX_MS, ASK_TIMEOUT_MS, ask } from "./src/intent
 import { send } from "./src/intents/send.ts";
 import { openPanel } from "./src/intents/open.ts";
 import { runCommand } from "./src/intents/run.ts";
+import { layout } from "./src/intents/layout.ts";
 import { dispatch, type DispatchResult } from "./src/intents/dispatch.ts";
 import { readAgentOutput } from "./src/intents/read.ts";
 import { READ_DEFAULT_LINES } from "./src/readclean.ts";
@@ -201,6 +202,34 @@ const OpenParams = Type.Object(
 		direction: Type.Optional(Type.Union([Type.Literal("right"), Type.Literal("down")], { description: "Solo con topology pane (default right)." })),
 	},
 	{ $id: "HerdrOpenParams" },
+);
+
+const LayoutParams = Type.Object(
+	{
+		action: Type.Union(
+			[Type.Literal("move"), Type.Literal("swap"), Type.Literal("resize"), Type.Literal("zoom"), Type.Literal("split"), Type.Literal("rename"), Type.Literal("focus")],
+			{ description: "Qué hacer con el objetivo (un comando herdr por acción)." },
+		),
+		pane: Type.Optional(Type.String({ description: "Objetivo: pane_id (w1:p2) o nombre de agente (su pane) donde se espera un pane." })),
+		tab: Type.Optional(Type.String({ description: "Tab de destino del move (el pane entra como split en ese tab), o el tab de rename/focus (w1:t2)." })),
+		workspace: Type.Optional(Type.String({ description: "Workspace (w3) donde va el newTab del move, o el workspace de rename/focus." })),
+		newTab: Type.Optional(Type.Boolean({ description: "move: a un tab nuevo (en `workspace`, si no en la workspace del pane). Con `label` como su label." })),
+		targetPane: Type.Optional(
+			Type.String({ description: "move: junto a qué pane del tab de destino (requiere tab). swap: el otro pane de la pareja explícita (en vez de direction)." }),
+		),
+		direction: Type.Optional(
+			Type.Union(
+				[Type.Literal("left"), Type.Literal("right"), Type.Literal("up"), Type.Literal("down")],
+				{ description: "move/split: right|down (default right). swap/resize: left|right|up|down (obligatorio)." },
+			),
+		),
+		ratio: Type.Optional(Type.Number({ description: "move/split: tamaño del pane nuevo, entre 0 y 1 (default de herdr)." })),
+		amount: Type.Optional(Type.Number({ description: "resize: cuánto (default de herdr)." })),
+		mode: Type.Optional(Type.Union([Type.Literal("on"), Type.Literal("off"), Type.Literal("toggle")], { description: "zoom (default toggle)." })),
+		label: Type.Optional(Type.String({ description: "rename: el label nuevo (obligatorio). move + newTab: el label del tab nuevo." })),
+		cwd: Type.Optional(Type.String({ description: "split: cwd del pane nuevo (default: el del pane partido)." })),
+	},
+	{ $id: "HerdrLayoutParams" },
 );
 
 const RunParams = Type.Object(
@@ -546,6 +575,26 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			const result = await openPanel(client, params, { env, cwd, owned });
 			await rearmFeed();
 			return { content: [{ type: "text", text: result.text }], details: { workspaceId: result.workspaceId, tabId: result.tabId, paneId: result.paneId, topology: result.topology, label: result.label } };
+		},
+	});
+
+	pi.registerTool({
+		name: "herdr_layout",
+		label: "Herdr Layout",
+		description:
+			"Organiza herdr con UNA acción por llamada sobre los ids tal como los imprime herdr_status (pane w1:p2, tab w1:t2, workspace w1; un nombre de agente donde se espera un pane): " +
+			"move (a un `tab` como split, o a un `newTab` de una `workspace`; `targetPane` + `direction` + `ratio` dicen junto a qué pane y cómo), swap (con el vecino en `direction`, o con `targetPane`), " +
+			"resize (`direction`, `amount`), zoom (`mode` on|off|toggle), split (pane nuevo a la `direction` de `pane`), rename y focus (de un pane, un tab o una workspace). " +
+			"Un comando herdr por acción, respuesta de una línea con los ids resultantes (un move entre workspaces renumera el pane: la línea dice el nuevo y el anterior; " +
+			"si el move vacía un tab, herdr lo cierra y la línea lo dice). Un id de otro tipo o inexistente → el motivo del servidor más los ids válidos del tipo esperado. " +
+			"Nunca cierra, reinicia ni interrumpe nada (para cerrar, herdr_close); el zoom sí pone el foco en el pane (así funciona en herdr). Fuera de herdr: sin herdr.",
+		promptSnippet: "mover, intercambiar, redimensionar, zoom, partir, renombrar o enfocar paneles, tabs y workspaces de herdr",
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+		parameters: LayoutParams,
+		async execute(_id, params) {
+			const result = await layout(client, params, { env });
+			await rearmFeed();
+			return { content: [{ type: "text", text: result.text }], details: { action: result.action } };
 		},
 	});
 
