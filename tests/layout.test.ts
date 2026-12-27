@@ -143,6 +143,19 @@ describe("herdr_layout errors", () => {
 		await expect(layout(client, { action: "move", pane: "w1:p2", tab: "w1:t2" }, { env })).rejects.toThrow("herdr-tools: herdr pane.move: agent_busy — the pane's agent cannot move now");
 	});
 
+	it("a snapshot that fails while enriching a *_not_found keeps the server's reason: the bare error comes back, never masked by a second failure", async () => {
+		fake = await startFakeHerdr();
+		fake.on("pane.move", () => ({ error: { code: "pane_not_found", message: "source pane not found" } }));
+		fake.failOnce("session.snapshot", { code: "internal_error", message: "boom" });
+		const { client, env } = rig(fake);
+		const err = await layout(client, { action: "move", pane: "w9:p9", tab: "w1:t2" }, { env }).then(
+			() => undefined,
+			(e: Error) => e,
+		);
+		expect(err?.message).toBe("herdr-tools: herdr pane.move: pane_not_found — source pane not found");
+		expect(fake.requests.map((r) => r.method).filter((m) => m !== "ping")).toEqual(["pane.move", "session.snapshot"]);
+	});
+
 	it("outside herdr → sin herdr, before any command", async () => {
 		fake = await startFakeHerdr();
 		const { client } = rig(fake, { HERDR_ENV: undefined });

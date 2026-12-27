@@ -249,7 +249,11 @@ type Kind = "pane" | "tab" | "workspace";
 
 const NOT_FOUND: Record<string, Kind> = { pane_not_found: "pane", tab_not_found: "tab", workspace_not_found: "workspace" };
 
-/** A `*_not_found` from herdr gets the valid ids of the expected kind appended (the snapshot is best effort). */
+/**
+ * A `*_not_found` from herdr gets the valid ids of the expected kind appended. The snapshot is best effort on
+ * purpose: when it fails, the server's own reason comes back bare rather than being masked by a secondary
+ * failure (the human still learns which id herdr rejected; the list is a courtesy, not the diagnosis).
+ */
 async function withValidIds(err: unknown, snapshotOf: () => Promise<SessionSnapshot>): Promise<unknown> {
 	if (!(err instanceof HerdrMethodError)) return err;
 	const kind = NOT_FOUND[err.code];
