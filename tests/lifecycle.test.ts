@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
-import type { EventTransport } from "../src/transport/events.ts";
+import { socketEventTransport, type EventTransport } from "../src/transport/events.ts";
 import { createLifecycle, type DispatchLifecycle, type LifecycleNotification } from "../src/lifecycle/lifecycle.ts";
 import { gitRunner } from "../src/lifecycle/git.ts";
 import { type DispatchRecord, DispatchRegistry } from "../src/lifecycle/registry.ts";
@@ -46,7 +46,38 @@ interface HarnessOptions {
 }
 
 function harness(server: FakeHerdr, opts: HarnessOptions = {}): Harness {
-	const client = createClient({ env: { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath } });
+	/**
+	 * Every signal that will reach the feed — a change made to the fake, a handshake of a (re)subscription — is marked
+	 * with the invalidation count of that moment. The feed debounces: once the count passes the LAST mark, the timer that
+	 * signal started or joined has fired and nothing newer is pending — the feed is quiet. `settled()` waits for exactly
+	 * that: no fixed sleep.
+	 */
+	let invalidations = 0;
+	const marks: number[] = [];
+	const mark = () => void marks.push(invalidations);
+	const quiet = () => invalidations > (marks.at(-1) ?? 0);
+	const setStatus = server.setStatus;
+	server.setStatus = (paneId, status) => (mark(), setStatus(paneId, status));
+	const removePane = server.removePane;
+	server.removePane = (paneId) => (mark(), removePane(paneId));
+	const removeAgent = server.removeAgent;
+	server.removeAgent = (paneId) => (mark(), removeAgent(paneId));
+	const emitEvent = server.emitEvent;
+	server.emitEvent = (event, data, opts) => (mark(), emitEvent(event, data, opts));
+	const dropSubscriptions = server.dropSubscriptions;
+	server.dropSubscriptions = () => (mark(), dropSubscriptions());
+	const loseEvents = server.loseEvents;
+	server.loseEvents = () => (mark(), loseEvents());
+	const realEvents = socketEventTransport({ socketPath: server.socketPath });
+	const events: EventTransport = {
+		open(opts) {
+			const conn = realEvents.open(opts);
+			// The feed marks the handshake with its own `subscription_started` signal before this runs.
+			conn.started.then(mark, () => {});
+			return conn;
+		},
+	};
+	const client = createClient({ env: { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath }, events });
 	const registry = new DispatchRegistry();
 	const notes: LifecycleNotification[] = [];
 	const errors: unknown[] = [];
@@ -58,6 +89,7 @@ function harness(server: FakeHerdr, opts: HarnessOptions = {}): Harness {
 		client,
 		subscriptions: () => [...GLOBAL_SUBSCRIPTIONS, ...lifecycle.watchedPaneIds().map(statusSubscription)],
 		onInvalidate: () => {
+			invalidations++;
 			pending = lifecycle.invalidate();
 			return pending;
 		},
@@ -80,9 +112,9 @@ function harness(server: FakeHerdr, opts: HarnessOptions = {}): Harness {
 			}
 			return notes.slice(0, count);
 		},
-		/** Lets the debounced signal become a snapshot read, then awaits that read: no fixed sleep. */
+		/** Waits for the last signal's debounce to become a snapshot read, then awaits that read (and any it asked for): no fixed sleep. */
 		async settled() {
-			await new Promise((r) => setTimeout(r, 15)); // debounceMs is 10
+			await waitUntil(quiet, "the debounced signal to become a snapshot read");
 			while (pending) {
 				const current = pending;
 				pending = undefined;
@@ -479,10 +511,9 @@ describe("lifecycle: feed", () => {
 		const client = createClient({ env: { ...IN_HERDR }, transport: { request: async () => ({ type: "pong", version: "0.9.5", protocol: 22 }) }, events });
 		const feed = createInvalidationFeed({ client, subscriptions: () => GLOBAL_SUBSCRIPTIONS, onInvalidate: () => {}, reconnectDelaysMs: [5, 5] });
 		await expect(feed.start()).rejects.toThrow("ENOENT");
-		await new Promise((r) => setTimeout(r, 120));
-		expect(opens).toBe(3); // 1 + 2 retries
-		expect(feed.state).toBe("dead");
-		await new Promise((r) => setTimeout(r, 120));
+		await waitUntil(() => opens === 3, "the two retries"); // 1 + 2 retries
+		await waitUntil(() => feed.state === "dead", "dead once the attempts are spent");
+		await new Promise((r) => setTimeout(r, 30)); // 6× the backoff: a retry loop would have reopened by now
 		expect(opens).toBe(3); // still dead, nothing in a loop
 		await expect(feed.ensureRunning()).rejects.toThrow("ENOENT");
 		expect(opens).toBe(4);
@@ -499,7 +530,7 @@ describe("lifecycle: feed", () => {
 			},
 		};
 		const client = createClient({ env: { ...IN_HERDR }, transport: { request: async () => ({ type: "pong", version: "0.9.5", protocol: 22 }) }, events });
-		const feed = createInvalidationFeed({ client, subscriptions: () => GLOBAL_SUBSCRIPTIONS, onInvalidate: () => {}, reconnectDelaysMs: [5, 5], stableMs: 100 });
+		const feed = createInvalidationFeed({ client, subscriptions: () => GLOBAL_SUBSCRIPTIONS, onInvalidate: () => {}, reconnectDelaysMs: [5, 5], stableMs: 30 });
 		await feed.start();
 		expect(feed.state).toBe("subscribed");
 		// Every handshake succeeds but no subscription lasts: the attempts add up.
@@ -508,8 +539,8 @@ describe("lifecycle: feed", () => {
 			await waitUntil(() => conns.length === i + 2, `reconnect ${i + 1}`);
 		}
 		expect(feed.state).toBe("subscribed");
-		// The only way to get the two attempts back is to stay up for stableMs (100 ms here).
-		await new Promise((r) => setTimeout(r, 150));
+		// The only way to get the two attempts back is to stay up for stableMs (30 ms here): a little longer than that.
+		await new Promise((r) => setTimeout(r, 50));
 		for (let i = 2; i < 4; i++) {
 			conns.at(-1)!.kill();
 			await waitUntil(() => conns.length === i + 2, `reconnect ${i + 1}`);
@@ -566,7 +597,7 @@ describe("lifecycle: refresh cycle and feed error reporting", () => {
 		expect(errors.map((e) => (e as Error).message)).toEqual(["snapshot boom"]);
 		// handshake rejected: the re-read rejects too → reported, then the normal backoff applies
 		fake.dropSubscriptions();
-		await new Promise((r) => setTimeout(r, 150));
+		await waitUntil(() => errors.length >= 2 && feed.state === "subscribed", "the rejection reported again through the new subscription");
 		expect(errors.length).toBeGreaterThanOrEqual(2);
 		expect(feed.state).toBe("subscribed");
 	});
