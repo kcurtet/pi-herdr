@@ -12,13 +12,12 @@
  *   - then one `agent.get` (the authority) and a clean read: `answered` | `blocked`
  *     (it got blocked while waiting) | `timeout` (its state and last lines).
  *
- * At most ONE question in flight per receiver (memory): another to the same one,
- * by name or by pane_id, is an error at once.
+ * No «one question in flight per receiver» (dropped with #63, the mailbox as jobs): two questions to
+ * the same receiver are both accepted; herdr queues the second as steering behind the first.
  */
 import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
 import type { AgentStatus } from "../herdr-types.ts";
-import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
 import { lastCleanLines, rawWindowFor } from "../readclean.ts";
 import { WORKING_MARKER } from "./format.ts";
 import { QUESTION_FRAME_PREFIX, questionFrame } from "./identity.ts";
@@ -47,7 +46,6 @@ export interface AskArgs {
 export interface AskEnv {
 	/** This pi's environment: `HERDR_PANE_ID` is who asks. */
 	env: Record<string, string | undefined>;
-	lifecycle: DispatchLifecycle;
 }
 
 export interface AskResult {
@@ -64,9 +62,6 @@ export interface AskResult {
 	echoFound?: boolean;
 }
 
-/** Receivers with a question in flight, by pane. Memory only: a restart forgets them, like the queue. */
-const inFlight = new Set<string>();
-
 export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Promise<AskResult> {
 	// Spec §4: outside herdr every tool fails with `sin herdr`, before any other validation.
 	await client.ensureAvailable();
@@ -80,54 +75,46 @@ export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Prom
 	const receiver = resolveReceiver(snapshot, { to, tool: "herdr_ask", env: env.env });
 	const question = questionFrame(senderOf(snapshot, env.env, what), args.text.trim());
 	const { paneId, target } = { paneId: receiver.agent.pane_id, target: receiver.target };
-	if (inFlight.has(paneId)) throw HerdrToolsError.validation(what, `ya hay una pregunta en vuelo para ese receptor (${receiver.label}): espera su respuesta`);
-	inFlight.add(paneId);
-	try {
-		const before = await client.getAgent(target);
-		const shown = (): Promise<string> => lastLines(client, receiver, lines);
-		if (before.agent_status === "blocked") {
-			throw HerdrToolsError.validation(what, `está blocked (espera aprobación o input de un humano): no se pregunta ni se encola. Sus últimas líneas:\n${await shown()}`);
-		}
-		if (before.launch_pending === true || before.interactive_ready === false) {
-			throw HerdrToolsError.validation(what, "está arrancando (aún no acepta prompts): pregunta en unos segundos");
-		}
-		// What waited for this receiver goes first, in order: it is free now.
-		await env.lifecycle.deliverQueued(paneId);
-		// herdr's word when the wait ended without an answer (the deadline, or a receiver that never started).
-		let noAnswer: string | undefined;
-		try {
-			if (before.agent_status === "working") {
-				await client.promptAgent({ target, text: question });
-				await client.waitAgent({ target, until: ASK_UNTIL, timeoutMs });
-			} else {
-				await client.promptAgent({ target, text: question, wait: { until: ASK_UNTIL, timeoutMs } });
-			}
-		} catch (err) {
-			if (err instanceof HerdrMethodError && NO_ANSWER.has(err.code)) noAnswer = err.code;
-			else throw err;
-		}
-		// The authority after the wait: what herdr says now (a wait answer is never acted upon).
-		const state = await currentState(client, before.agent_status, target);
-		const last = await shown();
-		const base = { target, paneId, state, answer: last };
-		if (state === "blocked") {
-			return { ...base, outcome: "blocked", text: `${describeState(receiver, state)} está blocked — no respondió: espera aprobación o input de un humano en su pane. Sus últimas líneas:\n\n${last}` };
-		}
-		if (noAnswer !== undefined) {
-			return { ...base, outcome: "timeout", text: `${describeState(receiver, state)} no asentó en ${timeoutMs} ms (estado actual: ${state}). Sus últimas líneas:\n\n${last}\n\nLa pregunta sigue en su turno; no queda ninguna pregunta en vuelo.` };
-		}
-		const { answer, echoFound } = turnAfter(last, question);
-		// The echo missing, or nothing after it (seen live once: the read at `done` did not carry the answer yet): what
-		// follows is not sold as the answer — the previous turn at best, nothing at worst — and the text says so.
-		const head = !echoFound
-			? `⚠ ${describeState(receiver, state)}: sin eco de la pregunta en su lectura — lo que sigue puede ser el turno ANTERIOR, no la respuesta (el turno que la pregunta arrancó puede no haber asentado antes de esta lectura; compruébalo con herdr_read).`
-			: answer.trim() === ""
-				? `⚠ ${describeState(receiver, state)}: la pregunta está en su lectura pero no hay nada tras su eco — su turno puede no haber terminado de pintarse al leerlo: compruébalo con herdr_read o pregunta de nuevo.`
-				: `Respuesta de ${describeState(receiver, state)}:`;
-		return { ...base, outcome: "answered", answer, echoFound, text: answer.trim() === "" ? head : `${head}\n\n${answer}` };
-	} finally {
-		inFlight.delete(paneId);
+	const before = await client.getAgent(target);
+	const shown = (): Promise<string> => lastLines(client, receiver, lines);
+	if (before.agent_status === "blocked") {
+		throw HerdrToolsError.validation(what, `está blocked (espera aprobación o input de un humano): no se pregunta ni se encola. Sus últimas líneas:\n${await shown()}`);
 	}
+	if (before.launch_pending === true || before.interactive_ready === false) {
+		throw HerdrToolsError.validation(what, "está arrancando (aún no acepta prompts): pregunta en unos segundos");
+	}
+	// herdr's word when the wait ended without an answer (the deadline, or a receiver that never started).
+	let noAnswer: string | undefined;
+	try {
+		if (before.agent_status === "working") {
+			await client.promptAgent({ target, text: question });
+			await client.waitAgent({ target, until: ASK_UNTIL, timeoutMs });
+		} else {
+			await client.promptAgent({ target, text: question, wait: { until: ASK_UNTIL, timeoutMs } });
+		}
+	} catch (err) {
+		if (err instanceof HerdrMethodError && NO_ANSWER.has(err.code)) noAnswer = err.code;
+		else throw err;
+	}
+	// The authority after the wait: what herdr says now (a wait answer is never acted upon).
+	const state = await currentState(client, before.agent_status, target);
+	const last = await shown();
+	const base = { target, paneId, state, answer: last };
+	if (state === "blocked") {
+		return { ...base, outcome: "blocked", text: `${describeState(receiver, state)} está blocked — no respondió: espera aprobación o input de un humano en su pane. Sus últimas líneas:\n\n${last}` };
+	}
+	if (noAnswer !== undefined) {
+		return { ...base, outcome: "timeout", text: `${describeState(receiver, state)} no asentó en ${timeoutMs} ms (estado actual: ${state}). Sus últimas líneas:\n\n${last}\n\nLa pregunta sigue en su turno.` };
+	}
+	const { answer, echoFound } = turnAfter(last, question);
+	// The echo missing, or nothing after it (seen live once: the read at `done` did not carry the answer yet): what
+	// follows is not sold as the answer — the previous turn at best, nothing at worst — and the text says so.
+	const head = !echoFound
+		? `⚠ ${describeState(receiver, state)}: sin eco de la pregunta en su lectura — lo que sigue puede ser el turno ANTERIOR, no la respuesta (el turno que la pregunta arrancó puede no haber asentado antes de esta lectura; compruébalo con herdr_read).`
+		: answer.trim() === ""
+			? `⚠ ${describeState(receiver, state)}: la pregunta está en su lectura pero no hay nada tras su eco — su turno puede no haber terminado de pintarse al leerlo: compruébalo con herdr_read o pregunta de nuevo.`
+			: `Respuesta de ${describeState(receiver, state)}:`;
+	return { ...base, outcome: "answered", answer, echoFound, text: answer.trim() === "" ? head : `${head}\n\n${answer}` };
 }
 
 /** `lines` of the answer: integer ≥ 1 (0 would ask for no answer at all); omitted = ASK_LINES. */
