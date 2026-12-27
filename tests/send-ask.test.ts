@@ -3,7 +3,7 @@
  * trailer del encargo (§5.5). Contra el fake herdr, por intención (`send`, `ask`) y por ciclo de
  * vida (la cola por receptor y la gracia del interrupt viven en el lifecycle).
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -242,7 +242,7 @@ describe("herdr_send: cola por receptor", () => {
 		expect(r.lifecycle.watchedPaneIds()).toEqual(["w2:p1"]);
 		// The subscription was rebuilt WITHOUT the vanished pane and the fake accepted it (a stale pane gets the WHOLE request rejected: that killed the feed).
 		await r.settled();
-		expect(server.subscriptions.length).toBeGreaterThan(0);
+		await vi.waitFor(() => expect(server.subscriptions.length).toBeGreaterThan(0));
 		expect(server.subscriptions.flat().map((s) => s.pane_id)).not.toContain(d.paneId);
 		// The feed is ALIVE: a status change of another watched pane still reaches the lifecycle after the resubscription.
 		server.setStatus("w2:p1", "working");
@@ -271,7 +271,7 @@ describe("herdr_send: cola por receptor", () => {
 		expect(r.notes.map((n) => n.kind)).toEqual(["blocked", "dropped"]);
 		expect(r.lifecycle.watchedPaneIds()).toEqual(["w2:p2"]);
 		await r.settled();
-		expect(server.subscriptions.length).toBeGreaterThan(0);
+		await vi.waitFor(() => expect(server.subscriptions.length).toBeGreaterThan(0));
 		expect(server.subscriptions.flat().map((s) => s.pane_id)).not.toContain("w2:p1");
 		// The feed is ALIVE: a status change of the other watched pane still reaches the lifecycle after the resubscription.
 		server.setStatus("w2:p2", "working");
