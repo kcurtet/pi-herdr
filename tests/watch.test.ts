@@ -562,7 +562,7 @@ interface Registered {
 	name: string;
 	description: string;
 	parameters: { $id?: string; required?: string[]; properties: Record<string, unknown> };
-	execute: (id: string, params: Record<string, unknown>) => Promise<{ content: { type: string; text: string }[]; details: unknown }>;
+	execute: (id: string, params: Record<string, unknown>, signal?: unknown, onUpdate?: unknown, ctx?: unknown) => Promise<{ content: { type: string; text: string }[]; details: unknown }>;
 }
 interface Sent {
 	message: { customType: string; content: string; display?: boolean; details?: Record<string, unknown> };
@@ -624,85 +624,35 @@ async function afterRefresh(f: ReturnType<typeof fakePi>, server: FakeHerdr): Pr
 	await f.tools.get("herdr_status")!.execute("probe", { lines: 0 });
 }
 
-describe("extension glue: herdr_watch / herdr_unwatch", () => {
-	it("registers both tools with their schemas and model-facing descriptions", () => {
+describe("extension glue: herdr_watch (v2, #62) / herdr_unwatch", () => {
+	it("registers herdr_watch with the v2 schema — one target per call, no required — and herdr_unwatch as the v1 remnant", () => {
 		const f = fakePi();
 		extension(f.pi, { env: {}, ...AGENT });
 		const w = f.tools.get("herdr_watch")!;
-		expect(w.parameters).toMatchObject({ $id: "HerdrWatchParams", required: ["targets"] });
-		expect(Object.keys(w.parameters.properties).sort()).toEqual(["keep", "label", "targets"]);
-		expect(w.description).toMatch(/settled \(idle\|done\)/);
-		expect(w.description).toMatch(/Si ya está idle\|done no avisa nada hasta que trabaje y asienta\./);
+		expect(w.parameters).toMatchObject({ $id: "HerdrWatchParams" });
+		expect(w.parameters.required).toBeUndefined();
+		expect(Object.keys(w.parameters.properties).sort()).toEqual(["agent", "keep", "lines", "match", "pane", "regex"]);
+		expect(w.parameters.properties?.lines).toMatchObject({ minimum: 1, maximum: 12 });
+		expect(w.description).toMatch(/SETTLED <estado> <nombre> <panel> <seq>/);
+		expect(w.description).toMatch(/`IDLE <panel>`/);
+		expect(w.description).toMatch(/monitor_stop <taskId>/);
+		expect(w.description).toMatch(/Nunca mata, cierra ni interrumpe nada/);
 		const u = f.tools.get("herdr_unwatch")!;
 		expect(u.parameters).toMatchObject({ $id: "HerdrUnwatchParams" });
 		expect(u.parameters.required).toBeUndefined();
+		expect(u.description).toMatch(/resto del contrato v1 de herdr_watch/);
 	});
 
-	it("a watched agent's settle arrives as a turn-triggering message whose details name the watch", async () => {
-		fake = await startFakeHerdr();
-		const f = inHerdr(fake);
-		await f.emit("session_start");
-		const res = await f.tools.get("herdr_watch")!.execute("c1", { targets: ["beta"] });
-		expect(res.content[0]?.text).toBe("Vigilando pi nyx (beta, w2:p1)");
-		expect(res.details).toEqual({ watching: [{ label: "pi nyx", agent: "beta", paneId: "w2:p1", keep: false }], notFound: [] });
-		await until(() => fake!.subscriptions.flat().some((s) => s.pane_id === "w2:p1"), "the watched pane's status subscription");
-		fake.setStatus("w2:p1", "working");
-		await afterRefresh(f, fake);
-		expect(f.sent).toEqual([]);
-		fake.setStatus("w2:p1", "idle");
-		await until(() => f.sent.length === 1, "the settle message");
-		expect(f.sent[0]?.message).toEqual({
-			customType: DISPATCH_NOTE_TYPE,
-			content: "[pi nyx] settled (idle)\n\nlisto\nsin warnings",
-			display: true,
-			details: { watch: true, label: "pi nyx", agent: "beta", paneId: "w2:p1", kind: "settled", state: "idle", keep: false },
-		});
-		expect(f.sent[0]?.options).toEqual({ triggerTurn: true });
-	});
-
-	it("herdr_status marks the watched agents — `(vigilado)`, or `(vigilado, keep)` — and nothing else", async () => {
-		fake = await startFakeHerdr();
-		const f = inHerdr(fake);
-		await f.emit("session_start");
-		await f.tools.get("herdr_watch")!.execute("c1", { targets: ["beta"] });
-		await f.tools.get("herdr_watch")!.execute("c2", { targets: ["w2:p2"], keep: true });
-		const text = (await f.tools.get("herdr_status")!.execute("c3", { lines: 0 })).content[0]?.text ?? "";
-		expect(text).toContain("● beta pi w2:p1 idle ~/dev/nyx (vigilado)\n");
-		expect(text).toContain("● w2:p2 claude done ~/dev/nyx (vigilado, keep)"); // last line of the tree
-		expect(text).toContain('● alpha pi w1:p1 working ~/dev/pi-herdr "ticket #33"\n'); // not watched: no mark
-	});
-
-	it("session_shutdown releases the watches: nothing is closed, no message, and herdr_status no longer marks them", async () => {
-		fake = await startFakeHerdr();
-		const f = inHerdr(fake);
-		await f.emit("session_start");
-		await f.tools.get("herdr_watch")!.execute("c1", { targets: ["beta"], keep: true });
-		await f.emit("session_shutdown");
-		expect(closeRequests(fake)).toEqual([]);
-		expect(f.sent).toEqual([]);
-		const text = (await f.tools.get("herdr_status")!.execute("c2", { lines: 0 })).content[0]?.text ?? "";
-		expect(text).toContain("● beta pi w2:p1 idle ~/dev/nyx\n");
-		expect(text).not.toContain("vigilado");
-	});
-
-
-	it("herdr_unwatch → herdr_status no longer marks the agent (AC: aparecen como no vigilados)", async () => {
-		fake = await startFakeHerdr();
-		const f = inHerdr(fake);
-		await f.emit("session_start");
-		await f.tools.get("herdr_watch")!.execute("c1", { targets: ["beta"] });
-		const status = async () => (await f.tools.get("herdr_status")!.execute("s", { lines: 0 })).content[0]?.text ?? "";
-		expect(await status()).toContain("● beta pi w2:p1 idle ~/dev/nyx (vigilado)\n");
-		expect((await f.tools.get("herdr_unwatch")!.execute("c2", { targets: ["beta"] })).content[0]?.text).toBe("Sin vigilar: pi nyx (beta, w2:p1)");
-		expect(await status()).toContain("● beta pi w2:p1 idle ~/dev/nyx\n");
-	});
+	// The v2 behaviour through the registered tool lives in tests/watch-job-tool.test.ts; the v1 `watch()` intent above stays tested directly until the contract ticket removes it.
 });
 
 describe("extension glue: sin herdr", () => {
 	it("herdr_watch and herdr_unwatch fail with the clear `sin herdr` error like every tool (spec §4)", async () => {
 		const f = fakePi();
 		extension(f.pi, { env: { HOME: "/home/kx" }, ...AGENT });
-		await expect(f.tools.get("herdr_watch")!.execute("c1", { targets: ["alpha"] })).rejects.toThrow(/^herdr-tools: sin herdr \(HERDR_ENV ausente\)$/);
+		// pi-monitor absent too: the `sin herdr` error wins over its one-liner.
+		const ctx = { tools: [], executeTool: async () => ({ isError: false }) };
+		await expect(f.tools.get("herdr_watch")!.execute("c1", { agent: "alpha" }, undefined, undefined, ctx)).rejects.toThrow(/^herdr-tools: sin herdr \(HERDR_ENV ausente\)$/);
 		await expect(f.tools.get("herdr_unwatch")!.execute("c2", {})).rejects.toThrow(/^herdr-tools: sin herdr \(HERDR_ENV ausente\)$/);
 	});
 });

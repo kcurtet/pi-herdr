@@ -54,8 +54,8 @@ herdr-tools: sin herdr (<reason>)                HERDR_ENV ausente · HERDR_SOCK
 | `herdr_close` | Close what this session created (anything with `force`) | `targets: string[]`, `force?` | one line per target | never throws per target; own pane is refused |
 | `herdr_send` | Leave a message to another agent, no wait | `to`, `text`, `interrupt?` | `delivered` / `queued` + notes | empty `to`/`text`; unknown receiver; own pane |
 | `herdr_ask` | Ask another agent and get its answer | `to`, `text`, `timeoutMs?` (120000), `lines?` (40) | the answer, or `blocked` / `timeout` (not errors) | receiver already blocked; a second question in flight |
-| `herdr_watch` | Get the events of an agent this session did **not** dispatch | `targets`, `keep?`, `label?` | `Vigilando <label> (<name>, <pane>)` | a target of this session (own dispatch / own pane) |
-| `herdr_unwatch` | Stop watching | `targets?` (all when omitted) | one line per target | an explicitly empty list |
+| `herdr_watch` | Non-blocking subscription on **one** agent or pane, delivered by pi-monitor's job notifier | `agent` \| `pane`, `keep?`, `match?` \| `regex?`, `lines?` | `Vigilando a beta (w2:p1) — job <taskId>`, then a message: `SETTLED …` / `IDLE …` / `DONE …` / `MATCH …` / `GONE` | a target that does not exist; own pane; `keep` with `match`/`regex`; `match`/`regex` on an agent |
+| `herdr_unwatch` | Stop a v1 in-process watch (the `(vigilado)` marks); v2 jobs stop with `monitor_stop` | `targets?` (all when omitted) | one line per target | an explicitly empty list |
 
 Read-only tools (`herdr_status`, `herdr_read`, `herdr_watch`, `herdr_unwatch`) carry `readOnlyHint`; `herdr_close` carries `destructiveHint`. Each result also carries a `details` object with the ids and outcomes (e.g. `herdr_dispatch` → `{agent, taskId, paneId, tabId, workspaceId, keepOpen, initialBlocked, worktree?, setupNote?}`; `herdr_ask` → `{to, outcome, target, paneId, state, answer, echoFound?}`) for whoever reads them programmatically.
 
@@ -83,7 +83,7 @@ workspace w2 "nyx" · 1 tab · 2 paneles · idle
 - States: `idle | working | blocked | done | unknown`. `done` = finished and not yet seen; it is not collapsed into `idle`.
 - `lines: 0` = the tree only. A **working** agent is read through its visible screen (herdr refuses its history with `agent_not_idle`), marked `(agente working — pantalla visible)`.
 - `scope` = workspace_id, tab_id, pane_id or agent name: that branch only, with the agent's details (`focused`, `interactive_ready`, `state_change_seq`, `state_labels`, session, terminal title).
-- Marks: `(vigilado)` / `(vigilado, keep)` for `herdr_watch` targets; `(abierto por esta sesión)` / `(run de esta sesión)` for bare panes `herdr_open` / `herdr_run` created.
+- Marks: `(vigilado)` / `(vigilado, keep)` for the v1 in-process watch targets (a v2 `herdr_watch` job leaves no mark — its identity is the `monitor` `taskId`); `(abierto por esta sesión)` / `(run de esta sesión)` for bare panes `herdr_open` / `herdr_run` created.
 - Unknown scope: `herdr-tools: herdr_status scope "x" — no existe; workspaces: …; tabs: …; agentes: …`.
 
 ### `herdr_read({ target, lines?, source? })`
@@ -318,17 +318,20 @@ herdr-tools: herdr_layout — pane.move: workspace_not_found — workspace w9Z: 
 
 Verified live on herdr 0.9.5: a move to a tab always splits inside it (right unless told otherwise, beside `targetPane` when given); a cross-workspace move renumbers the pane; a tab left empty by a move is closed by herdr and the line says so; a zoom `toggle` on a tab with a single pane is **not** an error — herdr answers `changed: true` with the pane simply focused and unzoomed, and the line reads `pane w6V:p1 zoom off · foco en el pane`. The behaviour on a **blocked** agent (every action works on its pane, nothing closes, stops or interrupts) is proven by the fake-server tests only: pi never reports `blocked`, so it was not verified live. See [Organizing herdr](#organizing-herdr).
 
-### `herdr_watch({ targets, keep?, label? })` / `herdr_unwatch({ targets? })`
+### `herdr_watch({ agent | pane, keep?, match? | regex?, lines? })` / `herdr_unwatch({ targets? })`
 
-Get the events of agents this session did **not** dispatch (opened by hand, by another pi, by another tool) — the same notifications as a dispatch (`settled (idle|done)` with the clean output, `blocked` with its last lines, `gone`), addressed by a label — **without anything ever being closed**.
+A non-blocking subscription on **one** agent or **one** pane, delivered by pi-monitor's job notifier (the `monitor` tool — `pi install git:github.com/kcurtet/pi-monitor`): the call returns at once with the job's `taskId`, and the notice arrives as a message that triggers your turn. Nothing is ever killed, closed or interrupted; the job has no timeout — it ends with `monitor_stop <taskId>` or its 7-day TTL.
 
-- `keep` (default `false`): the watch ends with the first settle; `true`: every settle notifies (`(keep: sigue vigilado — recibirás cada settle; herdr_unwatch para dejar de vigilar)`).
-- `label`: the name of its notices; default `<kind> <basename(cwd)>` (e.g. `pi nyx`). An explicit label naming several targets is an error; a default label shared by two targets of one call is disambiguated in the header (`<label> (<agent>|<pane>)`).
-- Targets that do not exist are named in the response with what is available; the found ones are watched all the same. A target of this session (one of your dispatches — you already get its events — or your own pane) refuses the whole call.
-- An agent already `working` notifies when it settles; one already `blocked` notifies at once; one already `idle|done` says nothing until it works and settles.
-- `Vigilando pi nyx (beta, w2:p1)`, `Vigilando pi nyx (w2:p2), keep`.
+- `agent` (name or pane id as `herdr_status` prints them), one shot: already `idle|done|blocked` → `IDLE <name> <state>` at once (a settle is never fabricated); `working` → `SETTLED <state> <name> <pane> <completion_seq>` + its last clean lines when it settles (`blocked` counts as a settle; its last field is `-` when herdr gives no `completion_seq`, as with `blocked`: `SETTLED blocked <name> <pane> -`). With `keep: true` it waits for the next turn whatever the state and notifies on **every** settle.
+- `pane` (a pane with a shell, agent or not — for an agent pane prefer `agent`), the default predicate «its command ended»: polls `pane process-info` every 2 s until the shell is the foreground again → `DONE <pane>` + the last clean lines; already at the prompt → `IDLE <pane>` at once; with `keep: true`, after each `DONE` it waits again. **Known limit**: a command that never forks (a builtin loop, `source`, `read`) keeps the shell in the foreground — it reads as `IDLE`/`DONE` while it runs; use `match`/`regex` for those.
+- `match` / `regex` (pane only, mutually exclusive, no `keep`): `pane wait-output` with `herdr_run`'s `waitOutput` semantics (the typed command line is output too — anchor with `^…$`) → `MATCH <pane> <line>` + the last lines. For another line, call again.
+- `lines` (default 10, max 12): the clean lines the notice carries after the protocol line (the notice budget).
+- Exactly one target per call. **A target that does not exist at call time is refused at once** with what exists (agents and bare panes) and nothing is started; `GONE` is only for a target that vanishes after the job started. Your own pane is refused.
+- **`keep` with `match`/`regex` is refused**: «`keep` es para el predicado "command ended"; para `match`/`regex`, llama sin `keep` y vuelve a llamar cuando quieras otra línea» — `wait-output` has no cursor, a second wait would match the same line again.
+- Without pi-monitor loaded nothing is started: one line with the install line and the pure-CLI recipe (`herdr agent wait <name> --until idle --until done --until blocked`, then `herdr_read`; for a pane, `herdr pane process-info --pane <id>` polled until the foreground is the shell, or `herdr pane wait-output <id> --match <text>`).
+- Result: `Vigilando a beta (w2:p1) — job mon-3. …`; `details` = `{ taskId, description, logs, target, paneId, name?, keep }` (the `monitor` job's identity and log files).
 
-`herdr_unwatch` ends watches by name or pane_id, or all of them when `targets` is omitted (`Sin vigilar: pi nyx (beta, w2:p1)`, `beta no era vigilado`, `No hay vigilados.`). An explicitly empty list is an error, so a slip cannot drop every watch. Watches are memory only: a resumed session does not get them back.
+`herdr_unwatch` is the remnant of the v1 in-process watch (the one `herdr_status` marks `(vigilado)`): by name or pane_id, or all when `targets` is omitted. A v2 job is stopped with `monitor_stop <taskId>`. It closes nothing.
 
 ## Lifecycle and events
 
