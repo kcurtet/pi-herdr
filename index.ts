@@ -282,14 +282,6 @@ const LaunchParams = Type.Object(
 	{ $id: "HerdrLaunchParams" },
 );
 
-/**
- * `herdr_delegate` (#60; spec D3/D4): one-shot delegation in a batch. Every launch param at the top level
- * is the default of each item; an item overrides what it wants. `keep` and `timeoutMinutes` belong to the
- * next ticket (#61): they are left out on purpose. The task is required per item (checked in the handler,
- * so one bad item does not stop the others). `name` is per item only: as a
- * default it could only collide (every item would want the same name), and the handler drops it if a model
- * sends it at the top level anyway.
- */
 /** The launch params an item may carry, or the whole batch as defaults: `AGENT_PARAMS` without its own task fields — and without `name`, which is per item only (it could only collide as a default). */
 const DELEGATE_FIELDS = {
 	kind: AGENT_PARAMS.kind,
@@ -306,6 +298,14 @@ const DELEGATE_FIELDS = {
 
 const DelegateItemParams = Type.Object({ ...AGENT_PARAMS, ...DELEGATE_FIELDS, name: LaunchParams.properties.name }, { $id: "HerdrDelegateItemParams" });
 
+/**
+ * `herdr_delegate` (#60; spec D3/D4): one-shot delegation in a batch. Every launch param at the top level
+ * is the default of each item; an item overrides what it wants. `keep` and `timeoutMinutes` belong to the
+ * next ticket (#61): they are left out on purpose. The task is required per item (checked in the handler,
+ * so one bad item does not stop the others). `name` is per item only: as a
+ * default it could only collide (every item would want the same name), and the handler drops it if a model
+ * sends it at the top level anyway.
+ */
 const DelegateParams = Type.Object(
 	{
 		...DELEGATE_FIELDS,
@@ -722,7 +722,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		name: "herdr_delegate",
 		label: "Herdr Delegate",
 		description:
-			"Encargos de una sola vez, en lote: por cada item lanza un agente (como herdr_launch, SIN enviar nada) y arranca su job de asentamiento con la tool `monitor` de pi-monitor — el job es el único que envía el encargo (D3), espera a que asiente, imprime el protocolo (SETTLED <estado> <nombre> <panel> <tab> <seq>, sus últimas líneas limpias, CLOSED <tab>) y cierra la tab. " +
+			"Encargos de una sola vez, en lote: por cada item lanza un agente (como herdr_launch, SIN enviar nada) y arranca su job de asentamiento con la tool `monitor` de pi-monitor — el job es el único que envía el encargo (D3), espera a que asiente, imprime el protocolo (SETTLED <estado> <nombre> <panel> <tab> <seq>, sus últimas líneas limpias, CLOSED <tab | panel>) y cierra lo que lanzó: la tab, o solo el panel cuando fue un split del tuyo. " +
 			"Los items van en orden, uno cada vez e independientes: un item que falla se deshace solo (rollback de herdr_launch) y no detiene a los demás. Devuelve una entrada por item: { index, name, paneId, tabId, taskId } o { index, error }; el aviso de cada job llega como mensaje cuando asienta, no dentro de esta llamada (R-60e). " +
 			"Sin pi-monitor cargado no se lanza nada: cada entrada trae la línea de instalación y la receta (README). Requiere la extensión pi-monitor (pi install git:github.com/kcurtet/pi-monitor).",
 		promptSnippet: "delegar encargos de una vez a varios agentes y recibir su salida al asentar (lote, en orden)",
