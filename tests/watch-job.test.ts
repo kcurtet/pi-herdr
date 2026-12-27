@@ -7,16 +7,39 @@ import { rawWindowFor } from "../src/readclean.ts";
 import { agentWatchJob, paneWatchJob, type WatchJob } from "../src/jobs/watch.ts";
 import { EXIT_FAILED, EXIT_GONE } from "../src/jobs/protocol.ts";
 
+/** `true` while a process with that pid exists (a survived wait), `false` once it is gone (reaped). */
+function alive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 const tmpDirs: string[] = [];
 afterEach(() => {
-	for (const d of tmpDirs.splice(0)) rmSync(d, { recursive: true, force: true });
+	// A wait the job failed to kill (a leaking job) never outlives its test: killed here, after the assertion saw it.
+	for (const d of tmpDirs.splice(0)) {
+		const pids = join(d, "wait-pids");
+		if (existsSync(pids)) for (const p of readFileSync(pids, "utf8").split("\n").map((s) => Number(s)).filter((n) => Number.isInteger(n) && n > 0)) {
+			try {
+				process.kill(p, "SIGKILL");
+			} catch {
+				/* already gone */
+			}
+		}
+		rmSync(d, { recursive: true, force: true });
+	}
 });
 
 /**
  * A fake `herdr` on the PATH (sh) for the watch jobs: every call is logged; the agent's state and the
  * pane's foreground live in files the test flips (`setState`, `setFg`), and the fake's `wait` /
- * `wait-output` poll those files (bounded, so a job that never ends cannot hang the suite) — the
- * handshakes of jobs.test.ts, no sleeps in the tests.
+ * `wait-output` poll those files (bounded, so a job that never ends cannot hang the suite; `FAKE_BOUND`
+ * lifts the bound, `FAKE_WO_HOLD` makes `wait-output` not notice a closed pane — as the real herdr, which
+ * never exits on a vanished target) — the handshakes of jobs.test.ts, no sleeps in the tests. Every `wait`
+ * and `wait-output` writes its pid to `wait-pids`: a test asserts that the job's kill reached that process.
  */
 function fakeHerdr(): {
 	bin: string;
@@ -25,6 +48,8 @@ function fakeHerdr(): {
 	setFg(fg: string): void;
 	matches(line: string): void;
 	gone(): void;
+	/** The pids of the fake's `agent wait` / `pane wait-output` calls so far. */
+	waitPids(): number[];
 	/** The calls logged so far. */
 	calls(): string[];
 	/** Resolves when the fake has logged `count` calls starting with `prefix` (bounded). */
@@ -57,8 +82,9 @@ function fakeHerdr(): {
 			'    if [ -f "$FAKE_GONE" ]; then echo \'{"error":{"code":"agent_not_found","message":"agent target gone"}}\' >&2; exit 1; fi',
 			'    agent_envelope get; exit 0;;',
 			'  "agent wait")',
+			'    echo $$ >> "$FAKE_WAIT_PIDS"',
 			'    untils "$@" > "$FAKE_UNTILS"; i=0',
-			'    until grep -qx "$(state)" "$FAKE_UNTILS" 2>/dev/null || [ "$i" -ge 500 ]; do sleep 0.01; i=$((i + 1)); done',
+			'    until grep -qx "$(state)" "$FAKE_UNTILS" 2>/dev/null || [ "$i" -ge "${FAKE_BOUND:-500}" ]; do sleep 0.01; i=$((i + 1)); done',
 			'    if ! grep -qx "$(state)" "$FAKE_UNTILS" 2>/dev/null; then echo \'{"error":{"code":"timeout","message":"test bound"}}\' >&2; exit 1; fi',
 			'    agent_envelope wait; exit 0;;',
 			'  "agent read")',
@@ -77,8 +103,11 @@ function fakeHerdr(): {
 			'    esac',
 			'    printf \'{"id":"cli:pane:process_info","result":{"process_info":%s,"type":"pane_process_info"}}\\n\' "$info"; exit 0;;',
 			'  "pane wait-output")',
-			'    if [ "$(cat "$FAKE_FG" 2>/dev/null)" = gone ]; then echo \'{"error":{"code":"pane_not_found","message":"pane w9:p3 not found"}}\' >&2; exit 1; fi',
-			'    i=0; until [ -f "$FAKE_MATCH" ] || [ "$(cat "$FAKE_FG" 2>/dev/null)" = gone ] || [ "$i" -ge "${FAKE_BOUND:-500}" ]; do sleep 0.01; i=$((i + 1)); done',
+			'    hold=${FAKE_WO_HOLD:-0}',
+			// held: the wait does not notice the closed pane (as the real herdr on a vanished target) — only the job's kill can end it
+			'    if [ "$hold" != 1 ] && [ "$(cat "$FAKE_FG" 2>/dev/null)" = gone ]; then echo \'{"error":{"code":"pane_not_found","message":"pane w9:p3 not found"}}\' >&2; exit 1; fi',
+			'    echo $$ >> "$FAKE_WAIT_PIDS"',
+			'    i=0; until [ "$hold" != 1 ] && [ "$(cat "$FAKE_FG" 2>/dev/null)" = gone ] || [ -f "$FAKE_MATCH" ] || [ "$i" -ge "${FAKE_BOUND:-500}" ]; do sleep 0.01; i=$((i + 1)); done',
 			'    if [ ! -f "$FAKE_MATCH" ]; then echo \'{"error":{"code":"timeout","message":"test bound"}}\' >&2; exit 1; fi',
 			'    printf \'{"id":"cli:pane:wait-output","result":{"matched_line":"%s","pane_id":"w9:p3","read":{"format":"text","pane_id":"w9:p3","text":"x"},"revision":0,"type":"output_matched"}}\\n\' "$(cat "$FAKE_MATCH")"; exit 0;;',
 			'  "pane read")',
@@ -90,7 +119,7 @@ function fakeHerdr(): {
 		].join("\n"),
 	);
 	chmodSync(bin, 0o755);
-	const env_ = { ...env, FAKE_UNTILS: join(dir, "untils"), FAKE_SETTLED: join(dir, "settled"), PATH: `${dir}:${process.env.PATH ?? ""}`, HOME: process.env.HOME ?? "" };
+	const env_ = { ...env, FAKE_UNTILS: join(dir, "untils"), FAKE_SETTLED: join(dir, "settled"), FAKE_WAIT_PIDS: join(dir, "wait-pids"), PATH: `${dir}:${process.env.PATH ?? ""}`, HOME: process.env.HOME ?? "" };
 	const calls = (): string[] => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : []);
 	return {
 		bin,
@@ -104,6 +133,10 @@ function fakeHerdr(): {
 		setFg: (f) => writeFileSync(fg, f),
 		matches: (line) => writeFileSync(match, line),
 		gone: () => writeFileSync(gone, ""),
+		waitPids: () => {
+			const f = join(dir, "wait-pids");
+			return existsSync(f) ? readFileSync(f, "utf8").split("\n").map((s) => Number(s)).filter((n) => Number.isInteger(n) && n > 0) : [];
+		},
 		untilCalled: async (prefix, count = 1) => {
 			const seen = () => calls().filter((c) => c.startsWith(prefix)).length;
 			for (let i = 0; i < 1000 && seen() < count; i++) await new Promise((r) => setTimeout(r, 10));
@@ -229,6 +262,22 @@ describe("agent watch, one-shot", () => {
 		await h.waitLine("GONE t-1 w9:p3");
 		await h.exit();
 		expect(h.child.exitCode).toBe(EXIT_GONE);
+	});
+
+	it("the agent vanishes under a wait that never ends by itself (as the real herdr) → the kill reaches the wait: no fake `agent wait` survives GONE", async () => {
+		const fake = fakeHerdr();
+		const h = start(fake, agent(), { FAKE_BOUND: "1000000000" });
+		await fake.untilCalled("agent wait");
+		await fake.untilCalled("agent get");
+		const pid = fake.waitPids()[0];
+		expect(pid).toBeGreaterThan(0);
+		expect(alive(pid)).toBe(true);
+		fake.gone();
+		await h.waitLine("GONE t-1 w9:p3");
+		await h.exit();
+		expect(h.child.exitCode).toBe(EXIT_GONE);
+		// the process the job killed is the herdr call itself, not a wrapper around it (an orphaned wait lives forever)
+		expect(alive(pid)).toBe(false);
 	});
 
 	it("already gone at start → GONE t-1 w9:p3, exit 3", () => {
@@ -412,6 +461,21 @@ describe("pane watch: match / regex", () => {
 		await h.exit();
 		expect(h.out).not.toContain("FAILED");
 		expect(h.child.exitCode).toBe(EXIT_GONE);
+	});
+
+	it("the pane is closed under a wait-output that never notices it (as the real herdr) → the kill reaches the wait: no fake `pane wait-output` survives GONE", async () => {
+		const fake = fakeHerdr();
+		const h = start(fake, pane({ match: { type: "substring", value: "FIN" } }), { FAKE_BOUND: "1000000000", FAKE_WO_HOLD: "1" });
+		await fake.untilCalled("pane wait-output");
+		const pid = fake.waitPids()[0];
+		expect(pid).toBeGreaterThan(0);
+		expect(alive(pid)).toBe(true);
+		fake.setFg("gone");
+		await h.waitLine("GONE w9:p3");
+		await h.exit();
+		expect(h.out).not.toContain("FAILED");
+		expect(h.child.exitCode).toBe(EXIT_GONE);
+		expect(alive(pid)).toBe(false);
 	});
 
 	it("a wait that fails while the pane is still there → FAILED w9:p3 — <step> (exit N): <code>, exit 4", async () => {

@@ -78,25 +78,26 @@ interface Watchdog {
 	step: string;
 }
 
-/** A backgrounded command under the watchdog: while it runs, `probe` (a herdr call whose stderr says not-found) must keep silent; else the command is killed and the job is `GONE`. Leaves the command's output in $out and its exit code in $code. */
+/** A backgrounded herdr call under the watchdog: while it runs, `probe` (a herdr call whose stderr says not-found) must keep silent; else the call is killed and the job is `GONE`. Leaves the call's output in $out and its exit code in $code. */
 function watchdog(w: Watchdog): string[] {
 	const { herdr, probe, notFound, gone, sleep } = w;
 	return [
 		'while kill -0 "$pid" 2>/dev/null; do',
 		`  if ${herdr} ${probe} 2>&1 >/dev/null | grep -q '"code":"${notFound}"'; then`,
-		// A command that ended by itself (its exit is in the file) is not a gone target.
-		'    if grep -q \'^exit:\' "$out" 2>/dev/null; then break; fi',
+		// A call that ended by itself in this instant (already reaped: kill -0 fails) is not a gone target.
+		'    kill -0 "$pid" 2>/dev/null || break',
+		// $pid is the herdr call itself (backgrounded directly, never under a subshell): the kill reaches it. An orphaned `wait` on a vanished target never exits by itself.
 		'    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null',
 		`    echo '${gone}'; exit ${EXIT_GONE}`,
 		"  fi",
 		`  sleep ${sleep}`,
 		"done",
-		'wait "$pid" 2>/dev/null',
-		`code=$(sed -n 's/^exit://p' "$out" | tail -n 1); code=\${code:-1}`,
+		// The call's own exit code (a wait that ended by itself right as the target vanished fails with it: timeout, a broken pipe).
+		'wait "$pid" 2>/dev/null; code=$?',
 		'if [ "$code" -ne 0 ]; then',
-		// A wait that ended by itself right as the target vanished fails with its own code (timeout, a broken pipe): the target is asked once more before FAILED.
+		// The target is asked once more before FAILED.
 		`  if grep -q '"code":"${notFound}"' "$out" || ${herdr} ${probe} 2>&1 >/dev/null | grep -q '"code":"${notFound}"'; then echo '${gone}'; exit ${EXIT_GONE}; fi`,
-		`  fail "${w.step} (exit $code)" "$(sed '$d' "$out")"`,
+		`  fail "${w.step} (exit $code)" "$(cat "$out")"`,
 		"fi",
 	];
 }
@@ -119,9 +120,9 @@ export function agentWatchJob(input: AgentWatchInput): WatchJob {
 		// The trap covers every exit this shell sees; a SIGKILL (pi-monitor's stop, its TTL) cannot run it: that file stays for the OS's tmp cleaner.
 		`trap 'rm -f "$out"' EXIT`,
 		...failFn(target),
-		// `agent wait` with the --until values $@, under the watchdog: the agent's envelope in $out when it returns.
+		// `agent wait` with the --until values $@, under the watchdog: the agent's envelope in $out when it returns. Backgrounded directly, so that the watchdog's kill is the herdr call's.
 		`wait_agent() {`,
-		`  ( ${herdr} agent wait ${pane} "$@"; echo "exit:$?" >>"$out" ) >"$out" 2>&1 &`,
+		`  ${herdr} agent wait ${pane} "$@" >"$out" 2>&1 &`,
 		'  pid=$!',
 		...watchdog({ herdr, probe: `agent get ${pane}`, notFound: "agent_not_found", gone: `GONE ${target}`, sleep, step: "agent wait" }).map((l) => `  ${l}`),
 		"}",
@@ -203,8 +204,8 @@ export function paneWatchJob(input: PaneWatchInput): WatchJob {
 	const match = input.match;
 	const body = match
 		? [
-				// `pane wait-output` as herdr_run's waitOutput, under the watchdog: a pane closed while it waits is GONE, never a hang.
-				`  ( ${herdr} pane wait-output ${pane} ${match.type === "regex" ? "--regex" : "--match"} ${shellQuote(match.value)} --source recent --lines ${WAIT_OUTPUT_LINES}; echo "exit:$?" >>"$out" ) >"$out" 2>&1 &`,
+				// `pane wait-output` as herdr_run's waitOutput, under the watchdog (backgrounded directly: its kill reaches the call): a pane closed while it waits is GONE, never a hang.
+				`  ${herdr} pane wait-output ${pane} ${match.type === "regex" ? "--regex" : "--match"} ${shellQuote(match.value)} --source recent --lines ${WAIT_OUTPUT_LINES} >"$out" 2>&1 &`,
 				"  pid=$!",
 				...watchdog({ herdr, probe: processInfo, notFound: "pane_not_found", gone: `GONE ${pane}`, sleep, step: "pane wait-output" }),
 				`  ${MATCHED_LINE}`,
