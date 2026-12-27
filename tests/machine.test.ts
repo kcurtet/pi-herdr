@@ -97,11 +97,18 @@ describe("machine transport", () => {
 	});
 
 	it("a method error on stderr (exit 1) is a HerdrMethodError and is not retried", async () => {
-		const t = (fakeCli([{ args: [...REMOTE, "agent", "get"], exitCode: 1, stderr: '{"error":{"code":"agent_not_found","message":"agent target nobody not found"},"id":"cli:agent:get"}\n' }]), transport());
-		const err = await t.request("agent.get", { target: "nobody" }).catch((e: unknown) => e);
+		const t = (fakeCli([{ args: [...REMOTE, "pane", "read"], exitCode: 1, stderr: '{"error":{"code":"pane_not_found","message":"pane w4T:p9 not found"},"id":"cli:pane:read"}\n' }]), transport());
+		const err = await t.request("pane.read", { pane_id: "w4T:p9", lines: 7 }).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrMethodError);
-		expect(message(err)).toBe("herdr-tools: herdr agent.get: agent_not_found — agent target nobody not found");
-		expect(cli!.invocations()).toEqual([[...REMOTE, "agent", "get", "nobody"]]);
+		expect(message(err)).toBe("herdr-tools: herdr pane.read: pane_not_found — pane w4T:p9 not found");
+		expect(cli!.invocations()).toEqual([[...REMOTE, "pane", "read", "w4T:p9", "--source", "recent-unwrapped", "--lines", "7", "--format", "text"]]);
+	});
+
+	it("a wire reason with an escaped quote inside is read to its real closing quote", async () => {
+		const t = (fakeCli([{ args: [...REMOTE, "api", "snapshot"], exitCode: 1, stderr: 'Error: Custom { kind: Other, error: "ssh: \\"connect to host\\" failed: No route to host" }\n' }]), transport());
+		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(MachineUnreachableError);
+		expect(message(err)).toBe('herdr-tools: machine panther (panther-wifi) inaccesible — ssh: \\"connect to host\\" failed: No route to host');
 	});
 
 	it("herdr's own unknown-machine error (exit 2) is a validation error", async () => {

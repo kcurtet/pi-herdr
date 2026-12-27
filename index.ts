@@ -475,7 +475,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Sin scope = todo; con scope (workspace_id / tab_id / pane_id / nombre) = solo esa rama con el detalle del agente. " +
 			`lines = líneas por agente (default ${STATUS_DEFAULT_LINES}, 0 = ninguna). Lee como máximo ${STATUS_MAX_AGENT_READS} agentes por llamada: usa scope si hay más. ` +
 			"Un agente working se lee por su pantalla visible, marcado con '(agente working — pantalla visible)'. " +
-			`machine: el árbol de esa máquina guardada, con este mismo renderer y límites (D12). Sin machine, el árbol local termina con una línea \`máquinas guardadas: label (target, enabled|disabled)\` (de \`herdr machine list\`, sin sondearlas).`,
+			`machine: el árbol de esa máquina guardada, con este mismo renderer y límites y paths absolutos (D13, D15). Sin machine, el árbol local termina con una línea \`máquinas guardadas: label (target, enabled|disabled)\` (D12; de \`herdr machine list\`, sin sondearlas).`,
 		promptSnippet: "ver cómo van los agentes y paneles de herdr (árbol completo o una rama)",
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
 		parameters: StatusParams,

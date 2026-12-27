@@ -1,6 +1,6 @@
 /**
- * One reply line, parsed the same way whichever wire carried it (D12: one client, two
- * transports): the socket's `{id, result}` / `{id, error}` and `herdr --machine`'s
+ * One reply line, parsed the same way whichever wire carried it (D13: two transports, one
+ * parser): the socket's `{id, result}` / `{id, error}` and `herdr --machine`'s
  * `{id, result}` on stdout / `{id, error}` on stderr.
  */
 import { HerdrMethodError, HerdrToolsError } from "../errors.ts";

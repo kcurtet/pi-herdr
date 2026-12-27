@@ -1,8 +1,8 @@
 /**
- * Transport over `herdr --machine <id> <args>` (D12): one child process per request, the
- * machine's answer on stdout, herdr's errors on stderr. A JSON envelope on stdout is parsed
- * by `parseReply` like the socket's; the commands that print text (`agent read`, `pane read`)
- * get the envelope the socket would have answered, so the client functions do not change.
+ * Transport over `herdr --machine <id> <args>`: one child process per request, the machine's answer
+ * on stdout, herdr's errors on stderr. Two transports, one parser (D13): a JSON envelope on stdout is
+ * parsed by `parseReply` like the socket's; the commands that print text (`agent read`, `pane read`) get
+ * the envelope the socket would have answered, so the client functions do not change.
  *
  * The child runs in its own process group: at the deadline the whole group dies, ssh included.
  */
@@ -76,7 +76,7 @@ function killGroup(child: ChildProcess): void {
 	}
 }
 
-/** Socket method → `herdr --machine` command. Reads only in #58; the mutations of later tickets land here as kind "mutation" (never retried, D13). */
+/** Socket method → `herdr --machine` command: the three the read tools request (#58); #66's mutations land here as kind "mutation" and never retry (D13). */
 interface Command {
 	args: string[];
 	kind: "read" | "mutation";
@@ -85,20 +85,9 @@ interface Command {
 }
 
 export function commandFor(method: string, params: Record<string, unknown>): Command | undefined {
-	const envelope = (args: string[]): Command => ({ args, kind: "read", output: "envelope" });
 	switch (method) {
 		case "session.snapshot":
-			return envelope(["api", "snapshot"]);
-		case "workspace.list":
-			return envelope(["workspace", "list"]);
-		case "tab.list":
-			return envelope(["tab", "list"]);
-		case "pane.list":
-			return envelope(["pane", "list"]);
-		case "agent.list":
-			return envelope(["agent", "list"]);
-		case "agent.get":
-			return envelope(["agent", "get", String(params.target)]);
+			return { args: ["api", "snapshot"], kind: "read", output: "envelope" };
 		case "agent.read":
 			return { args: ["agent", "read", String(params.target), ...readFlags(params)], kind: "read", output: "text" };
 		case "pane.read":
@@ -111,8 +100,7 @@ export function commandFor(method: string, params: Record<string, unknown>): Com
 /** The CLI spells the sources with hyphens and strips ANSI through `--format text` (the socket: `strip_ansi`). */
 function readFlags(params: Record<string, unknown>): string[] {
 	const source = String(params.source ?? "recent_unwrapped").replaceAll("_", "-");
-	const format = params.format === "ansi" ? "ansi" : "text";
-	return ["--source", source, "--lines", String(params.lines), "--format", format];
+	return ["--source", source, "--lines", String(params.lines), "--format", "text"];
 }
 
 export function machineTransport(opts: MachineTransportOptions): Transport {
@@ -156,14 +144,13 @@ export function machineTransport(opts: MachineTransportOptions): Transport {
 	};
 }
 
-/** The envelope the socket answers for a read, built from the CLI's text: the client's parsers stay the same. */
+/** The envelope the socket answers for a read, built from the CLI's `--format text` output: the client's parsers stay the same (`format` is their default). */
 function readEnvelope(method: string, params: Record<string, unknown>, text: string): unknown {
 	return {
 		type: "pane_read",
 		read: {
 			pane_id: method === "pane.read" ? String(params.pane_id) : "",
 			source: params.source ?? "recent_unwrapped",
-			format: "text",
 			text,
 		},
 	};
@@ -183,9 +170,9 @@ function stderrError(what: string, method: string, args: readonly string[], stde
 	return unreachable(wireReason(stderr));
 }
 
-/** Rust's `Error: Custom { kind: …, error: "…" }`: the quoted text is the reason worth reading. */
+/** Rust's `Error: Custom { kind: …, error: "…" }`: the quoted text is the reason worth reading — `"` inside it is escaped, so the reason runs to the real closing quote. */
 function wireReason(stderr: string): string {
-	return /error: "([^"]*)"/.exec(stderr)?.[1] ?? stderr.trim().split("\n")[0];
+	return /"((?:[^"\\]|\\.)*)"/.exec(stderr)?.[1] ?? stderr.trim().split("\n")[0];
 }
 
 function stripFinalNewline(text: string): string {
