@@ -93,7 +93,8 @@ export interface FakeHerdr {
 	/** The texts served right now by `agent.read` / `pane.read` (to extend them without losing the defaults). */
 	reads(): Record<string, string>;
 	/** Runs after every reply of `method` (e.g. to script what a pane that was just created "prints"). */
-	after(method: string, hook: (req: FakeRequest, reply: FakeReply) => void): void;
+	/** `hook` may return a different reply; one that throws is answered as `fake_hook_failed` instead of leaving the request unanswered. */
+	after(method: string, hook: (req: FakeRequest, reply: Record<string, unknown>) => Record<string, unknown> | void): void;
 	/** The next call of `method` answers this error, then the default behavior resumes. */
 	failOnce(method: string, failure: FakeFailure): void;
 	/** The next call of `method` answers this RESULT (a scripted state herdr would report), then the default behavior resumes. */
@@ -272,7 +273,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 	const subscribers = new Set<Subscriber>();
 	const subscriberIds = new Map<Socket, string>();
 	const handlers = new Map<string, FakeHandler>(defaultHandlers());
-	const afters = new Map<string, (req: FakeRequest, reply: FakeReply) => void>();
+	const afters = new Map<string, (req: FakeRequest, reply: Record<string, unknown>) => Record<string, unknown> | void>();
 	let responder: FakeResponder = jsonLineResponder;
 
 	function defaultHandlers(): [string, FakeHandler][] {
@@ -890,17 +891,28 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		const scripted = state.answerOnce.get(req.method);
 		if (scripted) {
 			state.answerOnce.delete(req.method);
-			void Promise.resolve(scripted).then((reply) => {
-				afters.get(req.method)?.(req, reply);
-				sock.end(`${JSON.stringify({ id: req.id, ...reply })}\n`);
-			});
+			void Promise.resolve(scripted).then((reply) => sock.end(`${JSON.stringify({ id: req.id, ...after(req, reply) })}\n`));
 			return;
 		}
 		void Promise.resolve(handler(req)).then((reply) => {
 			typedIntoPane(req);
-			afters.get(req.method)?.(req, reply);
-			sock.end(`${JSON.stringify({ id: req.id, ...reply })}\n`);
+			sock.end(`${JSON.stringify({ id: req.id, ...after(req, reply) })}\n`);
 		});
+	}
+
+	/**
+	 * The `after(method)` hook of a test may rewrite the reply. A throwing hook is answered as an error
+	 * instead of becoming an unhandled rejection that leaves the request without a reply (the test hangs
+	 * until its timeout, with nothing to point at).
+	 */
+	function after(req: FakeRequest, reply: Record<string, unknown>): Record<string, unknown> {
+		const hook = afters.get(req.method);
+		if (!hook) return reply;
+		try {
+			return hook(req, reply) ?? reply;
+		} catch (err) {
+			return { error: { code: "fake_hook_failed", message: `${req.method}: ${err instanceof Error ? err.message : String(err)}` } };
+		}
 	}
 
 	/** Every accepted socket, from the moment it is accepted — `close()` must not wait on any of them. */

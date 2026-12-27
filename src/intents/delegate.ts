@@ -145,22 +145,25 @@ function line(e: DelegateEntry): string {
 async function delegateOne({ client, item, index, env, seam, opts }: ItemCommand): Promise<DelegateEntry> {
 	let prepared: Awaited<ReturnType<typeof launchWithoutPrompt>> | undefined;
 	try {
-		prepared = await launchWithoutPrompt({ client, args: item, env, tool: "herdr_delegate" });
+		// Never in a worktree before #64: the settle job closes the tab but nothing removes a checkout, so #59's default (a
+		// worktree whenever `cwd` is in a repo) is opted out here; the `worktree`/`setupCommand` params arrive with #64.
+		prepared = await launchWithoutPrompt({ client, args: { ...item, worktree: false }, env, tool: "herdr_delegate" });
 		// The authority on the size: the exact text that travels (trailer included); the launch is undone with the rest.
 		const bytes = encodedBytes(prepared.text);
 		if (bytes > MAX_TASK_BYTES) throw HerdrToolsError.validation(`herdr_delegate tasks[${index}]`, tooBig(bytes));
-		const job = settleJob({ name: prepared.name, paneId: prepared.created.paneId, tabId: prepared.created.tabId, cwd: prepared.plan.cwd, task: prepared.text, topology: prepared.plan.topology, herdrBin: opts.herdrBin, pollMs: opts.pollMs });
+		// The cwd and the topology as they came out (a worktree launch, #59, changes both), not as planned.
+		const job = settleJob({ name: prepared.name, paneId: prepared.created.paneId, tabId: prepared.created.tabId, cwd: prepared.cwd, task: prepared.text, topology: prepared.record.topology, herdrBin: opts.herdrBin, pollMs: opts.pollMs });
 		const started = await seam.startJob(job.monitorArgs);
 		if (started.isError || !started.taskId) {
 			const reason = started.text.trim() || (started.isError ? "pi-monitor devolvió isError sin texto" : "pi-monitor no devolvió taskId");
 			throw HerdrToolsError.validation(`herdr_delegate tasks[${index}]`, `el job de asentamiento no arrancó: ${reason}`);
 		}
-		return { index, name: prepared.name, ...prepared.created, cwd: prepared.plan.cwd, taskId: started.taskId };
+		return { index, name: prepared.name, ...prepared.created, cwd: prepared.cwd, taskId: started.taskId };
 	} catch (cause) {
 		if (prepared) {
-			// The launch stood and the job did not: undo it like a failed launch (always throws).
+			// The launch stood (the agent came up, so the undo is conservative, as after a failed start) and the job did not: undo it (always throws).
 			try {
-				await rollbackLaunch({ client, env, record: prepared.record, cause, tool: "herdr_delegate" });
+				await rollbackLaunch({ client, env, record: prepared.record, failure: { kind: "start", cause }, tool: "herdr_delegate" });
 			} catch (rolled) {
 				return { index, error: withoutPrefix(rolled) };
 			}

@@ -183,6 +183,29 @@ The typed line is `<cmd> && printf '__HERDR_SETUP_%s__\n' OK || printf '__HERDR_
 
 What became of the worktree always travels as a note: in the `settled`/`gone` event, in the `herdr_close` line, or in the shutdown notice. When herdr no longer knows the workspace (closed by hand, herdr restarted) nothing removes the checkout: the note says so and gives the command to run by hand. A cleanup that throws is a `⚠` note, never a lost notification.
 
+### `herdr_launch({ task?, taskRef?, name?, cwd?, worktree?, setupCommand?, topology?, kind?, … })`
+
+Starts an agent in herdr in one call and returns at once: nothing waits for it, nothing closes it later, nothing is persisted (the session remembers it in memory, so `herdr_close` closes it by name without `force`; with a worktree it closes the workspace only — the checkout and the branch stay, `git worktree remove <path> && git branch -d <name>` when you are done with them). Shared params with `herdr_dispatch`; the task is optional (no task → the agent starts idle). Without a worktree: a new workspace labelled with the agent's name (default), or `topology: tab | pane`.
+
+**Worktree (default inside a git repo).** When `cwd` is inside a git repository (detected with `git rev-parse --show-toplevel`, before anything is created) the agent works in a worktree of its own, inside a herdr workspace of its own:
+
+| | |
+|---|---|
+| branch = directory = label = agent name | `<name>` (the task's slug, `pi` without a task, or `name`; no `hd/` prefix). An existing branch **or** directory counts like a live agent: the next free `-2…-99` is taken for all four together. |
+| path | `~/.local/share/herdr/worktrees/<repo>/<name>` — `<repo>` is the **main checkout's** directory name (`git rev-parse --git-common-dir`, so a launch from a linked worktree of `pi-herdr/` lands under `pi-herdr/`, not under that worktree's name) |
+| base | the repository's `origin/HEAD` (`git symbolic-ref refs/remotes/origin/HEAD`), else `main` |
+| `topology` | does not apply: the worktree's pane lives in its own workspace (the result says so) |
+| `--trust-repository` | is always passed, because the repository is your own `cwd` — never as a retry |
+| `worktree: false` | a normal launch in `cwd` with `topology` (default `workspace`) |
+| `worktree: true` outside a repo | validation error, nothing created; without the flag outside a repo → a normal launch, with a `note` in the result |
+
+**Setup before the agent.** `setupCommand` is one line typed into the worktree's pane (through the `herdr_run` path: the command's final line decides) **before** `agent.start`. Absent or `"auto"` → detected by the lockfile: `pnpm-lock.yaml` → `pnpm install --frozen-lockfile`, `bun.lock`/`bun.lockb` → `bun install`, `yarn.lock` → `yarn install --immutable`, `uv.lock` → `uv sync --locked`, `package-lock.json` → `npm ci`; no known lockfile → nothing (the result's `setup` says `none`). `"none"` → nothing. An empty string → a validation error. Not allowed in a literal: `;` (an earlier command could fail and still print OK), a leading `#` (a comment: nothing would run), line breaks, a trailing connector. Cap: 10 minutes.
+
+A failed setup (FAIL, the 10-min cap, the pane gone) undoes everything — `worktree.remove` **with `force: true`** (the only place the launch forces: the pane may have left half an install behind; a dirty checkout would otherwise answer `dirty_worktree_requires_force`), then `git branch -d <name>` (refused when unmerged → `rama <name> conservada: <git's reason>`), the launch record — and **the agent is never started**: `herdr_launch rollback (workspace <id> · <name>) — herdr_launch setup "<cmd>" — <why>; <the END of the pane's output, ≤ 2000 chars>; worktree <name> eliminado (rama <name> eliminada), workspace <id> · <name> cerrado`. A pane that vanishes while the setup runs is one of these failures: the step fails as `herdr pane.wait_for_output: pane_not_found — …` (or, before the line is typed, `herdr_run pane "<id>" — no existe`) and the same undo follows. If the undo itself fails the error ends with the by-hand commands (`herdr worktree remove --force --workspace <id>` … `y git branch -d <name>`) and the record stays, so `herdr_close` still knows the launch (it never touches a checkout); a workspace herdr no longer knows (`workspace_not_found` on `worktree.remove`) counts as closed instead: the branch is deleted, the record closed, and the error notes «el checkout puede seguir: `git worktree remove --force <path>`». A failed `worktree.create` creates nothing: herdr's error travels as it came. When the agent fails to **start** after a good setup the same undo runs, but without `force`: the agent may already have written to the checkout, and a checkout the setup left dirty is refused — the error carries the by-hand commands.
+
+The result carries `cwd` (the worktree path), `branch`, `setup` and `note`; the agent's `cwd` is the worktree.
+
+Verified live on herdr 0.9.5 (Lynx, #59): `worktree.create {cwd, branch, base, path, label, focus:false, trust_repository:true}` answered `worktree_created`; the worktree at the convention path on branch `<name>` from `main`; `npm ci` ran in the worktree's pane before the agent started; the agent's cwd was the worktree. Not verified live: the rollback path (setup failure, cap) and the `-2` suffix on an existing branch — covered by the fake only.
 ### `herdr_delegate` — one-shot delegation, in a batch (spec D3/D4, #60)
 
 ```
@@ -521,7 +544,7 @@ fake.emitEvent("tab_closed", { … }); fake.dropSubscriptions(); fake.loseEvents
 
 **Testing the glue.** `tests/index.test.ts` has `fakePi()`, a structural stand-in of the `ExtensionAPI` surface the extension uses (`registerTool`, `registerCommand`, `on`, `sendMessage`, `appendEntry`/`getBranch`): it records the tools, the sent messages and the session entries, and `emit("session_start" | "session_shutdown")` runs the handlers. The extension takes seams as its second argument: `extension(pi, { env, cwd, agentDir, selfExtension, transport, events })` — every test passes a temporary `agentDir` so the real user's config is never read.
 
-**Test layout:** unit tests per module (`readclean` with the real TUI fixtures in `tests/fixtures/`, `tiers`, `config`, `piargs`, `setup`, `worktree`, `transport`, the lifecycle's pure diff) and intention tests against the fake (`dispatch`, `dispatch-worktree`, `open-run-keys`, `send-ask`, `watch`, `resume`, `index`). Tests inject clocks and shorten the production waits through the `*WaitMs` / `*RetryMs` / `*Ms` seams of each module; a few poll with short `setTimeout`s.
+**Test layout:** unit tests per module (`readclean` with the real TUI fixtures in `tests/fixtures/`, `tiers`, `config`, `piargs`, `setup`, `worktree`, `worktree-helpers` (the launch's pure git helpers against real git), `transport`, the lifecycle's pure diff) and intention tests against the fake (`dispatch`, `dispatch-worktree`, `open-run-keys`, `send-ask`, `watch`, `resume`, `launch`, `index`). Tests inject clocks and shorten the production waits through the `*WaitMs` / `*RetryMs` / `*Ms` seams of each module; a few poll with short `setTimeout`s.
 
 ### Limits of the code (kept on purpose, checked in review)
 
@@ -540,7 +563,8 @@ index.ts                     the ONLY file that imports pi: TypeBox schemas + re
    │  calls
    ▼
 src/intents/                 one module per tool — validate, then act, then render the text the model reads
-   status · read · dispatch · open · run · keys · send · ask · close · watch
+   status · read · dispatch · open · run · keys · send · ask · close · watch · launch · agent-start (start, readiness, prompt)
+   worktree (pure worktree helpers behind the `Git` interface: repo, branch, setup, sentinel)
    identity (who I am, frames, trailer) · receiver · names (slug) · task (task/taskRef) · format
    │  use
    ▼
@@ -551,6 +575,7 @@ src/lifecycle/               what happens over time
    registry.ts    this session's dispatches (task ids hd-<n>, names)   persist.ts  …as session entries, and back
    start.ts       session_start: restore → ping → reconcile → subscribe
    watch.ts       watches (memory only)                 owned.ts     panes opened without an agent (memory only)
+   launches.ts    this session's `herdr_launch` records (memory only)
    queue.ts       messages waiting for a blocked/launching receiver
    setup.ts       the setup command and its sentinel, one queue per process
    worktree.ts    where the worktree lives, the conservative decision   git.ts  the only git runner
@@ -588,7 +613,7 @@ Facts the extension depends on, observed against the real server (they differ fr
 - `agent.wait` answers `{type:"agent_info"}` although the schema promises `wait_matched`: both are accepted.
 - Keys: `keys` must be an array; `ctrl-c` is `invalid_key` (it is `ctrl+c` / `control+c` / `C-c`); `home`, `end`, `insert`, `delete`, `pageup` do not exist; herdr answers `ok` to any valid key, even to an idle agent (which is why the extension never sends `esc` to one).
 - A cwd that does not exist makes herdr fall back to `$HOME` in silence: the extension validates `cwd` first.
-- `worktree.create` always opens a workspace; **on a repository herdr did not know yet it opens two**: an empty one for the repository itself (label = repo name, one bare pane with `cwd` = the repo root) and the worktree's. `worktree.remove` closes only the worktree's, so the repository's workspace stays in the session (verified live, [#51](https://github.com/kcurtet/pi-herdr/issues/51) — undecided whether the extension should close it). `worktree.remove` refuses a dirty checkout with `dirty_worktree_requires_force`, **never deletes the branch**, and does **not** protect unmerged commits (hence the merged check before it and `branch -d` after it); `branch -d` refuses while the worktree is still mounted. `trust_repository` made no observable difference and is not sent.
+- `worktree.create` always opens a workspace; **on a repository herdr did not know yet it opens two**: an empty one for the repository itself (label = repo name, one bare pane with `cwd` = the repo root) and the worktree's. `worktree.remove` closes only the worktree's, so the repository's workspace stays in the session (verified live, [#51](https://github.com/kcurtet/pi-herdr/issues/51) — undecided whether the extension should close it). `worktree.remove` refuses a dirty checkout with `dirty_worktree_requires_force` (the launch's undo of a failed setup sends `force: true` for that reason — verified live on herdr 0.9.5: without it `dirty_worktree_requires_force`, with it `"forced": true`), **never deletes the branch**, and does **not** protect unmerged commits (hence the merged check before it and `branch -d` after it); `branch -d` refuses while the worktree is still mounted. `trust_repository` made no observable difference; the launch always passes it (`--trust-repository`, the repository is the caller's own `cwd`), v1's cleanup does not.
 - A setup runs in the pane's **interactive shell** (the user's interactive shell: fish, bash, zsh…): the sentinel line is a portable `a && b || c`, never `( … )` (a command substitution in fish); `source: "recent"` would match the echo of the typed line, so the typed line only ever carries `__HERDR_SETUP_%s__` and the wait is an anchored regex.
 - **`blocked` is not observable with pi** (ruling D-b): the `pi.toml` manifest only has `working` rules. `blocked` paths are tested against the fake and kept by contract.
 - After every `tab.close` the herdr server logs `WARN herdr::app::actions: PaneDied for unknown pane`: an internal race processing the PTY death of a pane that is already closed. It is benign and not an API error; nothing to do in the extension.

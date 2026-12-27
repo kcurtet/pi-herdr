@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { delegate, MAX_TASK_BYTES, type MonitorSeam } from "../src/intents/delegate.ts";
 import { launch, type LaunchEnv } from "../src/intents/launch.ts";
+import type { Git } from "../src/intents/worktree.ts";
 import { LaunchRegistry } from "../src/lifecycle/launches.ts";
 import { DispatchRegistry } from "../src/lifecycle/registry.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
@@ -20,6 +21,8 @@ afterEach(async () => {
 });
 
 const IN_HERDR = { HERDR_ENV: "1", HERDR_SOCKET_PATH: "x", HERDR_PANE_ID: "w1:p1", HERDR_WORKSPACE_ID: "w1" };
+/** No repo anywhere (`/tmp` → a normal launch, #59): the launch only asks for the toplevel. */
+const NO_REPO: Git = { run: async () => ({ code: 128, stdout: "", stderr: "fatal: not a git repository" }) };
 
 interface Rig {
 	launches: LaunchRegistry;
@@ -30,7 +33,7 @@ interface Rig {
 	run(args: Record<string, unknown> & { tasks: Record<string, unknown>[] }, seam?: Partial<MonitorSeam>): ReturnType<typeof delegate>;
 }
 
-function rig(server: FakeHerdr, opts: Partial<Pick<LaunchEnv, "paneReadyWaitMs" | "readyWaitMs" | "promptWaitMs" | "paneReadyRetryMs" | "readyPollMs" | "promptRetryMs">> = {}): Rig {
+function rig(server: FakeHerdr, opts: Partial<Pick<LaunchEnv, "paneReadyWaitMs" | "readyWaitMs" | "promptWaitMs" | "paneReadyRetryMs" | "readyPollMs" | "promptRetryMs" | "git">> = {}): Rig {
 	const herdrEnv = { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath };
 	const base = mkdtempSync(join(tmpdir(), "herdr-delegate-"));
 	tmpDirs.push(base);
@@ -39,7 +42,7 @@ function rig(server: FakeHerdr, opts: Partial<Pick<LaunchEnv, "paneReadyWaitMs" 
 	const registry = new DispatchRegistry();
 	const jobs: Rig["jobs"] = [];
 	let refusal: string | undefined;
-	const env: LaunchEnv = { env: herdrEnv, cwd: "/tmp", launches, registry, agentDir: join(base, "agent"), selfExtension: join(base, "self", "index.ts"), ...opts };
+	const env: LaunchEnv = { env: herdrEnv, cwd: "/tmp", launches, registry, agentDir: join(base, "agent"), selfExtension: join(base, "self", "index.ts"), git: NO_REPO, ...opts };
 	const seam: MonitorSeam = {
 		hasMonitor: true,
 		async startJob(args) {
@@ -298,8 +301,28 @@ describe("herdr_launch still prompts itself", () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		const client: HerdrClient = createClient({ env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath } });
-		const result = await launch(client, { task: "x", cwd: "/tmp" }, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/tmp", launches: r.launches, registry: new DispatchRegistry(), agentDir: "/tmp/agent", selfExtension: r.selfDir });
+		const result = await launch(client, { task: "x", cwd: "/tmp" }, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/tmp", launches: r.launches, registry: new DispatchRegistry(), agentDir: "/tmp/agent", selfExtension: r.selfDir, git: NO_REPO });
 		expect(result.blocked).toBe(false);
 		expect(methods(fake)).toContain("agent.prompt");
+	});
+});
+
+describe("never in a worktree before #64", () => {
+	it("a cwd inside a git repo still launches a normal agent: the settle job does not clean a checkout, so #59's default is opt-out here", async () => {
+		fake = await startFakeHerdr();
+		const dir = mkdtempSync(join(tmpdir(), "herdr-delegate-repo-"));
+		tmpDirs.push(dir);
+		const calls: string[][] = [];
+		const inRepo: Git = {
+			run: async (args) => {
+				calls.push(args);
+				return { code: 0, stdout: `${dir}\n`, stderr: "" };
+			},
+		};
+		const r = rig(fake, { git: inRepo });
+		const result = await r.run({ tasks: [{ task: "x", cwd: dir }] });
+		expect(result.entries[0].error).toBeUndefined();
+		expect(methods(fake)).not.toContain("worktree.create");
+		expect(calls.some((c) => c.includes("--git-common-dir"))).toBe(false);
 	});
 });
