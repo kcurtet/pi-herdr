@@ -40,12 +40,13 @@ async function spawnUntilChild(f: FakeHerdrBin, job: ReturnType<typeof settleJob
 	return { child, herdrPid: Number(childPid()), out };
 }
 
+/** Resolves on `close`, not `exit`: Node may emit `exit` before the pipes' last data. */
 const exited = (child: ChildProcess): Promise<string> =>
 	new Promise((resolve) => {
 		let text = "";
 		child.stdout?.on("data", (d: Buffer) => (text += d.toString()));
 		child.stderr?.on("data", (d: Buffer) => (text += d.toString()));
-		child.once("exit", () => resolve(text));
+		child.once("close", () => resolve(text));
 	});
 
 const alive = (pid: number): boolean => {
