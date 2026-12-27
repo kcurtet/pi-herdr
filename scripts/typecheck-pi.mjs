@@ -16,7 +16,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 /** The pi packages an extension may import; those the install lacks are skipped. */
@@ -40,13 +40,16 @@ export function compareVersions(a, b) {
 }
 
 /**
- * The pi install to typecheck against: `env.PI_INSTALL_DIR` when set (it must hold a `node_modules`),
- * else the highest `<home>/.pi/agent/install/releases/<version>` that does. Throws a clear message otherwise.
+ * The pi install to typecheck against: `env.PI_INSTALL_DIR` when set (it must hold a `node_modules`), else the highest
+ * `<home>/.pi/agent/install/releases/<version>` that does. Always absolute: a relative value would pass the check
+ * (cwd-relative) and then miss the mapping in the /tmp tsconfig (resolved from there), a silent false pass.
+ * Throws a clear message otherwise.
  */
 export function findInstallDir({ env = process.env, home = homedir() } = {}) {
 	if (env.PI_INSTALL_DIR) {
-		if (!existsSync(join(env.PI_INSTALL_DIR, "node_modules"))) throw new Error(`PI_INSTALL_DIR (${env.PI_INSTALL_DIR}) has no node_modules — it must be the install directory itself (~/.pi/agent/install/releases/<version>)`);
-		return env.PI_INSTALL_DIR;
+		const dir = resolve(env.PI_INSTALL_DIR);
+		if (!existsSync(join(dir, "node_modules"))) throw new Error(`PI_INSTALL_DIR (${env.PI_INSTALL_DIR}) has no node_modules — it must be the install directory itself (~/.pi/agent/install/releases/<version>)`);
+		return dir;
 	}
 	const releases = join(home, ".pi", "agent", "install", "releases");
 	const versions = existsSync(releases)

@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { buildTsconfig, compareVersions, findInstallDir, runTypecheck } from "../scripts/typecheck-pi.mjs";
 
 /** A fake pi install: `<home>/.pi/agent/install/releases/<version>/node_modules/<pkg>` with the `package.json` fields that carry the types. */
@@ -37,6 +37,14 @@ describe("typecheck:pi — discovering the install", () => {
 		const other = fakeHome({ "1.4.0": { typebox: TYPEBOX } });
 		expect(findInstallDir({ home, env: { PI_INSTALL_DIR: join(other, ".pi", "agent", "install", "releases", "1.4.0") } })).toBe(join(other, ".pi", "agent", "install", "releases", "1.4.0"));
 		expect(() => findInstallDir({ home, env: { PI_INSTALL_DIR: home } })).toThrow(/PI_INSTALL_DIR .* has no node_modules/);
+	});
+
+	it("a relative PI_INSTALL_DIR is resolved against the cwd, never returned as given (under a /tmp tsconfig it would miss the mapping and silently fall back to the repo's own types)", () => {
+		const home = fakeHome({});
+		const installDir = join(fakeHome({ "1.4.0": { typebox: TYPEBOX } }), ".pi", "agent", "install", "releases", "1.4.0");
+		const relativeDir = relative(process.cwd(), installDir);
+		expect(relativeDir.startsWith("..")).toBe(true); // the fixture really is a relative path from here
+		expect(findInstallDir({ home, env: { PI_INSTALL_DIR: relativeDir } })).toBe(installDir);
 	});
 
 	it("fails with a clear message when there is no install at all", () => {
