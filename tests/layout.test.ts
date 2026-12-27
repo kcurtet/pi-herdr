@@ -95,12 +95,13 @@ describe("herdr_layout errors", () => {
 		expect(commands(fake).map((c) => c.method)).toEqual(["pane.move"]);
 	});
 
-	it("workspace id where a tab is expected → the valid tabs; tab id where a workspace is expected → the valid workspaces", async () => {
+	it("a workspace id where a tab is expected → the valid tabs; a pane id where a tab is expected → the valid tabs; an unknown workspace → the valid workspaces", async () => {
 		fake = await startFakeHerdr();
 		fake.on("pane.move", (req) => ({
 			error: { code: "tab_not_found", message: `tab ${(req.params.destination as { tab_id: string }).tab_id} not found` },
 		}));
 		fake.on("tab.rename", (req) => ({ error: { code: "tab_not_found", message: `tab ${req.params.tab_id} not found` } }));
+		fake.on("workspace.focus", (req) => ({ error: { code: "workspace_not_found", message: `workspace ${req.params.workspace_id} not found` } }));
 		const { client, env } = rig(fake);
 		await expect(layout(client, { action: "move", pane: "w1:p2", tab: "w2" }, { env })).rejects.toThrow(
 			"herdr-tools: herdr_layout — pane.move: tab_not_found — tab w2 not found; tabs válidos: w1:t1 \"1\", w2:t1 \"nyx\"",
@@ -108,6 +109,10 @@ describe("herdr_layout errors", () => {
 		await expect(layout(client, { action: "rename", tab: "w1:p1", label: "x" }, { env })).rejects.toThrow(
 			"herdr-tools: herdr_layout — tab.rename: tab_not_found — tab w1:p1 not found; tabs válidos: w1:t1 \"1\", w2:t1 \"nyx\"",
 		);
+		await expect(layout(client, { action: "focus", workspace: "w9" }, { env })).rejects.toThrow(
+			"herdr-tools: herdr_layout — workspace.focus: workspace_not_found — workspace w9 not found; workspaces válidos: w1 \"pi-herdr\", w2 \"nyx\"",
+		);
+		expect(commands(fake).map((c) => c.method)).toEqual(["pane.move", "tab.rename", "workspace.focus"]);
 	});
 
 	it("an unknown agent name goes to the server as the pane and comes back enriched too", async () => {
@@ -195,6 +200,16 @@ describe("herdr_layout zoom (#57 d, e)", () => {
 		expect(commands(fake)).toEqual([{ method: "pane.zoom", params: { pane_id: "w1:p1", mode: "toggle" } }]);
 	});
 
+	it("toggle on a zoomed pane → zoom off; the line says off (#57 d)", async () => {
+		fake = await startFakeHerdr();
+		fake.on("pane.zoom", () => ({
+			result: { type: "pane_zoom", zoom: { changed: true, zoom_changed: true, zoomed: false, pane_id: "w1:p1", focused_pane_id: "w1:p1", focus_changed: false, reason: null } },
+		}));
+		const { client, env } = rig(fake);
+		expect((await layout(client, { action: "zoom", pane: "w1:p1" }, { env })).text).toBe("pane w1:p1 zoom off");
+		expect(commands(fake)).toEqual([{ method: "pane.zoom", params: { pane_id: "w1:p1", mode: "toggle" } }]);
+	});
+
 	it("mode on|off; unchanged → the line says so with herdr's reason; an agent name works too", async () => {
 		fake = await startFakeHerdr();
 		fake.on("pane.zoom", (req) => zoom(false, false, req.params.mode === "on" ? "single_pane" : "already_unzoomed"));
@@ -212,6 +227,48 @@ describe("herdr_layout zoom (#57 d, e)", () => {
 		const { client, env } = rig(fake);
 		await expect(layout(client, { action: "zoom", pane: "w1:p1", mode: "max" }, { env })).rejects.toThrow('herdr-tools: herdr_layout zoom — mode "max" no vale (on|off|toggle)');
 		expect(commands(fake)).toEqual([]);
+	});
+});
+
+describe("herdr_layout on a blocked agent (#57 e)", () => {
+	it("every action on the pane of a blocked agent works: its one layout command, the ordinary line, never a close, a stop or an interrupt", async () => {
+		fake = await startFakeHerdr();
+		fake.setStatus("w1:p1", "blocked");
+		fake.on("pane.move", (req) => ({ result: moveResult(String(req.params.pane_id), "w1:t1") }));
+		fake.on("pane.swap", () => ({ result: { type: "pane_swap", swap: { changed: true, source_pane_id: "w1:p1", target_pane_id: "w1:p2" } } }));
+		fake.on("pane.resize", () => ({ result: { type: "pane_resize", resize: { changed: true, pane_id: "w1:p1" } } }));
+		fake.on("pane.zoom", () => ({ result: { type: "pane_zoom", zoom: { changed: true, zoom_changed: true, zoomed: true, pane_id: "w1:p1", focused_pane_id: "w1:p1", focus_changed: true, reason: null } } }));
+		fake.on("pane.split", () => ({ result: { type: "pane_info", pane: { pane_id: "w1:p3", tab_id: "w1:t1", workspace_id: "w1" } } }));
+		fake.on("pane.rename", (req) => ({ result: { type: "pane_info", pane: { pane_id: "w1:p1", tab_id: "w1:t1", workspace_id: "w1", label: req.params.label } } }));
+		fake.on("pane.focus", () => ({ result: { type: "pane_info", pane: { pane_id: "w1:p1", tab_id: "w1:t1", workspace_id: "w1", focused: true } } }));
+		const { client, env } = rig(fake);
+		const lines: string[] = [];
+		lines.push((await layout(client, { action: "move", pane: "alpha", tab: "w1:t1" }, { env })).text);
+		lines.push((await layout(client, { action: "swap", pane: "w1:p1", direction: "right" }, { env })).text);
+		lines.push((await layout(client, { action: "resize", pane: "w1:p1", direction: "down", amount: 0.1 }, { env })).text);
+		lines.push((await layout(client, { action: "zoom", pane: "alpha" }, { env })).text);
+		lines.push((await layout(client, { action: "split", pane: "w1:p1" }, { env })).text);
+		lines.push((await layout(client, { action: "rename", pane: "w1:p1", label: "review" }, { env })).text);
+		lines.push((await layout(client, { action: "focus", pane: "alpha" }, { env })).text);
+		expect(lines).toEqual([
+			"pane w1:p1 movido a tab w1:t1",
+			"pane w1:p1 intercambiado con w1:p2",
+			"pane w1:p1 redimensionado hacia down (0.1)",
+			"pane w1:p1 zoom on · foco en el pane",
+			"pane w1:p3 creado a la derecha de w1:p1 en tab w1:t1, sin foco",
+			'pane w1:p1 renombrado "review"',
+			"foco en pane w1:p1",
+		]);
+		// The status never entered the decision: one layout command per action and nothing else — no close, no stop, no keys.
+		expect(commands(fake)).toEqual([
+			{ method: "pane.move", params: { pane_id: "w1:p1", destination: { type: "tab", tab_id: "w1:t1", split: "right" }, focus: false } },
+			{ method: "pane.swap", params: { pane_id: "w1:p1", direction: "right" } },
+			{ method: "pane.resize", params: { pane_id: "w1:p1", direction: "down", amount: 0.1 } },
+			{ method: "pane.zoom", params: { pane_id: "w1:p1", mode: "toggle" } },
+			{ method: "pane.split", params: { direction: "right", target_pane_id: "w1:p1", focus: false } },
+			{ method: "pane.rename", params: { pane_id: "w1:p1", label: "review" } },
+			{ method: "pane.focus", params: { pane_id: "w1:p1" } },
+		]);
 	});
 });
 
