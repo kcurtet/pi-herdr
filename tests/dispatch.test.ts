@@ -11,6 +11,7 @@ import { createLifecycle, type DispatchLifecycle, type LifecycleNotification } f
 import { DispatchRegistry } from "../src/lifecycle/registry.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription, type InvalidationFeed } from "../src/state/feed.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+import { trackFeed } from "./feed-harness.ts";
 import { worktreeEnv } from "./worktree-env.ts";
 
 let fake: FakeHerdr | undefined;
@@ -55,20 +56,16 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, op
 	const herdrOverrides = env;
 	const herdrEnv = { ...IN_HERDR, ...herdrOverrides, HERDR_SOCKET_PATH: server.socketPath };
 	const pi = tmpAgentDir();
-	const client = createClient({ env: herdrEnv });
+	const tracked = trackFeed(server);
+	const client = createClient({ env: herdrEnv, events: tracked.events });
 	const worktree = worktreeEnv(client);
 	const registry = new DispatchRegistry();
 	const notes: LifecycleNotification[] = [];
 	const lifecycle = createLifecycle({ client, registry, emit: (n) => notes.push(n), settleLines: 20, onWatchedChanged: () => feed.refresh() });
-	/** The last snapshot re-read the feed asked for (and everything it triggered), awaited by `settled()`. */
-	let pending: Promise<void> | undefined;
 	const feed = createInvalidationFeed({
 		client,
 		subscriptions: () => [...GLOBAL_SUBSCRIPTIONS, ...lifecycle.watchedPaneIds().map(statusSubscription)],
-		onInvalidate: () => {
-			pending = lifecycle.invalidate();
-			return pending;
-		},
+		onInvalidate: tracked.onInvalidate(() => lifecycle.invalidate()),
 		debounceMs: 10,
 		reconnectDelaysMs: [5, 5, 5],
 	});
@@ -90,15 +87,8 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, op
 		},
 		feed,
 		lifecycle,
-		/** Lets the debounced signal become a snapshot read, then awaits that read: no fixed sleep. */
-		async settled() {
-			await new Promise((r) => setTimeout(r, 15)); // debounceMs is 10
-			while (pending) {
-				const current = pending;
-				pending = undefined;
-				await current;
-			}
-		},
+		/** Waits until the feed is quiet, then awaits the pending re-read(s): no fixed sleep. */
+		settled: tracked.settled,
 	};
 }
 

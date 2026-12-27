@@ -20,6 +20,7 @@ import { createSetupRunner } from "../src/lifecycle/setup.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription, type InvalidationFeed } from "../src/state/feed.ts";
 import type { AgentInfo, SessionSnapshot } from "../src/herdr-types.ts";
 import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+import { trackFeed, waitUntil } from "./feed-harness.ts";
 
 let fake: FakeHerdr | undefined;
 const feeds: InvalidationFeed[] = [];
@@ -62,20 +63,16 @@ function tmpAgentDir(): { agentDir: string; selfExtension: string } {
 
 function rig(server: FakeHerdr, opts: { env?: Record<string, string | undefined>; now?: () => number } = {}): Rig {
 	const env = { ...IN_HERDR, ...opts.env, HERDR_SOCKET_PATH: server.socketPath };
-	const client = createClient({ env });
+	const tracked = trackFeed(server);
+	const client = createClient({ env, events: tracked.events });
 	const registry = new DispatchRegistry();
 	const notes: LifecycleNotification[] = [];
 	const notices: string[] = [];
 	const lifecycle = createLifecycle({ client, registry, emit: (n) => notes.push(n), onNotice: (c) => notices.push(c), settleLines: 20, onWatchedChanged: () => feed.refresh(), ownPaneId: env.HERDR_PANE_ID, ...(opts.now ? { now: opts.now } : {}) });
-	/** The last snapshot re-read the feed asked for (and everything it triggered), awaited by `settled()`. */
-	let pending: Promise<void> | undefined;
 	const feed = createInvalidationFeed({
 		client,
 		subscriptions: () => [...GLOBAL_SUBSCRIPTIONS, ...lifecycle.watchedPaneIds().map(statusSubscription)],
-		onInvalidate: () => {
-			pending = lifecycle.invalidate();
-			return pending;
-		},
+		onInvalidate: tracked.onInvalidate(() => lifecycle.invalidate()),
 		debounceMs: 10,
 		reconnectDelaysMs: [5, 5, 5],
 	});
@@ -94,12 +91,7 @@ function rig(server: FakeHerdr, opts: { env?: Record<string, string | undefined>
 		runDispatch: (args) => dispatch(client, args, { env, cwd: "/tmp", registry, lifecycle, feed, setup, git: gitRunner, cleanup: async () => ({ removed: false, notes: [] }), ...pi }),
 		async settled() {
 			await started;
-			await new Promise((r) => setTimeout(r, 15)); // debounceMs is 10
-			while (pending) {
-				const current = pending;
-				pending = undefined;
-				await current;
-			}
+			await tracked.settled();
 		},
 	};
 }
@@ -519,15 +511,6 @@ function launching(paneId: string): SessionSnapshot {
 	const patch = <T extends { pane_id: string; launch_pending?: boolean; interactive_ready?: boolean }>(a: T): T => (a.pane_id === paneId ? { ...a, launch_pending: true, interactive_ready: false } : a);
 	const snapshot = sampleSnapshot();
 	return { ...snapshot, agents: snapshot.agents.map(patch) };
-}
-
-/** Polls `check` every 10 ms until it holds (≤ 2 s): an observable condition, never a fixed sleep. */
-async function waitUntil(check: () => boolean, what = "condition"): Promise<void> {
-	const deadline = Date.now() + 2000;
-	while (!check()) {
-		if (Date.now() > deadline) throw new Error(`timeout waiting for ${what}`);
-		await new Promise((r) => setTimeout(r, 10));
-	}
 }
 
 /** What the receiver's pane shows once it answered: an earlier turn, the echo of the question (wrapped or not), its answer, TUI chrome. */

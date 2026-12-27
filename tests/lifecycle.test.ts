@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
-import { socketEventTransport, type EventTransport } from "../src/transport/events.ts";
+import { type EventTransport } from "../src/transport/events.ts";
 import { createLifecycle, type DispatchLifecycle, type LifecycleNotification } from "../src/lifecycle/lifecycle.ts";
 import { gitRunner } from "../src/lifecycle/git.ts";
 import { type DispatchRecord, DispatchRegistry } from "../src/lifecycle/registry.ts";
@@ -12,6 +12,7 @@ import { diffSnapshot } from "../src/lifecycle/transitions.ts";
 import { cleanupWorktree, type WorktreeCleanup } from "../src/lifecycle/worktree.ts";
 import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription, type InvalidationFeed } from "../src/state/feed.ts";
 import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+import { trackFeed, waitUntil } from "./feed-harness.ts";
 import type { SessionSnapshot } from "../src/herdr-types.ts";
 
 let fake: FakeHerdr | undefined;
@@ -46,53 +47,17 @@ interface HarnessOptions {
 }
 
 function harness(server: FakeHerdr, opts: HarnessOptions = {}): Harness {
-	/**
-	 * Every signal that will reach the feed — a change made to the fake, a handshake of a (re)subscription — is marked
-	 * with the invalidation count of that moment. The feed debounces: once the count passes the LAST mark, the timer that
-	 * signal started or joined has fired and nothing newer is pending — the feed is quiet. `settled()` waits for exactly
-	 * that: no fixed sleep.
-	 */
-	let invalidations = 0;
-	const marks: number[] = [];
-	const mark = () => void marks.push(invalidations);
-	const quiet = () => invalidations > (marks.at(-1) ?? 0);
-	const setStatus = server.setStatus;
-	server.setStatus = (paneId, status) => (mark(), setStatus(paneId, status));
-	const removePane = server.removePane;
-	server.removePane = (paneId) => (mark(), removePane(paneId));
-	const removeAgent = server.removeAgent;
-	server.removeAgent = (paneId) => (mark(), removeAgent(paneId));
-	const emitEvent = server.emitEvent;
-	server.emitEvent = (event, data, opts) => (mark(), emitEvent(event, data, opts));
-	const dropSubscriptions = server.dropSubscriptions;
-	server.dropSubscriptions = () => (mark(), dropSubscriptions());
-	const loseEvents = server.loseEvents;
-	server.loseEvents = () => (mark(), loseEvents());
-	const realEvents = socketEventTransport({ socketPath: server.socketPath });
-	const events: EventTransport = {
-		open(opts) {
-			const conn = realEvents.open(opts);
-			// The feed marks the handshake with its own `subscription_started` signal before this runs.
-			conn.started.then(mark, () => {});
-			return conn;
-		},
-	};
-	const client = createClient({ env: { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath }, events });
+	const tracked = trackFeed(server);
+	const client = createClient({ env: { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath }, events: tracked.events });
 	const registry = new DispatchRegistry();
 	const notes: LifecycleNotification[] = [];
 	const errors: unknown[] = [];
 	const cleanup = opts.cleanup ?? (opts.cleanupWorktree ? (rec: DispatchRecord) => cleanupWorktree({ client, git: gitRunner }, rec) : undefined);
 	const lifecycle = createLifecycle({ client, registry, emit: (n) => notes.push(n), onError: (e) => errors.push(e), settleLines: 20, onWatchedChanged: () => feed.refresh(), ...(cleanup ? { cleanupWorktree: cleanup } : {}) });
-	/** The last snapshot re-read the feed asked for (and everything it triggered), awaited by `settled()`. */
-	let pending: Promise<void> | undefined;
 	const feed = createInvalidationFeed({
 		client,
 		subscriptions: () => [...GLOBAL_SUBSCRIPTIONS, ...lifecycle.watchedPaneIds().map(statusSubscription)],
-		onInvalidate: () => {
-			invalidations++;
-			pending = lifecycle.invalidate();
-			return pending;
-		},
+		onInvalidate: tracked.onInvalidate(() => lifecycle.invalidate()),
 		debounceMs: 10,
 		reconnectDelaysMs: opts.reconnectDelaysMs ?? [5, 5, 5],
 	});
@@ -112,25 +77,8 @@ function harness(server: FakeHerdr, opts: HarnessOptions = {}): Harness {
 			}
 			return notes.slice(0, count);
 		},
-		/** Waits for the last signal's debounce to become a snapshot read, then awaits that read (and any it asked for): no fixed sleep. */
-		async settled() {
-			await waitUntil(quiet, "the debounced signal to become a snapshot read");
-			while (pending) {
-				const current = pending;
-				pending = undefined;
-				await current;
-			}
-		},
+		settled: tracked.settled,
 	};
-}
-
-/** Polls `check` every 10 ms until it holds (≤ 2 s): an observable condition, never a fixed sleep. */
-async function waitUntil(check: () => boolean, what = "condition"): Promise<void> {
-	const deadline = Date.now() + 2000;
-	while (!check()) {
-		if (Date.now() > deadline) throw new Error(`timeout waiting for ${what}`);
-		await new Promise((r) => setTimeout(r, 10));
-	}
 }
 
 /** Creates a tab in the fake, registers a dispatch on its pane like `herdr_dispatch` does. */
@@ -530,7 +478,8 @@ describe("lifecycle: feed", () => {
 			},
 		};
 		const client = createClient({ env: { ...IN_HERDR }, transport: { request: async () => ({ type: "pong", version: "0.9.5", protocol: 22 }) }, events });
-		const feed = createInvalidationFeed({ client, subscriptions: () => GLOBAL_SUBSCRIPTIONS, onInvalidate: () => {}, reconnectDelaysMs: [5, 5], stableMs: 30 });
+		const stableMs = 30;
+		const feed = createInvalidationFeed({ client, subscriptions: () => GLOBAL_SUBSCRIPTIONS, onInvalidate: () => {}, reconnectDelaysMs: [5, 5], stableMs });
 		await feed.start();
 		expect(feed.state).toBe("subscribed");
 		// Every handshake succeeds but no subscription lasts: the attempts add up.
@@ -539,8 +488,8 @@ describe("lifecycle: feed", () => {
 			await waitUntil(() => conns.length === i + 2, `reconnect ${i + 1}`);
 		}
 		expect(feed.state).toBe("subscribed");
-		// The only way to get the two attempts back is to stay up for stableMs (30 ms here): a little longer than that.
-		await new Promise((r) => setTimeout(r, 50));
+		// The only way to get the two attempts back is to stay up for stableMs: a little longer than that.
+		await new Promise((r) => setTimeout(r, stableMs + 20));
 		for (let i = 2; i < 4; i++) {
 			conns.at(-1)!.kill();
 			await waitUntil(() => conns.length === i + 2, `reconnect ${i + 1}`);
