@@ -420,6 +420,13 @@ describe("herdr_layout rename and focus (pane, tab or workspace)", () => {
 		]);
 	});
 
+	it("the line says the label the server answers with, never the argument echoed back: a reply without one renames without a label", async () => {
+		fake = await startFakeHerdr();
+		fake.on("pane.rename", () => ({ result: { type: "pane_info", pane: { ...info } } }));
+		const { client, env } = rig(fake);
+		expect((await layout(client, { action: "rename", pane: "w1:p1", label: "review" }, { env })).text).toBe("pane w1:p1 renombrado");
+	});
+
 	it("rename without label, or with zero / several targets, is refused before any command", async () => {
 		fake = await startFakeHerdr();
 		const { client, env } = rig(fake);

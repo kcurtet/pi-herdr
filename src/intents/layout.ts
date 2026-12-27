@@ -245,7 +245,7 @@ async function rename(client: HerdrClient, args: LayoutArgs, snapshotOf: () => P
 	if (!args.label) throw HerdrToolsError.validation("herdr_layout rename", "falta label");
 	const { kind, id } = await singleTarget(args, "rename", snapshotOf);
 	const target = await client.renameTarget(kind, id, args.label);
-	return `${kind} ${target.id} renombrado${quoted(target.label ?? args.label)}`;
+	return `${kind} ${target.id} renombrado${quoted(target.label)}`;
 }
 
 async function focus(client: HerdrClient, args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
