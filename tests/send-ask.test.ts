@@ -1,7 +1,7 @@
 /**
- * #40 — mensajería entre dos pi con la extensión usando herdr como bus (spec §7), identidad y
- * trailer del encargo (§5.5). Contra el fake herdr, por intención (`send`, `ask`); la cola y el
- * interrupt son jobs de pi-monitor desde #63 (sus shells, en tests/mailbox-job.test.ts).
+ * #40 — messaging between two pi through the extension with herdr as the bus (spec §7), identity and
+ * the task's trailer (§5.5). Against the fake herdr, by intent (`send`, `ask`); the queue and the
+ * interrupt are pi-monitor jobs since #63 (their shells, in tests/mailbox-job.test.ts).
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -448,7 +448,7 @@ describe("herdr_ask", () => {
 		expect(out.text).toBe("beta (w2:p1, blocked) está blocked — no respondió: espera aprobación o input de un humano en su pane. Sus últimas líneas:\n\nlisto\nsin warnings");
 	});
 
-	it("timeout: resultado `timeout` con el estado actual y las últimas líneas; otra al mismo receptor entra", async () => {
+	it("timeout: a `timeout` result with the current state and the last lines; another question to the same receiver is accepted", async () => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);
@@ -461,7 +461,7 @@ describe("herdr_ask", () => {
 		await expect(again).resolves.toMatchObject({ outcome: "timeout" });
 	});
 
-	it("dos preguntas al mismo receptor (por nombre y por pane_id) se aceptan ambas: la guardia de una en vuelo se retiró con #63", async () => {
+	it("two questions to the same receiver (by name and by pane_id) are both accepted: the one-in-flight guard was dropped in #63", async () => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);

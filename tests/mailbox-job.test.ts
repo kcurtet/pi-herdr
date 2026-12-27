@@ -83,7 +83,10 @@ describe("mailbox jobs: the shell text survives quoting", () => {
 		const f = fake({ spaced: true });
 		writeFileSync(f.waits, `${WORKING}\n`);
 		const text = 'di "hola" `whoami` $HOME; rm -rf / # y \\n it\'s ☃';
-		const r = run(f, queued({ text, herdrBin: f.bin }).command);
+		const job = queued({ text, herdrBin: f.bin });
+		// The binary sits under a directory with a space: the path reaches the shell quoted, as every `"$herdr"` needs it.
+		expect(job.command).toContain(`herdr='${f.bin}'`);
+		const r = run(f, job.command);
 		expect(r.code).toBe(0);
 		expect(r.lines).toEqual(["DELIVERED beta working"]);
 		const calls = r.calls.filter((c) => !probes(c));
@@ -141,16 +144,22 @@ describe("queued send job", () => {
 		expect(await dead(herdrPid)).toBe(true);
 	});
 
-	it("monitorArgs: one-shot, persistent, the maximum TTL; the description names the receiver", () => {
+	it("the description names the receiver", () => {
+		expect(queued().description).toBe("herdr_send → beta (w2:p1)");
+	});
+
+	it("monitorArgs: one-shot, persistent, the maximum TTL", () => {
 		const job = queued();
-		expect(job.description).toBe("herdr_send → beta (w2:p1)");
 		expect(job.monitorArgs).toEqual({ description: job.description, command: job.command, persistent: true, ttl_ms: MONITOR_MAX_TTL_MS, untilExit: true });
 	});
 
-	it("the defaults: 2 s poll, 5 s grace", () => {
+	it("the watchdog's default poll: 2 s", () => {
 		expect(MAILBOX_POLL_MS).toBe(2_000);
-		expect(INTERRUPT_GRACE_MS).toBe(5_000);
 		expect(queued({ pollMs: undefined }).command).toContain("poll=2");
+	});
+
+	it("the interrupt's default grace: 5 s", () => {
+		expect(INTERRUPT_GRACE_MS).toBe(5_000);
 		expect(interrupt({ graceMs: undefined }).command).toContain("grace=5");
 	});
 });
@@ -257,9 +266,12 @@ describe("interrupt job", () => {
 		expect(await dead(herdrPid)).toBe(true);
 	});
 
-	it("monitorArgs: one-shot, persistent, the maximum TTL; the description names the interrupt", () => {
+	it("the description names the interrupt", () => {
+		expect(interrupt().description).toBe("herdr_send interrupt → beta (w2:p1)");
+	});
+
+	it("monitorArgs: one-shot, persistent, the maximum TTL", () => {
 		const job = interrupt();
-		expect(job.description).toBe("herdr_send interrupt → beta (w2:p1)");
 		expect(job.monitorArgs).toEqual({ description: job.description, command: job.command, persistent: true, ttl_ms: MONITOR_MAX_TTL_MS, untilExit: true });
 	});
 });

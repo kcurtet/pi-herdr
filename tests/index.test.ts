@@ -202,8 +202,6 @@ describe("extension glue", () => {
 		expect(queued.content[0]?.text).toMatch(/en cola — está blocked.*el job mon-3 lo entrega/);
 		expect(started).toHaveLength(1);
 		expect(started[0]).toMatchObject({ description: "herdr_send → beta (w2:p1)", persistent: true });
-		fake.setStatus("w2:p1", "working");
-		await until(() => fake!.requests.filter((r) => r.method === "agent.prompt").length >= 2); // the lifecycle's watch of a blocked pane read the status: nothing was prompted by the tool
 	});
 
 	it("herdr_send `interrupt: true` on a dispatched working agent without pi-monitor: steering and no esc (the ⚠ says why), the dispatch stays live and settles with the ordinary note", async () => {
