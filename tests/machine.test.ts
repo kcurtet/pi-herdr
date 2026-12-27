@@ -128,6 +128,14 @@ describe("machine transport", () => {
 		expect(message(err)).toBe('herdr-tools: machine panther (panther-wifi) inaccesible — ssh: \\"connect to host\\" failed: No route to host');
 	});
 
+	it("a remote banner with a quoted word before the wire error does not become the reason", async () => {
+		fakeCli([{ args: [...REMOTE, "api", "snapshot"], exitCode: 1, stderr: 'Welcome to "panther", have a nice day\nError: Custom { kind: ConnectionAborted, error: "ssh: connect to host 192.168.1.100 port 22: No route to host" }\n' }]);
+		const t = transport();
+		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(MachineUnreachableError);
+		expect(message(err)).toBe("herdr-tools: machine panther (panther-wifi) inaccesible — ssh: connect to host 192.168.1.100 port 22: No route to host");
+	});
+
 	it("herdr's own unknown-machine error (exit 2) is a validation error", async () => {
 		fakeCli([{ args: [...REMOTE, "api", "snapshot"], exitCode: 2, stderr: "error: unknown machine 'panther'; use `herdr machine list`\n" }]);
 		const t = transport();

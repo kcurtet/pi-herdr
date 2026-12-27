@@ -177,9 +177,9 @@ function readEnvelope(method: string, params: Record<string, unknown>, text: str
 	};
 }
 
-/** Rust's `Error: Custom { kind: …, error: "…" }`: the quoted text is the reason worth reading — `"` inside it is escaped, so the reason runs to the real closing quote. */
+/** Rust's `Error: Custom { kind: …, error: "…" }`: the quoted text after the `error: ` anchor is the reason worth reading — `"` inside it is escaped, so the reason runs to the real closing quote; anything quoted earlier on the wire (a remote banner) is not the reason. */
 function wireReason(stderr: string): string {
-	return /"((?:[^"\\]|\\.)*)"/.exec(stderr)?.[1] ?? stderr.trim().split("\n")[0];
+	return /error: "((?:[^"\\]|\\.)*)"/.exec(stderr)?.[1] ?? stderr.trim().split("\n")[0];
 }
 
 function stripFinalNewline(text: string): string {
