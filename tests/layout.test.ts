@@ -173,6 +173,28 @@ describe("herdr_layout errors", () => {
 		await expect(layout(client, { action: "move", pane: "w1:p2", tab: "w1:t2", ratio: 1.5 }, { env })).rejects.toThrow("herdr-tools: herdr_layout move — ratio 1.5 fuera de (0, 1)");
 		expect(commands(fake)).toEqual([]);
 	});
+
+	it("move with newTab refuses the parameters of the tab form (tab, targetPane, direction, ratio), naming each — newTab no longer wins silently", async () => {
+		fake = await startFakeHerdr();
+		const { client, env } = rig(fake);
+		await expect(layout(client, { action: "move", pane: "w1:p2", newTab: true, tab: "w1:t2", targetPane: "w1:p1", direction: "down", ratio: 0.3 }, { env })).rejects.toThrow(
+			"herdr-tools: herdr_layout move — con newTab no valen tab, targetPane, direction ni ratio",
+		);
+		await expect(layout(client, { action: "move", pane: "w1:p2", newTab: true, tab: "w1:t2" }, { env })).rejects.toThrow("herdr-tools: herdr_layout move — con newTab no vale tab");
+		// Refused before anything is sent: not even the snapshot a name would take.
+		await expect(layout(client, { action: "move", pane: "alpha", newTab: true, direction: "left" }, { env })).rejects.toThrow("herdr-tools: herdr_layout move — con newTab no vale direction");
+		expect(fake.requests.map((r) => r.method).filter((m) => m !== "ping")).toEqual([]);
+	});
+
+	it("move to a tab refuses the parameters of the newTab form (workspace, label)", async () => {
+		fake = await startFakeHerdr();
+		const { client, env } = rig(fake);
+		await expect(layout(client, { action: "move", pane: "w1:p2", tab: "w1:t2", workspace: "w2", label: "x" }, { env })).rejects.toThrow(
+			"herdr-tools: herdr_layout move — con tab no valen workspace ni label",
+		);
+		await expect(layout(client, { action: "move", pane: "w1:p2", tab: "w1:t2", label: "x" }, { env })).rejects.toThrow("herdr-tools: herdr_layout move — con tab no vale label");
+		expect(fake.requests.map((r) => r.method).filter((m) => m !== "ping")).toEqual([]);
+	});
 });
 
 describe("herdr_layout move to a new tab (#57 f)", () => {

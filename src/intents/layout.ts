@@ -133,6 +133,10 @@ const SIDE = { right: "a la derecha", down: "debajo" } as const;
 // ---- move ----
 
 async function move(client: HerdrClient, args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
+	// The two forms of a move are exclusive: a parameter of the other one is a slip, refused by name before anything is sent.
+	const given = (names: Record<string, unknown>) => Object.keys(names).filter((name) => names[name] !== undefined);
+	if (args.newTab) refuseBesides("newTab", given({ tab: args.tab, targetPane: args.targetPane, direction: args.direction, ratio: args.ratio }));
+	else refuseBesides("tab", given({ workspace: args.workspace, label: args.label }));
 	const paneId = await paneTarget(args.pane, "move", snapshotOf);
 	const destination = args.newTab ? newTabDestination(args) : await tabDestination(args, snapshotOf);
 	return movedLine(await client.movePane({ paneId, destination }), args, destination);
@@ -146,6 +150,13 @@ async function tabDestination(args: LayoutArgs, snapshotOf: () => Promise<Sessio
 	if (args.targetPane !== undefined) destination.target_pane_id = await paneTarget(args.targetPane, "move", snapshotOf);
 	if (args.ratio !== undefined) destination.ratio = ratio(args.ratio, "move") as number;
 	return destination;
+}
+
+/** `con newTab no valen tab, targetPane, direction ni ratio`: the parameters of the other form of a move, named. */
+function refuseBesides(form: "newTab" | "tab", names: string[]): void {
+	if (names.length === 0) return;
+	const listed = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} ni ${names[names.length - 1]}`;
+	throw HerdrToolsError.validation("herdr_layout move", `con ${form} no ${names.length === 1 ? "vale" : "valen"} ${listed}`);
 }
 
 function newTabDestination(args: LayoutArgs): PaneMoveDestination {
