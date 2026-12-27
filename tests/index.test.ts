@@ -354,6 +354,41 @@ describe("extension glue", () => {
 		expect(f.sent).toHaveLength(2);
 	});
 
+	it("the feed is re-armed after herdr_close too (spec §6.2): idle after a herdr-less start → the close subscribes", async () => {
+		fake = await startFakeHerdr();
+		let down = true;
+		const real = socketTransport({ socketPath: fake.socketPath });
+		const transport: Transport = { request: (method, params) => (down ? Promise.reject(new HerdrUnavailableError("socket inaccesible — ENOENT")) : real.request(method, params)) };
+		const f = fakePi();
+		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/tmp", transport, ...AGENT });
+		await f.emit("session_start");
+		expect(fake.requests.some((r) => r.method === "events.subscribe")).toBe(false); // idle: herdr was not there
+		down = false;
+		const closed = await f.tools.get("herdr_close")!.execute("c1", { targets: ["ghost"] });
+		expect(closed.content[0]?.text).toContain("ghost"); // the result stands
+		expect(fake.requests.filter((r) => r.method === "events.subscribe")).toHaveLength(1);
+		expect(fake.subscriptions).toHaveLength(1);
+		expect(f.sent).toHaveLength(1); // only the herdr-less notice: a re-arm that works says nothing
+	});
+
+	it("a tool call that FAILS does not re-arm the feed: the next one that works does", async () => {
+		fake = await startFakeHerdr();
+		let down = true;
+		const real = socketTransport({ socketPath: fake.socketPath });
+		const transport: Transport = { request: (method, params) => (down ? Promise.reject(new HerdrUnavailableError("socket inaccesible — ENOENT")) : real.request(method, params)) };
+		const f = fakePi();
+		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/tmp", transport, ...AGENT });
+		await f.emit("session_start");
+		down = false;
+		await expect(f.tools.get("herdr_read")!.execute("c1", { target: "ghost" })).rejects.toThrow(/^herdr-tools: herdr_read target "ghost"/);
+		expect(fake.requests.some((r) => r.method === "events.subscribe")).toBe(false);
+		expect(f.sent).toHaveLength(1);
+		const st = await f.tools.get("herdr_status")!.execute("c2", { lines: 0 });
+		expect(st.content[0]?.text).toContain('workspace w1 "pi-herdr" (focused)');
+		expect(fake.requests.filter((r) => r.method === "events.subscribe")).toHaveLength(1);
+		expect(f.sent).toHaveLength(1);
+	});
+
 	it("tool errors travel as the §10 message (no wrapping, no stack)", async () => {
 		fake = await startFakeHerdr();
 		const f = fakePi();
