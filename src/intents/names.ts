@@ -106,7 +106,7 @@ export function freeName(base: string, taken: Set<string>, what: string): string
 	throw HerdrToolsError.validation(what, `sin nombre libre tras ${MAX_SUFFIX - 1} colisiones; pasa un \`name\` explícito`);
 }
 
-function suffixCandidates(base: string): string[] {
+export function suffixCandidates(base: string): string[] {
 	const out: string[] = [];
 	for (let i = 2; i <= MAX_SUFFIX; i++) out.push(withSuffix(base, `-${i}`));
 	return out;

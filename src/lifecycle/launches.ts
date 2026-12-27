@@ -21,6 +21,8 @@ export interface LaunchRecord {
 	tabId: string;
 	workspaceId: string;
 	cwd: string;
+	/** A worktree launch (#59): its branch — the name again, no prefix. */
+	branch?: string;
 	createdAt: number;
 	status: "live" | "closed";
 }

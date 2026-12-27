@@ -247,6 +247,18 @@ const LaunchParams = Type.Object(
 					"Solo kind pi. Nivel del agente: frontier = thinking high (arquitectura, research), standard = sin flags (ejecución), fast = thinking low (tareas mecánicas). Tiers builtin solamente — herdr_launch no lee herdr-tools.json; `model`/`thinking` explícitos ganan campo a campo.",
 			}),
 		),
+		worktree: Type.Optional(
+			Type.Boolean({
+				description:
+					"true por defecto cuando cwd está en un repo git: el agente trabaja en un worktree propio (rama <name> = directorio = label = nombre del agente, en ~/.local/share/herdr/worktrees/<repo>/<name>, creado desde la rama por defecto) dentro de una workspace de herdr solo para él; `topology` no aplica y se ignora. false → lanzamiento normal con topology. true fuera de un repo → error de validación; sin el flag fuera de un repo → lanzamiento normal (la respuesta lo dice). El setup corre en su panel ANTES de arrancar el agente; si falla, se deshace todo y el agente nunca arranca.",
+			}),
+		),
+		setupCommand: Type.Optional(
+			Type.String({
+				description:
+					"Solo con worktree. Comando de preparación de UNA línea que corre en el panel del worktree antes de arrancar el agente (el shell interactivo del usuario lo teclea tal cual). Ausente: se detecta por el lockfile (pnpm-lock.yaml → pnpm install --frozen-lockfile, bun.lock/bun.lockb → bun install, yarn.lock → yarn install --immutable, uv.lock → uv sync --locked, package-lock.json → npm ci; sin lockfile conocido, nada). \"none\": sin setup. Sin `;` (un comando anterior podría fallar y dar OK igual), sin empezar por `#` (comentario) y sin comillas sin cerrar. Máximo 10 min; los setups de lanzamientos concurrentes van uno tras otro.",
+			}),
+		),
 	},
 	{ $id: "HerdrLaunchParams" },
 );
@@ -620,14 +632,15 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Lanza un agente en herdr en UNA llamada y vuelve enseguida: no espera nada, no lo cierra luego, no persiste nada. " +
 			"Sin encargo (ni task ni taskRef) el agente arranca idle. Default: workspace nueva con label = nombre del agente (slug de la task; sin task, pi); también tab o pane (split a la derecha del tuyo). " +
 			"Devuelve sus ids (name, paneId, tabId, workspaceId, cwd) y `blocked`: true cuando herdr rechazó el encargo con agent_blocked — nada se envió y el agente se queda, esperando a un humano en su panel. Si un paso falla, se deshace lo creado y el error nombra el paso y el motivo de herdr. " +
+			"Con worktree (por defecto si cwd está en un repo git): worktree:true crea el worktree, corre el setup (setupCommand, lockfile o \"none\") ANTES de arrancar y su cwd es el worktree; la topology se ignora. " +
 			"Lo lanzado queda en memoria de esta sesión: herdr_close lo cierra por nombre sin force y herdr_status lo marca (lanzado por esta sesión).",
 		promptSnippet: "lanzar un agente en herdr sin esperar (workspace propia, sin encargo si quieres)",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: LaunchParams,
 		async execute(_id, params) {
-			const result = await launch(client, params, { env, cwd, agentDir, selfExtension, launches, registry });
+			const result = await launch(client, params, { env, cwd, agentDir, selfExtension, launches, registry, git: { run: git }, owned });
 			await rearmFeed();
-			return { content: [{ type: "text", text: result.text }], details: { name: result.name, paneId: result.paneId, tabId: result.tabId, workspaceId: result.workspaceId, cwd: result.cwd, blocked: result.blocked } };
+			return { content: [{ type: "text", text: result.text }], details: { name: result.name, paneId: result.paneId, tabId: result.tabId, workspaceId: result.workspaceId, cwd: result.cwd, ...(result.branch ? { branch: result.branch } : {}), ...(result.setup ? { setup: result.setup } : {}), ...(result.note ? { note: result.note } : {}), blocked: result.blocked } };
 		},
 	});
 

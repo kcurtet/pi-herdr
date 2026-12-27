@@ -13,6 +13,8 @@ import { DispatchRegistry } from "../src/lifecycle/registry.ts";
 import { createLifecycle, type DispatchLifecycle } from "../src/lifecycle/lifecycle.ts";
 import { OwnedRegistry } from "../src/lifecycle/owned.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+import { basename } from "node:path";
+import type { Git } from "../src/intents/worktree.ts";
 
 let fake: FakeHerdr | undefined;
 const tmpDirs: string[] = [];
@@ -45,7 +47,7 @@ function tmpAgentDir(): { agentDir: string; selfExtension: string } {
 	return { agentDir: join(base, "agent"), selfExtension: join(base, "self", "index.ts") };
 }
 
-function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: Partial<Pick<LaunchEnv, "paneReadyWaitMs" | "readyWaitMs" | "promptWaitMs" | "paneReadyRetryMs" | "readyPollMs" | "promptRetryMs">> = {}): Rig {
+function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: Partial<Pick<LaunchEnv, "paneReadyWaitMs" | "readyWaitMs" | "promptWaitMs" | "paneReadyRetryMs" | "readyPollMs" | "promptRetryMs" | "git" | "setupTimeoutMs">> = {}): Rig {
 	const herdrEnv = { ...IN_HERDR, ...env, HERDR_SOCKET_PATH: server.socketPath };
 	const pi = tmpAgentDir();
 	const client = createClient({ env: herdrEnv });
@@ -53,7 +55,8 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, op
 	const registry = new DispatchRegistry();
 	const owned = new OwnedRegistry();
 	const lifecycle = createLifecycle({ client, registry, emit: () => undefined, settleLines: 20 });
-	const launchEnv = { env: herdrEnv, cwd: "/tmp", launches, registry, ...pi, ...opts };
+	const git = opts.git ?? fakeGit({});
+	const launchEnv = { env: herdrEnv, cwd: "/tmp", launches, registry, owned, git, ...pi, ...opts };
 	return {
 		client,
 		launches,
@@ -87,7 +90,8 @@ describe("herdr_launch: tracer bullet (workspace)", () => {
 			workspaceId: result.workspaceId,
 			cwd: "/tmp",
 			blocked: false,
-			text: `Lanzado responde-solo en ${result.paneId} (workspace ${result.workspaceId} "${result.name}" · tab ${result.tabId} · cwd /tmp). No espera nada: consulta su estado con herdr_status, lee su salida con herdr_read, ciérralo con herdr_close.`,
+			note: "/tmp no está en un repo git: lanzamiento normal sin worktree",
+			text: `Lanzado responde-solo en ${result.paneId} (workspace ${result.workspaceId} "${result.name}" · tab ${result.tabId} · cwd /tmp). /tmp no está en un repo git: lanzamiento normal sin worktree. No espera nada: consulta su estado con herdr_status, lee su salida con herdr_read, ciérralo con herdr_close.`,
 		});
 		expect(methods(fake).slice(0, 6)).toEqual(["ping", "session.snapshot", "workspace.create", "agent.start", "agent.get", "agent.prompt"]);
 		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "responde-solo", focus: false });
@@ -390,7 +394,7 @@ describe("herdr_launch: close and status hints", () => {
 		const result = await r.run({ task: "responde solo OK", cwd: "/tmp" });
 		expect(result.blocked).toBe(true);
 		expect(result.text).toBe(
-			`Lanzado responde-solo en ${result.paneId} (workspace ${result.workspaceId} "responde-solo" · tab ${result.tabId} · cwd /tmp). ATENCIÓN: el encargo NO se envió — herdr lo rechazó con agent_blocked: responde-solo espera aprobación o input de un humano en ${result.paneId}. Decide ahí; cuando pase a idle, pásale el encargo con herdr_send.`,
+			`Lanzado responde-solo en ${result.paneId} (workspace ${result.workspaceId} "responde-solo" · tab ${result.tabId} · cwd /tmp). /tmp no está en un repo git: lanzamiento normal sin worktree. ATENCIÓN: el encargo NO se envió — herdr lo rechazó con agent_blocked: responde-solo espera aprobación o input de un humano en ${result.paneId}. Decide ahí; cuando pase a idle, pásale el encargo con herdr_send.`,
 		);
 		expect(fake.turnsOf(result.paneId)).toEqual([]);
 		expect(methods(fake)).not.toContain("workspace.close");
@@ -436,5 +440,134 @@ describe("herdr_launch: trailer", () => {
 		withSelfExtension(r);
 		await r.run({ task: "x" });
 		expect(fake.requests.find((q) => q.method === "agent.prompt")?.params.text).toBe("x");
+	});
+});
+
+// ---- #59: worktree by default when cwd is in a git repo, setup before the agent ----
+
+/** The git the launch asks: the repo of a cwd, its default branch, whether a branch exists. Never spawns git. */
+function fakeGit(state: { repoRoot?: string; base?: string; branches?: string[] }) {
+	const calls: string[][] = [];
+	const run: Git["run"] = async (args, opts) => {
+		calls.push(args);
+		if (args[0] === "rev-parse") return state.repoRoot && opts.cwd.startsWith(state.repoRoot) ? { code: 0, stdout: `${state.repoRoot}\n`, stderr: "" } : { code: 128, stdout: "", stderr: "fatal: not a git repository" };
+		if (args[0] === "symbolic-ref") return state.base ? { code: 0, stdout: `refs/remotes/origin/${state.base}\n`, stderr: "" } : { code: 1, stdout: "", stderr: "fatal: ref refs/remotes/origin/HEAD is not a symbolic ref" };
+		if (args[0] === "show-ref") return state.branches?.includes(String(args.at(-1)).replace("refs/heads/", "")) ? { code: 0, stdout: "", stderr: "" } : { code: 1, stdout: "", stderr: "" };
+		return { code: 1, stdout: "", stderr: `unexpected git ${args.join(" ")}` };
+	};
+	return { run, calls };
+}
+
+interface WorktreeRig extends Rig {
+	git: ReturnType<typeof fakeGit>;
+	/** A scratch repository: a real directory (the lockfile detection reads it) with a `package-lock.json`. */
+	repo: string;
+}
+
+const WORKTREES_HOME = join(process.env.HOME ?? "/home/u", ".local", "share", "herdr", "worktrees");
+const worktreesPath = (repo: string, name: string) => join(WORKTREES_HOME, basename(repo), name);
+
+function worktreeRig(server: FakeHerdr, gitState: Parameters<typeof fakeGit>[0] = {}, env: Record<string, string | undefined> = {}): WorktreeRig {
+	const repo = mkdtempSync(join(tmpdir(), "herdr-launch-repo-"));
+	tmpDirs.push(repo);
+	writeFileSync(join(repo, "package-lock.json"), "{}\n");
+	const git = fakeGit({ repoRoot: repo, base: "main", ...gitState });
+	const r = rig(server, env, { git, setupTimeoutMs: 5_000 });
+	return { ...r, git, repo };
+}
+
+/** The setup typed into the worktree's pane and its wait: send_text → enter → wait_for_output, in that pane. */
+function setupRequests(server: FakeHerdr, paneId: string) {
+	return server.requests.filter((q) => (q.method === "pane.send_text" || q.method === "pane.wait_for_output") && q.params.pane_id === paneId);
+}
+
+describe("herdr_launch: worktree by default (#59)", () => {
+	it("cwd in a git repo with a lockfile → worktree.create at the convention path on branch <name> → the setup in its pane → agent.start; the result's cwd is the worktree (AC1)", async () => {
+		fake = await startFakeHerdr();
+		const r = worktreeRig(fake);
+		// The pane prints the sentinel when the typed line arrives (the fake's scripted setup).
+		fake.scriptSetup("w3:p1", "OK", "added 1 package");
+		const result = await r.run({ task: "responde solo OK", cwd: r.repo });
+		const path = worktreesPath(r.repo, "responde-solo");
+		expect(result).toMatchObject({ name: "responde-solo", cwd: path, branch: "responde-solo", setup: "npm ci", note: "topology se ignora: el worktree vive en una workspace de herdr propia" });
+		expect(result.text).toContain("topology se ignora");
+		const order = methods(fake).filter((m) => ["worktree.create", "pane.send_text", "pane.wait_for_output", "agent.start"].includes(m));
+		expect(order).toEqual(["worktree.create", "pane.send_text", "pane.wait_for_output", "agent.start"]);
+		expect(fake.requests.find((q) => q.method === "worktree.create")?.params).toEqual({
+			cwd: r.repo,
+			branch: "responde-solo",
+			base: "main",
+			path,
+			label: "responde-solo",
+			focus: false,
+			trust_repository: true,
+		});
+		const setup = setupRequests(fake, result.paneId);
+		expect(setup[0]?.params).toEqual({ pane_id: result.paneId, text: "npm ci && printf '__HERDR_SETUP_%s__\\n' OK || printf '__HERDR_SETUP_%s__\\n' FAIL" });
+		expect(setup[1]?.params).toMatchObject({ pane_id: result.paneId, match: { type: "regex", value: "^__HERDR_SETUP_(OK|FAIL)__\\s*$" }, timeout_ms: 5_000 });
+		expect(methods(fake)).not.toContain("workspace.create");
+		expect(r.git.calls.map((c) => c.join(" "))).toEqual(["rev-parse --show-toplevel", "symbolic-ref refs/remotes/origin/HEAD", "show-ref --verify --quiet refs/heads/responde-solo"]);
+		expect(r.launches.live()[0]).toMatchObject({ name: "responde-solo", topology: "workspace", targetId: result.workspaceId, cwd: path, branch: "responde-solo" });
+	});
+
+	it("worktree: false → a normal launch in cwd with topology default workspace; git is never asked (AC2)", async () => {
+		fake = await startFakeHerdr();
+		const r = worktreeRig(fake);
+		const result = await r.run({ task: "responde solo OK", cwd: r.repo, worktree: false });
+		expect(methods(fake).slice(0, 4)).toEqual(["ping", "session.snapshot", "workspace.create", "agent.start"]);
+		expect(fake.requests[2]?.params).toEqual({ cwd: r.repo, label: "responde-solo", focus: false });
+		expect(result).toMatchObject({ cwd: r.repo });
+		expect(result).not.toHaveProperty("branch");
+		expect(r.git.calls).toEqual([]);
+	});
+
+	it("a branch <name> already exists → branch, directory, label and agent name are <name>-2 (AC3)", async () => {
+		fake = await startFakeHerdr();
+		const r = worktreeRig(fake, { branches: ["responde-solo"] });
+		await r.run({ task: "responde solo OK", cwd: r.repo, setupCommand: "none" });
+		const created = fake.requests.find((q) => q.method === "worktree.create")?.params;
+		expect(created).toMatchObject({ branch: "responde-solo-2", path: worktreesPath(r.repo, "responde-solo-2"), label: "responde-solo-2" });
+		expect(fake.requests.find((q) => q.method === "agent.start")?.params.name).toBe("responde-solo-2");
+		expect(r.git.calls.filter((c) => c[0] === "show-ref").map((c) => c.at(-1))).toEqual(["refs/heads/responde-solo", "refs/heads/responde-solo-2"]);
+	});
+
+	it("the setup never prints its final line → at the cap everything is undone (worktree.remove, no agent) and the error says so (AC4)", async () => {
+		fake = await startFakeHerdr();
+		const r = worktreeRig(fake);
+		await expect(r.run({ task: "responde solo OK", cwd: r.repo })).rejects.toThrow(/^herdr-tools: herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_launch setup "npm ci" — no terminó en 5\.0 s \(panel \S+\); salida del panel:[\s\S]*; worktree responde-solo eliminado \(rama responde-solo conservada\), workspace \1 · responde-solo cerrado$/);
+		expect(methods(fake)).not.toContain("agent.start");
+		expect(fake.requests.filter((q) => q.method === "worktree.remove").map((q) => q.params)).toEqual([{ workspace_id: expect.any(String) }]);
+		expect(r.launches.live()).toEqual([]);
+	});
+
+	it("worktree.create fails → nothing remains (no worktree, no workspace, no record) and the error carries herdr's reason (AC5)", async () => {
+		fake = await startFakeHerdr();
+		const r = worktreeRig(fake);
+		fake.failOnce("worktree.create", { code: "worktree_create_failed", message: "fatal: not a git repository" });
+		await expect(r.run({ task: "responde solo OK", cwd: r.repo })).rejects.toThrow(/^herdr-tools: herdr worktree\.create: worktree_create_failed — fatal: not a git repository$/);
+		expect(methods(fake)).toEqual(["ping", "session.snapshot", "worktree.create"]);
+		expect(r.launches.live()).toEqual([]);
+		expect((await r.client.snapshot()).workspaces.some((w) => w.label === "responde-solo")).toBe(false);
+	});
+
+	it("cwd outside a repo: worktree true → validation error before any effect; without the flag → a normal launch with a note (AC6)", async () => {
+		fake = await startFakeHerdr();
+		const outside = worktreeRig(fake, { repoRoot: undefined });
+		await expect(outside.run({ task: "x", cwd: "/tmp", worktree: true })).rejects.toThrow(/^herdr-tools: herdr_launch worktree — \/tmp no está en un repo git \(worktree:true lo requiere\); quita el flag para un lanzamiento normal$/);
+		expect(methods(fake)).toEqual([]);
+		const result = await outside.run({ task: "x", cwd: "/tmp" });
+		expect(methods(fake).slice(0, 4)).toEqual(["ping", "session.snapshot", "workspace.create", "agent.start"]);
+		expect(result.note).toBe("/tmp no está en un repo git: lanzamiento normal sin worktree");
+		expect(result.text).toContain("/tmp no está en un repo git: lanzamiento normal sin worktree");
+	});
+
+	it("an explicit setupCommand → that literal runs instead of the lockfile's; \"none\" → no setup at all", async () => {
+		fake = await startFakeHerdr();
+		const r = worktreeRig(fake);
+		fake.scriptSetup("w3:p1", "OK");
+		await r.run({ task: "responde solo OK", cwd: r.repo, setupCommand: "npm ci --ignore-scripts" });
+		expect(fake.requests.filter((q) => q.method === "pane.send_text").map((q) => q.params.text)).toEqual(["npm ci --ignore-scripts && printf '__HERDR_SETUP_%s__\\n' OK || printf '__HERDR_SETUP_%s__\\n' FAIL"]);
+		await r.run({ task: "otra", cwd: r.repo, setupCommand: "none" });
+		expect(fake.requests.filter((q) => q.method === "pane.send_text")).toHaveLength(1);
 	});
 });

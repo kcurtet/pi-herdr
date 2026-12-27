@@ -24,8 +24,12 @@ import { type CreatedTopology, requiredString } from "./topology.ts";
 export interface CreateWorktreeOptions {
 	/** The repository (herdr resolves its root): the branch is created from its HEAD. */
 	cwd: string;
-	/** `hd/<name>`: the branch the checkout is born on. */
+	/** The branch the checkout is born on. */
 	branch: string;
+	/** What it is born from (#59): the repository's default branch; herdr's own default when absent. */
+	base?: string;
+	/** Per-request git trust (#59): a launch passes it always — the repository is the caller's own cwd. */
+	trustRepository?: boolean;
 	/** `<repo>/../.hd-worktrees/<name>`: where the checkout lives. */
 	path: string;
 	label: string;
@@ -54,7 +58,15 @@ export interface WorktreeRemoved {
 }
 
 export async function createWorktree(transport: Transport, opts: CreateWorktreeOptions): Promise<CreatedWorktree> {
-	const result: unknown = await transport.request("worktree.create", { cwd: opts.cwd, branch: opts.branch, path: opts.path, label: opts.label, focus: false });
+	const result: unknown = await transport.request("worktree.create", {
+		cwd: opts.cwd,
+		branch: opts.branch,
+		...(opts.base === undefined ? {} : { base: opts.base }),
+		path: opts.path,
+		label: opts.label,
+		focus: false,
+		...(opts.trustRepository ? { trust_repository: true } : {}),
+	});
 	if (!isRecord(result) || result.type !== "worktree_created" || !isRecord(result.workspace) || !isRecord(result.tab) || !isRecord(result.root_pane) || !isRecord(result.worktree)) {
 		throw HerdrToolsError.validation("herdr worktree.create", `respuesta malformada (esperado worktree_created.workspace + tab + root_pane + worktree): ${peek(result)}`);
 	}
