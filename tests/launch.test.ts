@@ -183,6 +183,18 @@ describe("herdr_launch: names", () => {
 		expect(methods(fake)).toEqual(["ping", "session.snapshot"]);
 	});
 
+	it("an explicit name without a task → started idle under that name; agent.prompt is never sent (AC2)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ name: "solo", cwd: "/tmp" });
+		expect(result.name).toBe("solo");
+		expect(fake.requests.find((q) => q.method === "workspace.create")?.params.label).toBe("solo");
+		expect(fake.requests.find((q) => q.method === "agent.start")?.params.name).toBe("solo");
+		expect(methods(fake)).not.toContain("agent.prompt");
+		expect(fake.turnsOf(result.paneId)).toEqual([]);
+		expect(result.text).toContain("Sin encargo");
+	});
+
 	it("an invalid name → error before any effect", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
@@ -226,8 +238,7 @@ describe("herdr_launch: pi knobs", () => {
 		await r.run({ task: "x", tier: "fast" });
 		const args = (fake.requests.find((q) => q.method === "agent.start")?.params.args as string[]).join(" ");
 		expect(args).toContain("--thinking low");
-	},
-	);
+	});
 });
 
 describe("herdr_launch: error labels", () => {
@@ -276,6 +287,35 @@ describe("herdr_launch: rollback", () => {
 		fake.failOnce("agent.start", { code: "agent_start_failed", message: "binario de pi no encontrado" });
 		await expect(r.run({ task: "x", cwd: "/tmp" })).rejects.toThrow(/herdr_launch rollback \(workspace [^)]+\) — herdr agent.start: agent_start_failed — binario de pi no encontrado; workspace [^,]+ cerrado/);
 		expect(fake.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: expect.any(String) }]);
+		expect(r.launches.live()).toEqual([]);
+	});
+
+	// AC4: whatever the topology, nothing of the launch remains after a rollback.
+	it("agent.start fails in a tab → the tab is closed: no agent, no tab of the launch remains", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.failOnce("agent.start", { code: "agent_start_failed", message: "binario de pi no encontrado" });
+		await expect(r.run({ task: "x", topology: "tab", cwd: "/tmp" })).rejects.toThrow(/herdr_launch rollback \(tab \S+\) — herdr agent\.start: agent_start_failed — binario de pi no encontrado; tab \S+ cerrado$/);
+		const closes = fake.requests.filter((q) => q.method === "tab.close").map((q) => q.params);
+		expect(closes).toEqual([{ tab_id: expect.any(String) }]);
+		expect(fake.requests.filter((q) => /\.(close|remove)$/.test(q.method)).map((q) => q.method)).toEqual(["tab.close"]);
+		const snapshot = await r.client.snapshot();
+		expect(snapshot.agents.some((a) => a.name === "pi")).toBe(false);
+		expect(snapshot.tabs.map((t) => t.tab_id)).not.toContain(closes[0]?.tabId);
+		expect(r.launches.live()).toEqual([]);
+	});
+
+	it("agent.start fails in a pane → the pane is closed: no agent, no pane of the launch remains", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.failOnce("agent.start", { code: "agent_start_failed", message: "binario de pi no encontrado" });
+		await expect(r.run({ task: "x", topology: "pane", cwd: "/tmp" })).rejects.toThrow(/herdr_launch rollback \(pane \S+\) — herdr agent\.start: agent_start_failed — binario de pi no encontrado; pane \S+ cerrado$/);
+		const closes = fake.requests.filter((q) => q.method === "pane.close").map((q) => q.params);
+		expect(closes).toEqual([{ pane_id: expect.any(String) }]);
+		expect(fake.requests.filter((q) => /\.(close|remove)$/.test(q.method)).map((q) => q.method)).toEqual(["pane.close"]);
+		const snapshot = await r.client.snapshot();
+		expect(snapshot.agents.some((a) => a.name === "pi")).toBe(false);
+		expect(snapshot.panes.map((p) => p.pane_id)).not.toContain(closes[0]?.pane_id);
 		expect(r.launches.live()).toEqual([]);
 	});
 
