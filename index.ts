@@ -308,12 +308,30 @@ const DELEGATE_FIELDS = {
 	tier: LaunchParams.properties.tier,
 };
 
-const DelegateItemParams = Type.Object({ ...AGENT_PARAMS, ...DELEGATE_FIELDS, name: LaunchParams.properties.name }, { $id: "HerdrDelegateItemParams" });
+/** #61: the job params of `herdr_delegate` — a default of the batch and a per-item override, like the launch params. They belong to the settle job, never to the launch (`HerdrLaunchParams` stays without them). */
+const JOB_FIELDS = {
+	keep: Type.Optional(
+		Type.Boolean({
+			description:
+				"El job de asentamiento en modo keep: tras cada asentamiento imprime KEPT <tab | panel> en vez de cerrar y avisa de CADA ronda (SETTLED, sus líneas, KEPT); el siguiente turno lo envías con herdr_send y lo cierras con herdr_close. Por defecto false: una sola ronda y cierra.",
+		}),
+	),
+	timeoutMinutes: Type.Optional(
+		Type.Number({
+			exclusiveMinimum: 0,
+			description:
+				"Reloj del propio job, en minutos (nunca el timeout_ms de pi-monitor): al agotarse mata al hijo, imprime TIMEOUT <nombre> <panel> <tab> con sus últimas líneas y cierra lo lanzado (exit 4). Con un hijo bloqueado sigue corriendo. Sin él no hay reloj.",
+		}),
+	),
+};
+
+const DelegateItemParams = Type.Object({ ...AGENT_PARAMS, ...DELEGATE_FIELDS, ...JOB_FIELDS, name: LaunchParams.properties.name }, { $id: "HerdrDelegateItemParams" });
 
 /**
- * `herdr_delegate` (#60; spec D3/D4): one-shot delegation in a batch. Every launch param at the top level
- * is the default of each item; an item overrides what it wants. `keep` and `timeoutMinutes` belong to the
- * next ticket (#61): they are left out on purpose. The task is required per item (checked in the handler,
+ * `herdr_delegate` (#60, #61; spec D3/D4): one-shot delegation in a batch. Every launch param at the top level
+ * is the default of each item; an item overrides what it wants. `keep` and `timeoutMinutes` (#61) are the job's
+ * params: the same mechanism (a top-level default, a per-item override), and they never reach the launch. The task
+ * is required per item (checked in the handler,
  * so one bad item does not stop the others). `name` is per item only: as a
  * default it could only collide (every item would want the same name), and the handler drops it if a model
  * sends it at the top level anyway.
@@ -321,10 +339,11 @@ const DelegateItemParams = Type.Object({ ...AGENT_PARAMS, ...DELEGATE_FIELDS, na
 const DelegateParams = Type.Object(
 	{
 		...DELEGATE_FIELDS,
+		...JOB_FIELDS,
 		tasks: Type.Array(DelegateItemParams, {
 			minItems: 1,
 			description:
-				"Encargos, en orden, uno cada vez (R-60c). Cada item: task o taskRef (obligatorio) y cualquier parámetro de lanzamiento que quiera cambiar; los parámetros de arriba valen para todos.",
+				"Encargos, en orden, uno cada vez (R-60c). Cada item: task o taskRef (obligatorio), cualquier parámetro de lanzamiento y de job (keep, timeoutMinutes) que quiera cambiar; los parámetros de arriba valen para todos.",
 		}),
 	},
 	{ $id: "HerdrDelegateParams" },
@@ -736,6 +755,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		label: "Herdr Delegate",
 		description:
 			"Encargos de una sola vez, en lote: por cada item lanza un agente (como herdr_launch, SIN enviar nada) y arranca su job de asentamiento con la tool `monitor` de pi-monitor — el job es el único que envía el encargo (D3), espera a que asiente, imprime el protocolo (SETTLED <estado> <nombre> <panel> <tab> <seq>, sus últimas líneas limpias, CLOSED <tab | panel>) y cierra lo que lanzó: la tab, o solo el panel cuando fue un split del tuyo. " +
+			"Con keep:true no cierra: imprime KEPT y avisa de cada ronda (SETTLED, líneas, KEPT) — el siguiente turno con herdr_send, ciérralo con herdr_close; GONE termina el job. timeoutMinutes es el reloj del job: al agotarse, TIMEOUT <nombre> <panel> <tab> con sus líneas y lo lanzado cerrado (exit 4). Si el agente desaparece mientras el job espera: GONE, exit 3. " +
 			"Los items van en orden, uno cada vez e independientes: un item que falla se deshace solo (rollback de herdr_launch) y no detiene a los demás. Devuelve una entrada por item: { index, name, paneId, tabId, taskId } o { index, error }; el aviso de cada job llega como mensaje cuando asienta, no dentro de esta llamada (R-60e). " +
 			"Sin pi-monitor cargado no se lanza nada: cada entrada trae la línea de instalación y la receta (README). Requiere la extensión pi-monitor (pi install git:github.com/kcurtet/pi-monitor).",
 		promptSnippet: "delegar encargos de una vez a varios agentes y recibir su salida al asentar (lote, en orden)",

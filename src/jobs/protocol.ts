@@ -1,14 +1,15 @@
 /**
- * The settle job's protocol (spec #54 D3/D4; #60): what the script prints, one line each, and how
+ * The settle job's protocol (spec #54 D3/D4; #60, #61): what the script prints, one line each, and how
  * it exits. Pure constants — the builder (settle.ts), the tests and the README all name them from here.
  *
- *   SETTLED <idle|done> <name> <paneId> <tabId> <completionSeq>   the prompt's wait matched an idle or done child
+ *   SETTLED <idle|done> <name> <paneId> <tabId> <completionSeq>   the prompt's wait matched an idle or done child (with `keep`, once per turn)
  *   BLOCKED <name> <paneId> <tabId>     the child is blocked (herdr refused the prompt, or it went blocked mid-turn): the tab is kept, a human decides
  *   STALLED <name> <paneId> <tabId>     no working state within 5 s (agent_prompt_stalled): tab kept
- *   GONE <name> <paneId> <tabId>        the agent vanished while the prompt ran (watchdog)
- *   TIMEOUT <name> <paneId> <tabId>     the prompt's --timeout expired
+ *   GONE <name> <paneId> <tabId>        the agent vanished while a child of the job waited (watchdog)
+ *   TIMEOUT <name> <paneId> <tabId>     the prompt's --timeout expired, or the job's own clock (timeoutMinutes) ran out
  *   REJECTED <name> <paneId> <tabId> — <code>   any other herdr refusal: herdr's error code, or `herdr exit N` when its stderr carried none
- *   CLOSED <tabId | paneId>             after a settle, what the launch created was closed (a pane launch: its pane)
+ *   CLOSED <tabId | paneId>             after a settle (or a timeout), what the launch created was closed (a pane launch: its pane)
+ *   KEPT <tabId | paneId>               with `keep`, after a settle: what was launched stays for the next turn (herdr_close ends it)
  *   TAB-CLOSE-FAILED <tabId | paneId> — …   herdr refused that close: herdr_close can retry
  */
 
@@ -16,18 +17,21 @@ export const SETTLED = "SETTLED";
 export const STATE_IDLE = "idle";
 export const STATE_DONE = "done";
 export const STATE_BLOCKED = "blocked";
+/** #61: the keep rounds' first wait — the next turn started. */
+export const STATE_WORKING = "working";
 export const GONE = "GONE";
 export const BLOCKED = "BLOCKED";
 export const STALLED = "STALLED";
 export const TIMEOUT = "TIMEOUT";
 export const REJECTED = "REJECTED";
 export const CLOSED = "CLOSED";
+export const KEPT = "KEPT";
 export const TAB_CLOSE_FAILED = "TAB-CLOSE-FAILED";
 
 /**
  * Exit codes: 0 = the job ended on an expected outcome and its line says which (SETTLED, BLOCKED or STALLED — pi-monitor
  * reports a 0 exit as an ordinary notice: the line itself is the only thing that tells one from the other);
- * 3 gone; 4 the prompt did not run to a settle; 1 the settle stood but the close failed.
+ * 3 gone; 4 the prompt did not run to a settle (a refusal, or the job's clock); 1 the settle stood but the close failed.
  */
 export const EXIT_GONE = 3;
 export const EXIT_FAILED = 4;

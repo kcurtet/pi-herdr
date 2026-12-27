@@ -1,5 +1,5 @@
 /**
- * The settle job (spec #54 D3/D4; #60): a shell script pi-monitor runs for one child. It is the
+ * The settle job (spec #54 D3/D4; #60, #61): a shell script pi-monitor runs for one child. It is the
  * single submission — `herdr agent prompt … --wait` — and nothing else ever prompts the child, so
  * the turn that settles is the one the job started (D3). What it prints is the protocol
  * (protocol.ts), one line per fact, under pi-monitor's notice budget; everything else goes to the
@@ -7,11 +7,16 @@
  *
  *   submit → wait (idle|done) → SETTLED + the agent's last clean lines → what was launched closed → CLOSED
  *   refused (agent_blocked / agent_prompt_stalled) or blocked mid-turn → BLOCKED / STALLED, the tab is kept (a human decides)
- *   the agent vanishes while the prompt runs → the watchdog kills the prompt → GONE
+ *   the agent vanishes while a child of the job waits → the watchdog kills it → GONE
+ *   the job's clock (timeoutMinutes) runs out → the child killed, the lines, what was launched closed → TIMEOUT
+ *   keep → SETTLED + the lines + KEPT, then every later turn the same (what was launched stays: herdr_close ends it)
+ *
+ * Every herdr child of the job is spawned directly, so `pid` IS the herdr process: a kill of it reaches herdr
+ * (a subshell around it would orphan it), and pi-monitor's kill of the process group reaches it too.
  */
 
 import { rawWindowFor, SIGNALS } from "../readclean.ts";
-import { BLOCKED, BLOCKED_MARKER, CLOSED, DEFAULT_LINES, MAX_LINES, MONITOR_MAX_TTL_MS, NOTICE_LINE_CHARS, STATE_BLOCKED, STATE_DONE, STATE_IDLE, TAB_CLOSE_FAILED } from "./protocol.ts";
+import { BLOCKED, BLOCKED_MARKER, CLOSED, DEFAULT_LINES, GONE, KEPT, MAX_LINES, MONITOR_MAX_TTL_MS, NOTICE_LINE_CHARS, REJECTED, SETTLED, STALLED, STATE_BLOCKED, STATE_DONE, STATE_IDLE, STATE_WORKING, TAB_CLOSE_FAILED, TIMEOUT } from "./protocol.ts";
 import type { Topology } from "../herdr-types.ts";
 
 export interface SettleJobInput {
@@ -27,15 +32,19 @@ export interface SettleJobInput {
 	lines?: number;
 	/** The `herdr` binary: `HERDR_BIN_PATH` when the extension's own client honours it; bare `herdr` otherwise. */
 	herdrBin?: string;
-	/** Watchdog poll while the prompt runs (spec: 2 s; tests shorten it). */
+	/** Watchdog poll while a child of the job waits (spec: 2 s; tests shorten it). */
 	pollMs?: number;
+	/** #61: the job's own clock (`timeoutMinutes`). Absent → no clock: the job waits as long as pi-monitor's ttl allows. */
+	timeoutMs?: number;
+	/** #61: report every settle and keep what was launched for the next turn; `herdr_close` ends it. */
+	keep?: boolean;
 }
 
 export interface SettleJob {
 	description: string;
 	command: string;
-	/** What `ctx.executeTool("monitor", …)` takes. */
-	monitorArgs: { description: string; command: string; persistent: true; ttl_ms: number; untilExit: true };
+	/** What `ctx.executeTool("monitor", …)` takes. One-shot watches the exit only; keep mode takes every round (`untilExit: false`). */
+	monitorArgs: { description: string; command: string; persistent: true; ttl_ms: number; untilExit: boolean };
 }
 
 const SAFE_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
@@ -98,46 +107,138 @@ export function settleJob(input: SettleJobInput): SettleJob {
 	const tab = shellQuote(input.tabId);
 	const where = `${name} ${pane} ${tab}`;
 	const sleep = Math.max(0.01, (input.pollMs ?? 2_000) / 1_000);
+	const keep = input.keep === true;
+	// C1: a pane launch is a split of the ORCHESTRATOR's tab — `tab close` there would close this session's own tab. Only the child's pane goes.
+	const paneLaunch = input.topology === "pane";
+	const closeVerb = paneLaunch ? "pane close" : "tab close";
+	const launchedId = paneLaunch ? pane : tab;
+	// The clock is a whole number of seconds (date +%s); 0 ms is a clock that is already past: tests use it to fire at the first poll. Absent → none.
+	const hasClock = input.timeoutMs !== undefined;
+	const clockSeconds = hasClock ? Math.max(0, Math.ceil(input.timeoutMs! / 1000)) : 0;
 	const description = `herdr_delegate ${input.name} (${input.cwd})`;
 	const command = [
 		"set -u",
 		`out=$(mktemp 2>/dev/null) || out=/tmp/herdr-delegate.$$.log`,
+		`end="$out.end"`,
+		"pid=",
 		// The trap covers every exit this shell sees. A SIGKILL of the job (pi-monitor's ttl, a kill -9) cannot run it: that file stays for the OS's tmp cleaner.
-		`trap 'rm -f "$out"' EXIT`,
-		// The one submission (D3): the prompt's wait returns when the child settles. The subshell leaves the prompt's exit code in the file.
+		`trap 'rm -f "$out"; rm -rf "$end"' EXIT`,
+		// pi-monitor's stop signals the whole process group, this shell and its herdr child alike; a TERM to this shell alone must not orphan the child.
+		`trap 'kill "$pid" 2>/dev/null; exit 143' TERM`,
+		`herdr=${herdr}`,
+		`name=${name}`,
+		`pane=${pane}`,
+		`tab=${tab}`,
+		`poll=${sleep}`,
+		`keep=${keep ? "yes" : "no"}`,
+		hasClock ? `deadline=$(( $(date +%s) + ${clockSeconds} ))` : "deadline=0",
 		`text=$(printf '%b' ${printfArg(input.task)})`,
-		`( ${herdr} agent prompt ${name} "$text" --wait --until ${STATE_IDLE} --until ${STATE_DONE} --until ${STATE_BLOCKED}; echo "exit:$?" >>"$out" ) >"$out" 2>&1 &`,
-		"pid=$!",
-		// Watchdog: while the prompt runs, herdr must still know the agent (only its own agent_not_found counts: a herdr that cannot be run is not a gone agent).
-		// A prompt that ended by itself (its exit is in the file) is not a gone agent either.
-		"while kill -0 \"$pid\" 2>/dev/null; do",
-		`  if ${herdr} agent get ${name} 2>&1 >/dev/null | grep -q '"code":"agent_not_found"'; then`,
-		'    if grep -q \'^exit:\' "$out" 2>/dev/null; then break; fi',
-		'    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null',
-		`    echo 'GONE ${where}'; exit 3`,
+		"",
+		"# The agent's last clean lines (notice budget: LINES of NOTICE_LINE_CHARS).",
+		`agent_lines() { "$herdr" agent read "$name" --source recent-unwrapped --lines ${rawWindowFor(lines)} 2>/dev/null | ${AGENT_LINES_FILTER.replaceAll("LINES", String(lines))}; }`,
+		"",
+		"# The end step's close: what the launch created, once. Prints CLOSED or TAB-CLOSE-FAILED (Spanish: the orchestrator reads it).",
+		"close() {",
+		`  if "$herdr" ${closeVerb} ${launchedId} >/dev/null 2>&1; then echo '${CLOSED} ${launchedId}'`,
+		`  else echo '${TAB_CLOSE_FAILED} ${launchedId} — herdr rechazó el close: ciérralo con herdr_close'; return 1`,
 		"  fi",
-		`  sleep ${sleep}`,
-		"done",
-		'wait "$pid" 2>/dev/null',
-		`code=$(sed -n 's/^exit://p' "$out" | tail -n 1); code=\${code:-1}`,
-		'if [ "$code" -ne 0 ]; then',
-		// herdr prints its refusals as a JSON envelope on stderr (exit 1): the code is in the text.
-		`  if grep -q '"code":"agent_blocked"' "$out"; then echo 'BLOCKED ${where}'; exit 0; fi`,
-		`  if grep -q '"code":"agent_prompt_stalled"' "$out"; then echo 'STALLED ${where}'; exit 0; fi`,
-		`  if grep -q '"code":"timeout"' "$out"; then echo 'TIMEOUT ${where}'; exit 4; fi`,
-		`  if grep -q '"code":"agent_not_found"' "$out"; then echo 'GONE ${where}'; exit 3; fi`,
-		`  err=$(grep -o '"code":"[^"]*"' "$out" | head -n 1 | cut -d'"' -f4)`,
-		`  echo "REJECTED ${where} — \${err:-herdr exit $code}"; exit 4`,
-		"fi",
-		`status=$(grep -o '"agent_status":"[a-z]*"' "$out" | head -n 1 | cut -d'"' -f4)`,
-		`seq=$(grep -o '"completion_seq":[0-9]*' "$out" | head -n 1 | cut -d: -f2)`,
-		`[ -n "$seq" ] || seq=$(grep -o '"state_change_seq":[0-9]*' "$out" | head -n 1 | cut -d: -f2)`,
-		// Blocked mid-turn (a tool approval): the turn is intact and waits for a human — the tab stays, like after agent_blocked.
-		`if [ "$status" = '${STATE_BLOCKED}' ]; then echo '${BLOCKED} ${where}'; exit 0; fi`,
-		`echo "SETTLED \${status:-unknown} ${where} \${seq:--}"`,
-		`${herdr} agent read ${name} --source recent-unwrapped --lines ${rawWindowFor(lines)} 2>/dev/null | ${AGENT_LINES_FILTER.replaceAll("LINES", String(lines))}`,
-		// C1: a pane launch is a split of the ORCHESTRATOR's tab — `tab close` there would close this session's own tab. Only the child's pane goes.
-		`if ${herdr} ${input.topology === "pane" ? `pane close ${pane}` : `tab close ${tab}`} >/dev/null 2>&1; then echo '${CLOSED} ${input.topology === "pane" ? pane : tab}'; else echo '${TAB_CLOSE_FAILED} ${input.topology === "pane" ? pane : tab} — herdr rechazó el close: ciérralo con herdr_close'; exit 1; fi`,
+		"}",
+		"",
+		"# The end step, single-shot: the clock, the prompt's own timeout and the watchdog can all get here, and what was launched is",
+		"# closed once — the first takes the flag directory, the others leave with the same code. $1: the exit code (1 when the close failed).",
+		"finish() {",
+		`  mkdir "$end" 2>/dev/null || exit "$1"`,
+		"  close || exit 1",
+		`  exit "$1"`,
+		"}",
+		"",
+		"# While a herdr child $pid waits on the agent (the prompt, a keep round's wait): the watchdog and the clock, every `poll`.",
+		"# Sets `hit` (gone | timeout) when it killed the child for one of them.",
+		"supervise() {",
+		"  hit=",
+		'  while kill -0 "$pid" 2>/dev/null; do',
+		"    # Only its own agent_not_found counts: a herdr that cannot be run is not a gone agent. A child that ended by itself is not one",
+		"    # either — its own answer decides.",
+		`    if ${"$herdr"} agent get "$name" 2>&1 >/dev/null | grep -q '"code":"agent_not_found"'; then`,
+		'      kill -0 "$pid" 2>/dev/null || break',
+		'      kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; hit=gone; return',
+		"    fi",
+		`    if [ "$deadline" -gt 0 ] && [ "$(date +%s)" -ge "$deadline" ]; then`,
+		'      kill -0 "$pid" 2>/dev/null || break',
+		'      kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; hit=timeout; return',
+		"    fi",
+		'    kill -0 "$pid" 2>/dev/null || break',
+		'    sleep "$poll"',
+		"  done",
+		"}",
+		"",
+		"# The protocol line for a child that ended (the prompt or a wait): its herdr answer is in $out, its exit code in $1. Sets `line`.",
+		"outcome() {",
+		"  code=$1",
+		'  if [ "$code" -ne 0 ]; then',
+		"    # herdr prints its refusals as a JSON envelope on stderr (exit 1): the code is in the text.",
+		`    if grep -q '"code":"agent_blocked"' "$out"; then line='${BLOCKED} ${where}'; return; fi`,
+		`    if grep -q '"code":"agent_prompt_stalled"' "$out"; then line='${STALLED} ${where}'; return; fi`,
+		`    if grep -q '"code":"timeout"' "$out"; then line='${TIMEOUT} ${where}'; return; fi`,
+		`    if grep -q '"code":"agent_not_found"' "$out"; then line='${GONE} ${where}'; return; fi`,
+		`    err=$(grep -o '"code":"[^"]*"' "$out" | head -n 1 | cut -d'"' -f4)`,
+		`    line="${REJECTED} ${where} — \${err:-herdr exit $code}"`,
+		"    return",
+		"  fi",
+		`  status=$(grep -o '"agent_status":"[a-z]*"' "$out" | head -n 1 | cut -d'"' -f4)`,
+		`  seq=$(grep -o '"completion_seq":[0-9]*' "$out" | head -n 1 | cut -d: -f2)`,
+		`  [ -n "$seq" ] || seq=$(grep -o '"state_change_seq":[0-9]*' "$out" | head -n 1 | cut -d: -f2)`,
+		"  # Blocked mid-turn (a tool approval): the turn is intact and waits for a human — the tab stays, like after agent_blocked.",
+		`  if [ "$status" = '${STATE_BLOCKED}' ]; then line='${BLOCKED} ${where}'; return; fi`,
+		`  line="${SETTLED} \${status:-unknown} ${where} \${seq:--}"`,
+		"}",
+		"",
+		"# What the job does with `line`: a settle prints the agent's lines and returns (the caller closes or keeps); the others end the job here.",
+		"act() {",
+		'  case "$line" in',
+		'    SETTLED*) echo "$line"; agent_lines; return;;',
+		'    TIMEOUT*) echo "$line"; agent_lines; finish 4;;',
+		'    GONE*) echo "$line"; exit 3;;',
+		'    BLOCKED* | STALLED*) echo "$line"; exit 0;;',
+		'    REJECTED*) echo "$line"; exit 4;;',
+		"  esac",
+		"}",
+		"",
+		"# A herdr child $pid ends under the watchdog and the clock: its protocol line is in `line` (a hit ended the job inside).",
+		"await() {",
+		"  supervise",
+		'  case "$hit" in',
+		`    gone) line='${GONE} ${where}'; act;;`,
+		`    timeout) line='${TIMEOUT} ${where}'; act;;`,
+		"  esac",
+		'  wait "$pid" 2>/dev/null',
+		"  outcome $?",
+		"}",
+		"",
+		"# 2. The one submission (D3).",
+		`"$herdr" agent prompt "$name" "$text" --wait --until ${STATE_IDLE} --until ${STATE_DONE} --until ${STATE_BLOCKED} >"$out" 2>&1 &`,
+		"pid=$!",
+		"await",
+		"act",
+		keep ? "# 4. End: what was launched is KEPT for the rounds (5)." : "# 4. End: what the launch created closed.",
+		keep ? `echo '${KEPT} ${launchedId}'` : "finish 0",
+		...(keep
+			? [
+					"# 5. Keep rounds: the next turn, then its settle — each under the watchdog and the clock, each with its own notice.",
+					"while :; do",
+					`  "$herdr" agent wait "$name" --until ${STATE_WORKING} --until ${STATE_BLOCKED} >"$out" 2>&1 &`,
+					"  pid=$!",
+					"  await",
+					"  # The round's turn started: no notice for it (the settle below is the one reported).",
+					`  case "$line" in '${SETTLED} ${STATE_WORKING} '*) ;; *) act;; esac`,
+					`  "$herdr" agent wait "$name" --until ${STATE_IDLE} --until ${STATE_DONE} --until ${STATE_BLOCKED} >"$out" 2>&1 &`,
+					"  pid=$!",
+					"  await",
+					"  act",
+					`  echo '${KEPT} ${launchedId}'`,
+					"done",
+				]
+			: []),
 	].join("\n");
-	return { description, command, monitorArgs: { description, command, persistent: true, ttl_ms: MONITOR_MAX_TTL_MS, untilExit: true } };
+	return { description, command, monitorArgs: { description, command, persistent: true, ttl_ms: MONITOR_MAX_TTL_MS, untilExit: !keep } };
 }

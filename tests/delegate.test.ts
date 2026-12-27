@@ -10,7 +10,7 @@ import type { Git } from "../src/intents/worktree.ts";
 import { LaunchRegistry } from "../src/lifecycle/launches.ts";
 import { DispatchRegistry } from "../src/lifecycle/registry.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
-import { MONITOR_INSTALL, MONITOR_MAX_TTL_MS } from "../src/jobs/protocol.ts";
+import { GONE, MONITOR_INSTALL, MONITOR_MAX_TTL_MS } from "../src/jobs/protocol.ts";
 
 let fake: FakeHerdr | undefined;
 const tmpDirs: string[] = [];
@@ -109,9 +109,12 @@ describe("herdr_delegate: one item", () => {
 		expect(r.jobs[0]).toEqual({ description: `herdr_delegate ${e.name} (/tmp)`, command: expect.any(String), persistent: true, ttl_ms: MONITOR_MAX_TTL_MS, untilExit: true });
 		// The command carries the task and the mailbox trailer (the fake names this session's agent `alpha`), quoted for the shell.
 		expect(r.jobs[0]!.command).toContain(`text=$(printf '%b' 'say READY-1 and stop\\n\\n---\\n[herdr] Orquestador: alpha — to ask, herdr_ask({ to: "alpha" }); to report without blocking, herdr_send({ to: "alpha" }). Answer briefly, only the answer.')`);
-		expect(r.jobs[0]!.command).toContain(`agent prompt ${e.name} "$text" --wait --until idle --until done --until blocked`);
+		expect(r.jobs[0]!.command).toContain(`agent prompt "$name" "$text" --wait --until idle --until done --until blocked >"$out" 2>&1 &`);
+		expect(r.jobs[0]!.command).toContain(`name=${e.name}`);
+		expect(r.jobs[0]!.command).toContain(`pane=${e.paneId}`);
+		expect(r.jobs[0]!.command).toContain(`tab=${e.tabId}`);
 		expect(r.jobs[0]!.command).not.toContain("\n[herdr]");
-		expect(r.jobs[0]!.command).toContain(`echo 'GONE ${e.name} ${e.paneId} ${e.tabId}'`);
+		expect(r.jobs[0]!.command).toContain(`line='${GONE} ${e.name} ${e.paneId} ${e.tabId}'`);
 		expect(r.launches.live().map((l) => l.name)).toEqual([e.name]);
 		expect(result.text).toContain(`${e.name} (${e.paneId} · tab ${e.tabId}) job mon-1`);
 		expect(result.text).toContain("mon-1");
@@ -122,7 +125,7 @@ describe("herdr_delegate: one item", () => {
 		const r = rig(fake);
 		await r.run({ tasks: [{ task: "say READY-1 and stop" }] });
 		const e = r.jobs[0]!;
-		const tabId = /CLOSED ([^'\s]+)/.exec(e.command)?.[1];
+		const tabId = /echo 'CLOSED ([^'\s]+)'/.exec(e.command)?.[1];
 		const bin = fakeHerdrBin([" todo listo", " 186 passed", ` ${"x".repeat(700)}`, " line 4"]);
 		const out = spawnSync("/bin/sh", ["-c", e.command], { encoding: "utf8", env: { PATH: `${bin.dir}:${process.env.PATH ?? ""}`, FAKE_LOG: join(bin.dir, "log") } });
 		expect(out.status).toBe(0);
@@ -324,5 +327,45 @@ describe("never in a worktree before #64", () => {
 		expect(result.entries[0].error).toBeUndefined();
 		expect(methods(fake)).not.toContain("worktree.create");
 		expect(calls.some((c) => c.includes("--git-common-dir"))).toBe(false);
+	});
+});
+
+describe("herdr_delegate: the job params — keep, timeoutMinutes (#61)", () => {
+	it("`keep: true` at the top level is every item's default: the job keeps what was launched (untilExit false, the keep rounds in the command); an item opts out; the launch never sees the param", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ keep: true, tasks: [{ task: "one" }, { task: "two", keep: false }] });
+		expect(result.entries.map((e) => e.error)).toEqual([undefined, undefined]);
+		expect(r.jobs).toHaveLength(2);
+		expect(r.jobs[0]).toMatchObject({ untilExit: false, persistent: true, ttl_ms: MONITOR_MAX_TTL_MS });
+		expect(r.jobs[0]!.command).toContain("keep=yes");
+		expect(r.jobs[0]!.command).toContain(`echo 'KEPT ${result.entries[0]!.tabId}'`);
+		expect(r.jobs[0]!.command).toContain(`agent wait "$name" --until working --until blocked`);
+		expect(result.entries[0]).toMatchObject({ keep: true });
+		expect(result.text).toContain("herdr_close");
+		expect(r.jobs[1]).toMatchObject({ untilExit: true });
+		expect(r.jobs[1]!.command).toContain("keep=no");
+		expect(result.entries[1]).not.toHaveProperty("keep");
+		// The param belongs to the job, not to the launch: nothing of it reaches herdr's agent.start.
+		expect(JSON.stringify(fake.requests)).not.toContain('"keep"');
+	});
+
+	it("`timeoutMinutes` is the job's own clock: minutes × 60, rounded up to the second, never a pi-monitor `timeout_ms`; an item overrides the top level", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await r.run({ timeoutMinutes: 2, tasks: [{ task: "one" }, { task: "two", timeoutMinutes: 1.5 * 60 }] });
+		expect(r.jobs).toHaveLength(2);
+		expect(r.jobs[0]!.command).toContain("deadline=$(( $(date +%s) + 120 ))");
+		expect(r.jobs[1]!.command).toContain("deadline=$(( $(date +%s) + 5400 ))");
+		for (const j of r.jobs) expect(j).not.toHaveProperty("timeout_ms");
+	});
+
+	it("a timeoutMinutes that is not a positive number is an error entry for that item only: nothing launched for it, no job; the others run", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ tasks: [{ task: "one" }, { task: "zero", timeoutMinutes: 0 }, { task: "negative", timeoutMinutes: -3 }, { task: "text", timeoutMinutes: "5" }, { task: "nan", timeoutMinutes: Number.NaN }] });
+		expect(r.jobs).toHaveLength(1);
+		expect(r.launches.live().map((l) => l.name)).toEqual(["one"]);
+		expect(result.entries.map((e) => e.error)).toEqual([undefined, expect.stringContaining("timeoutMinutes"), expect.stringContaining("timeoutMinutes"), expect.stringContaining("timeoutMinutes"), expect.stringContaining("timeoutMinutes")]);
 	});
 });

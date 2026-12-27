@@ -936,19 +936,27 @@ describe("herdr_delegate: registration and the monitor seam", () => {
 		};
 	}
 
-	it("schema: $id HerdrDelegateParams, tasks required (minItems 1), no keep/timeoutMinutes (#61)", async () => {
+	it("schema: $id HerdrDelegateParams, tasks required (minItems 1); keep and timeoutMinutes at the top level AND per item (#61)", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
 		await f.emit("session_start");
 		const tool = f.tools.get("herdr_delegate")!;
 		expect(tool.parameters.$id).toBe("HerdrDelegateParams");
 		expect(tool.parameters.required).toEqual(["tasks"]);
-		expect(Object.keys(tool.parameters.properties ?? {})).not.toContain("keep");
+		// The job's params: a default of the batch and a per-item override; neither is required.
+		const top = tool.parameters.properties ?? {};
+		expect(top.keep).toMatchObject({ type: "boolean" });
+		expect(top.timeoutMinutes).toMatchObject({ type: "number", exclusiveMinimum: 0 });
+		const item = (tool.parameters.properties?.tasks as { items: { properties: Record<string, unknown> } }).items.properties;
+		expect(item.keep).toMatchObject({ type: "boolean" });
+		expect(item.timeoutMinutes).toMatchObject({ type: "number", exclusiveMinimum: 0 });
 		// `name` is per item only: not a default of the batch, present on each item.
-		expect(Object.keys(tool.parameters.properties ?? {})).not.toContain("name");
-		expect(Object.keys((tool.parameters.properties?.tasks as { items: { properties: Record<string, unknown> } }).items.properties)).toContain("name");
+		expect(Object.keys(top)).not.toContain("name");
+		expect(Object.keys(item)).toContain("name");
 		expect(tool.parameters.properties?.tasks).toMatchObject({ minItems: 1 });
 		expect(tool.description).toMatch(/pi-monitor/);
+		expect(tool.description).toMatch(/KEPT/);
+		expect(tool.description).toMatch(/TIMEOUT/);
 	});
 
 	it("tracer bullet: two items → two nested monitor calls with the settle jobs, two entries with taskIds in details; the tool never prompts", async () => {
