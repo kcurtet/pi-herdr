@@ -83,6 +83,11 @@ describe("saved machines", () => {
 		expect(message(err)).toBe("herdr-tools: herdr --machine panther — máquina desconocida: no hay máquinas guardadas (herdr machine add <ssh-target>)");
 	});
 
+	it("resolveMachine: with nothing saved, an empty machine says how to add one", () => {
+		const err = (() => { try { resolveMachine([], "  "); return undefined; } catch (err) { return err; } })();
+		expect(message(err)).toBe("herdr-tools: parámetro machine — vacío; no hay máquinas guardadas (herdr machine add <ssh-target>); omítelo para la máquina local");
+	});
+
 	it("resolveMachine: a label shared by two machines is an error listing both with their ids — the id disambiguates", () => {
 		const wifi: SavedMachine = { ...PANTHER, id: "aaa1", target: "panther-wifi" };
 		const lan: SavedMachine = { ...PANTHER, id: "bbb2", target: "panther-lan" };
@@ -180,12 +185,13 @@ describe("machine transport", () => {
 		expect(cli!.invocations()).toEqual([]);
 	});
 
-	it("empty output is a malformed reply", async () => {
+	it("exit 0 with nothing on stdout or stderr is «sin respuesta»", async () => {
 		fakeCli([{ args: [...REMOTE, "api", "snapshot"], stdout: "" }]);
 		const t = transport();
 		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
 		expect(message(err)).toBe("herdr-tools: herdr --machine panther api snapshot — sin respuesta (exit 0; stdout y stderr vacíos)");
 	});
+
 
 	it("a non-zero exit is a failure even with a reply on stdout: the code decides, not the stdout", async () => {
 		fakeCli([{ ...UNREACHABLE, stdout: SNAPSHOT }]);
@@ -196,7 +202,7 @@ describe("machine transport", () => {
 		expect(cli!.invocations()).toHaveLength(2);
 	});
 
-	it("a non-zero exit without stderr is a validation error naming the exit, not retried", async () => {
+	it("a non-zero exit without stderr is reported, not retried", async () => {
 		fakeCli([{ args: [...REMOTE, "api", "snapshot"], exitCode: 7, stdout: SNAPSHOT }]);
 		const t = transport();
 		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
@@ -247,21 +253,27 @@ function registerTools(env: Record<string, string | undefined>): Map<string, Reg
 const run = (tool: Registered | undefined, params: Record<string, unknown>) => tool!.execute("call", params);
 
 describe("herdr_status and herdr_read with a machine", () => {
-	it("with a machine prints that machine's tree with the local renderer, absolute paths (D15: the local $HOME abbreviates nothing of another machine), and no machines line", async () => {
+	it("with a machine prints that machine's tree with the local renderer, and no machines line", async () => {
 		const tools = registerTools({ ...fakeCli().env, HOME: "/home/kx" });
 		const { content } = await run(tools.get("herdr_status"), { machine: "panther", lines: 3 });
 		const text = content[0].text;
 		expect(text.split("\n")[0]).toBe("herdr 0.9.5 · 2 workspaces · 4 paneles · 3 agentes · foco w1:p1");
 		expect(text).toContain('workspace w1 "pi-herdr"');
 		expect(text).toContain('workspace w2 "nyx"');
-		expect(text).toContain("● alpha pi w1:p1 working /home/kx/dev/pi-herdr \"ticket #33\"");
-		expect(text).toContain("○ w1:p2 (sin agente) /home/kx/dev/pi-herdr");
-		expect(text).not.toContain("~/");
 		expect(text).toContain(" history line");
 		expect(text).not.toContain("máquinas guardadas");
 		expect(cli!.invocations()[0]).toEqual(["machine", "list", "--json"]);
 		expect(cli!.invocations()[1]).toEqual([...REMOTE, "api", "snapshot"]);
 		expect(cli!.invocations().every((args) => args[0] === "machine" || args[0] === "--machine")).toBe(true);
+	});
+
+	it("a remote tree renders absolute paths: the local $HOME abbreviates nothing of another machine (D15)", async () => {
+		const tools = registerTools({ ...fakeCli().env, HOME: "/home/kx" });
+		const { content } = await run(tools.get("herdr_status"), { machine: "panther", lines: 0 });
+		const text = content[0].text;
+		expect(text).toContain("● alpha pi w1:p1 working /home/kx/dev/pi-herdr \"ticket #33\"");
+		expect(text).toContain("○ w1:p2 (sin agente) /home/kx/dev/pi-herdr");
+		expect(text).not.toContain("~/");
 	});
 
 	it("without a machine the local tree ends with the machines line, read without probing them", async () => {
@@ -298,6 +310,13 @@ describe("herdr_status and herdr_read with a machine", () => {
 		const read = await run(tools.get("herdr_read"), { machine: "", target: "w4T:p1" }).catch((e: unknown) => e);
 		expect(message(read)).toBe(message(status));
 		expect(cli!.invocations()).toEqual([["machine", "list", "--json"], ["machine", "list", "--json"]]);
+	});
+
+	it("an empty machine with nothing saved says how to add one, never the local tree", async () => {
+		const tools = registerTools(fakeCli([{ args: ["machine", "list", "--json"], stdout: "[]\n" }]).env);
+		const err = await run(tools.get("herdr_status"), { machine: "" }).catch((e: unknown) => e);
+		expect(message(err)).toBe("herdr-tools: parámetro machine — vacío; no hay máquinas guardadas (herdr machine add <ssh-target>); omítelo para la máquina local");
+		expect(cli!.invocations()).toEqual([["machine", "list", "--json"]]);
 	});
 
 	it("an unreachable machine fails naming it — never the local tree", async () => {

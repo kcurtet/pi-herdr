@@ -475,7 +475,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Sin scope = todo; con scope (workspace_id / tab_id / pane_id / nombre) = solo esa rama con el detalle del agente. " +
 			`lines = líneas por agente (default ${STATUS_DEFAULT_LINES}, 0 = ninguna). Lee como máximo ${STATUS_MAX_AGENT_READS} agentes por llamada: usa scope si hay más. ` +
 			"Un agente working se lee por su pantalla visible, marcado con '(agente working — pantalla visible)'. " +
-			`machine: el árbol de esa máquina guardada, con este mismo renderer y límites y paths absolutos (D13, D15). Sin machine, el árbol local termina con una línea \`máquinas guardadas: label (target, enabled|disabled)\` (D12; de \`herdr machine list\`, sin sondearlas).`,
+			`machine: el árbol de esa máquina guardada, con el mismo renderer, los mismos límites y paths absolutos. Sin machine, el árbol local termina con una línea \`máquinas guardadas: label (target, enabled|disabled)\` (de \`herdr machine list\`, sin sondearlas).`,
 		promptSnippet: "ver cómo van los agentes y paneles de herdr (árbol completo o una rama)",
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
 		parameters: StatusParams,
@@ -485,7 +485,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 				remote?.client ?? client,
 				params,
 				// A remote tree keeps absolute paths (D15): the local $HOME must not abbreviate paths of another machine.
-			remote ? { home: undefined } : { home, watches: lifecycle.watches(), owned: owned.live(), machines: listMachines },
+				remote ? { home: undefined } : { home, watches: lifecycle.watches(), owned: owned.live(), machines: listMachines },
 			);
 			await rearmFeed();
 			return {

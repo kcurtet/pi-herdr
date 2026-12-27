@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { vi } from "vitest";
 
-/** A shared structural stand-in for the pi API surface this extension uses (index, machine and watch tests). */
+/** A shared structural stand-in for the pi API surface this extension uses (the index and machine tests); tests/watch.test.ts keeps its own fake on purpose. */
 export interface Registered {
 	name: string;
 	label: string;
