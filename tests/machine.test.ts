@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { spawn } from "node:child_process";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import extension from "../index.ts";
 import { machineReadClient } from "../src/client/machine.ts";
@@ -9,6 +10,12 @@ import { describeMachines, listSavedMachines, resolveMachine, type SavedMachine 
 import { machineTransport } from "../src/transport/cli.ts";
 import { startFakeHerdrCli, type FakeCliRule, type FakeHerdrCli } from "./fake-herdr-cli.ts";
 import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+
+// A pass-through: `spawn` keeps working for every test, but the missing-binary one counts how many times the transport tried.
+vi.mock("node:child_process", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:child_process")>();
+	return { ...actual, spawn: vi.fn(actual.spawn) };
+});
 
 /** What `herdr machine list --json` prints on this machine (Phase 0, #58). */
 const PANTHER: SavedMachine = { id: "365c2de6263945f1da0f8f365c630f3e", label: "panther", target: "panther-wifi", session: "default", enabled: true };
@@ -131,6 +138,15 @@ describe("machine transport", () => {
 		const calls = cli!.invocations();
 		expect(calls).toHaveLength(2);
 		expect(calls[0]).toEqual([...REMOTE, "pane", "read", "w4T:p1", "--source", "recent-unwrapped", "--lines", "7", "--format", "text"]);
+	});
+
+	it("a missing herdr binary is not retried — D13 retries the wire, not this session's own PATH", async () => {
+		const spawnCalls = vi.mocked(spawn);
+		spawnCalls.mockClear();
+		const t = machineTransport({ machine: PANTHER, env: fakeCli().env, binary: "/nonexistent/bin/herdr" });
+		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
+		expect(message(err)).toBe("herdr-tools: sin herdr (herdr no disponible en PATH (ENOENT))");
+		expect(spawnCalls).toHaveBeenCalledTimes(1);
 	});
 
 	it("a method without a CLI command fails before anything runs", async () => {

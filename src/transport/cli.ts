@@ -137,12 +137,12 @@ export function machineTransport(opts: MachineTransportOptions): Transport {
 		);
 	}
 
-	/** Reads (and only reads, D13) get one more chance when the wire — not the method — failed. */
+	/** Reads (and only reads, D13) get one more chance when the wire failed — a machine that did not answer. A missing herdr binary is this session's own problem: once is enough. */
 	async function retriedOnce(method: string, command: Command, params: Record<string, unknown>): Promise<unknown> {
 		try {
 			return await runOnce(method, command, params);
 		} catch (err) {
-			if (!(err instanceof HerdrUnavailableError)) throw err;
+			if (!(err instanceof MachineUnreachableError)) throw err;
 			return runOnce(method, command, params);
 		}
 	}
