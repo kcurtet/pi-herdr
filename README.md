@@ -182,6 +182,30 @@ The typed line is `<cmd> && printf '__HERDR_SETUP_%s__\n' OK || printf '__HERDR_
 
 What became of the worktree always travels as a note: in the `settled`/`gone` event, in the `herdr_close` line, or in the shutdown notice. When herdr no longer knows the workspace (closed by hand, herdr restarted) nothing removes the checkout: the note says so and gives the command to run by hand. A cleanup that throws is a `⚠` note, never a lost notification.
 
+### `herdr_launch({ task?, taskRef?, name?, cwd?, worktree?, setupCommand?, topology?, kind?, … })`
+
+Starts an agent in herdr in one call and returns at once: nothing waits for it, nothing closes it later, nothing is persisted (the session remembers it in memory, so `herdr_close` closes it by name without `force`). Shared params with `herdr_dispatch`; the task is optional (no task → the agent starts idle). Without a worktree: a new workspace labelled with the agent's name (default), or `topology: tab | pane`.
+
+**Worktree (default inside a git repo).** When `cwd` is inside a git repository (detected with `git rev-parse --show-toplevel`, before anything is created) the agent works in a worktree of its own, inside a herdr workspace of its own:
+
+| | |
+|---|---|
+| branch = directory = label = agent name | `<name>` (the task's slug, or `name`; no `hd/` prefix). An existing branch **or** directory counts like a live agent: the next free `-2…-99` is taken for all four together. |
+| path | `~/.local/share/herdr/worktrees/<repo>/<name>` |
+| base | the repository's `origin/HEAD` (`git symbolic-ref refs/remotes/origin/HEAD`), else `main` |
+| `topology` | does not apply: the worktree's pane lives in its own workspace (the result says so) |
+| `--trust-repository` | is always passed, because the repository is your own `cwd` — never as a retry |
+| `worktree: false` | a normal launch in `cwd` with `topology` (default `workspace`) |
+| `worktree: true` outside a repo | validation error, nothing created; without the flag outside a repo → a normal launch, with a `note` in the result |
+
+**Setup before the agent.** `setupCommand` is one line typed into the worktree's pane (through the `herdr_run` path: the command's final line decides) **before** `agent.start`. Absent → detected by the lockfile: `pnpm-lock.yaml` → `pnpm install --frozen-lockfile`, `bun.lock`/`bun.lockb` → `bun install`, `yarn.lock` → `yarn install --immutable`, `uv.lock` → `uv sync --locked`, `package-lock.json` → `npm ci`; no known lockfile → nothing. `"none"` → nothing. Not allowed: `;` (an earlier command could fail and still print OK), a leading `#` (a comment: nothing would run), line breaks, a trailing connector. Cap: 10 minutes.
+
+A failed setup (FAIL, the 10-min cap, the pane gone) undoes everything — `worktree.remove` (the workspace with it; the branch stays, said), the launch record — and **the agent is never started**: `herdr_launch rollback (workspace <id> · <name>) — herdr_launch setup "<cmd>" — <why>; <the pane's output tail>; worktree <name> eliminado (rama <name> conservada), workspace <id> · <name> cerrado`. A failed `worktree.create` creates nothing: herdr's error travels as it came.
+
+The result carries `cwd` (the worktree path), `branch`, `setup` and `note`; the agent's `cwd` is the worktree.
+
+Verified live on herdr 0.9.5 (Lynx, #59): `worktree.create {cwd, branch, base, path, label, focus:false, trust_repository:true}` answered `worktree_created`; the worktree at the convention path on branch `<name>` from `main`; `npm ci` ran in the worktree's pane before the agent started; the agent's cwd was the worktree. Not verified live: the rollback path (setup failure, cap) and the `-2` suffix on an existing branch — covered by the fake only.
+
 ### `herdr_open({ cwd?, label?, topology?, direction? })`
 
 Opens an **empty** workspace, tab or pane without stealing the focus. `tab` (default) in this session's workspace; `pane` = split of this session's pane, `direction` `right` (default) or `down`; `workspace` = new. `cwd` defaults to your cwd and must exist; `label` defaults to the basename of `cwd` (panes carry no label).
