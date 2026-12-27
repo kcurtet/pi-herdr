@@ -183,30 +183,31 @@ The typed line is `<cmd> && printf '__HERDR_SETUP_%s__\n' OK || printf '__HERDR_
 
 What became of the worktree always travels as a note: in the `settled`/`gone` event, in the `herdr_close` line, or in the shutdown notice. When herdr no longer knows the workspace (closed by hand, herdr restarted) nothing removes the checkout: the note says so and gives the command to run by hand. A cleanup that throws is a `⚠` note, never a lost notification.
 
-### `herdr_delegate` — encargos de una sola vez, en lote (spec D3/D4, #60)
+### `herdr_delegate` — one-shot delegation, in a batch (spec D3/D4, #60)
 
 ```
 herdr_delegate({ tasks: [ { task | taskRef, name?, cwd?, topology?, tier?, kind?, skills?,
                            extensions?, contextFiles?, appendSystemPrompt?, model?, thinking? }, … ],
-                 …cualquier parámetro de lanzamiento como default de todos los items })
+                 …any launch param as the default of every item })
 ```
 
-Un encargo ("one-shot") es un despacho del que solo quieres la salida final, no un agente con vida: por cada item hace lo mismo que `herdr_launch` **sin enviar nada** (agent.start, registry, nunca `agent.prompt`) y arranca un **job de pi-monitor** con la tool `monitor` — llamada anidada desde dentro de la tool, por la validación y los hooks de pi — que es el único que envía el encargo (D3): `herdr agent prompt <name> <texto> --wait --until idle --until done --until blocked` en segundo plano, con su watchdog. Cuando el agente asienta, el job imprime un protocolo corto y cierra la tab:
+A one-shot errand is a dispatch whose final output is all you want, not a live agent. Per item it does what `herdr_launch` does **without sending anything** (agent.start, registry, never `agent.prompt`) and starts a **pi-monitor job** through the `monitor` tool — a nested call from inside the tool, through pi's own validation and hooks — which is the only one that submits the task (D3): `herdr agent prompt <name> <text> --wait --until idle --until done --until blocked` in the background, with its watchdog. When the agent settles the job prints a short protocol and closes what was launched:
 
 ```
-SETTLED <idle|done|blocked> <nombre> <panel> <tab> <completion_seq>
-<hasta 10 líneas limpias del agente: las últimas, sin reglas, statusline, prompt ni líneas vacías, 500 caracteres cada una>
-CLOSED <tab>
+SETTLED <idle|done> <name> <pane> <tab> <completion_seq>
+<up to 10 clean lines of the agent: the last ones, without rules, statusline, prompt or blank lines, 500 characters each>
+CLOSED <tab | pane>
 ```
 
-Los otros finales: `BLOCKED <nombre> <panel> <tab>` (el prompt no se envió: el agente esperaba a un humano; la tab se queda), `STALLED …` (no pasó a `working` en 5 s; la tab se queda), `TIMEOUT …` (exit 4), `GONE …` (el agente desapareció mientras esperaba; exit 3), `REJECTED <nombre> … — <código de herdr>` (exit 4). En todos ellos el job termina; en SETTLED además hace `herdr tab close`. Si el cierre lo rechaza herdr: `TAB-CLOSE-FAILED <tab> — …` (exit 1): ciérrala con `herdr_close`.
+The other endings: `BLOCKED <name> <pane> <tab>` (two cases, the tab stays): the prompt was not sent because the agent was already waiting for a human, or it went blocked mid-turn (a tool approval) — nothing is read, its turn is intact; `STALLED …` (not `working` within 5 s; the tab stays), `TIMEOUT …` (exit 4), `GONE …` (the agent disappeared while waiting; exit 3), `REJECTED <name> … — <herdr code>` (exit 4). The job ends on all of them; on SETTLED it also closes: `herdr pane close <pane>` for a pane launch (it is a split of the orchestrator's own tab), `herdr tab close <tab>` for a tab or workspace. If herdr refuses the close: `TAB-CLOSE-FAILED <id> — …` (exit 1): close it with `herdr_close`.
 
-- **Qué devuelve la llamada**: una entrada por item, en orden — `{ index, name, paneId, tabId, workspaceId, cwd, taskId }` o `{ index, error }` — y un texto `N de M encargos en marcha (…)`. El aviso de cada job **no** viene en la llamada: llega como mensaje de pi-monitor cuando el job termina y dispara tu turno (R-60e). Hasta entonces los agentes salen en `herdr_status` como lanzados por esta sesión; `monitor_list` lista los jobs (`taskId`).
-- **En orden, uno cada vez, independientes** (R-60c): un item que falla se deshace solo — el rollback de `herdr_launch` (cierra su workspace, lo da de baja) y sigue con el siguiente; su entrada lleva el `error`. Un item sin `task` ni `taskRef` es un `error` de ese item, no de la partida.
-- **Sin pi-monitor no se lanza nada**: cada entrada trae `error` con la línea de instalación (`pi install git:github.com/kcurtet/pi-monitor`, luego `/reload` o reiniciar pi) y la receta manual: `herdr_launch` **sin** `task`, luego `monitor({ description, command, persistent: true, untilExit: true, ttl_ms: 604800000 })` con el job de arriba y los ids reales.
-- Lo que no hay todavía (llega con #61): `keepOpen` y `timeoutMinutes`; `worktree`/`setupCommand` no aplican a un encargo de una sola vez.
-- El texto del encargo viaja dentro del comando del job codificado para `printf '%b'` (backslashes duplicados, saltos como `\n`), más el mismo trailer `[herdr] Orquestador: …` que añade `herdr_launch`: el hijo sabe a quién preguntar (`herdr_ask`) sin bloquear a nadie.
-- Por qué las líneas del agente se leen con una ventana de `3·lines + 20` líneas y no `lines`: la cola del snapshot de `herdr agent read` es el chrome del TUI (separadores, prompt con el cwd, statusline, línea de tiempo) y la respuesta del agente queda encima; visto en vivo en la primera verificación de #60.
+- **What the call returns**: one entry per item, in order — `{ index, name, paneId, tabId, workspaceId, cwd, taskId }` or `{ index, error }` — and a text `N de M encargos en marcha (…)`. Each job's notice does **not** come in the call: it arrives as a pi-monitor message when the job ends and triggers your turn (R-60e). Until then the agents show in `herdr_status` as launched by this session; `monitor_list` lists the jobs (`taskId`).
+- **In order, one at a time, each on its own** (R-60c): a failed item is undone alone — `herdr_launch`'s rollback (closes its workspace, drops the record) — and the next one runs; its entry carries the `error`. An item without `task` nor `taskRef` is that item's `error`, not the batch's. Same for a task over 100 KiB: it travels inside the job's command, and a larger one would die with E2BIG (Linux's MAX_ARG_STRLEN, 128 KiB) after the agent was launched.
+- `name` is per item only (not a default of the batch: it could only collide). A task that starts with `-` reaches herdr as the text (`herdr agent prompt` takes it; `--` is not accepted).
+- **Without pi-monitor nothing is launched** (R-60a): every entry carries the install line (`pi install git:github.com/kcurtet/pi-monitor`, then `/reload` or restart pi) and the pure-CLI recipe: `herdr_launch` **with** the task, `herdr agent wait <name> --wait --until idle --until done --until blocked` until it settles, `herdr_read`, `herdr_close`.
+- Not there yet: `keepOpen` and `timeoutMinutes` arrive with #61; `worktree`/`setupCommand` are `herdr_launch`/`herdr_dispatch` params and arrive for a one-shot errand with #64.
+- The task travels inside the job's command encoded for `printf '%b'` (backslashes doubled, newlines as `\n`), plus the same `[herdr] Orquestador: …` trailer `herdr_launch` adds: the child knows whom to ask (`herdr_ask`) without blocking anyone.
+- Why the agent's lines are read with a window of `3·lines + 20` lines and not `lines`: the snapshot queue of `herdr agent read` is the TUI's chrome (rules, prompt with the cwd, statusline, timeline) and the agent's reply sits above; seen live in #60's first verification.
 
 ### `herdr_open({ cwd?, label?, topology?, direction? })`
 
