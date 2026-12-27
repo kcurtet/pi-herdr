@@ -413,7 +413,7 @@ Inside herdr this cannot happen by accident: herdr puts `HERDR_ENV=1` (and the p
 
 ```bash
 npm ci
-npm test            # vitest, 21 files / 492 tests against a fake herdr — no real herdr, no pi
+npm test            # vitest, 21 files / 494 tests against a fake herdr, no real herdr; no pi except typecheck-pi.test.ts, which runs the real typecheck:pi (≈5 s) when an install exists and is skipped otherwise
 npm run typecheck   # tsc --noEmit against the repo's own (older) pi types
 npm run lint        # eslint, ONE rule: no-extra-semi (`;;` escapes tsc and has happened twice here)
 npm run typecheck:pi # tsc against the REAL installed pi (see below) — what runs in herdr
