@@ -1,0 +1,96 @@
+/**
+ * The settle job (spec #54 D3/D4; #60): a shell script pi-monitor runs for one child. It is the
+ * single submission — `herdr agent prompt … --wait` — and nothing else ever prompts the child, so
+ * the turn that settles is the one the job started (D3). What it prints is the protocol
+ * (protocol.ts), one line per fact, under pi-monitor's notice budget; everything else goes to the
+ * job's logs. Pure: this module builds strings and never talks to herdr or pi.
+ *
+ *   submit → wait (idle|done|blocked) → SETTLED + the agent's last clean lines → tab closed → CLOSED
+ *   refused (agent_blocked / agent_prompt_stalled) → BLOCKED / STALLED, the tab is kept (a human decides)
+ *   the agent vanishes while the prompt runs → the watchdog kills the prompt → GONE
+ */
+
+import { BLOCKED_MARKER, DEFAULT_LINES, MAX_LINES, MONITOR_MAX_TTL_MS, NOTICE_LINE_CHARS } from "./protocol.ts";
+
+export interface SettleJobInput {
+	name: string;
+	paneId: string;
+	tabId: string;
+	cwd: string;
+	/** The task text, trailer included: it travels inside the command, quoted. */
+	task: string;
+	/** Agent lines the notice carries after a settle (default 10, max 12 — R-60d). */
+	lines?: number;
+	/** The `herdr` binary: `HERDR_BIN_PATH` when the extension's own client honours it; bare `herdr` otherwise. */
+	herdrBin?: string;
+	/** Watchdog poll while the prompt runs (spec: 2 s; tests shorten it). */
+	pollMs?: number;
+}
+
+export interface SettleJob {
+	description: string;
+	command: string;
+	/** What `ctx.executeTool("monitor", …)` takes. */
+	monitorArgs: { description: string; command: string; persistent: true; ttl_ms: number; untilExit: true };
+}
+
+const SAFE_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
+
+/**
+ * Quotes one shell word for POSIX sh / bash: bare when it is a plain word, single-quoted otherwise
+ * (a single quote inside becomes `'\''`). Newlines, `$`, backticks and backslashes stay literal.
+ */
+export function shellQuote(word: string): string {
+	if (SAFE_WORD.test(word)) return word;
+	return `'${word.replaceAll("'", `'\\''`)}'`;
+}
+
+/** The lines the job prints for the agent: the marker dropped (R-60d), blank ones dropped, at most `lines`, `NOTICE_LINE_CHARS` each. */
+const AGENT_LINES_FILTER = `grep -v '${BLOCKED_MARKER}' | grep -v '^[[:space:]]*$' | head -n LINES | cut -c1-${NOTICE_LINE_CHARS}`;
+
+export function settleJob(input: SettleJobInput): SettleJob {
+	const lines = Math.max(1, Math.min(MAX_LINES, input.lines ?? DEFAULT_LINES));
+	const herdr = shellQuote(input.herdrBin?.trim() || "herdr");
+	const name = shellQuote(input.name);
+	const pane = shellQuote(input.paneId);
+	const tab = shellQuote(input.tabId);
+	const where = `${name} ${pane} ${tab}`;
+	const sleep = Math.max(0.01, (input.pollMs ?? 2_000) / 1_000);
+	const description = `herdr_delegate ${input.name} (${input.cwd})`;
+	const command = [
+		"set -u",
+		`out=$(mktemp 2>/dev/null) || out=/tmp/herdr-delegate.$$.log`,
+		`trap 'rm -f "$out"' EXIT`,
+		// The one submission (D3): the prompt's wait returns when the child settles. The subshell leaves the prompt's exit code in the file.
+		`( ${herdr} agent prompt ${name} ${shellQuote(input.task)} --wait --until idle --until done --until blocked; echo "exit:$?" >>"$out" ) >"$out" 2>&1 &`,
+		"pid=$!",
+		// Watchdog: while the prompt runs, herdr must still know the agent (only its own agent_not_found counts: a herdr that cannot be run is not a gone agent).
+		// A prompt that ended by itself (its exit is in the file) is not a gone agent either.
+		"while kill -0 \"$pid\" 2>/dev/null; do",
+		`  if ${herdr} agent get ${name} 2>&1 >/dev/null | grep -q '"code":"agent_not_found"'; then`,
+		'    if grep -q \'^exit:\' "$out" 2>/dev/null; then break; fi',
+		'    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null',
+		`    echo 'GONE ${where}'; exit 3`,
+		"  fi",
+		`  sleep ${sleep}`,
+		"done",
+		'wait "$pid" 2>/dev/null',
+		`code=$(sed -n 's/^exit://p' "$out" | tail -n 1); code=\${code:-1}`,
+		'if [ "$code" -ne 0 ]; then',
+		// herdr prints its refusals as a JSON envelope on stderr (exit 1): the code is in the text.
+		`  if grep -q '"code":"agent_blocked"' "$out"; then echo 'BLOCKED ${where}'; exit 0; fi`,
+		`  if grep -q '"code":"agent_prompt_stalled"' "$out"; then echo 'STALLED ${where}'; exit 0; fi`,
+		`  if grep -q '"code":"timeout"' "$out"; then echo 'TIMEOUT ${where}'; exit 4; fi`,
+		`  if grep -q '"code":"agent_not_found"' "$out"; then echo 'GONE ${where}'; exit 3; fi`,
+		`  err=$(grep -o '"code":"[^"]*"' "$out" | head -n 1 | cut -d'"' -f4)`,
+		`  echo "REJECTED ${where} — \${err:-herdr exit $code}"; exit 4`,
+		"fi",
+		`status=$(grep -o '"agent_status":"[a-z]*"' "$out" | head -n 1 | cut -d'"' -f4)`,
+		`seq=$(grep -o '"completion_seq":[0-9]*' "$out" | head -n 1 | cut -d: -f2)`,
+		`[ -n "$seq" ] || seq=$(grep -o '"state_change_seq":[0-9]*' "$out" | head -n 1 | cut -d: -f2)`,
+		`echo "SETTLED \${status:-unknown} ${where} \${seq:--}"`,
+		`${herdr} agent read ${name} --source recent-unwrapped --lines ${lines} 2>/dev/null | ${AGENT_LINES_FILTER.replaceAll("LINES", String(lines))}`,
+		`if ${herdr} tab close ${tab} >/dev/null 2>&1; then echo 'CLOSED ${tab}'; else echo 'TAB-CLOSE-FAILED ${tab} — herdr refused the close: close it with herdr_close'; exit 1; fi`,
+	].join("\n");
+	return { description, command, monitorArgs: { description, command, persistent: true, ttl_ms: MONITOR_MAX_TTL_MS, untilExit: true } };
+}
