@@ -39,25 +39,31 @@ export function compareVersions(a, b) {
 	return 0;
 }
 
+/** The package that makes a directory a pi install. */
+const PI_PACKAGE = "@earendil-works/pi-coding-agent";
+const hasPi = (dir) => existsSync(join(dir, "node_modules", ...PI_PACKAGE.split("/"), "package.json"));
+const INSTALL_HINT = "(~/.pi/agent/install/releases/<version>)";
+
 /**
- * The pi install to typecheck against: `env.PI_INSTALL_DIR` when set (it must hold a `node_modules`), else the highest
- * `<home>/.pi/agent/install/releases/<version>` that does. Always absolute: a relative value would pass the check
- * (cwd-relative) and then miss the mapping in the /tmp tsconfig (resolved from there), a silent false pass.
+ * The pi install to typecheck against: `env.PI_INSTALL_DIR` when set (it must hold a `node_modules` with pi in it), else
+ * the highest `<home>/.pi/agent/install/releases/<version>` that does. Always absolute: a relative value would pass the
+ * check (cwd-relative) and then miss the mapping in the /tmp tsconfig (resolved from there), a silent false pass.
  * Throws a clear message otherwise.
  */
 export function findInstallDir({ env = process.env, home = homedir() } = {}) {
 	if (env.PI_INSTALL_DIR) {
 		const dir = resolve(env.PI_INSTALL_DIR);
-		if (!existsSync(join(dir, "node_modules"))) throw new Error(`PI_INSTALL_DIR (${env.PI_INSTALL_DIR}) has no node_modules — it must be the install directory itself (~/.pi/agent/install/releases/<version>)`);
+		if (!existsSync(join(dir, "node_modules"))) throw new Error(`PI_INSTALL_DIR (${env.PI_INSTALL_DIR}) has no node_modules — it must be the install directory itself ${INSTALL_HINT}`);
+		if (!hasPi(dir)) throw new Error(`PI_INSTALL_DIR (${env.PI_INSTALL_DIR}) is not a pi install — no ${PI_PACKAGE} under its node_modules; it must be the install directory itself ${INSTALL_HINT}`);
 		return dir;
 	}
 	const releases = join(home, ".pi", "agent", "install", "releases");
 	const versions = existsSync(releases)
 		? readdirSync(releases)
-				.filter((d) => /^\d+\.\d+\.\d+$/.test(d) && existsSync(join(releases, d, "node_modules")))
+				.filter((d) => /^\d+\.\d+\.\d+$/.test(d) && hasPi(join(releases, d)))
 				.sort(compareVersions)
 		: [];
-	if (versions.length === 0) throw new Error(`no pi install found under ${releases} — set PI_INSTALL_DIR to the install directory (~/.pi/agent/install/releases/<version>)`);
+	if (versions.length === 0) throw new Error(`no pi install found under ${releases} — set PI_INSTALL_DIR to the install directory ${INSTALL_HINT}`);
 	return join(releases, versions.at(-1));
 }
 
@@ -108,13 +114,13 @@ export function runTypecheck({ repo = process.cwd(), env = process.env, home = h
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-	let result;
 	try {
-		result = runTypecheck();
+		const result = runTypecheck();
+		process.stdout.write(result.stdout);
+		// Not process.exit(): it can cut a piped stdout right after the write.
+		process.exitCode = result.exitCode;
 	} catch (err) {
 		process.stdout.write(`typecheck:pi: ${err.message}\n`);
-		process.exit(2);
+		process.exitCode = 2;
 	}
-	process.stdout.write(result.stdout);
-	process.exit(result.exitCode);
 }
