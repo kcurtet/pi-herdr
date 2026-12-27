@@ -11,7 +11,7 @@
  */
 
 import { AGENT_BLOCKED, AGENT_READY_WAIT_MS, type HerdrClient } from "../client/herdr.ts";
-import { type CreatedTopology, closeTopology } from "../client/topology.ts";
+import { type CreatedTopology, closeTopology, createTopology } from "../client/topology.ts";
 import { isTopology, mergeInput, TOPOLOGIES } from "../config.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, SessionSnapshot, Topology } from "../herdr-types.ts";
@@ -19,7 +19,8 @@ import { buildPiArgs } from "../piargs.ts";
 import { effectiveTiers } from "../tiers.ts";
 import type { LaunchRecord, LaunchRegistry } from "../lifecycle/launches.ts";
 import { PANE_READY_RETRY_MS, PANE_READY_WAIT_MS, PROMPT_RETRY_MS, PROMPT_WAIT_MS, READY_POLL_MS, promptWhenReady, startWhenPaneReady, waitInteractive } from "./agent-start.ts";
-import { DEFAULT_KIND, assertNoPiFlags } from "./dispatch.ts";
+import type { DispatchRegistry } from "../lifecycle/registry.ts";
+import { DEFAULT_KIND, assertNoPiFlags, parseKind } from "./dispatch.ts";
 import { launchTrailer, orchestratorIdentity } from "./identity.ts";
 import { assertValidName, freeName, slugify, withSuffix } from "./names.ts";
 import { assertDirectory, effectiveTask } from "./task.ts";
@@ -51,6 +52,8 @@ export interface LaunchEnv {
 	/** The orchestrator's cwd (default for the agent). */
 	cwd: string;
 	launches: LaunchRegistry;
+	/** The session's dispatches: while both tools coexist, a name one of them has in flight is taken too. */
+	registry: Pick<DispatchRegistry, "liveNames">;
 	/** pi's agent dir of this session (`getAgentDir()`): the skills/extensions a list names. */
 	agentDir: string;
 	/** This extension's entry file as it was loaded: injected into the child so it gets the herdr tools. */
@@ -91,7 +94,7 @@ interface LaunchPlan {
 
 /** Everything checked before any side effect: a bad input never reaches herdr. */
 export function planLaunch(args: LaunchArgs, env: LaunchEnv): LaunchPlan {
-	const kind = parseKind(args.kind);
+	const kind = parseKind(args.kind, "herdr_launch");
 	assertNoPiFlags(args, kind, "herdr_launch");
 	const topology = args.topology === undefined || args.topology === "" ? LAUNCH_DEFAULT_TOPOLOGY : parseTopology(args.topology);	if (topology === "tab" && !env.env.HERDR_WORKSPACE_ID) {
 		throw HerdrToolsError.validation("herdr_launch topology tab", "HERDR_WORKSPACE_ID ausente — no se puede anclar la tab a la workspace de esta sesión");
@@ -123,44 +126,28 @@ function parseTopology(value: string): Topology {
 	return t;
 }
 
-function parseKind(value: unknown): string {
-	if (value === undefined || value === "") return DEFAULT_KIND;
-	if (typeof value !== "string") throw HerdrToolsError.validation("herdr_launch kind", `debe ser un nombre de agente (recibido ${JSON.stringify(value)})`);
-	return value.trim() || DEFAULT_KIND;
-}
-
 function hasTask(args: LaunchArgs): boolean {
 	return (args.task?.trim() ?? "") !== "" || (args.taskRef?.trim() ?? "") !== "";
 }
 
-/** The live names a new agent must not take: herdr's agents and what this session launched. */
-function liveNames(agents: AgentInfo[], launches: LaunchRegistry): Set<string> {
+/** The live names a new agent must not take: herdr's agents, what this session launched, and what its dispatches reserved. */
+function liveNames(agents: AgentInfo[], env: LaunchEnv): Set<string> {
 	const taken = new Set<string>();
 	for (const a of agents) if (a.name) taken.add(a.name);
-	for (const r of launches.live()) taken.add(r.name);
+	for (const r of env.launches.live()) taken.add(r.name);
+	for (const n of env.registry.liveNames()) taken.add(n);
 	return taken;
 }
 
 /** Explicit: validated, and a collision is an error with the `-2` suggestion. Default: slug of the task (or `pi`), then `-2`..`-99`. */
 function resolveName(plan: LaunchPlan, snapshot: SessionSnapshot, env: LaunchEnv): string {
-	const taken = liveNames(snapshot.agents, env.launches);
+	const taken = liveNames(snapshot.agents, env);
 	if (plan.name !== undefined) {
 		if (taken.has(plan.name)) throw HerdrToolsError.validation(`herdr_launch name "${plan.name}"`, `ya existe un agente vivo con ese nombre; prueba "${withSuffix(plan.name, "-2")}"`);
 		return plan.name;
 	}
 	const base = slugify(plan.task) || LAUNCH_DEFAULT_NAME;
 	return freeName(base, taken, `herdr_launch name "${base}"`);
-}
-
-/** What `herdr_close` closes: the tab, the pane, or the workspace the launch created. */
-function targetOf(topology: Topology, created: CreatedTopology): string {
-	return topology === "tab" ? created.tabId : topology === "pane" ? created.paneId : created.workspaceId;
-}
-
-function createTopology(client: HerdrClient, plan: LaunchPlan, env: LaunchEnv, name: string): Promise<CreatedTopology> {
-	if (plan.topology === "pane") return client.splitPane({ cwd: plan.cwd, targetPaneId: env.env.HERDR_PANE_ID ?? "", direction: "right" });
-	if (plan.topology === "tab") return client.createTab({ cwd: plan.cwd, label: name, workspaceId: env.env.HERDR_WORKSPACE_ID ?? "" });
-	return client.createWorkspace({ cwd: plan.cwd, label: name });
 }
 
 /**
@@ -173,11 +160,11 @@ export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchE
 	const plan = planLaunch(args, env);
 	const snapshot = await client.snapshot();
 	const name = resolveName(plan, snapshot, env);
-	const record = env.launches.add({ name, topology: plan.topology, targetId: "", paneId: "", tabId: "", workspaceId: "", cwd: plan.cwd, createdAt: Date.now() });
+	const record = env.launches.add({ name, topology: plan.topology, cwd: plan.cwd, createdAt: Date.now() });
 	let created: CreatedTopology | undefined;
 	try {
-		created = await createTopology(client, plan, env, name);
-		Object.assign(record, { targetId: targetOf(plan.topology, created), ...created });
+		created = await createTopology(client, plan, { name, env: env.env });
+		env.launches.markCreated(record, created);
 		await startWhenPaneReady(client, { name, kind: plan.kind, paneId: created.paneId, args: plan.piArgs, timeoutMs: AGENT_READY_WAIT_MS, retryMs: env.paneReadyRetryMs ?? PANE_READY_RETRY_MS }, env.paneReadyWaitMs ?? PANE_READY_WAIT_MS);
 		await waitInteractive(client, { name, waitMs: env.readyWaitMs ?? AGENT_READY_WAIT_MS, pollMs: env.readyPollMs ?? READY_POLL_MS, tool: "herdr_launch" });
 	let blocked = false;

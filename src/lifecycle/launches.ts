@@ -9,6 +9,7 @@
  * without a lifecycle — nobody follows their status.
  */
 import type { Topology } from "../herdr-types.ts";
+import { targetFor } from "./registry.ts";
 
 export interface LaunchRecord {
 	/** The agent's name in herdr. */
@@ -27,10 +28,16 @@ export interface LaunchRecord {
 export class LaunchRegistry {
 	private readonly records: LaunchRecord[] = [];
 
-	add(rec: Omit<LaunchRecord, "status">): LaunchRecord {
-		const full: LaunchRecord = { ...rec, status: "live" };
+	/** Reserved before anything is created (the name is taken synchronously): its location arrives with `markCreated`. */
+	add(rec: Omit<LaunchRecord, "status" | "targetId" | "paneId" | "tabId" | "workspaceId">): LaunchRecord {
+		const full: LaunchRecord = { ...rec, targetId: "", paneId: "", tabId: "", workspaceId: "", status: "live" };
 		this.records.push(full);
 		return full;
+	}
+
+	/** Where herdr put it (the creation's answer): what `herdr_close` closes follows the topology. */
+	markCreated(rec: LaunchRecord, created: { paneId: string; tabId: string; workspaceId: string }): void {
+		Object.assign(rec, created, { targetId: targetFor(rec.topology, created) });
 	}
 
 	/**

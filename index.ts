@@ -600,7 +600,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: LaunchParams,
 		async execute(_id, params) {
-			const result = await launch(client, params, { env, cwd, agentDir, selfExtension, launches });
+			const result = await launch(client, params, { env, cwd, agentDir, selfExtension, launches, registry });
 			await rearmFeed();
 			return { content: [{ type: "text", text: result.text }], details: { name: result.name, paneId: result.paneId, tabId: result.tabId, workspaceId: result.workspaceId, cwd: result.cwd, blocked: result.blocked } };
 		},

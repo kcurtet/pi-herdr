@@ -34,7 +34,7 @@ export interface CloseDeps {
 export interface CloseAllDeps extends CloseDeps {
 	owned: OwnedRegistry;
 	/** What `herdr_launch` started (#56): closed by name without `force`. */
-	launches?: LaunchRegistry;
+	launches: LaunchRegistry;
 	/** This pi's environment: `HERDR_PANE_ID` is never closed (the model would kill itself). */
 	env?: Record<string, string | undefined>;
 }
@@ -139,8 +139,8 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 			continue;
 		}
 		// 3. An agent this session launched (#56): closed by name, whatever `force` says.
-		const launched = deps.launches?.find(target);
-		if (launched && deps.launches) {
+		const launched = deps.launches.find(target);
+		if (launched) {
 			lines.push(await closeLaunched(client, deps.launches, launched));
 			continue;
 		}

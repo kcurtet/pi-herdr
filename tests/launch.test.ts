@@ -26,6 +26,8 @@ const IN_HERDR = { HERDR_ENV: "1", HERDR_SOCKET_PATH: "x", HERDR_PANE_ID: "w1:p1
 interface Rig {
 	client: HerdrClient;
 	launches: LaunchRegistry;
+	/** The session's dispatches: names they reserve are taken for a launch too. */
+	registry: DispatchRegistry;
 	/** Env the launch intent receives; `env.HERDR_SOCKET_PATH` is set per test. */
 	env: Record<string, string | undefined>;
 	/** Where `selfExtension` points: created by a test that wants the child to carry this extension. */
@@ -50,10 +52,11 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, op
 	const registry = new DispatchRegistry();
 	const owned = new OwnedRegistry();
 	const lifecycle = createLifecycle({ client, registry, emit: () => undefined, settleLines: 20 });
-	const launchEnv = { env: herdrEnv, cwd: "/tmp", launches, ...pi, ...opts };
+	const launchEnv = { env: herdrEnv, cwd: "/tmp", launches, registry, ...pi, ...opts };
 	return {
 		client,
 		launches,
+		registry,
 		env: herdrEnv,
 		selfDir: pi.selfExtension,
 		run: (args) => launch(client, args, launchEnv),
@@ -191,6 +194,13 @@ describe("herdr_launch: names", () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		await r.run({ name: "gamma", cwd: "/tmp" });
+		expect((await r.run({ task: "gamma", cwd: "/tmp" })).name).toBe("gamma-2");
+	});
+
+	it("the default name never takes a name a dispatch of this session has in flight (both tools coexist)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		r.registry.reserveName("gamma");
 		expect((await r.run({ task: "gamma", cwd: "/tmp" })).name).toBe("gamma-2");
 	});
 });

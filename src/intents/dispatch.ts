@@ -25,7 +25,7 @@
  * closed, and the error says what happened to each.
  */
 import { AGENT_BLOCKED, AGENT_READY_WAIT_MS, type HerdrClient } from "../client/herdr.ts";
-import { type CreatedTopology, closeTopology, targetAlreadyGone } from "../client/topology.ts";
+import { type CreatedTopology, closeTopology, createTopology, targetAlreadyGone } from "../client/topology.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, Topology } from "../herdr-types.ts";
 import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
@@ -332,10 +332,10 @@ function invalidTopology(value: unknown): never {
 	throw HerdrToolsError.validation(`herdr_dispatch topology "${String(value)}"`, `debe ser uno de ${TOPOLOGIES.join("|")}`);
 }
 
-/** Empty or absent = pi; anything but a string is refused by name. */
-function parseKind(value: unknown): string {
+/** Empty or absent = pi; anything but a string is refused by name. `what` labels the error (the tool that asked: dispatch or launch, #56). */
+export function parseKind(value: unknown, what = "herdr_dispatch"): string {
 	if (value === undefined || value === "") return DEFAULT_KIND;
-	if (typeof value !== "string") throw HerdrToolsError.validation("herdr_dispatch kind", `debe ser un nombre de agente (recibido ${JSON.stringify(value)})`);
+	if (typeof value !== "string") throw HerdrToolsError.validation(`${what} kind`, `debe ser un nombre de agente (recibido ${JSON.stringify(value)})`);
 	return value.trim() || DEFAULT_KIND;
 }
 
@@ -366,17 +366,6 @@ function liveNames(agents: AgentInfo[], registry: DispatchRegistry): Set<string>
 /** The native worktree (#38): herdr opens the workspace, the checkout lives at `<repo>/../.hd-worktrees/<name>` on `hd/<name>`. */
 async function createWorktreeTopology(client: HerdrClient, plan: { repoRoot: string; name: string }): Promise<CreatedTopology> {
 	return client.createWorktree({ cwd: plan.repoRoot, branch: branchFor(plan.name), path: worktreePathFor(plan.repoRoot, plan.name), label: plan.name });
-}
-
-/** tab → in THIS session's workspace; pane → split of THIS session's pane; workspace → a new one labelled with the name. */
-async function createTopology(
-	client: HerdrClient,
-	plan: Plan,
-	opts: { name: string; env: Record<string, string | undefined> },
-): Promise<CreatedTopology> {
-	if (plan.topology === "pane") return client.splitPane({ cwd: plan.cwd, targetPaneId: opts.env.HERDR_PANE_ID ?? "" });
-	if (plan.topology === "workspace") return client.createWorkspace({ cwd: plan.cwd, label: opts.name });
-	return client.createTab({ cwd: plan.cwd, label: opts.name, workspaceId: opts.env.HERDR_WORKSPACE_ID ?? "" });
 }
 
 async function currentAgent(client: HerdrClient, name: string): Promise<AgentInfo | undefined> {
