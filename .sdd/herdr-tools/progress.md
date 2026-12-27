@@ -55,3 +55,13 @@ Spec: #32 (kcurtet/pi-herdr) · Rama de integración: `feat/herdr-api` (main int
 - **Pendiente del paso a `main`** (criterio 2 de #41): parchear `~/.pi/agent/AGENTS.md` (hunk de `docs/migration-agents-md.md`) y `~/.pi/agent/pi-hermes-memory/USER.md:369` en el mismo paso en que `main` pasa a `herdr_*`; después `pi update --extensions`.
 - **Decisiones abiertas para Kevin**: #51 (workspace «<repo>» que deja `worktree.create`), #52 (avisos del shutdown invisibles en el TUI de pi 1.12.0), reportar upstream el `WARN PaneDied for unknown pane` (herdrdev/herdr).
 - **Minors diferidos → issues**: #42 (refactor firmas/constantes), #43 (reloj real, `typecheck:pi`), #44, #45, #46, #47, #48, #49, #50 (residuales por ticket), #53 (descripción de `taskRef`). Los issues previos a la spec (#22–#29) quedan como estaban.
+
+## Residuales tras la integración (2026-12-27)
+
+Triage de #22–#29 contra `main` `98ae392` (investigador en contexto limpio, evidencia `archivo:línea`): #25 obsoleto (cerrar); #24 nunca construido, decisión de producto pendiente; #22, #23, #26, #27, #28, #29 vigentes pero escritos contra nombres viejos (reescribir el enunciado con las referencias nuevas). Kevin (2026-12-27): ok al orden de lotes y a las recomendaciones — #28 documentar + test (sin `defaultTier`), #29 tope de `taskRef` 256 KB, #26 `oxlint` con `no-extra-semi` + `npm run lint`.
+
+Lotes (un builder por lote en worktree propio, review de contexto fresco, merge a `main` con suite verde): 1 herramientas (#26, #43) · 2 robustez de dispatch (#27, #28, #29, #44, #45) · 3 los nombrados (#51, #52, reporte upstream) · 4 refactor (#23, #22, #42) · 5 restos por ticket (#46–#50, #53).
+
+| Lote | Estado | Rama / commit | Notas |
+|---|---|---|---|
+| 1 herramientas (#26, #43) | en curso | `hd/res-lot1-tools` sobre `main` | worktree `/home/kx/dev/.hd-worktrees/herdr-res-lot1` |
