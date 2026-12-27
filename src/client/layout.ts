@@ -134,8 +134,10 @@ export async function zoomPane(transport: Transport, params: { paneId: string; m
 }
 
 /** What a rename / focus answers: the target as it is now (herdr 0.9.5: `pane_info.pane`, `tab_info.tab`, `workspace_info.workspace`). */
+export type TargetKind = "pane" | "tab" | "workspace";
+
 export interface LabeledTarget {
-	kind: "pane" | "tab" | "workspace";
+	kind: TargetKind;
 	id: string;
 	label: string | undefined;
 }
@@ -145,27 +147,33 @@ const FOCUS_METHOD = { pane: "pane.focus", tab: "tab.focus", workspace: "workspa
 const RESULT_KEY = { pane: "pane_info", tab: "tab_info", workspace: "workspace_info" } as const;
 const PAYLOAD_KEY = { pane: "pane", tab: "tab", workspace: "workspace" } as const;
 
-export async function renameTarget(transport: Transport, kind: "pane" | "tab" | "workspace", id: string, label: string): Promise<LabeledTarget> {
-	const method = RENAME_METHOD[kind];
-	const result: unknown = await transport.request(method, targetParams(kind, id, label));
-	const r = payload(result, RESULT_KEY[kind], PAYLOAD_KEY[kind], method);
-	return labeledTarget(kind, r, method, result);
+export interface RenameTargetParams {
+	kind: TargetKind;
+	id: string;
+	label: string;
 }
 
-export async function focusTarget(transport: Transport, kind: "pane" | "tab" | "workspace", id: string): Promise<LabeledTarget> {
+export async function renameTarget(transport: Transport, params: RenameTargetParams): Promise<LabeledTarget> {
+	const method = RENAME_METHOD[params.kind];
+	const result: unknown = await transport.request(method, targetParams(params.kind, params.id, params.label));
+	const r = payload(result, RESULT_KEY[params.kind], PAYLOAD_KEY[params.kind], method);
+	return labeledTarget(params.kind, r, method, result);
+}
+
+export async function focusTarget(transport: Transport, kind: TargetKind, id: string): Promise<LabeledTarget> {
 	const method = FOCUS_METHOD[kind];
 	const result: unknown = await transport.request(method, targetParams(kind, id));
 	const r = payload(result, RESULT_KEY[kind], PAYLOAD_KEY[kind], method);
 	return labeledTarget(kind, r, method, result);
 }
 
-function targetParams(kind: "pane" | "tab" | "workspace", id: string, label?: string): Record<string, unknown> {
+function targetParams(kind: TargetKind, id: string, label?: string): Record<string, unknown> {
 	const params: Record<string, unknown> = { pane: { pane_id: id }, tab: { tab_id: id }, workspace: { workspace_id: id } }[kind];
 	if (label !== undefined) params.label = label;
 	return params;
 }
 
-function labeledTarget(kind: "pane" | "tab" | "workspace", record: Record<string, unknown>, method: string, result: unknown): LabeledTarget {
+function labeledTarget(kind: TargetKind, record: Record<string, unknown>, method: string, result: unknown): LabeledTarget {
 	const id = record[ID_KEY[kind]];
 	if (typeof id !== "string") malformed(method, `${RESULT_KEY[kind]}.${PAYLOAD_KEY[kind]}.${ID_KEY[kind]}`, result);
 	return { kind, id, label: optionalString(record, "label") };
