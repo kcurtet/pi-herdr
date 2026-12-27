@@ -77,6 +77,8 @@ describe("herdr_launch: tracer bullet (workspace)", () => {
 	it("workspace.create → agent.start → agent.get (ready) → agent.prompt; nothing waits; the result names the agent and where it lives", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
+		// The child carries this extension: the trailer it gets below is then honest (a child without `-e` could not use it).
+		withSelfExtension(r);
 		const result = await r.run({ task: "responde solo OK", cwd: "/tmp" });
 		expect(result).toEqual({
 			name: "responde-solo",
@@ -89,7 +91,7 @@ describe("herdr_launch: tracer bullet (workspace)", () => {
 		});
 		expect(methods(fake).slice(0, 6)).toEqual(["ping", "session.snapshot", "workspace.create", "agent.start", "agent.get", "agent.prompt"]);
 		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "responde-solo", focus: false });
-		expect(fake.requests[3]?.params).toEqual({ name: "responde-solo", kind: "pi", pane_id: result.paneId, args: ["--no-skills", "--no-extensions", "--no-context-files"], timeout_ms: 60_000 });
+		expect(fake.requests[3]?.params).toEqual({ name: "responde-solo", kind: "pi", pane_id: result.paneId, args: ["--no-skills", "--no-extensions", "-e", r.selfDir, "--no-context-files"], timeout_ms: 60_000 });
 		expect(fake.requests[4]?.params).toEqual({ target: "responde-solo" });
 		// Every pi child gets the mailbox trailer (R1): the fake's snapshot names this session's agent (w1:p1) `alpha`.
 		expect(fake.requests[5]?.params).toEqual({
@@ -269,6 +271,19 @@ describe("herdr_launch: error labels", () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		await expect(r.run({ task: "x", topology: "grid" })).rejects.toThrow(/^herdr-tools: herdr_launch topology "grid" — debe ser uno de tab\|pane\|workspace$/);
+		expect(methods(fake)).toEqual([]);
+	});
+
+	// The shared validators (dispatch.ts, piargs.ts) take the tool's name: from here it is never herdr_dispatch.
+	it.each([
+		["kind", { task: "x y z", kind: 3 }, /^herdr-tools: herdr_launch kind — debe ser un nombre de agente \(recibido 3\)$/],
+		["skills with kind ≠ pi", { task: "x y z", kind: "claude", skills: true }, /herdr_launch skills — solo aplican a kind "pi" \(pedido: "claude"\): son flags de la CLI de pi\. Quita esos params o usa kind pi$/],
+		["skills (a list naming nothing)", { task: "x y z", skills: ["zzz"] }, /^herdr-tools: herdr_launch skills — "zzz" no encontrada \(buscada en .*\) — disponibles: ninguna; o pasa un path$/],
+		["extensions (a list naming nothing)", { task: "x y z", extensions: ["zzz"] }, /^herdr-tools: herdr_launch extensions — "zzz" no encontrada \(buscada en .*\) — disponibles: ninguna; o pasa un path$/],
+	])("%s → herdr_launch, zero herdr requests", async (_label, args, message) => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await expect(r.run(args)).rejects.toThrow(message);
 		expect(methods(fake)).toEqual([]);
 	});
 });
