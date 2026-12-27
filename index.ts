@@ -286,9 +286,11 @@ const LaunchParams = Type.Object(
  * `herdr_delegate` (#60; spec D3/D4): one-shot delegation in a batch. Every launch param at the top level
  * is the default of each item; an item overrides what it wants. `keep` and `timeoutMinutes` belong to the
  * next ticket (#61): they are left out on purpose. The task is required per item (checked in the handler,
- * so one bad item does not stop the others).
+ * so one bad item does not stop the others). `name` is per item only: as a
+ * default it could only collide (every item would want the same name), and the handler drops it if a model
+ * sends it at the top level anyway.
  */
-/** The launch params an item (or the whole batch, as defaults) may carry: `AGENT_PARAMS` without its own task fields. */
+/** The launch params an item may carry, or the whole batch as defaults: `AGENT_PARAMS` without its own task fields — and without `name`, which is per item only (it could only collide as a default). */
 const DELEGATE_FIELDS = {
 	kind: AGENT_PARAMS.kind,
 	cwd: AGENT_PARAMS.cwd,
@@ -298,12 +300,11 @@ const DELEGATE_FIELDS = {
 	appendSystemPrompt: AGENT_PARAMS.appendSystemPrompt,
 	model: AGENT_PARAMS.model,
 	thinking: AGENT_PARAMS.thinking,
-	name: LaunchParams.properties.name,
 	topology: LaunchParams.properties.topology,
 	tier: LaunchParams.properties.tier,
 };
 
-const DelegateItemParams = Type.Object({ ...AGENT_PARAMS, ...DELEGATE_FIELDS }, { $id: "HerdrDelegateItemParams" });
+const DelegateItemParams = Type.Object({ ...AGENT_PARAMS, ...DELEGATE_FIELDS, name: LaunchParams.properties.name }, { $id: "HerdrDelegateItemParams" });
 
 const DelegateParams = Type.Object(
 	{
@@ -738,7 +739,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 					return { isError: outcome.isError, taskId: typeof details.taskId === "string" ? details.taskId : undefined, text: outcome.result?.content.map((c) => (c.type === "text" ? c.text : "")).join("\n") ?? "" };
 				},
 			};
-			const result = await delegate(client, params, { env, cwd, agentDir, selfExtension, launches, registry }, seam, { herdrBin: env.HERDR_BIN_PATH });
+			const result = await delegate({ client, args: params, env: { env, cwd, agentDir, selfExtension, launches, registry }, seam, opts: { herdrBin: env.HERDR_BIN_PATH } });
 			await rearmFeed();
 			return { content: [{ type: "text", text: result.text }], details: { entries: result.entries } };
 		},

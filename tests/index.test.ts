@@ -918,9 +918,10 @@ describe("extension glue: /herdr (config defaults)", () => {
 
 describe("herdr_delegate: registration and the monitor seam", () => {
 	/** What a tool handler sees of pi when pi-monitor is loaded: `ctx.tools` names it, `ctx.executeTool` starts the job. */
-	/** pi calls a tool's execute with the context as 5th argument; the fake's registry types it with two. */
-	const run = async (tool: { execute: (...args: never[]) => Promise<unknown> }, id: string, params: unknown, ctx: unknown) => (await tool.execute(id as never, params as never, undefined as never, undefined as never, ctx as never)) as { content: { text: string }[]; details: unknown };
-	function monitorCtx(loaded = true) {
+	/** pi calls a tool's execute with the context as 5th argument. */
+	const run = async (tool: Registered, id: string, params: unknown, ctx: unknown) => await tool.execute(id, params, undefined, undefined, ctx);
+	/** pi-monitor loaded in this pi (or not): `ctx.tools` names it, `ctx.executeTool` starts the job. */
+	function monitorCtx({ loaded = true }: { loaded?: boolean } = {}) {
 		const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
 		return {
 			calls,
@@ -942,6 +943,9 @@ describe("herdr_delegate: registration and the monitor seam", () => {
 		expect(tool.parameters.$id).toBe("HerdrDelegateParams");
 		expect(tool.parameters.required).toEqual(["tasks"]);
 		expect(Object.keys(tool.parameters.properties ?? {})).not.toContain("keep");
+		// `name` is per item only: not a default of the batch, present on each item.
+		expect(Object.keys(tool.parameters.properties ?? {})).not.toContain("name");
+		expect(Object.keys((tool.parameters.properties?.tasks as { items: { properties: Record<string, unknown> } }).items.properties)).toContain("name");
 		expect(tool.parameters.properties?.tasks).toMatchObject({ minItems: 1 });
 		expect(tool.description).toMatch(/pi-monitor/);
 	});
@@ -968,7 +972,7 @@ describe("herdr_delegate: registration and the monitor seam", () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
 		await f.emit("session_start");
-		const m = monitorCtx(false);
+		const m = monitorCtx({ loaded: false });
 		const { details } = await run(f.tools.get("herdr_delegate")!, "call-1", { tasks: [{ task: "one" }] }, m.ctx);
 		const entries = (details as { entries: Array<{ index: number; error?: string }> }).entries;
 		expect(entries).toHaveLength(1);

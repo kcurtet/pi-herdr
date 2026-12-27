@@ -2,11 +2,11 @@
  * `herdr_delegate` (#60; spec D3/D4/D16): one-shot delegation. Per item: the launch steps of
  * `herdr_launch` (#56) WITHOUT the prompt, then a settle job started through pi-monitor's `monitor`
  * tool (the nested call, D4). The job is the single submission (D3): it prompts the child, waits for
- * its settle, prints the protocol and closes the tab — the tool returns at once with the entry.
+ * its settle, prints the protocol and closes what was launched — the tool returns at once with the entry.
  *
  * Items run strictly in order, one at a time (R-60c), each on its own: a failed item is undone
  * alone (#56's rollback) and does not stop the others. Without pi-monitor nothing is launched
- * (R-60a): every entry says how to install it.
+ * (R-60a): every entry says how to install it and the pure-CLI recipe.
  */
 
 import { type HerdrClient } from "../client/herdr.ts";
@@ -15,10 +15,9 @@ import { MONITOR_INSTALL } from "../jobs/protocol.ts";
 import { settleJob, type SettleJob } from "../jobs/settle.ts";
 import { launchWithoutPrompt, rollbackLaunch, type LaunchArgs, type LaunchEnv } from "./launch.ts";
 
-/** One item: its task (required, checked here so the others still run) and any launch param it overrides. */
-export type DelegateItem = LaunchArgs;
+/** `name` stays in the type only to be dropped (a top-level name is not a param: with N > 1 it could only collide); it is per item. */
 export interface DelegateArgs extends Omit<LaunchArgs, "task" | "taskRef"> {
-	tasks: DelegateItem[];
+	tasks: LaunchArgs[];
 }
 
 /** What the tool handler sees of pi: whether pi-monitor is loaded, and its `executeTool` for the nested call. */
@@ -45,45 +44,61 @@ export interface DelegateResult {
 	text: string;
 }
 
-/** `keep` and `timeoutMinutes` are the next ticket's (#61): the batch has no per-item keep yet. */
-const DEFAULT_KEYS = ["cwd", "kind", "topology", "skills", "extensions", "contextFiles", "appendSystemPrompt", "tier", "model", "thinking"] as const;
-
-function defaultsOf(args: DelegateArgs): LaunchArgs {
-	const out: Record<string, unknown> = {};
-	for (const key of DEFAULT_KEYS) if (args[key] !== undefined) out[key] = args[key];
-	return out as LaunchArgs;
+export interface DelegateCommand {
+	client: HerdrClient;
+	args: DelegateArgs;
+	env: LaunchEnv;
+	seam: MonitorSeam;
+	opts?: { herdrBin?: string; pollMs?: number };
 }
+
+interface ItemCommand extends Omit<DelegateCommand, "args"> {
+	item: LaunchArgs;
+	index: number;
+	opts: { herdrBin?: string; pollMs?: number };
+}
+
+/**
+ * A task larger than this cannot travel inside the job's command: Linux's MAX_ARG_STRLEN (128 KiB) kills the
+ * exec with E2BIG — after the agent was launched. Rejected before anything is created.
+ */
+export const MAX_TASK_BYTES = 100 * 1024;
 
 function hasTask(item: LaunchArgs): boolean {
 	return (item.task?.trim() ?? "") !== "" || (item.taskRef?.trim() ?? "") !== "";
 }
 
-/** R-60a: the entry when pi-monitor is not loaded — the install line, the README recipe, and the job it would have run (placeholders for what was never created). */
-function missingMonitor(item: LaunchArgs): string {
-	const wouldRun = settleJob({ name: item.name?.trim() || "<name>", paneId: "<paneId>", tabId: "<tabId>", cwd: item.cwd?.trim() || "<cwd>", task: item.task?.trim() || item.taskRef?.trim() || "", topology: item.topology === "pane" ? "pane" : "tab" });
+/** R-60a: the entry when pi-monitor is not loaded — the install line and the pure-CLI recipe; nothing is launched. */
+function missingMonitor(): string {
 	return (
-		`pi-monitor is not loaded in this pi (no \`monitor\` tool): nothing was launched for this item. ` +
-		`Install it with \`${MONITOR_INSTALL}\` and restart pi (or /reload), then call herdr_delegate again. ` +
-		`Recipe (README, herdr_delegate): herdr_launch without a task, then monitor(${JSON.stringify({ ...wouldRun.monitorArgs, command: "<settle job command, see README>" })}) with the real ids.`
+		`pi-monitor no está cargado en este pi (no hay tool \`monitor\`): no se lanzó nada para este item. ` +
+		`Instálalo con \`${MONITOR_INSTALL}\` y reinicia pi (o /reload), y vuelve a llamar a herdr_delegate. ` +
+		`Receta sin pi-monitor (README, herdr_delegate): herdr_launch con el task, luego \`herdr agent wait <name>\` hasta que asiente, herdr_read y herdr_close.`
 	);
 }
 
-export async function delegate(client: HerdrClient, args: DelegateArgs, env: LaunchEnv, seam: MonitorSeam, opts: { herdrBin?: string; pollMs?: number } = {}): Promise<DelegateResult> {
+export async function delegate({ client, args, env, seam, opts = {} }: DelegateCommand): Promise<DelegateResult> {
 	const tasks = Array.isArray(args.tasks) ? args.tasks : [];
 	if (tasks.length === 0) throw HerdrToolsError.validation("herdr_delegate tasks", "al menos un item");
-	const defaults = defaultsOf(args);
+	// Every top-level launch param is the default of each item; a top-level name is dropped (per item only).
+	const { tasks: _items, name: _topLevelName, ...topLevel } = args;
 	const entries: DelegateEntry[] = [];
 	for (const [index, raw] of tasks.entries()) {
-		const item: LaunchArgs = { ...defaults, ...(raw ?? {}) };
+		const item: LaunchArgs = { ...topLevel, ...(raw ?? {}) };
 		if (!hasTask(item)) {
-			entries.push({ index, error: withoutPrefix(HerdrToolsError.validation(`herdr_delegate tasks[${index}]`, "task or taskRef required")) });
+			entries.push({ index, error: withoutPrefix(HerdrToolsError.validation(`herdr_delegate tasks[${index}]`, "hace falta `task` o `taskRef`")) });
+			continue;
+		}
+		const bytes = Buffer.byteLength(item.task ?? "", "utf8");
+		if (bytes > MAX_TASK_BYTES) {
+			entries.push({ index, error: withoutPrefix(HerdrToolsError.validation(`herdr_delegate tasks[${index}].task`, `demasiado grande: ${Math.ceil(bytes / 1024)} KiB, el máximo es 100 KiB — el texto viaja dentro del comando del job y uno mayor muere con E2BIG tras lanzar el agente; parte el encargo en varios más pequeños`)) });
 			continue;
 		}
 		if (!seam.hasMonitor) {
-			entries.push({ index, error: missingMonitor(item) });
+			entries.push({ index, error: missingMonitor() });
 			continue;
 		}
-		entries.push(await delegateOne(client, item, index, env, seam, opts));
+		entries.push(await delegateOne({ client, item, index, env, seam, opts }));
 	}
 	const ok = entries.filter((e) => e.taskId).length;
 	const text = `${ok} de ${entries.length} encargos en marcha (el aviso de cada uno llega al asentar: SETTLED, sus últimas líneas, CLOSED).`;
@@ -95,21 +110,22 @@ function line(e: DelegateEntry): string {
 }
 
 /** One item on its own: launch (no prompt) → start the settle job; a job that does not start undoes the launch (R-60b). */
-async function delegateOne(client: HerdrClient, item: LaunchArgs, index: number, env: LaunchEnv, seam: MonitorSeam, opts: { herdrBin?: string; pollMs?: number }): Promise<DelegateEntry> {
+async function delegateOne({ client, item, index, env, seam, opts }: ItemCommand): Promise<DelegateEntry> {
 	let prepared: Awaited<ReturnType<typeof launchWithoutPrompt>> | undefined;
 	try {
-		prepared = await launchWithoutPrompt(client, item, env, "herdr_delegate");
+		prepared = await launchWithoutPrompt({ client, args: item, env, tool: "herdr_delegate" });
 		const job = settleJob({ name: prepared.name, paneId: prepared.created.paneId, tabId: prepared.created.tabId, cwd: prepared.plan.cwd, task: prepared.text, topology: prepared.plan.topology, herdrBin: opts.herdrBin, pollMs: opts.pollMs });
 		const started = await seam.startJob(job.monitorArgs);
 		if (started.isError || !started.taskId) {
-			throw HerdrToolsError.validation("the settle job did not start", started.text.trim() || (started.taskId ? "" : "pi-monitor gave no taskId"));
+			const reason = started.text.trim() || (started.taskId ? "pi-monitor devolvió isError sin texto" : "pi-monitor no devolvió taskId");
+			throw HerdrToolsError.validation("herdr_delegate job", `el job de asentamiento no arrancó — ${reason}`);
 		}
 		return { index, name: prepared.name, ...prepared.created, cwd: prepared.plan.cwd, taskId: started.taskId };
 	} catch (cause) {
 		if (prepared) {
 			// The launch stood and the job did not: undo it like a failed launch (always throws).
 			try {
-				await rollbackLaunch(client, env, prepared.record, cause, "herdr_delegate");
+				await rollbackLaunch({ client, env, record: prepared.record, cause, tool: "herdr_delegate" });
 			} catch (rolled) {
 				return { index, error: withoutPrefix(rolled) };
 			}

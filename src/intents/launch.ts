@@ -141,7 +141,14 @@ function liveNames(agents: AgentInfo[], env: LaunchEnv): Set<string> {
 }
 
 /** Explicit: validated, and a collision is an error with the `-2` suggestion. Default: slug of the task (or `pi`), then `-2`..`-99`. */
-function resolveName(plan: LaunchPlan, snapshot: SessionSnapshot, env: LaunchEnv, tool: string): string {
+interface NameCommand {
+	plan: LaunchPlan;
+	snapshot: SessionSnapshot;
+	env: LaunchEnv;
+	tool: string;
+}
+
+function resolveName({ plan, snapshot, env, tool }: NameCommand): string {
 	const taken = liveNames(snapshot.agents, env);
 	if (plan.name !== undefined) {
 		if (taken.has(plan.name)) throw HerdrToolsError.validation(`${tool} name "${plan.name}"`, `ya existe un agente vivo con ese nombre; prueba "${withSuffix(plan.name, "-2")}"`);
@@ -158,14 +165,14 @@ function resolveName(plan: LaunchPlan, snapshot: SessionSnapshot, env: LaunchEnv
  * is created — so a concurrent launch never takes the same name.
  */
 export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchEnv): Promise<LaunchResult> {
-	const { name, created, plan, record, text } = await launchWithoutPrompt(client, args, env, "herdr_launch");
+	const { name, created, plan, record, text } = await launchWithoutPrompt({ client, args, env, tool: "herdr_launch" });
 	let blocked = false;
 	if (text) {
 		try {
 			await promptWhenReady(client, { target: name, text, retryMs: env.promptRetryMs ?? PROMPT_RETRY_MS }, env.promptWaitMs ?? PROMPT_WAIT_MS);
 		} catch (cause) {
 			// R2: blocked when the prompt is submitted — nothing was sent; the agent waits for a human, so it is kept.
-			if (!(cause instanceof HerdrMethodError && cause.code === AGENT_BLOCKED)) await rollbackLaunch(client, env, record, cause);
+			if (!(cause instanceof HerdrMethodError && cause.code === AGENT_BLOCKED)) await rollbackLaunch({ client, env, record, cause, tool: "herdr_launch" });
 			blocked = true;
 		}
 	}
@@ -189,10 +196,17 @@ export interface PreparedLaunch {
  * same name. `herdr_launch` prompts from here; `herdr_delegate` (#60) leaves the one submission to
  * its settle job (D3).
  */
-export async function launchWithoutPrompt(client: HerdrClient, args: LaunchArgs, env: LaunchEnv, tool = "herdr_launch"): Promise<PreparedLaunch> {
+export interface LaunchCommand {
+	client: HerdrClient;
+	args: LaunchArgs;
+	env: LaunchEnv;
+	tool?: string;
+}
+
+export async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }: LaunchCommand): Promise<PreparedLaunch> {
 	const plan = planLaunch(args, env, tool);
 	const snapshot = await client.snapshot();
-	const name = resolveName(plan, snapshot, env, tool);
+	const name = resolveName({ plan, snapshot, env, tool });
 	const record = env.launches.add({ name, topology: plan.topology, cwd: plan.cwd, createdAt: Date.now() });
 	let created: CreatedTopology | undefined;
 	try {
@@ -210,7 +224,7 @@ export async function launchWithoutPrompt(client: HerdrClient, args: LaunchArgs,
 			env.launches.markClosed(record);
 			throw cause;
 		}
-		return rollbackLaunch(client, env, record, cause, tool); // always throws: the error says what was undone
+		return rollbackLaunch({ client, env, record, cause, tool }); // always throws: the error says what was undone
 	}
 }
 
@@ -219,7 +233,15 @@ export async function launchWithoutPrompt(client: HerdrClient, args: LaunchArgs,
  * the close, both naming `topology id · name` (the model closes by name). Exported for `herdr_delegate` (#60). When herdr refuses the close too,
  * the error names both and the record stays live — `herdr_close` can retry.
  */
-export async function rollbackLaunch(client: HerdrClient, env: LaunchEnv, record: LaunchRecord, cause: unknown, tool = "herdr_launch"): Promise<never> {
+export interface RollbackCommand {
+	client: HerdrClient;
+	env: LaunchEnv;
+	record: LaunchRecord;
+	cause: unknown;
+	tool?: string;
+}
+
+export async function rollbackLaunch({ client, env, record, cause, tool = "herdr_launch" }: RollbackCommand): Promise<never> {
 	const where = `${record.topology} ${record.targetId} · ${record.name}`;
 	let undone: string;
 	try {

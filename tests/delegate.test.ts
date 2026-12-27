@@ -59,7 +59,7 @@ function rig(server: FakeHerdr, opts: Partial<Pick<LaunchEnv, "paneReadyWaitMs" 
 		refuseNext: (reason) => {
 			refusal = reason;
 		},
-		run: (args, overrides) => delegate(client, args, env, { ...seam, ...overrides }),
+		run: (args, overrides) => delegate({ client, args, env, seam: { ...seam, ...overrides } }),
 	};
 }
 
@@ -172,7 +172,7 @@ describe("herdr_delegate: a batch, one item at a time, each on its own", () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		const result = await r.run({ tasks: [{ task: "same" }, { task: "same" }, { name: "no-task" }] });
-		expect(result.entries.map((e) => e.name ?? e.error)).toEqual(["same", "same-2", expect.stringMatching(/^herdr_delegate tasks\[2\] — task or taskRef required$/)]);
+		expect(result.entries.map((e) => e.name ?? e.error)).toEqual(["same", "same-2", expect.stringMatching(/^herdr_delegate tasks\[2\] — hace falta `task` o `taskRef`$/)]);
 		expect(r.jobs).toHaveLength(2);
 	});
 
@@ -193,7 +193,7 @@ describe("herdr_delegate: pi-monitor", () => {
 		for (const e of result.entries) {
 			expect(e.error).toContain(MONITOR_INSTALL);
 			expect(e.error).toContain("README");
-			expect(e.error).toContain("monitor(");
+			expect(e.error).toContain("herdr agent wait");
 		}
 		expect(methods(fake)).toEqual([]);
 		expect(r.launches.live()).toEqual([]);
@@ -205,10 +205,41 @@ describe("herdr_delegate: pi-monitor", () => {
 		const r = rig(fake);
 		r.refuseNext("description: missing");
 		const result = await r.run({ tasks: [{ task: "one" }, { task: "two" }] });
-		expect(result.entries[0]).toEqual({ index: 0, error: expect.stringMatching(/^herdr_delegate rollback \(workspace \S+ · one\) — the settle job did not start — Validation failed for tool "monitor": description: missing; workspace \S+ · one cerrado$/) });
+		expect(result.entries[0]).toEqual({ index: 0, error: expect.stringMatching(/^herdr_delegate rollback \(workspace \S+ · one\) — herdr_delegate job — el job de asentamiento no arrancó — Validation failed for tool "monitor": description: missing; workspace \S+ · one cerrado$/) });
 		expect(result.entries[1]).toMatchObject({ index: 1, name: "two", taskId: "mon-1" });
 		expect(fake.requests.filter((q) => q.method === "workspace.close")).toHaveLength(1);
 		expect(r.launches.live().map((l) => l.name)).toEqual(["two"]);
+	});
+
+	it("the job answers without taskId → rolled back the same way, and the entry does not end on a hanging dash", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ tasks: [{ task: "one" }] }, { startJob: async () => ({ isError: false, text: "", taskId: undefined }) });
+		expect(result.entries[0]).toEqual({
+			index: 0,
+			error: expect.stringMatching(/^herdr_delegate rollback \(workspace \S+ · one\) — herdr_delegate job — el job de asentamiento no arrancó — pi-monitor no devolvió taskId; workspace \S+ · one cerrado$/),
+		});
+		expect(r.launches.live()).toEqual([]);
+		expect(methods(fake).filter((m) => m === "workspace.close")).toHaveLength(1);
+	});
+});
+
+describe("herdr_delegate: what an item may carry", () => {
+	it("a task over 100 KiB is an error entry before anything is created (it travels inside the job's command: E2BIG otherwise)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ tasks: [{ task: "x".repeat(100 * 1024 + 1) }, { task: "two" }] });
+		expect(result.entries[0]?.error).toMatch(/^herdr_delegate tasks\[0\]\.task — demasiado grande: 101 KiB, el máximo es 100 KiB — /);
+		expect(result.entries[1]).toMatchObject({ index: 1, name: "two", taskId: "mon-1" });
+		expect(fake.requests.filter((q) => q.method === "agent.start").map((q) => q.params?.name)).toEqual(["two"]);
+	});
+
+	it("a top-level name is not a default: it is dropped, each item keeps its own name, nothing collides", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ name: "boss", tasks: [{ task: "zed task" }, { task: "b", name: "bee" }] }); // "alpha"/"beta" are the fake's own agents
+		expect(result.entries.map((e) => e.name ?? e.error)).toEqual(["zed-task", "bee"]);
+		expect(fake.requests.filter((q) => q.method === "agent.start").every((q) => q.params?.name !== "boss")).toBe(true);
 	});
 });
 
