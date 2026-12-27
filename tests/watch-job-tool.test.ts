@@ -126,6 +126,19 @@ describe("herdr_watch v2 through the tool (#62)", () => {
 		expect(m.calls).toEqual([]);
 	});
 
+	it("an invalid regex is refused at validation, as herdr_run does: no job is started (not one that ends FAILED exit 4)", async () => {
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake);
+		await f.emit("session_start");
+		const m = monitorCtx();
+		await expect(f.tools.get("herdr_watch")!.execute("c1", { pane: "w1:p2", regex: "(" }, undefined, undefined, m.ctx)).rejects.toThrow(/herdr_watch regex — regex inválida/);
+		expect(m.calls).toEqual([]);
+		// a valid one still starts its job
+		await f.tools.get("herdr_watch")!.execute("c2", { pane: "w1:p2", regex: "^FIN " }, undefined, undefined, m.ctx);
+		expect(m.calls).toHaveLength(1);
+		expect(String(m.calls[0]?.args.command)).toContain("herdr pane wait-output w1:p2 --regex '^FIN ' --source recent --lines 40");
+	});
+
 	it("ruling 2: a target that does not exist is refused at once, nothing starts, and the error lists what exists", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);

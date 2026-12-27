@@ -12,7 +12,7 @@
  */
 
 import { type HerdrClient } from "../client/herdr.ts";
-import { HerdrToolsError } from "../errors.ts";
+import { HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { MONITOR_INSTALL } from "../jobs/protocol.ts";
 import { agentWatchJob, paneWatchJob, type PaneWatchInput, type WatchJob } from "../jobs/watch.ts";
 import type { SessionSnapshot } from "../herdr-types.ts";
@@ -82,6 +82,14 @@ function validate(args: WatchJobArgs): { kind: "agent" | "pane"; target: string;
 	if ((hasMatch || hasRegex) && keep) throw HerdrToolsError.validation("herdr_watch keep", '`keep` es para el predicado "command ended"; para `match`/`regex`, llama sin `keep` y vuelve a llamar cuando quieras otra línea');
 	const lines = args.lines ?? 10;
 	if (!Number.isInteger(lines) || lines < 1 || lines > 12) throw HerdrToolsError.validation("herdr_watch lines", `debe ser un entero entre 1 y 12 (recibido ${args.lines})`);
+	// Validated here, before anything is started (as herdr_run): herdr would answer `invalid_regex` with the job already running — a job burned for a `FAILED … exit 4`.
+	if (hasRegex) {
+		try {
+			void new RegExp(args.regex ?? "");
+		} catch (err) {
+			throw HerdrToolsError.validation("herdr_watch regex", `regex inválida: ${withoutPrefix(err)}`);
+		}
+	}
 	const match: PaneWatchInput["match"] = hasMatch ? { type: "substring", value: args.match ?? "" } : hasRegex ? { type: "regex", value: args.regex ?? "" } : undefined;
 	return { kind, target, keep, lines, ...(match ? { match } : {}) };
 }
