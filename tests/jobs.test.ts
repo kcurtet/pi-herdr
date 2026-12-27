@@ -56,6 +56,8 @@ function fakeHerdr(): { bin: string; log: string; gone: string; mode: string; cl
 			`    printf '%s\\n' '↑2 ↓1 src/a.ts' '~/dev/nyx/src/index.ts' ${JSON.stringify(" " + "ñ".repeat(600))}`,
 			// the TUI chrome that sits under the reply in a snapshot (seen live): dropped by the job
 			`    printf '%s\\n' 'READY' '${"─".repeat(16)}' '~/dev/x (main)$' '↑11k ↓5 R768 CH6% $0.015 1.0%/1.0M (auto)   (zai) glm-5.4 • high' '5h:19% left (↺in 1h 25m) Web / month:1000/1000'`,
+			// the rest of readclean's unconditional drops, mirrored by the job: a wrapped fragment whose 2nd signal ends the line (a trailing \b), a rule run BEFORE the spinner char, the `│` padding line
+			`    printf '%s\\n' '5h:19% left glm-5.4 • high' '────────────⠋ Working' '│'`,
 			'    exit 0;;',
 			'  "tab close" | "pane close")',
 			'    if [ -f "$FAKE_CLOSE_FAIL" ]; then rm -f "$FAKE_CLOSE_FAIL"; exit 1; fi',
@@ -217,7 +219,7 @@ describe("settle job: the end step closes what the launch created", () => {
 		writeFileSync(fake.closeFail, "");
 		const r = run(fake, job("tab"));
 		expect(r.code).toBe(1);
-		expect(r.lines.at(-1)).toBe(`${TAB_CLOSE_FAILED} w9:t2 — herdr refused the close: close it with herdr_close`);
+		expect(r.lines.at(-1)).toBe(`${TAB_CLOSE_FAILED} w9:t2 — herdr rechazó el close: ciérralo con herdr_close`);
 	});
 });
 

@@ -11,7 +11,7 @@
  */
 
 import { rawWindowFor, SIGNALS } from "../readclean.ts";
-import { BLOCKED, BLOCKED_MARKER, CLOSED, DEFAULT_LINES, MAX_LINES, MONITOR_MAX_TTL_MS, NOTICE_LINE_CHARS, STATE_BLOCKED, TAB_CLOSE_FAILED } from "./protocol.ts";
+import { BLOCKED, BLOCKED_MARKER, CLOSED, DEFAULT_LINES, MAX_LINES, MONITOR_MAX_TTL_MS, NOTICE_LINE_CHARS, STATE_BLOCKED, STATE_DONE, STATE_IDLE, TAB_CLOSE_FAILED } from "./protocol.ts";
 import type { Topology } from "../herdr-types.ts";
 
 export interface SettleJobInput {
@@ -57,9 +57,9 @@ export function printfArg(text: string): string {
 	return shellQuote(text.replaceAll("\\", "\\\\").replaceAll("\n", "\\n"));
 }
 
-/** A JS regex source as an ERE for awk: `(?:`, `\\d`, `\\s`, `\\b` and `\\/` spelled POSIX; backslashes doubled for awk's string literal. */
+/** A JS regex source as an ERE for awk: `(?:`, `\\d`, `\\s` and `\\/` spelled POSIX; backslashes doubled for awk's string literal. `\\b` is `(^|[^A-Za-z0-9_]|$)`: one form for both ends of a line — a trailing one must also match at the end (a wrapped statusline fragment ending in `• high` is a statusline in readclean, and so here). */
 function ere(re: RegExp): string {
-	return re.source.replaceAll("(?:", "(").replace(/\[\\d([^\]]*)\]/g, "[0-9$1]").replaceAll("\\d", "[0-9]").replaceAll("\\s", "[[:space:]]").replaceAll("\\b", "(^|[^A-Za-z0-9_])").replaceAll("\\/", "/").replaceAll("\\", "\\\\");
+	return re.source.replaceAll("(?:", "(").replace(/\[\\d([^\]]*)\]/g, "[0-9$1]").replaceAll("\\d", "[0-9]").replaceAll("\\s", "[[:space:]]").replaceAll("\\b", "(^|[^A-Za-z0-9_]|$)").replaceAll("\\/", "/").replaceAll("\\", "\\\\");
 }
 /** readclean's status mark, in awk: a line with fewer than 2 of the signals is printed (it is not a statusline). */
 const STATUS_MARK_AWK = `{ s = 0; ${SIGNALS.map((re) => `if ($0 ~ "${ere(re)}") s++`).join("; ")}; if (s < 2) print }`;
@@ -67,20 +67,24 @@ const STATUS_MARK_AWK = `{ s = 0; ${SIGNALS.map((re) => `if ($0 ~ "${ere(re)}") 
 /**
  * The lines the job prints for the agent: chrome, the marker (R-60d) and blank lines dropped, then the
  * LATEST `lines` (the reply is at the end), `NOTICE_LINE_CHARS` characters each. The chrome is exactly what
- * `src/readclean.ts` drops unconditionally: a rule, a TUI label, a spinner, a statusline (≥2 of its signals
- * in one line — a diffstat `↑2 ↓1` has one and is a reply), the input prompt (ending in `$` — a path-only
- * answer is a reply). The raw window is `rawWindowFor`: the snapshot's tail is chrome and the reply sits above
+ * `src/readclean.ts` drops unconditionally: a rule, a TUI label, a spinner (a rule run on either side of the
+ * spinner char), a statusline (≥2 of its signals in one line — a diffstat `↑2 ↓1` has one and is a reply), the
+ * input prompt (ending in `$` — a path-only answer is a reply) and the blank padding (spaces and the `│` border).
+ * The raw window is `rawWindowFor`: the snapshot's tail is chrome and the reply sits above
  * it (seen live: a 10-line window held only chrome). Spec D4 says `--lines <lines>`; the orchestrator amends
  * the spec, not this file.
  */
+const SPINNER_CHARS = "[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]";
+const RULE_RUN = "[─━═]{4,}";
 const AGENT_LINES_FILTER = [
 	`grep -v '${BLOCKED_MARKER}'`,
 	`grep -vE '^[[:space:]]*[─━═]+[[:space:]]*│?[[:space:]]*$'`,
 	`grep -vE '^[[:space:]]*(Thinking blocks: (hidden|shown)|Thinking(\\.\\.\\.|…))[[:space:]]*$'`,
-	`grep -vE '[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏].*[─━═]{4,}'`,
+	`grep -vE '${SPINNER_CHARS}.*${RULE_RUN}|${RULE_RUN}.*${SPINNER_CHARS}'`,
+	// The awk needs GNU Awk: interval expressions (`{4,}` in the signals) and multibyte brackets.
 	`awk '${STATUS_MARK_AWK}'`,
 	`grep -vE '^[[:space:]]*[~/][^ ]*( \\([^)]*\\))?\\$[[:space:]]*$'`,
-	`grep -v '^[[:space:]]*$'`,
+	`grep -vE '^[[:space:]]*│?[[:space:]]*$'`,
 	`tail -n LINES`,
 	// `cut -c` counts characters only under a UTF-8 locale (bytes under C): a multibyte reply is never cut mid-character.
 	`LC_ALL=C.UTF-8 cut -c1-${NOTICE_LINE_CHARS}`,
@@ -102,7 +106,7 @@ export function settleJob(input: SettleJobInput): SettleJob {
 		`trap 'rm -f "$out"' EXIT`,
 		// The one submission (D3): the prompt's wait returns when the child settles. The subshell leaves the prompt's exit code in the file.
 		`text=$(printf '%b' ${printfArg(input.task)})`,
-		`( ${herdr} agent prompt ${name} "$text" --wait --until idle --until done --until blocked; echo "exit:$?" >>"$out" ) >"$out" 2>&1 &`,
+		`( ${herdr} agent prompt ${name} "$text" --wait --until ${STATE_IDLE} --until ${STATE_DONE} --until ${STATE_BLOCKED}; echo "exit:$?" >>"$out" ) >"$out" 2>&1 &`,
 		"pid=$!",
 		// Watchdog: while the prompt runs, herdr must still know the agent (only its own agent_not_found counts: a herdr that cannot be run is not a gone agent).
 		// A prompt that ended by itself (its exit is in the file) is not a gone agent either.
@@ -133,7 +137,7 @@ export function settleJob(input: SettleJobInput): SettleJob {
 		`echo "SETTLED \${status:-unknown} ${where} \${seq:--}"`,
 		`${herdr} agent read ${name} --source recent-unwrapped --lines ${rawWindowFor(lines)} 2>/dev/null | ${AGENT_LINES_FILTER.replaceAll("LINES", String(lines))}`,
 		// C1: a pane launch is a split of the ORCHESTRATOR's tab — `tab close` there would close this session's own tab. Only the child's pane goes.
-		`if ${herdr} ${input.topology === "pane" ? `pane close ${pane}` : `tab close ${tab}`} >/dev/null 2>&1; then echo '${CLOSED} ${input.topology === "pane" ? pane : tab}'; else echo '${TAB_CLOSE_FAILED} ${input.topology === "pane" ? pane : tab} — herdr refused the close: close it with herdr_close'; exit 1; fi`,
+		`if ${herdr} ${input.topology === "pane" ? `pane close ${pane}` : `tab close ${tab}`} >/dev/null 2>&1; then echo '${CLOSED} ${input.topology === "pane" ? pane : tab}'; else echo '${TAB_CLOSE_FAILED} ${input.topology === "pane" ? pane : tab} — herdr rechazó el close: ciérralo con herdr_close'; exit 1; fi`,
 	].join("\n");
 	return { description, command, monitorArgs: { description, command, persistent: true, ttl_ms: MONITOR_MAX_TTL_MS, untilExit: true } };
 }
