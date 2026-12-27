@@ -184,13 +184,13 @@ What became of the worktree always travels as a note: in the `settled`/`gone` ev
 
 ### `herdr_launch({ task?, taskRef?, name?, cwd?, worktree?, setupCommand?, topology?, kind?, … })`
 
-Starts an agent in herdr in one call and returns at once: nothing waits for it, nothing closes it later, nothing is persisted (the session remembers it in memory, so `herdr_close` closes it by name without `force`). Shared params with `herdr_dispatch`; the task is optional (no task → the agent starts idle). Without a worktree: a new workspace labelled with the agent's name (default), or `topology: tab | pane`.
+Starts an agent in herdr in one call and returns at once: nothing waits for it, nothing closes it later, nothing is persisted (the session remembers it in memory, so `herdr_close` closes it by name without `force`; with a worktree it closes the workspace only — the checkout and the branch stay, `git worktree remove <path> && git branch -d <name>` when you are done with them). Shared params with `herdr_dispatch`; the task is optional (no task → the agent starts idle). Without a worktree: a new workspace labelled with the agent's name (default), or `topology: tab | pane`.
 
 **Worktree (default inside a git repo).** When `cwd` is inside a git repository (detected with `git rev-parse --show-toplevel`, before anything is created) the agent works in a worktree of its own, inside a herdr workspace of its own:
 
 | | |
 |---|---|
-| branch = directory = label = agent name | `<name>` (the task's slug, or `name`; no `hd/` prefix). An existing branch **or** directory counts like a live agent: the next free `-2…-99` is taken for all four together. |
+| branch = directory = label = agent name | `<name>` (the task's slug, `pi` without a task, or `name`; no `hd/` prefix). An existing branch **or** directory counts like a live agent: the next free `-2…-99` is taken for all four together. |
 | path | `~/.local/share/herdr/worktrees/<repo>/<name>` — `<repo>` is the **main checkout's** directory name (`git rev-parse --git-common-dir`, so a launch from a linked worktree of `pi-herdr/` lands under `pi-herdr/`, not under that worktree's name) |
 | base | the repository's `origin/HEAD` (`git symbolic-ref refs/remotes/origin/HEAD`), else `main` |
 | `topology` | does not apply: the worktree's pane lives in its own workspace (the result says so) |
@@ -200,7 +200,7 @@ Starts an agent in herdr in one call and returns at once: nothing waits for it, 
 
 **Setup before the agent.** `setupCommand` is one line typed into the worktree's pane (through the `herdr_run` path: the command's final line decides) **before** `agent.start`. Absent or `"auto"` → detected by the lockfile: `pnpm-lock.yaml` → `pnpm install --frozen-lockfile`, `bun.lock`/`bun.lockb` → `bun install`, `yarn.lock` → `yarn install --immutable`, `uv.lock` → `uv sync --locked`, `package-lock.json` → `npm ci`; no known lockfile → nothing (the result's `setup` says `none`). `"none"` → nothing. An empty string → a validation error. Not allowed in a literal: `;` (an earlier command could fail and still print OK), a leading `#` (a comment: nothing would run), line breaks, a trailing connector. Cap: 10 minutes.
 
-A failed setup (FAIL, the 10-min cap, the pane gone) undoes everything — `worktree.remove` **with `force: true`** (the only place the launch forces: the pane may have left half an install behind; a dirty checkout would otherwise answer `dirty_worktree_requires_force`), then `git branch -d <name>` (refused when unmerged → `rama <name> conservada: <git's reason>`), the launch record — and **the agent is never started**: `herdr_launch rollback (workspace <id> · <name>) — herdr_launch setup "<cmd>" — <why>; <the END of the pane's output, ≤ 2000 chars>; worktree <name> eliminado (rama <name> eliminada), workspace <id> · <name> cerrado`. If the undo itself fails the error ends with the by-hand commands (`herdr worktree remove --force --workspace <id>` … `y git branch -d <name>`) and the record stays, so `herdr_close` still knows the launch (it never touches a checkout). A failed `worktree.create` creates nothing: herdr's error travels as it came. When the agent fails to **start** after a clean setup the same undo runs, but without `force` (the checkout is clean; a refusal is herdr's to explain).
+A failed setup (FAIL, the 10-min cap, the pane gone) undoes everything — `worktree.remove` **with `force: true`** (the only place the launch forces: the pane may have left half an install behind; a dirty checkout would otherwise answer `dirty_worktree_requires_force`), then `git branch -d <name>` (refused when unmerged → `rama <name> conservada: <git's reason>`), the launch record — and **the agent is never started**: `herdr_launch rollback (workspace <id> · <name>) — herdr_launch setup "<cmd>" — <why>; <the END of the pane's output, ≤ 2000 chars>; worktree <name> eliminado (rama <name> eliminada), workspace <id> · <name> cerrado`. A pane that vanishes while the setup runs is one of these failures: the step fails as `herdr pane.wait_for_output: pane_not_found — …` (or, before the line is typed, `herdr_run pane "<id>" — no existe`) and the same undo follows. If the undo itself fails the error ends with the by-hand commands (`herdr worktree remove --force --workspace <id>` … `y git branch -d <name>`) and the record stays, so `herdr_close` still knows the launch (it never touches a checkout); a workspace herdr no longer knows (`workspace_not_found` on `worktree.remove`) counts as closed instead: the branch is deleted, the record closed, and the error notes «el checkout puede seguir: `git worktree remove --force <path>`». A failed `worktree.create` creates nothing: herdr's error travels as it came. When the agent fails to **start** after a good setup the same undo runs, but without `force`: the agent may already have written to the checkout, and a checkout the setup left dirty is refused — the error carries the by-hand commands.
 
 The result carries `cwd` (the worktree path), `branch`, `setup` and `note`; the agent's `cwd` is the worktree.
 
@@ -469,7 +469,7 @@ fake.emitEvent("tab_closed", { … }); fake.dropSubscriptions(); fake.loseEvents
 
 **Testing the glue.** `tests/index.test.ts` has `fakePi()`, a structural stand-in of the `ExtensionAPI` surface the extension uses (`registerTool`, `registerCommand`, `on`, `sendMessage`, `appendEntry`/`getBranch`): it records the tools, the sent messages and the session entries, and `emit("session_start" | "session_shutdown")` runs the handlers. The extension takes seams as its second argument: `extension(pi, { env, cwd, agentDir, selfExtension, transport, events })` — every test passes a temporary `agentDir` so the real user's config is never read.
 
-**Test layout:** unit tests per module (`readclean` with the real TUI fixtures in `tests/fixtures/`, `tiers`, `config`, `piargs`, `setup`, `worktree`, `transport`, the lifecycle's pure diff) and intention tests against the fake (`dispatch`, `dispatch-worktree`, `open-run-keys`, `send-ask`, `watch`, `resume`, `index`). Tests inject clocks and shorten the production waits through the `*WaitMs` / `*RetryMs` / `*Ms` seams of each module; a few poll with short `setTimeout`s.
+**Test layout:** unit tests per module (`readclean` with the real TUI fixtures in `tests/fixtures/`, `tiers`, `config`, `piargs`, `setup`, `worktree`, `worktree-helpers` (the launch's pure git helpers against real git), `transport`, the lifecycle's pure diff) and intention tests against the fake (`dispatch`, `dispatch-worktree`, `open-run-keys`, `send-ask`, `watch`, `resume`, `launch`, `index`). Tests inject clocks and shorten the production waits through the `*WaitMs` / `*RetryMs` / `*Ms` seams of each module; a few poll with short `setTimeout`s.
 
 ### Limits of the code (kept on purpose, checked in review)
 
@@ -488,7 +488,8 @@ index.ts                     the ONLY file that imports pi: TypeBox schemas + re
    │  calls
    ▼
 src/intents/                 one module per tool — validate, then act, then render the text the model reads
-   status · read · dispatch · open · run · keys · send · ask · close · watch
+   status · read · dispatch · open · run · keys · send · ask · close · watch · launch · agent-start (start, readiness, prompt)
+   worktree (pure worktree helpers behind the `Git` interface: repo, branch, setup, sentinel)
    identity (who I am, frames, trailer) · receiver · names (slug) · task (task/taskRef) · format
    │  use
    ▼
@@ -499,6 +500,7 @@ src/lifecycle/               what happens over time
    registry.ts    this session's dispatches (task ids hd-<n>, names)   persist.ts  …as session entries, and back
    start.ts       session_start: restore → ping → reconcile → subscribe
    watch.ts       watches (memory only)                 owned.ts     panes opened without an agent (memory only)
+   launches.ts    this session's `herdr_launch` records (memory only)
    queue.ts       messages waiting for a blocked/launching receiver
    setup.ts       the setup command and its sentinel, one queue per process
    worktree.ts    where the worktree lives, the conservative decision   git.ts  the only git runner
