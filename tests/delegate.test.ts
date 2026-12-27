@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
-import { delegate, type MonitorSeam } from "../src/intents/delegate.ts";
+import { delegate, MAX_TASK_BYTES, type MonitorSeam } from "../src/intents/delegate.ts";
 import { launch, type LaunchEnv } from "../src/intents/launch.ts";
 import { LaunchRegistry } from "../src/lifecycle/launches.ts";
 import { DispatchRegistry } from "../src/lifecycle/registry.ts";
@@ -225,13 +225,52 @@ describe("herdr_delegate: pi-monitor", () => {
 });
 
 describe("herdr_delegate: what an item may carry", () => {
-	it("a task over 100 KiB is an error entry before anything is created (it travels inside the job's command: E2BIG otherwise)", async () => {
+	const tooBig = /^herdr_delegate tasks\[0\] — demasiado grande: \d+ KiB \(codificado para el comando del job\), el máximo es 100 KiB — /;
+
+	it("a task over MAX_TASK_BYTES is an error entry before anything is created (it travels inside the job's command: E2BIG otherwise)", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		const result = await r.run({ tasks: [{ task: "x".repeat(100 * 1024 + 1) }, { task: "two" }] });
-		expect(result.entries[0]?.error).toMatch(/^herdr_delegate tasks\[0\]\.task — demasiado grande: 101 KiB, el máximo es 100 KiB — /);
+		const result = await r.run({ tasks: [{ task: "x".repeat(MAX_TASK_BYTES + 1) }, { task: "two" }] });
+		expect(result.entries[0]?.error).toMatch(tooBig);
+		expect(result.entries[0]?.error).toContain("101 KiB");
 		expect(result.entries[1]).toMatchObject({ index: 1, name: "two", taskId: "mon-1" });
 		expect(fake.requests.filter((q) => q.method === "agent.start").map((q) => q.params?.name)).toEqual(["two"]);
+	});
+
+	it("the cap is on the ENCODED text: a raw task under it whose encoding (every backslash doubled) exceeds it is refused the same way", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const task = "\\n".repeat(40 * 1024); // 80 KiB raw; 122,882 bytes once encoded for printf '%b' (every backslash doubled, plus the two quotes) → 121 KiB
+		expect(Buffer.byteLength(task)).toBeLessThan(MAX_TASK_BYTES);
+		const result = await r.run({ tasks: [{ task }, { task: "two" }] });
+		expect(result.entries[0]?.error).toMatch(tooBig);
+		expect(result.entries[0]?.error).toContain("121 KiB");
+		expect(fake.requests.filter((q) => q.method === "agent.start").map((q) => q.params?.name)).toEqual(["two"]);
+		expect(r.jobs).toHaveLength(1);
+	});
+
+	it("a taskRef over the cap is an error entry too (its content travels the same way): nothing launched, no job", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const dir = mkdtempSync(join(tmpdir(), "herdr-delegate-ref-"));
+		tmpDirs.push(dir);
+		const taskRef = join(dir, "brief.md");
+		writeFileSync(taskRef, "y".repeat(MAX_TASK_BYTES + 1));
+		const result = await r.run({ tasks: [{ taskRef }, { task: "two" }] });
+		expect(result.entries[0]?.error).toMatch(tooBig);
+		expect(result.entries[1]).toMatchObject({ index: 1, name: "two", taskId: "mon-1" });
+		expect(fake.requests.filter((q) => q.method === "agent.start").map((q) => q.params?.name)).toEqual(["two"]);
+		expect(r.launches.live().map((l) => l.name)).toEqual(["two"]);
+	});
+
+	it("an unknown top-level prop is nobody's default: a top-level task never becomes an item's task", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ task: "leaked", tasks: [{ name: "no-task" }, { task: "own" }] });
+		expect(result.entries.map((e) => e.name ?? e.error)).toEqual([expect.stringMatching(/^herdr_delegate tasks\[0\] — hace falta `task` o `taskRef`$/), "own"]);
+		expect(r.jobs).toHaveLength(1);
+		expect(r.jobs[0]!.command).toContain("printf '%b' 'own\\n\\n");
+		expect(r.jobs[0]!.command).not.toContain("leaked");
 	});
 
 	it("a top-level name is not a default: it is dropped, each item keeps its own name, nothing collides", async () => {

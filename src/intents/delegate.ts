@@ -12,8 +12,9 @@
 import { type HerdrClient } from "../client/herdr.ts";
 import { HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { MONITOR_INSTALL } from "../jobs/protocol.ts";
-import { settleJob, type SettleJob } from "../jobs/settle.ts";
+import { printfArg, settleJob, type SettleJob } from "../jobs/settle.ts";
 import { launchWithoutPrompt, rollbackLaunch, type LaunchArgs, type LaunchEnv } from "./launch.ts";
+import { effectiveTask } from "./task.ts";
 
 /** `name` stays in the type only to be dropped (a top-level name is not a param: with N > 1 it could only collide); it is per item. */
 export interface DelegateArgs extends Omit<LaunchArgs, "task" | "taskRef"> {
@@ -60,9 +61,39 @@ interface ItemCommand extends Omit<DelegateCommand, "args"> {
 
 /**
  * A task larger than this cannot travel inside the job's command: Linux's MAX_ARG_STRLEN (128 KiB) kills the
- * exec with E2BIG — after the agent was launched. Rejected before anything is created.
+ * exec with E2BIG — after the agent was launched. Measured on the ENCODED text (a backslash or a newline
+ * doubles), `taskRef` content included. Rejected before anything is created.
  */
 export const MAX_TASK_BYTES = 100 * 1024;
+
+/** What the task measures once encoded for the job's command. */
+function encodedBytes(text: string): number {
+	return Buffer.byteLength(printfArg(text), "utf8");
+}
+
+function tooBig(bytes: number): string {
+	return `demasiado grande: ${Math.ceil(bytes / 1024)} KiB (codificado para el comando del job), el máximo es ${MAX_TASK_BYTES / 1024} KiB — uno mayor muere con E2BIG tras lanzar el agente; parte el encargo en varios más pequeños`;
+}
+
+/** The item's task as the launch will read it (`taskRef` included), or `undefined` when the launch will refuse it (it reports why). */
+function pendingText(item: LaunchArgs, env: LaunchEnv): string | undefined {
+	try {
+		return effectiveTask(item, { cwd: env.cwd, home: env.env.HOME }, "herdr_delegate");
+	} catch {
+		return undefined;
+	}
+}
+
+/** The top-level params an item inherits: the launch keys and nothing else — an unknown top-level prop (`task`, `name`, `keep`, …) is never a default. */
+const LAUNCH_DEFAULT_KEYS = ["cwd", "kind", "topology", "skills", "extensions", "contextFiles", "appendSystemPrompt", "tier", "model", "thinking"] as const;
+
+function launchDefaults(args: DelegateArgs): Partial<LaunchArgs> {
+	const defaults: Partial<LaunchArgs> = {};
+	for (const key of LAUNCH_DEFAULT_KEYS) {
+		if (args[key] !== undefined) Object.assign(defaults, { [key]: args[key] });
+	}
+	return defaults;
+}
 
 function hasTask(item: LaunchArgs): boolean {
 	return (item.task?.trim() ?? "") !== "" || (item.taskRef?.trim() ?? "") !== "";
@@ -80,18 +111,19 @@ function missingMonitor(): string {
 export async function delegate({ client, args, env, seam, opts = {} }: DelegateCommand): Promise<DelegateResult> {
 	const tasks = Array.isArray(args.tasks) ? args.tasks : [];
 	if (tasks.length === 0) throw HerdrToolsError.validation("herdr_delegate tasks", "al menos un item");
-	// Every top-level launch param is the default of each item; a top-level name is dropped (per item only).
-	const { tasks: _items, name: _topLevelName, ...topLevel } = args;
+	// Only the launch keys of the top level are every item's defaults; a top-level name is dropped (per item only).
+	const defaults = launchDefaults(args);
 	const entries: DelegateEntry[] = [];
 	for (const [index, raw] of tasks.entries()) {
-		const item: LaunchArgs = { ...topLevel, ...(raw ?? {}) };
+		const item: LaunchArgs = { ...defaults, ...(raw ?? {}) };
 		if (!hasTask(item)) {
 			entries.push({ index, error: withoutPrefix(HerdrToolsError.validation(`herdr_delegate tasks[${index}]`, "hace falta `task` o `taskRef`")) });
 			continue;
 		}
-		const bytes = Buffer.byteLength(item.task ?? "", "utf8");
-		if (bytes > MAX_TASK_BYTES) {
-			entries.push({ index, error: withoutPrefix(HerdrToolsError.validation(`herdr_delegate tasks[${index}].task`, `demasiado grande: ${Math.ceil(bytes / 1024)} KiB, el máximo es 100 KiB — el texto viaja dentro del comando del job y uno mayor muere con E2BIG tras lanzar el agente; parte el encargo en varios más pequeños`)) });
+		// Before anything is created, on the text as the launch will read it; delegateOne checks the exact text again (trailer included).
+		const text = pendingText(item, env);
+		if (text !== undefined && encodedBytes(text) > MAX_TASK_BYTES) {
+			entries.push({ index, error: withoutPrefix(HerdrToolsError.validation(`herdr_delegate tasks[${index}]`, tooBig(encodedBytes(text)))) });
 			continue;
 		}
 		if (!seam.hasMonitor) {
@@ -114,6 +146,9 @@ async function delegateOne({ client, item, index, env, seam, opts }: ItemCommand
 	let prepared: Awaited<ReturnType<typeof launchWithoutPrompt>> | undefined;
 	try {
 		prepared = await launchWithoutPrompt({ client, args: item, env, tool: "herdr_delegate" });
+		// The authority on the size: the exact text that travels (trailer included); the launch is undone with the rest.
+		const bytes = encodedBytes(prepared.text);
+		if (bytes > MAX_TASK_BYTES) throw HerdrToolsError.validation(`herdr_delegate tasks[${index}]`, tooBig(bytes));
 		const job = settleJob({ name: prepared.name, paneId: prepared.created.paneId, tabId: prepared.created.tabId, cwd: prepared.plan.cwd, task: prepared.text, topology: prepared.plan.topology, herdrBin: opts.herdrBin, pollMs: opts.pollMs });
 		const started = await seam.startJob(job.monitorArgs);
 		if (started.isError || !started.taskId) {

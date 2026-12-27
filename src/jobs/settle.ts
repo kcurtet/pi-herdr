@@ -49,8 +49,11 @@ export function shellQuote(word: string): string {
 	return `'${word.replaceAll("'", `'\\''`)}'`;
 }
 
-/** The text as one line for `printf '%b'`: every backslash doubled, newlines as `\\n` — the command never carries a raw newline. */
-function printfArg(text: string): string {
+/**
+ * The task as one line for `printf '%b'`: every backslash doubled, newlines as `\\n` — the command never carries a raw newline.
+ * Exported for the size guard of `herdr_delegate` (#60): what travels is this form, not the raw text.
+ */
+export function printfArg(text: string): string {
 	return shellQuote(text.replaceAll("\\", "\\\\").replaceAll("\n", "\\n"));
 }
 
