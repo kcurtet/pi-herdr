@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HerdrMethodError } from "../src/errors.ts";
+import type { Git } from "../src/intents/worktree.ts";
 import type { AgentInfo, AgentStatus, PaneReadResult } from "../src/herdr-types.ts";
 import { LaunchRegistry, type LaunchRecord } from "../src/session/launches.ts";
 import { advance, type Watched } from "../src/watcher/transitions.ts";
@@ -25,6 +26,9 @@ const read = (text: string): PaneReadResult => ({ pane_id: PANE, workspace_id: "
 
 type StubClient = WatcherClient & { getAgent: ReturnType<typeof vi.fn>; readAgent: ReturnType<typeof vi.fn>; readPane: ReturnType<typeof vi.fn>; closeWorkspace: ReturnType<typeof vi.fn> };
 
+/** No worktree in these tests: git answers nothing, and no close ever asks it. */
+const NO_GIT: Git = { run: async () => ({ code: 1, stdout: "", stderr: "" }) };
+
 /** An in-memory herdr for one agent: what the next `agent.get` answers and what every read returns; `error`, once set, is thrown by every `agent.get`. */
 class Stub {
 	status: AgentStatus;
@@ -46,6 +50,7 @@ class Stub {
 			closeTab: vi.fn(async () => {}),
 			closePane: vi.fn(async () => {}),
 			closeWorkspace: vi.fn(async () => {}),
+			removeWorktree: vi.fn(async () => ({ workspaceId: "w9", path: "/nowhere", forced: false })),
 		};
 	}
 }
@@ -88,7 +93,7 @@ describe("the watcher (#92)", () => {
 		const launches = new LaunchRegistry();
 		record(launches, { prompted: true });
 		const notices: string[] = [];
-		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text) }).start();
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
 		await tick();
 		expect(notices).toEqual([]);
 		s.status = "idle";
@@ -103,7 +108,7 @@ describe("the watcher (#92)", () => {
 		const launches = new LaunchRegistry();
 		record(launches, { prompted: true });
 		const notices: string[] = [];
-		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text) }).start();
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
 		await tick();
 		expect(notices[0].split("\n")[0]).toBe("SETTLED idle worker w2:p1");
 	});
@@ -113,7 +118,7 @@ describe("the watcher (#92)", () => {
 		const launches = new LaunchRegistry();
 		record(launches, { prompted: true });
 		const notices: string[] = [];
-		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text) }).start();
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
 		await tick();
 		s.status = "done";
 		await tick();
@@ -126,7 +131,7 @@ describe("the watcher (#92)", () => {
 		const launches = new LaunchRegistry();
 		record(launches, { prompted: true });
 		const notices: string[] = [];
-		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text) }).start();
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
 		await tick();
 		s.status = "idle";
 		s.client.getAgent.mockResolvedValueOnce(info("idle")).mockResolvedValueOnce(info("working"));
@@ -142,7 +147,7 @@ describe("the watcher (#92)", () => {
 		const launches = new LaunchRegistry();
 		record(launches, { prompted: true, close: true });
 		const notices: string[] = [];
-		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text) }).start();
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
 		await tick();
 		s.status = "blocked";
 		await tick();
@@ -156,7 +161,7 @@ describe("the watcher (#92)", () => {
 		const launches = new LaunchRegistry();
 		record(launches, { prompted: true });
 		const notices: string[] = [];
-		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text) }).start();
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
 		await tick();
 		s.error = gone();
 		await tick();
@@ -174,7 +179,7 @@ describe("the watcher (#92)", () => {
 		const launches = new LaunchRegistry();
 		record(launches, { prompted: true });
 		const notices: string[] = [];
-		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text) }).start();
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
 		s.error = new Error("socket closed");
 		await tick();
 		await tick();
@@ -191,7 +196,7 @@ describe("the watcher (#92)", () => {
 		const launches = new LaunchRegistry();
 		record(launches, { prompted: true, timeoutMs: 60_000, close: true });
 		const notices: string[] = [];
-		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text) }).start();
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
 		await tick();
 		await vi.advanceTimersByTimeAsync(56_000);
 		expect(notices).toEqual([]);
@@ -209,7 +214,7 @@ describe("the watcher (#92)", () => {
 		// Prompted 10 s before the watcher's first poll: the deadline is 20 s from now, not 32 (a poll's clock would say so).
 		record(launches, { prompted: true, timeoutMs: 30_000, promptedAt: Date.now() - 10_000 });
 		const notices: string[] = [];
-		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text) }).start();
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
 		await vi.advanceTimersByTimeAsync(18_000);
 		expect(notices).toEqual([]);
 		await tick();
@@ -221,7 +226,7 @@ describe("the watcher (#92)", () => {
 		const launches = new LaunchRegistry();
 		record(launches, { prompted: true, timeoutMs: 60_000 });
 		const notices: string[] = [];
-		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text) }).start();
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
 		await vi.advanceTimersByTimeAsync(62_000);
 		expect(notices.map((n) => n.split("\n")[0])).toEqual(["TIMEOUT worker w2:p1"]);
 		s.status = "idle";
@@ -237,7 +242,7 @@ describe("the watcher (#92)", () => {
 		const launches = new LaunchRegistry();
 		record(launches, { prompted: true, timeoutMs: 10_000 });
 		const notices: string[] = [];
-		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text) }).start();
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
 		await tick();
 		s.status = "blocked";
 		await tick();
@@ -255,7 +260,7 @@ describe("the watcher (#92)", () => {
 		record(launches, { prompted: true, timeoutMs: 1000 });
 		const notices: string[] = [];
 		s.client.readAgent.mockRejectedValue(new HerdrMethodError("agent.read", "agent_not_idle", "agent is working"));
-		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text) }).start();
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
 		await vi.advanceTimersByTimeAsync(4000);
 		expect(notices[0].split("\n")).toEqual(["TIMEOUT worker w2:p1", "visible screen"]);
 		expect(s.client.readPane).toHaveBeenCalledWith(PANE, expect.objectContaining({ source: "visible" }));
@@ -266,7 +271,7 @@ describe("the watcher (#92)", () => {
 		const launches = new LaunchRegistry();
 		record(launches, { prompted: true, close: true });
 		const notices: string[] = [];
-		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text) }).start();
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
 		await tick();
 		s.status = "done";
 		await tick();
@@ -281,11 +286,11 @@ describe("the watcher (#92)", () => {
 		record(launches, { prompted: true, close: true });
 		const notices: string[] = [];
 		s.client.closeWorkspace.mockRejectedValue(new Error("herdr says no"));
-		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text) }).start();
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
 		await tick();
 		s.status = "idle";
 		await tick();
-		expect(notices[0].split("\n").at(-1)).toBe("⚠ worker NO cerrado — herdr says no; sigue siendo de esta sesión: ciérralo con herdr_close");
+		expect(notices[0].split("\n").at(-1)).toBe("⚠ worker NO cerrado — herdr says no; sigue siendo de esta sesión: reinténtalo");
 		expect(launches.find("worker")).toBeDefined();
 	});
 
@@ -294,7 +299,7 @@ describe("the watcher (#92)", () => {
 		const launches = new LaunchRegistry();
 		record(launches, { timeoutMs: 1000 });
 		const notices: string[] = [];
-		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text) }).start();
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
 		s.status = "working";
 		await tick();
 		s.status = "idle";
@@ -309,7 +314,7 @@ describe("the watcher (#92)", () => {
 		const s = stub("working");
 		const launches = new LaunchRegistry();
 		record(launches, { prompted: true });
-		const watcher = createWatcher({ client: s.client, launches, deliver: () => {} });
+		const watcher = createWatcher({ client: s.client, launches, deliver: () => {}, git: NO_GIT });
 		watcher.start();
 		await tick();
 		watcher.stop();
@@ -334,6 +339,7 @@ describe("the watcher (#92)", () => {
 				if (stopped) throw new Error("stale pi: the session is gone");
 				notices.push(text);
 			},
+			git: NO_GIT,
 		});
 		watcher.start();
 		await tick();

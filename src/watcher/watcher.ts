@@ -7,8 +7,9 @@
  * §6.3 anti-blip stays: a settle candidate is confirmed with a second read before it is told.
  */
 import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
-import { closeTopology, TARGET_NOT_FOUND } from "../client/topology.ts";
+import { closeLaunch } from "../intents/close.ts";
 import { HerdrMethodError, withoutPrefix } from "../errors.ts";
+import type { Git } from "../intents/worktree.ts";
 import type { AgentStatus } from "../herdr-types.ts";
 import { lastCleanLines, rawWindowFor } from "../readclean.ts";
 import type { LaunchRecord, LaunchRegistry } from "../session/launches.ts";
@@ -18,13 +19,15 @@ export const WATCH_POLL_MS = 2000;
 /** The notice's budget of clean lines after the protocol line — the same the job layer's settle notice carries. */
 export const WATCHER_LINES = 12;
 
-export type WatcherClient = Pick<HerdrClient, "getAgent" | "readAgent" | "readPane" | "closeTab" | "closePane" | "closeWorkspace">;
+export type WatcherClient = Pick<HerdrClient, "getAgent" | "readAgent" | "readPane" | "closeTab" | "closePane" | "closeWorkspace" | "removeWorktree">;
 
 export interface WatcherDependencies {
 	client: WatcherClient;
 	launches: Pick<LaunchRegistry, "live" | "pending" | "markClosed">;
 	/** Gets each notice: the session delivers it as a message that starts the launcher's turn. */
 	deliver: (text: string) => void;
+	/** #94: a worktree launch is judged with git when it closes (D7). */
+	git: Git;
 	/** The poll's period; the tests' seam (the production default is 2 s). */
 	pollMs?: number;
 }
@@ -141,18 +144,10 @@ async function outputLines(ctx: PollContext, rec: LaunchRecord): Promise<string[
 	}
 }
 
-/** `close: true` — a clean settle closes what was launched; a failed close keeps the record live for `herdr_close`. */
+/** `close: true` — a clean settle closes what was launched (`herdr_close`'s own path, D7 included); a failed or refused close keeps the record live for `herdr_close`. */
 async function closeLaunched(ctx: PollContext, rec: LaunchRecord): Promise<string> {
 	const where = `${rec.topology} ${rec.targetId}`;
-	try {
-		await closeTopology(ctx.client, rec);
-	} catch (err) {
-		if (err instanceof HerdrMethodError && TARGET_NOT_FOUND.has(err.code)) {
-			ctx.launches.markClosed(rec);
-			return `CLOSED ${where} (ya no existía en herdr)`;
-		}
-		return `⚠ ${rec.name} NO cerrado — ${withoutPrefix(err)}; sigue siendo de esta sesión: ciérralo con herdr_close`;
-	}
-	ctx.launches.markClosed(rec);
-	return `CLOSED ${where}`;
+	const line = await closeLaunch({ client: ctx.client, git: ctx.git }, ctx.launches, rec);
+	// A worktree's close says what became of the checkout and the branch; a plain close is the CLOSED line itself.
+	return rec.status === "closed" ? `CLOSED ${where}${rec.branch ? ` — ${line}` : ""}` : `⚠ ${line}`;
 }

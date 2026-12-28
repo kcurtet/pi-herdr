@@ -40,6 +40,8 @@ export interface Repo {
 	 * checkout and from any linked worktree of it, so launches from all of them nest in one directory.
 	 */
 	name: string;
+	/** The main checkout (the common dir's parent): where a worktree's branch can be deleted once the worktree is gone; undefined where git does not say. */
+	mainCheckout?: string;
 }
 
 /** `~/.local/share/herdr/worktrees/<repo>/<name>`: the checkout of a launch named `name` in a repository named `repoName`. */
@@ -67,8 +69,32 @@ export async function findRepoRoot(git: Git, cwd: string): Promise<Repo | undefi
 	if (root === "") return undefined;
 	const common = await git.run(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd });
 	// The common dir is `<main checkout>/.git` (absolute); a git that does not know the flag leaves the toplevel's name.
-	const name = common.code === 0 ? basename(dirname(common.stdout.trim().split("\n")[0])) : basename(root);
-	return { root, name };
+	const dir = common.code === 0 ? common.stdout.trim().split("\n")[0] : "";
+	return { root, name: basename(dirname(dir || root)), ...(isAbsolute(dir) ? { mainCheckout: dirname(dir) } : {}) };
+}
+
+/** The main checkout of a linked worktree: the parent of `--git-common-dir` (absolute); undefined where git does not say (not a repository, or a git without the flag). */
+export async function mainCheckoutOf(git: Git, cwd: string): Promise<string | undefined> {
+	const common = await git.run(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd });
+	const dir = common.code === 0 ? common.stdout.trim().split("\n")[0] : "";
+	// A git that does not know the flag leaves the toplevel's name (`.git` relative): not a main checkout path.
+	return dir !== "" && isAbsolute(dir) ? dirname(dir) : undefined;
+}
+
+const firstLine = (text: string): string => text.trim().split("\n")[0] ?? "";
+
+/** Whether the checkout has uncommitted changes (`status --porcelain`), and how many entries it lists. */
+export async function checkoutState(git: Git, cwd: string): Promise<{ clean: boolean; changes: number }> {
+	const status = await git.run(["status", "--porcelain"], { cwd });
+	if (status.code !== 0) throw HerdrToolsError.validation("git status --porcelain", `falló en ${cwd}: ${firstLine(status.stderr)}`);
+	const changes = status.stdout.split("\n").filter((l) => l.trim() !== "").length;
+	return { clean: changes === 0, changes };
+}
+
+/** Whether every commit of `branch` is already in `base` (`merge-base --is-ancestor`): what `branch -d` would accept. */
+export async function isMergedInto(git: Git, repoRoot: string, branch: string, base: string): Promise<boolean> {
+	const answer = await git.run(["merge-base", "--is-ancestor", branch, base], { cwd: repoRoot });
+	return answer.code === 0;
 }
 
 /** The branch a worktree is born from: the repository's `HEAD` on `origin/HEAD`, else `main`. */

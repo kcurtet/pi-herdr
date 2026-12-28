@@ -27,6 +27,10 @@ export interface LaunchRecord {
 	cwd: string;
 	/** A worktree launch (#59): its branch — the name again, no prefix. */
 	branch?: string;
+	/** #94: the branch it was born from (D7's rule at close: removed only when merged into it). */
+	base?: string;
+	/** The main checkout of the repository (`--git-common-dir`'s parent) as known at launch: where the branch can be deleted once the worktree is gone. */
+	mainCheckout?: string;
 	/** #69: why a live record has no location — herdr ran the creation but answered malformed without the id of what was asked; the topology may exist. */
 	note?: string;
 	/** #92: the watcher follows this launch (herdr_launch); a delegate item's settle is its job's business, not told twice. */

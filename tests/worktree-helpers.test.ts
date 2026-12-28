@@ -122,15 +122,15 @@ describe("worktree helpers against real git", () => {
 		expect(await findRepoRoot(realGit, outside)).toBeUndefined();
 		const main = repo();
 		const repoName = main.split("/").at(-1) ?? "unreachable";
-		expect(await findRepoRoot(realGit, main)).toEqual({ root: main, name: repoName });
+		expect(await findRepoRoot(realGit, main)).toEqual({ root: main, name: repoName, mainCheckout: main });
 		mkdirSync(join(main, "sub"));
-		expect(await findRepoRoot(realGit, join(main, "sub"))).toEqual({ root: main, name: repoName });
+		expect(await findRepoRoot(realGit, join(main, "sub"))).toEqual({ root: main, name: repoName, mainCheckout: main });
 		// A linked worktree: its toplevel is its own directory; its common dir is the main checkout's `.git`.
 		// `git worktree add` refuses an existing directory: the one mkdtempSync made goes first.
 		const linked = tmpDir("herdr-helpers-linked-");
 		rmSync(linked, { recursive: true, force: true });
 		git(main, "worktree", "add", "-q", "-b", "feat", linked, "main");
-		expect(await findRepoRoot(realGit, linked)).toEqual({ root: linked, name: repoName });
+		expect(await findRepoRoot(realGit, linked)).toEqual({ root: linked, name: repoName, mainCheckout: main });
 		expect(conventionWorktreePathFor((await findRepoRoot(realGit, linked))?.name ?? "?", "agent")).toBe(join(worktreesHome(), repoName, "agent"));
 		git(main, "worktree", "remove", "--force", linked);
 	});

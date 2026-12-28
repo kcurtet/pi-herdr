@@ -41,10 +41,10 @@ import {
 	SETUP_OUTPUT_TAIL_CHARS,
 	SETUP_SENTINEL_RE,
 	SETUP_TIMEOUT_MS,
+	launchSetup,
 	setupCommandLine,
 	setupOutputTail,
 	worktreeDirExists,
-	launchSetup,
 	type Git,
 	type LaunchSetup,
 	type Repo,
@@ -373,7 +373,7 @@ export async function launchWithoutPrompt({ client, args, env, tool = "herdr_lau
 	const topology = wt ? "workspace" : plan.topology;
 	const cwd = wt ? conventionWorktreePathFor(wt.repo.name, name) : plan.cwd;
 	// #92: the record is the watcher's source — a herdr_launch is followed (a delegate item's settle is its job's business), with its clock and its close.
-	const record = env.launches.add({ name, topology, cwd, ...(wt ? { branch: name } : {}), createdAt: Date.now(), watch: tool === "herdr_launch", timeoutMs: plan.timeoutMs, close: plan.close || undefined });
+	const record = env.launches.add({ name, topology, cwd, ...(wt ? { branch: name, base: wt.base, mainCheckout: wt.repo.mainCheckout } : {}), createdAt: Date.now(), watch: tool === "herdr_launch", timeoutMs: plan.timeoutMs, close: plan.close || undefined });
 	let created: CreatedTopology;
 	try {
 		created = wt ? await client.createWorktree({ cwd: wt.repo.root, branch: name, base: wt.base, path: cwd, label: name, trustRepository: true }) : await createTopology(client, plan, { name, env: env.env, label: plan.label });

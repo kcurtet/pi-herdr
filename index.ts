@@ -374,10 +374,12 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	// Agents this session launched with herdr_launch (#56): nothing waits for them, nothing is persisted. Memory only.
 	const launches = new LaunchRegistry();
 	// #92: the extension's own watcher — one timer over the live launches it prompted; a settle, a blocked, a gone or a timeout is a message that starts this session's turn.
+	const git = gitRunner;
 	const watcher = createWatcher({
 		client,
 		launches,
 		deliver: (text) => void pi.sendMessage({ customType: "herdr-tools", content: text, display: true }, { triggerTurn: true }),
+		git: { run: git },
 	});
 	// #65 still holds at load: no handler, no timer. Both come with the first prompted launch, never before.
 	let armed = false;
@@ -388,7 +390,6 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		watcher.start();
 	};
 	// Git from this process for the launch's worktree (#38 and its rollback).
-	const git = gitRunner;
 
 	pi.registerTool({
 		name: "herdr_status",
@@ -444,7 +445,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
 		parameters: CloseParams,
 		async execute(_id, params) {
-			const text = await closeTargets({ client, owned, launches, env }, params);
+			const text = await closeTargets({ client, owned, launches, env, git: { run: git } }, params);
 			return { content: [{ type: "text", text }], details: { targets: params.targets, force: params.force === true } };
 		},
 	});

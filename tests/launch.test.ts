@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import type { SessionSnapshot } from "../src/herdr-types.ts";
 import { HerdrToolsError } from "../src/errors.ts";
+import { gitRunner } from "../src/git.ts";
 import { closeTargets } from "../src/intents/close.ts";
 import { launch, type LaunchEnv } from "../src/intents/launch.ts";
 import { status } from "../src/intents/status.ts";
@@ -58,7 +59,7 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, op
 		env: herdrEnv,
 		selfDir: pi.selfExtension,
 		run: (args) => launch(client, args, launchEnv),
-		close: (args) => closeTargets({ client, owned, launches, env: herdrEnv }, args),
+		close: (args) => closeTargets({ client, owned, launches, env: herdrEnv, git: { run: gitRunner } }, args),
 		status: (args) => status(client, args ?? {}, { home: "/home/u", launched: launches.live() }),
 	};
 }
@@ -1003,7 +1004,7 @@ describe("herdr_launch: timeout, close and label (#92)", () => {
 	/** A watcher on the rig's launches, polling every 20 ms; its notices land in the array it returns. */
 	const watching = (r: ReturnType<typeof rig>) => {
 		const delivered: string[] = [];
-		const watcher = createWatcher({ client: r.client, launches: r.launches, deliver: (text) => delivered.push(text), pollMs: 20 });
+		const watcher = createWatcher({ client: r.client, launches: r.launches, deliver: (text) => delivered.push(text), git: { run: gitRunner }, pollMs: 20 });
 		watcher.start();
 		return { delivered, stop: () => watcher.stop() };
 	};
