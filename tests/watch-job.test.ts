@@ -35,7 +35,7 @@ afterEach(() => {
 
 /**
  * A fake `herdr` on the PATH (sh) for the watch jobs: every call is logged; the agent's state and the
- * pane's foreground live in files the test flips (`setState`, `setFg`), and the fake's `wait` /
+ * pane's foreground live in files the test flips (`setState`, `setFg`, `noStatus`), and the fake's `wait` /
  * `wait-output` poll those files (bounded, so a job that never ends cannot hang the suite; `FAKE_BOUND`
  * lifts the bound, `FAKE_WO_HOLD` makes `wait-output` not notice a closed pane — as the real herdr, which
  * never exits on a vanished target) — the handshakes of jobs.test.ts, no sleeps in the tests. Every `wait`
@@ -48,6 +48,8 @@ function fakeHerdr(): {
 	setFg(fg: string): void;
 	matches(line: string): void;
 	gone(): void;
+	/** From now on every agent envelope lacks `agent_status` (a wait that ends well with nothing to report). */
+	noStatus(): void;
 	/** The pids of the fake's `agent wait` / `pane wait-output` calls so far. */
 	waitPids(): number[];
 	/** The calls logged so far. */
@@ -62,11 +64,12 @@ function fakeHerdr(): {
 	const state = join(dir, "state");
 	const fg = join(dir, "fg");
 	const gone = join(dir, "gone");
+	const noStatus = join(dir, "no-status");
 	const match = join(dir, "match");
 	const bin = join(dir, "herdr");
 	writeFileSync(state, "working");
 	writeFileSync(fg, "busy");
-	const env = { FAKE_LOG: log, FAKE_STATE: state, FAKE_FG: fg, FAKE_GONE: gone, FAKE_MATCH: match };
+	const env = { FAKE_LOG: log, FAKE_STATE: state, FAKE_FG: fg, FAKE_GONE: gone, FAKE_NO_STATUS: noStatus, FAKE_MATCH: match };
 	writeFileSync(
 		bin,
 		[
@@ -76,7 +79,7 @@ function fakeHerdr(): {
 			// the --until values of a wait, one per line
 			'untils() { prev=""; for a in "$@"; do if [ "$prev" = "--until" ]; then echo "$a"; fi; prev="$a"; done; }',
 			// the agent's envelope: completion_seq only once it settled (as herdr)
-			'agent_envelope() { s=$(state); seq=null; case "$s" in idle|done|blocked) if [ -f "$FAKE_SETTLED" ]; then seq=264; fi;; esac; printf \'{"id":"cli:agent:%s","result":{"agent":{"agent_status":"%s","name":"t-1","pane_id":"w9:p3","state_change_seq":10,"completion_seq":%s}},"type":"agent_info"}\\n\' "$1" "$s" "$seq"; }',
+			'agent_envelope() { if [ -f "$FAKE_NO_STATUS" ]; then printf \'{"id":"cli:agent:%s","result":{"agent":{"name":"t-1","pane_id":"w9:p3"}},"type":"agent_info"}\\n\' "$1"; return; fi; s=$(state); seq=null; case "$s" in idle|done|blocked) if [ -f "$FAKE_SETTLED" ]; then seq=264; fi;; esac; printf \'{"id":"cli:agent:%s","result":{"agent":{"agent_status":"%s","name":"t-1","pane_id":"w9:p3","state_change_seq":10,"completion_seq":%s}},"type":"agent_info"}\\n\' "$1" "$s" "$seq"; }',
 			'case "$1 $2" in',
 			'  "agent get")',
 			'    if [ -f "$FAKE_GONE" ]; then echo \'{"error":{"code":"agent_not_found","message":"agent target gone"}}\' >&2; exit 1; fi',
@@ -94,6 +97,8 @@ function fakeHerdr(): {
 			'    exit 0;;',
 			'  "pane process-info")',
 			'    case "$(cat "$FAKE_FG" 2>/dev/null)" in',
+			// refused for another reason: its own error envelope on stderr, a non-zero exit (as herdr on a socket error)
+			'      refused) echo \'{"error":{"code":"socket_error","message":"herdr: the socket is gone"}}\' >&2; exit 1;;',
 			'      gone) echo \'{"error":{"code":"pane_not_found","message":"pane not found"}}\' >&2; exit 1;;',
 			'      busy) info=\'{"foreground_process_group_id":500,"foreground_processes":[{"argv":["curl"],"cmdline":"curl -o","name":"curl","pid":500}],"pane_id":"w9:p3","shell_pid":100}\';;',
 			'      agent) info=\'{"foreground_process_group_id":700,"foreground_processes":[{"argv":["pi"],"name":"pi","pid":700},{"argv":["node"],"name":"node watchdog","pid":701}],"pane_id":"w9:p3","shell_pid":100}\';;',
@@ -133,6 +138,7 @@ function fakeHerdr(): {
 		setFg: (f) => writeFileSync(fg, f),
 		matches: (line) => writeFileSync(match, line),
 		gone: () => writeFileSync(gone, ""),
+		noStatus: () => writeFileSync(noStatus, ""),
 		waitPids: () => {
 			const f = join(dir, "wait-pids");
 			return existsSync(f) ? readFileSync(f, "utf8").split("\n").map((s) => Number(s)).filter((n) => Number.isInteger(n) && n > 0) : [];
@@ -346,6 +352,19 @@ describe("agent watch, keep", () => {
 		await h.exit();
 		expect(h.child.exitCode).toBe(EXIT_GONE);
 	});
+
+	it("a wait that ends by itself with exit 0 but an envelope without agent_status → FAILED t-1 w9:p3 — agent wait: <its first line>, exit 4: no settle is fabricated from it, nothing read", async () => {
+		const fake = fakeHerdr();
+		// keep: `--until working` is matched at once by the working state; the settle wait after it returns the envelope report() reads
+		fake.noStatus();
+		const h = start(fake, agent({ keep: true }));
+		await fake.untilCalled("agent wait w9:p3 --until idle");
+		fake.setState("done");
+		await h.waitLine("FAILED t-1 w9:p3 — agent wait: ");
+		await h.exit();
+		expect(h.out.split("\n").filter((l) => l !== "")).toEqual(['FAILED t-1 w9:p3 — agent wait: {"id":"cli:agent:wait","result":{"agent":{"name":"t-1","pane_id":"w9:p3"}},"type":"agent_info"}']);
+		expect(h.child.exitCode).toBe(EXIT_FAILED);
+	});
 });
 
 describe("pane watch: the predicate «the command has ended»", () => {
@@ -371,17 +390,24 @@ describe("pane watch: the predicate «the command has ended»", () => {
 		expect(readFileSync(fake.log, "utf8").match(/pane process-info --pane w9:p3/g)!.length).toBeGreaterThanOrEqual(2);
 	});
 
-	it("no shell_pid in the answer: no foreground process at all → the shell (IDLE); processes present → busy (DONE once they leave)", async () => {
-		const idle = fakeHerdr();
-		idle.setFg("noshell-empty");
-		expect(runSync(idle, pane())).toMatchObject({ code: 0, lines: ["IDLE w9:p3"] });
-		const busy = fakeHerdr();
-		const h = start(busy, pane());
-		await busy.untilCalled("pane process-info");
+	it("no shell_pid and no foreground process at all → nothing runs there: the shell holds the foreground (IDLE), exit 0", () => {
+		const fake = fakeHerdr();
+		fake.setFg("noshell-empty");
+		const r = runSync(fake, pane());
+		expect(r).toMatchObject({ code: 0, lines: ["IDLE w9:p3"] });
+		expect(kinds(r.calls)).toEqual(["pane process-info"]);
+	});
+
+	it("no shell_pid but a foreground process present → busy (never IDLE): DONE w9:p3 once it leaves", async () => {
+		const fake = fakeHerdr();
+		fake.setFg("noshell-busy");
+		const h = start(fake, pane());
+		await fake.untilCalled("pane process-info");
 		expect(h.out).toBe("");
-		busy.setFg("noshell-empty");
+		fake.setFg("noshell-empty");
 		await h.waitLine("DONE w9:p3");
-		h.stop();
+		await h.exit();
+		expect(h.child.exitCode).toBe(0);
 	});
 
 	it("an agent pane (several foreground pids in one process group) is busy, never IDLE: DONE only when the shell is back", async () => {
@@ -403,6 +429,14 @@ describe("pane watch: the predicate «the command has ended»", () => {
 		await h.waitLine("GONE w9:p3");
 		await h.exit();
 		expect(h.child.exitCode).toBe(EXIT_GONE);
+	});
+
+	it("pane process-info refused for another reason (its own error, not pane_not_found) → FAILED w9:p3 — pane process-info (exit 1): <its code>, exit 4, nothing read", () => {
+		const fake = fakeHerdr();
+		fake.setFg("refused");
+		const r = runSync(fake, pane());
+		expect(r).toMatchObject({ code: EXIT_FAILED, lines: ["FAILED w9:p3 — pane process-info (exit 1): socket_error"] });
+		expect(kinds(r.calls)).toEqual(["pane process-info"]);
 	});
 
 	it("keep: after a DONE, waits until the foreground leaves the shell again, then for its return: two DONE lines, no IDLE even at the prompt at start", async () => {

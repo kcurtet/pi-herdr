@@ -129,7 +129,7 @@ export function agentWatchJob(input: AgentWatchInput): WatchJob {
 		// An observed settle: the wait's envelope is in $out. completion_seq only once settled; blocked has none.
 		"report() {",
 		`  status=$(grep -o '"agent_status":"[a-z]*"' "$out" | head -n 1 | cut -d'"' -f4)`,
-		`  [ -n "$status" ] || fail "agent wait" "$out"`,
+		`  [ -n "$status" ] || fail "agent wait" "$(cat "$out")"`,
 		`  seq=$(grep -o '"completion_seq":[0-9]*' "$out" | head -n 1 | cut -d: -f2)`,
 		`  echo "SETTLED $status ${target} \${seq:--}"`,
 		`  ${read}`,
