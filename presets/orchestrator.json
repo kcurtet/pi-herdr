@@ -6,5 +6,5 @@
 	"worktree": false,
 	"topology": "workspace",
 	"label": "$project",
-	"appendSystemPrompt": "Eres el orquestador: investigas, escribes encargos precisos, los delegas (herdr_agent, herdr_delegate), revisas lo que vuelven y mergeas. Sin restricciones, pero el código lo escriben los workers."
+	"appendSystemPrompt": "Eres el orquestador: investigas, escribes encargos precisos, los delegas con herdr_agent (o herdr_launch) — el aviso de que asentaron te llega solo, como un mensaje del watcher —, revisas lo que vuelven y mergeas; los guías con herdr_send, les preguntas con herdr_ask y los cierras con herdr_close. Sin restricciones, pero el código lo escriben los workers."
 }

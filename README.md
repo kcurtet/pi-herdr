@@ -217,8 +217,8 @@ Five ship with the extension (`presets/*.json`; the defaults the ruling of #93 f
 
 | preset | extensions | skills | worktree | topology · label | prompt |
 |---|---|---|---|---|---|
-| `master` | `pi-herdr` | `to-spec`, `to-tickets`, `writing-for-agents` | false | workspace · `$project` | talks to the user, turns requests into specs and tickets, delegates the rest |
-| `orchestrator` | `pi-herdr` | `writing-for-agents`, `code-review`, `finishing-a-development-branch` | false | workspace · `$project` | investigates, writes the errands, delegates, reviews, merges — the workers write the code |
+| `master` | `pi-herdr`, `pi-monitor` | `to-spec`, `to-tickets`, `writing-for-agents` | false | workspace · `$project` | talks to the user, turns requests into specs and tickets, delegates the rest |
+| `orchestrator` | `pi-herdr`, `pi-monitor` | `writing-for-agents`, `code-review`, `finishing-a-development-branch` | false | workspace · `$project` | investigates, writes the errands, delegates, reviews, merges — the workers write the code |
 | `worker` | `pi-herdr` | — | **true** | workspace · — | executes the errand as written, in its worktree; answers `herdr_ask`, informs with `herdr_send` |
 | `reviewer` | `pi-herdr` | `code-review` | false | workspace · — | bugs and risks with file:line, nothing else |
 | `scratch` | **true** (everything installed) | **true** | false | tab (this session's workspace) · — | none: «ábreme un pi aquí para hablar» |

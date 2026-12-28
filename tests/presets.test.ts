@@ -54,6 +54,16 @@ describe("the shipped presets (#93)", () => {
 		for (const name of ["master", "orchestrator", "worker", "reviewer"]) expect(presets.get(name)?.appendSystemPrompt, name).toMatch(/Eres (el master|el orquestador|un worker|el reviewer)/);
 	});
 
+	it("no shipped preset tells the model a tool that no longer exists: not herdr_delegate, herdr_watch, herdr_unwatch, herdr_dispatch, not pi-monitor", () => {
+		// The prompt and the description both reach the model (the description in the unknown-preset listing).
+		for (const [name, preset] of loadPresets(SHIPPED)) {
+			for (const field of ["description", "appendSystemPrompt"] as const) {
+				const text = preset[field] ?? "";
+				for (const gone of ["herdr_delegate", "herdr_watch", "herdr_unwatch", "herdr_dispatch", "pi-monitor"]) expect(text, `${name}.${field}`).not.toContain(gone);
+			}
+		}
+	});
+
 	it("scratch: a bare pi with the user's whole profile — inherits extensions and skills, reads its context files, no worktree, a tab here", () => {
 		expect(loadPresets(SHIPPED).get("scratch")).toMatchObject({ extensions: true, skills: true, contextFiles: true, worktree: false, topology: "tab" });
 	});
