@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
@@ -637,13 +637,17 @@ describe("herdr_launch: trailer", () => {
  * branch exists, and the undo's `branch -d`. Never spawns git (the on-disk proof of the helpers is in
  * tests/worktree-helpers.test.ts). `commonDir` differs from `<repoRoot>/.git` inside a linked worktree.
  */
-function fakeGit(state: { repoRoot?: string; commonDir?: string; base?: string; branches?: string[]; unmerged?: string[] }) {
+function fakeGit(state: { repoRoot?: string; linked?: string; commonDir?: string; base?: string; branches?: string[]; unmerged?: string[] }) {
 	const calls: string[][] = [];
 	const run: Git["run"] = async (args, opts) => {
 		calls.push(args);
 		const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
 		const fail = (code: number, stderr = "") => ({ code, stdout: "", stderr });
-		if (args[0] === "rev-parse" && args[1] === "--show-toplevel") return state.repoRoot && opts.cwd.startsWith(state.repoRoot) ? ok(`${state.repoRoot}\n`) : fail(128, "fatal: not a git repository");
+		if (args[0] === "rev-parse" && args[1] === "--show-toplevel") {
+			// A cwd under the linked worktree (when there is one) is answered with the worktree's own toplevel.
+			if (state.linked && opts.cwd.startsWith(state.linked)) return ok(`${state.linked}\n`);
+			return state.repoRoot && opts.cwd.startsWith(state.repoRoot) ? ok(`${state.repoRoot}\n`) : fail(128, "fatal: not a git repository");
+		}
 		if (args[0] === "rev-parse" && args[1] === "--path-format=absolute") return state.repoRoot ? ok(`${state.commonDir ?? `${state.repoRoot}/.git`}\n`) : fail(128);
 		if (args[0] === "symbolic-ref") return state.base ? ok(`refs/remotes/origin/${state.base}\n`) : fail(1, "fatal: ref refs/remotes/origin/HEAD is not a symbolic ref");
 		if (args[0] === "show-ref") return state.branches?.includes(String(args.at(-1)).replace("refs/heads/", "")) ? ok() : fail(1);
@@ -759,14 +763,21 @@ describe("herdr_launch: worktree by default (#59)", () => {
 		expect(result.note).toBe("topology se ignora: el worktree vive en una workspace de herdr propia; label se ignora: en un worktree el label es el nombre del agente");
 	});
 
-	it("inside a linked worktree the convention path nests under the repository's name, not the worktree's", async () => {
+	it("cwd inside a linked worktree → refused before anything is created, with the fix: the main checkout or worktree:false (#94)", async () => {
 		fake = await startFakeHerdr();
-		// A linked worktree of pi-herdr: its toplevel is its own directory, its common dir is the main checkout's `.git`.
-		const linked = mkdtempSync(join(tmpdir(), "herdr-launch-linked-"));
-		tmpDirs.push(linked);
-		const r = worktreeRig(fake, { repoRoot: linked, commonDir: "/home/u/dev/pi-herdr/.git" });
-		await r.run({ task: "x", cwd: linked, setupCommand: "none" });
-		expect(fake.requests.find((q) => q.method === "worktree.create")?.params).toMatchObject({ cwd: linked, path: worktreesPath("pi-herdr", "pi") });
+		// A linked worktree: its toplevel is its own directory, its common dir is the main checkout's `.git`.
+		const main = mkdtempSync(join(tmpdir(), "herdr-launch-main-"));
+		tmpDirs.push(main);
+		const linked = join(main, "linked");
+		mkdirSync(linked);
+		const r = worktreeRig(fake, { repoRoot: main, linked, commonDir: join(main, ".git") });
+		const err = await rejection(r.run({ task: "x", cwd: linked, setupCommand: "none" }));
+		expect(err?.message).toBe(
+			`herdr-tools: herdr_launch worktree — ${linked} es un worktree enlazado (${linked}) y herdr no crea un worktree desde otro (linked_worktree_source); lanza desde el checkout principal (${main}) o pasa worktree:false`,
+		);
+		expect(fake.requests.map((q) => q.method)).not.toContain("workspace.create");
+		expect(fake.requests.map((q) => q.method)).not.toContain("worktree.create");
+		expect(r.launches.live()).toEqual([]);
 	});
 
 	it("base: origin/HEAD names another branch → worktree.create.base is it", async () => {

@@ -292,7 +292,8 @@ async function resolveWorktreeName({ plan, snapshot, env, tool, wt }: WorktreeNa
 /**
  * R-59b: `worktree: true` outside a repo is a validation error, before anything is created; without the
  * flag a `cwd` outside a repo is a normal launch (said in a note). A setup without a worktree is an error
- * too: running it in the real directory is an effect nobody asked for.
+ * too: running it in the real directory is an effect nobody asked for. A `cwd` that is itself a linked
+ * worktree is refused with the fix (#94): herdr would refuse it later, after the topology was opened.
  */
 async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): Promise<{ worktree?: WorktreePlan; note?: string }> {
 	const asked = plan.worktree === true;
@@ -305,6 +306,10 @@ async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): 
 	if (repo === undefined) {
 		if (asked) throw HerdrToolsError.validation(`${tool} worktree`, `${plan.cwd} no está en un repo git (worktree:true lo requiere); quita el flag para un lanzamiento normal`);
 		return { note: `${plan.cwd} no está en un repo git: lanzamiento normal sin worktree` };
+	}
+	// herdr refuses to nest a worktree inside a linked one (`linked_worktree_source`, #94): said here, before anything is created.
+	if (repo.mainCheckout !== undefined && repo.mainCheckout !== repo.root) {
+		throw HerdrToolsError.validation(`${tool} worktree`, `${plan.cwd} es un worktree enlazado (${repo.root}) y herdr no crea un worktree desde otro (linked_worktree_source); lanza desde el checkout principal (${repo.mainCheckout}) o pasa worktree:false`);
 	}
 	const base = await defaultBranch(env.git, repo.root);
 	return { worktree: { repo, base, setup: launchSetup(plan.setupCommand, repo.root) } };
