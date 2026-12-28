@@ -59,7 +59,7 @@ herdr-tools: sin herdr (<reason>)                HERDR_ENV ausente · HERDR_SOCK
 | `herdr_status` | How everything (or one branch) is going — locally or on a saved machine | `scope?`, `lines?` (15), `machine?` | workspaces → tabs → panes tree; per agent `● name kind pane state cwd "title"` + its clean last lines; a last line `máquinas guardadas: …` | unknown `scope` or `machine` (lists what exists) |
 | `herdr_read` | Clean output of an agent or pane | `target`, `lines?` (200), `source?`, `machine?` | the last `lines` clean lines | unknown target; screen unreadable while working |
 | `herdr_launch` | Launch an agent (with an optional task), in one call; its settle arrives as a message | see [`herdr_launch`](#herdr_launch-task-taskref-name-cwd-worktree-setupcommand-topology-kind-timeout-close-label-pi-flags) | `{name, paneId, tabId, workspaceId, cwd, branch?, blocked, note?}`; a rollback on failure | everything is validated before any effect |
-| `herdr_agent` | Launch by preset: the argument object built for a layer (worker, reviewer, orchestrator, master, scratch) | `preset`, `task?`, `taskRef?`, `cwd?`, `name?`, `worktree?`, `timeout?` | `herdr_launch`'s | unknown preset (lists what exists) |
+| `herdr_agent` | Launch by preset: the argument object built for a layer (worker, reviewer, orchestrator, master, scratch) | `preset`, `task?`, `taskRef?`, `cwd?`, `name?`, `worktree?`, `timeout?`, `skills?` | `herdr_launch`'s | unknown preset (lists what exists) |
 | `herdr_open` | Open an empty workspace / tab / pane | `cwd?`, `label?`, `topology?` (tab), `direction?` (right) | `{workspaceId, tabId, paneId}` | `cwd` that does not exist; unknown topology |
 | `herdr_layout` | Organize what exists: move, swap, resize, zoom, split, rename, focus — one action per call | `action`, then `pane?` / `tab?` / `workspace?` / `newTab?` / `targetPane?` / `direction?` / `ratio?` / `amount?` / `mode?` / `label?` / `cwd?` | one line with the ids as they are now | id of the wrong kind (the server's reason + the valid ids); never closes anything |
 | `herdr_run` | Type a command in a pane, optionally wait for a line | `command`, `pane?`, `cwd?`, `waitOutput?`, `keep?` | the matched line + the last clean lines, or TIMEOUT (not an error) | `match`+`regex` at once, invalid regex, unknown pane |
@@ -179,9 +179,9 @@ The child pi starts **clean** by default: `--no-skills --no-extensions -e <herdr
 
 Flag order on the child's argv: skills → extensions → context → append → `--model X --thinking Y`.
 
-### `herdr_agent({ preset, task?, taskRef?, cwd?, name?, worktree?, timeout? })` — launch by preset (D26, #93)
+### `herdr_agent({ preset, task?, taskRef?, cwd?, name?, worktree?, timeout?, skills? })` — launch by preset (D26, #93)
 
-The same launch as `herdr_launch`, with the argument object built from a **preset** instead of spelled out field by field. A preset exists to cut context, not to restrict (D26b): no preset is read-only and none restricts tools — each lists only what its layer needs (fewer extensions, fewer skills, a short system prompt), so the child's context starts smaller than the orchestrator's. `preset` is the only required field; what the call passes on top (`worktree`, `timeout`) wins over the preset's default, and `task` / `taskRef` / `cwd` / `name` mean what they mean in `herdr_launch`. Without a task the agent starts idle.
+The same launch as `herdr_launch`, with the argument object built from a **preset** instead of spelled out field by field. A preset exists to cut context, not to restrict (D26b): no preset is read-only and none restricts tools — each lists only what its layer needs (fewer extensions, fewer skills, a short system prompt), so the child's context starts smaller than the orchestrator's. `preset` is the only required field; what the call passes on top (`worktree`, `timeout`) wins over the preset's default, and `task` / `taskRef` / `cwd` / `name` mean what they mean in `herdr_launch`. `skills` is the exception: a list of names or paths is **added** to the preset's (the preset's first, then the call's, none twice; a preset that inherits, `true`, keeps inheriting) and the launch resolves it as `herdr_launch` does. Without a task the agent starts idle.
 
 Five ship with the extension (`presets/*.json`; the defaults the ruling of #93 fixed):
 
@@ -189,8 +189,8 @@ Five ship with the extension (`presets/*.json`; the defaults the ruling of #93 f
 |---|---|---|---|---|---|
 | `master` | `pi-herdr` + the user's own tooling (see the file) | `to-spec`, `to-tickets`, `writing-for-agents` | false | workspace · `$project` | talks to the user, turns requests into specs and tickets, delegates the rest |
 | `orchestrator` | `pi-herdr` + the user's own tooling (see the file) | `writing-for-agents`, `code-review`, `finishing-a-development-branch` | false | workspace · `$project` | investigates, writes the errands, delegates, reviews, merges — the workers write the code |
-| `worker` | `pi-herdr` | — | **true** | workspace · — | executes the errand as written, in its worktree; answers `herdr_ask`, informs with `herdr_send` |
-| `reviewer` | `pi-herdr` | `code-review` | false | workspace · — | bugs and risks with file:line, nothing else |
+| `worker` | `pi-herdr` | `test-driven-development`, `verification-before-completion`, `systematic-debugging` | **true** | workspace · — | executes the errand as written, in its worktree; answers `herdr_ask`, informs with `herdr_send` |
+| `reviewer` | `pi-herdr` | `code-review`, `verification-before-completion` | false | workspace · — | bugs and risks with file:line, nothing else |
 | `scratch` | **true** (everything installed) | **true** | false | tab (this session's workspace) · — | none: «ábreme un pi aquí para hablar» |
 
 The exact lists are those of `presets/<name>.json`; the two top layers load one extension of the user's own tooling besides this one, which this extension neither needs nor documents. `master` and `orchestrator` list `pi-monitor`: without it installed the launch is an error listing what is available — nothing is created. Replace the preset in `~/.pi/agent/herdr-tools/presets.json` or launch the same agent with `herdr_launch`.
@@ -402,7 +402,7 @@ Inside herdr this cannot happen by accident: herdr puts `HERDR_ENV=1` (and the p
 
 ```bash
 npm ci
-npm test            # vitest, 21 files / 468 tests against a fake herdr, no real herdr; no pi except typecheck-pi.test.ts, which runs the real typecheck:pi (≈5 s) when an install exists and is skipped otherwise
+npm test            # vitest, 21 files / 497 tests against a fake herdr, no real herdr; no pi except typecheck-pi.test.ts, which runs the real typecheck:pi (≈5 s) when an install exists and is skipped otherwise
 npm run typecheck   # tsc --noEmit against the repo's own (older) pi types
 npm run lint        # eslint, ONE rule: no-extra-semi (`;;` escapes tsc and has happened twice here)
 npm run typecheck:pi # tsc against the REAL installed pi (see below) — what runs in herdr

@@ -42,7 +42,7 @@ describe("the shipped presets (#93)", () => {
 	it("the ruling: the four roles in a workspace of their own; only the worker gets a worktree; master and orchestrator carry the project's name", () => {
 		const presets = loadPresets(SHIPPED);
 		for (const name of ["master", "orchestrator", "worker", "reviewer"]) expect(presets.get(name)?.topology, name).toBe("workspace");
-		expect(presets.get("worker")).toMatchObject({ worktree: true, extensions: ["pi-herdr"], skills: [], contextFiles: false });
+		expect(presets.get("worker")).toMatchObject({ worktree: true, extensions: ["pi-herdr"], skills: ["test-driven-development", "verification-before-completion", "systematic-debugging"], contextFiles: false });
 		expect(presets.get("worker")?.label).toBeUndefined();
 		expect(presets.get("reviewer")).toMatchObject({ worktree: false, topology: "workspace" });
 		expect(presets.get("reviewer")?.label).toBeUndefined();
@@ -52,6 +52,16 @@ describe("the shipped presets (#93)", () => {
 		}
 		// D26b: a preset cuts context, it does not restrict — no field of the schema can restrict anything, and every role keeps its own short prompt.
 		for (const name of ["master", "orchestrator", "worker", "reviewer"]) expect(presets.get(name)?.appendSystemPrompt, name).toMatch(/Eres (el master|el orquestador|un worker|el reviewer)/);
+	});
+
+	// NUT-171: the process skills travel with the preset — the worker tests first, verifies before claiming, debugs systematically; the reviewer verifies too. Exactly these.
+	it("worker carries the three process skills and the reviewer code-review plus verification — exactly, in this order; master, orchestrator and scratch untouched", () => {
+		const presets = loadPresets(SHIPPED);
+		expect(presets.get("worker")?.skills).toEqual(["test-driven-development", "verification-before-completion", "systematic-debugging"]);
+		expect(presets.get("reviewer")?.skills).toEqual(["code-review", "verification-before-completion"]);
+		expect(presets.get("master")?.skills).toEqual(["to-spec", "to-tickets", "writing-for-agents"]);
+		expect(presets.get("orchestrator")?.skills).toEqual(["writing-for-agents", "code-review", "finishing-a-development-branch"]);
+		expect(presets.get("scratch")?.skills).toBe(true);
 	});
 
 	// NUT-63: a list owns the list — nothing of ours is injected behind it — so a role whose prompt relies on the herdr tools must name `pi-herdr` itself.
