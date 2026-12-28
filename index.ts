@@ -216,7 +216,7 @@ const LaunchParams = Type.Object(
 		worktree: Type.Optional(
 			Type.Boolean({
 				description:
-					"true por defecto cuando cwd está en un repo git: el agente trabaja en un worktree propio (rama <name> = directorio = label = nombre del agente, en ~/.local/share/herdr/worktrees/<repo>/<name>, creado desde la rama por defecto) dentro de una workspace de herdr solo para él; `topology` no aplica y se ignora. false → lanzamiento normal con topology. true fuera de un repo → error de validación; sin el flag fuera de un repo → lanzamiento normal (la respuesta lo dice). El setup corre en su panel ANTES de arrancar el agente; si falla, se deshace todo y el agente nunca arranca.",
+					"Los builders se lanzan desde el checkout principal del repo con el worktree activado: herdr crea el worktree y el agente aparece como una workspace anidada bajo la del orquestador; nunca crees worktrees a mano — un cwd que ya es un worktree enlazado se rechaza antes de crear nada (linked_worktree_source). true por defecto cuando cwd está en un repo git: el agente trabaja en un worktree propio (rama <name> = directorio = label = nombre del agente, en ~/.local/share/herdr/worktrees/<repo>/<name>, creado desde la rama por defecto) dentro de una workspace de herdr solo para él; `topology` no aplica y se ignora. false → lanzamiento normal con topology. true fuera de un repo → error de validación; sin el flag fuera de un repo → lanzamiento normal (la respuesta lo dice). El setup corre en su panel ANTES de arrancar el agente; si falla, se deshace todo y el agente nunca arranca.",
 			}),
 		),
 		setupCommand: Type.Optional(
@@ -490,7 +490,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		name: "herdr_launch",
 		label: "Herdr Launch",
 		description:
-			"Lanza un agente en herdr en UNA llamada y vuelve enseguida: no espera nada, no lo cierra luego, no persiste nada. " +
+			"Lanza un agente en herdr en UNA llamada y vuelve enseguida: no espera nada, no lo cierra luego (salvo `close: true`), no persiste nada. " +
 			"Sin encargo (ni task ni taskRef) el agente arranca idle. Default: workspace nueva con label = nombre del agente (slug de la task; sin task, pi); también tab o pane (split a la derecha del tuyo). " +
 			"Devuelve sus ids (name, paneId, tabId, workspaceId, cwd) y `blocked`: true cuando herdr rechazó el encargo con agent_blocked — nada se envió y el agente se queda, esperando a un humano en su panel. Si un paso falla, se deshace lo creado y el error nombra el paso y el motivo de herdr. " +
 			"Cómo arranca el pi hijo se controla con skills, extensions, contextFiles, appendSystemPrompt y tier/model/thinking (con kind ≠ pi son error; tiers builtin solamente) y con worktree/setupCommand. " +
