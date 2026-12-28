@@ -150,7 +150,7 @@ describe("settle job: the prompt's own refusals end the job with the tab kept", 
 		const f = fake();
 		f.setMode("busy");
 		const r = run(f, settleJob(input()));
-		expect(r).toMatchObject({ code: EXIT_FAILED, lines: ["REJECTED t-1 w9:p3 w9:t2 — agent_busy"] });
+		expect(r).toMatchObject({ code: EXIT_FAILED, lines: ["REJECTED t-1 w9:p3 w9:t2 — agent_busy: the agent is working; tab kept"] });
 		expect(r.calls.some((c) => /close|worktree|agent read/.test(c))).toBe(false);
 	});
 
@@ -450,15 +450,29 @@ describe("settle job: the worktree cleanup rule at the end step (#64)", () => {
 		expect(branches()).toEqual(["dev", "main", "t-1"]);
 	});
 
-	it("REJECTED (the prompt refused) on a worktree child → the end step runs anyway: WORKTREE_REMOVED <path> (branch <name> deleted), CLOSED <tab>, exit 4 — the prompt was never typed, nothing of value exists", () => {
+	it("REJECTED (the prompt refused with another code) on a worktree child → the end step runs anyway: WORKTREE_REMOVED <path> (branch <name> deleted), CLOSED <tab>, exit 4 — the prompt was never typed, nothing of value exists", () => {
+		const f = fake();
+		f.setMode("launching");
+		realRemoval(f);
+		const r = run(f, settleJob(wtInput()));
+		expect(r.code).toBe(EXIT_FAILED);
+		expect(r.lines).toEqual(["REJECTED t-1 w9:p3 w9:t2 — agent_not_ready", `${WORKTREE_REMOVED} ${wt} (branch t-1 deleted)`, "CLOSED w9:t2"]);
+		expect(r.calls.some((c) => c.startsWith("agent read"))).toBe(false);
+		expect(branches()).toEqual(["main"]);
+	});
+
+	it("REJECTED with agent_busy on a worktree child: the agent is alive and working (someone typed in its pane before the job's prompt) → no end step: no removal, no `branch -d`, no close; the tab is kept like after BLOCKED and the line says so, exit 4", () => {
 		const f = fake();
 		f.setMode("busy");
 		realRemoval(f);
 		const r = run(f, settleJob(wtInput()));
 		expect(r.code).toBe(EXIT_FAILED);
-		expect(r.lines).toEqual(["REJECTED t-1 w9:p3 w9:t2 — agent_busy", `${WORKTREE_REMOVED} ${wt} (branch t-1 deleted)`, "CLOSED w9:t2"]);
-		expect(r.calls.some((c) => c.startsWith("agent read"))).toBe(false);
-		expect(branches()).toEqual(["main"]);
+		expect(r.lines).toEqual(["REJECTED t-1 w9:p3 w9:t2 — agent_busy: the agent is working; tab kept"]);
+		// the fake's log: no worktree remove, no tab close, no spare tab — and the checkout and its branch are still there (no `branch -d` ran)
+		expect(verbs(f)).toEqual([]);
+		expect(r.calls.some((c) => c.startsWith("worktree remove") || c.startsWith("agent read"))).toBe(false);
+		expect(existsSync(wt)).toBe(true);
+		expect(branches()).toEqual(["main", "t-1"]);
 	});
 
 	it.each([

@@ -13,7 +13,8 @@
  *   a worktree launch (#64, D7) → before the close: clean and merged into its base → WORKTREE_REMOVED (herdr removed it with its workspace; then
  *     its branch with `branch -d`, never `-D`: a leftover branch is a collision for the next launch of the same name),
  *     else WORKTREE_KEPT <path> <reason> (dirty, unmerged, git: …, herdr: <code>) and the checkout stays, its workspace kept open for a human
- *   refused on a worktree child (REJECTED) → the same end step (cleanup rule, close): the prompt was never typed, nothing of value exists; exit 4
+ *   refused on a worktree child (REJECTED) → the same end step (cleanup rule, close): the prompt was never typed, nothing of value exists; exit 4 —
+ *     except `agent_busy`: the agent is alive and working (someone typed in its pane before the job's prompt), so the tab is kept, like BLOCKED
  *
  * Every herdr child of the job is spawned directly, so `pid` IS the herdr process: a kill of it reaches herdr
  * (a subshell around it would orphan it), and pi-monitor's kill of the process group reaches it too.
@@ -236,6 +237,8 @@ export function settleJob(input: SettleJobInput): SettleJob {
 		`    if grep -q '"code":"agent_prompt_stalled"' "$out"; then line='${STALLED} ${where}'; return; fi`,
 		`    if grep -q '"code":"timeout"' "$out"; then line='${TIMEOUT} ${where}'; return; fi`,
 		`    if grep -q '"code":"agent_not_found"' "$out"; then line='${GONE} ${where}'; return; fi`,
+		// #64: `agent_busy` means a live, working agent (someone typed in the child's pane before the job's prompt): never closed by the end step, the tab kept like BLOCKED.
+		`    if grep -q '"code":"agent_busy"' "$out"; then line='${REJECTED} ${where} — agent_busy: the agent is working; tab kept'; return; fi`,
 		`    err=$(grep -o '"code":"[^"]*"' "$out" | head -n 1 | cut -d'"' -f4)`,
 		`    line="${REJECTED} ${where} — \${err:-herdr exit $code}"`,
 		"    return",
@@ -255,6 +258,7 @@ export function settleJob(input: SettleJobInput): SettleJob {
 		'    TIMEOUT*) echo "$line"; agent_lines; finish 4;;',
 		'    GONE*) echo "$line"; exit 3;;',
 		'    BLOCKED* | STALLED*) echo "$line"; exit 0;;',
+		...(worktree ? ['    REJECTED*" — agent_busy:"*) echo "$line"; exit 4;;'] : []),
 		'    REJECTED*) echo "$line"; ' + (worktree ? "finish 4;;" : "exit 4;;"),
 		"  esac",
 		"}",

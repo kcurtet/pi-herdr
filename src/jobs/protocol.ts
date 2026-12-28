@@ -9,7 +9,8 @@
  *   GONE <name> <paneId> <tabId>        the agent vanished while a child of the job waited (watchdog)
  *   TIMEOUT <name> <paneId> <tabId>     the prompt's --timeout expired, or the job's own clock (timeoutMinutes) ran out
  *   REJECTED <name> <paneId> <tabId> — <code>   any other herdr refusal: herdr's error code, or `herdr exit N` when its stderr carried none; a worktree
- *                                          child gets the end step first (#64: the cleanup rule, the close — nothing of value exists)
+ *                                          child gets the end step first (#64: the cleanup rule, the close — nothing of value exists) — except `agent_busy`:
+ *                                          `— agent_busy: the agent is working; tab kept`, no end step (a live agent is never closed)
  *   CLOSED <tabId | paneId>             after a settle (or a timeout), what the launch created was closed (a pane launch: its pane)
  *   WORKTREE_REMOVED <path> (branch <name> deleted | kept: <git's first line>)   #64, before CLOSED: the child's worktree was clean and merged into its base,
  *                                          herdr removed it (and its workspace), then its branch with `branch -d` (a refusal is said, the code unchanged)
