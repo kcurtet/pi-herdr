@@ -150,7 +150,10 @@ describe("extension glue", () => {
 		const close = f.tools.get("herdr_close")!;
 		expect(close.parameters.$id).toBe("HerdrCloseParams");
 		expect(close.parameters.required).toEqual(["targets"]);
-		expect(close.description).toMatch(/lanzados con herdr_launch/);
+		expect(close.description).toMatch(/lanzados con herdr_agent o herdr_launch/);
+		// The D7 rule is told to the model where it reads it: a dirty or unmerged worktree stays open, the record stays live.
+		expect(close.description).toMatch(/worktree solo si el checkout está limpio y la rama está en su base; si no, queda abierto con el motivo y el registro sigue vivo/);
+		expect((close.parameters.properties!.targets as { description: string }).description).toMatch(/NO cerrado — worktree conservado/);
 		expect(close.description).toMatch(/force:true/);
 		expect(Object.keys(close.parameters.properties).sort()).toEqual(["force", "targets"]);
 		const open = f.tools.get("herdr_open")!;
