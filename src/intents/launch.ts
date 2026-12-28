@@ -41,6 +41,7 @@ import {
 	SETUP_SENTINEL_RE,
 	SETUP_TIMEOUT_MS,
 	launchSetup,
+	sameCheckout,
 	setupCommandLine,
 	setupOutputTail,
 	worktreeDirExists,
@@ -327,7 +328,7 @@ async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): 
 	// herdr refuses to nest a worktree inside a linked one (`linked_worktree_source`, #94): said here, before anything is created.
 	if (repo.mainCheckout !== undefined && repo.mainCheckout !== repo.root) {
 		// NUT-149: a worktree this session launched and still holds is joined, not recreated — herdr itself refuses a second checkout of the same branch (probe 1).
-		const owner = env.launches.live().find((r) => r.branch !== undefined && r.targetId !== "" && r.cwd === repo.root);
+		const owner = env.launches.live().find((r) => r.branch !== undefined && r.targetId !== "" && sameCheckout(r.cwd, repo.root));
 		if (owner !== undefined) return { shared: { cwd: repo.root, owner } };
 		throw HerdrToolsError.validation(`${tool} worktree`, `${plan.cwd} es un worktree enlazado (${repo.root}) y herdr no crea un worktree desde otro (linked_worktree_source); lanza desde el checkout principal (${repo.mainCheckout}) o pasa worktree:false`);
 	}

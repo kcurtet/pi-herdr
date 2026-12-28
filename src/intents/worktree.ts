@@ -5,7 +5,7 @@
  * (tests never spawn git, except the one on-disk test; the one production runner is
  * `gitRunner`, src/git.ts). Everything that talks to herdr goes through the transports.
  */
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
@@ -68,6 +68,24 @@ export async function mainCheckoutOf(git: Git, cwd: string): Promise<string | un
 	const dir = common.code === 0 ? common.stdout.trim().split("\n")[0] : "";
 	// A git that does not know the flag leaves the toplevel's name (`.git` relative): not a main checkout path.
 	return dir !== "" && isAbsolute(dir) ? dirname(dir) : undefined;
+}
+
+/**
+ * NUT-149: whether two paths name one checkout — the same string, or one of them through a symlink. A launch
+ * record keeps its convention path as written (`~` from a symlinked HOME) while git's `--show-toplevel` is the
+ * realpath: compared as strings, the owner of a joined worktree is never matched and the launch falls back to
+ * the linked-worktree refusal. A path that cannot be resolved counts only as itself.
+ */
+export function sameCheckout(a: string, b: string): boolean {
+	if (a === b) return true;
+	const real = (p: string): string => {
+		try {
+			return realpathSync.native(p);
+		} catch {
+			return p;
+		}
+	};
+	return real(a) === real(b);
 }
 
 const firstLine = (text: string): string => text.trim().split("\n")[0] ?? "";

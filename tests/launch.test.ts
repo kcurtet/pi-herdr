@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
@@ -1200,6 +1200,24 @@ describe("herdr_launch: one workspace per feature (NUT-149)", () => {
 		);
 		expect(methods(fake)).not.toContain("worktree.remove");
 		expect(r.owner.status).toBe("live");
+	});
+
+	it("the owner is matched through a symlinked path too: the record's cwd is the convention path as written (under a symlinked HOME) and git's toplevel is the realpath → joined, not the linked_worktree_source refusal", async () => {
+		fake = await startFakeHerdr();
+		const main = mkdtempSync(join(tmpdir(), "herdr-launch-main-"));
+		tmpDirs.push(main);
+		const real = join(main, "real");
+		mkdirSync(real);
+		const linked = join(main, "linked");
+		symlinkSync(real, linked, "dir");
+		// Git answers the realpath; the record was written with the symlinked one.
+		const r = worktreeRig(fake, { repoRoot: main, linked: real, commonDir: join(main, ".git") }, {}, { lockfile: false });
+		const owner = r.launches.add({ name: "owner", topology: "workspace", cwd: linked, branch: "owner", base: "main", mainCheckout: main, createdAt: 1 });
+		r.launches.markCreated(owner, { paneId: "w1:p1", tabId: "w1:t2", workspaceId: "w1" });
+		const result = await r.run({ task: "x", name: "x", cwd: real });
+		expect(fake.requests.find((q) => q.method === "tab.create")?.params).toMatchObject({ workspace_id: "w1" });
+		expect(result).toMatchObject({ name: "x", workspaceId: "w1" });
+		expect(methods(fake)).not.toContain("worktree.create");
 	});
 
 	it("once the joined agent is closed, the owner's close is no longer held by the shared-worktree guard", async () => {
