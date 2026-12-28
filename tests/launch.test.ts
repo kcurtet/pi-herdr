@@ -1154,7 +1154,7 @@ describe("herdr_launch: one workspace per feature (NUT-149)", () => {
 		expect(fake.requests.map((q) => q.method)).not.toContain("tab.create");
 	});
 
-	it("cwd inside the linked worktree of a live launch → tab.create in ITS workspace with the checkout as cwd → agent.start: no worktree.create, no workspace.create, no setup; the record and the result say where it went", async () => {
+	it("cwd inside the linked worktree of a live launch → creates a tab in the owner's workspace and nothing else: tab.create with the checkout as cwd, agent.start in its pane; no worktree.create, no workspace.create, no setup", async () => {
 		fake = await startFakeHerdr();
 		const r = sharedRig(fake);
 		const result = await r.run({ task: "x", name: "x", cwd: r.linked });
@@ -1163,6 +1163,12 @@ describe("herdr_launch: one workspace per feature (NUT-149)", () => {
 		expect(methods(fake)).not.toContain("pane.send_text");
 		expect(fake.requests.find((q) => q.method === "tab.create")?.params).toEqual({ cwd: r.linked, label: "x", workspace_id: "w1", focus: false });
 		expect(fake.requests.find((q) => q.method === "agent.start")?.params).toMatchObject({ name: "x", pane_id: result.paneId });
+	});
+
+	it("…and the result and the record say where it went: a tab of the owner's workspace, the checkout as cwd, `sharedWith` and the note; no branch, no setup", async () => {
+		fake = await startFakeHerdr();
+		const r = sharedRig(fake);
+		const result = await r.run({ task: "x", name: "x", cwd: r.linked });
 		expect(result).toMatchObject({ name: "x", workspaceId: "w1", tabId: result.tabId, paneId: result.paneId, cwd: r.linked, blocked: false, note: WHERE });
 		expect(result).not.toHaveProperty("branch");
 		expect(result).not.toHaveProperty("setup");
@@ -1172,13 +1178,31 @@ describe("herdr_launch: one workspace per feature (NUT-149)", () => {
 		expect(rec).not.toHaveProperty("branch");
 	});
 
-	it("`topology` and `setupCommand` with a shared worktree → ignored, said after where it went; `label` names the tab", async () => {
+	it("`topology` with a shared worktree → ignored, said after where it went", async () => {
 		fake = await startFakeHerdr();
 		const r = sharedRig(fake);
-		const result = await r.run({ task: "x", name: "x", cwd: r.linked, topology: "workspace", setupCommand: "npm ci", label: "review" });
-		expect(result.note).toBe(`${WHERE}; topology se ignora: el agente vive en un tab de la workspace del worktree compartido; setupCommand se ignora: el worktree compartido ya tiene su setup`);
-		expect(fake.requests.find((q) => q.method === "tab.create")?.params).toMatchObject({ label: "review", workspace_id: "w1" });
+		const result = await r.run({ task: "x", name: "x", cwd: r.linked, topology: "workspace" });
+		expect(result.note).toBe(`${WHERE}; topology se ignora: el agente vive en un tab de la workspace del worktree compartido`);
+		expect(fake.requests.find((q) => q.method === "tab.create")?.params).toMatchObject({ workspace_id: "w1" });
 		expect(methods(fake)).not.toContain("worktree.create");
+		expect(methods(fake)).not.toContain("workspace.create");
+	});
+
+	it("`setupCommand` with a shared worktree → ignored, said after where it went: the shared worktree already has its setup", async () => {
+		fake = await startFakeHerdr();
+		const r = sharedRig(fake);
+		const result = await r.run({ task: "x", name: "x", cwd: r.linked, setupCommand: "npm ci" });
+		expect(result.note).toBe(`${WHERE}; setupCommand se ignora: el worktree compartido ya tiene su setup`);
+		expect(methods(fake)).not.toContain("pane.send_text");
+		expect(result).not.toHaveProperty("setup");
+	});
+
+	it("`label` with a shared worktree → names the tab (the default is the agent's name)", async () => {
+		fake = await startFakeHerdr();
+		const r = sharedRig(fake);
+		const result = await r.run({ task: "x", name: "x", cwd: r.linked, label: "review" });
+		expect(result.note).toBe(WHERE);
+		expect(fake.requests.find((q) => q.method === "tab.create")?.params).toMatchObject({ label: "review", workspace_id: "w1" });
 	});
 
 	it("herdr_close of the joined agent closes its tab only — the worktree, its workspace and the owner stay (no worktree.remove)", async () => {
