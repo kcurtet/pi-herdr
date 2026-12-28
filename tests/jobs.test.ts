@@ -561,6 +561,8 @@ describe("settle job: the worktree cleanup rule at the end step (#64)", () => {
 		const f = fake();
 		const job = settleJob(input({ worktree: { workspaceId: "w9", base: "main", repo, branch: "t-1" }, cwd: "/tmp" }));
 		expect(job.command).not.toMatch(/WORKTREE_|worktree remove|tab create/);
+		// #64: `removed` is the worktree block's own (read only there): a job without one does not even set it
+		expect(job.command).not.toContain("removed=");
 		const r = run(f, job);
 		expect(r.lines.at(-1)).toBe("CLOSED w9:t2");
 		expect(r.lines.some((l) => l.startsWith("WORKTREE_"))).toBe(false);
