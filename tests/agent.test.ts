@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -38,8 +39,18 @@ function noRepo(): Git {
 	};
 }
 
+/** Real git, as the launch runs it from `cwd`. */
+function realGit(cwd: string): Git {
+	return {
+		run: async (args) => {
+			const done = spawnSync("git", args, { cwd, encoding: "utf8" });
+			return { code: done.status ?? 1, stdout: done.stdout, stderr: done.stderr };
+		},
+	};
+}
+
 /** A temporary agent dir per rig, with this extension present (the child carries it) and the names the presets list resolvable: an extension dir and a skill dir per name. */
-function rig(server: FakeHerdr, names: { extensions?: string[]; skills?: string[] } = {}): Rig {
+function rig(server: FakeHerdr, names: { extensions?: string[]; skills?: string[] } = {}, git: Git = noRepo()): Rig {
 	const base = mkdtempSync(join(tmpdir(), "herdr-agent-"));
 	tmpDirs.push(base);
 	const agentDir = join(base, "agent");
@@ -56,7 +67,7 @@ function rig(server: FakeHerdr, names: { extensions?: string[]; skills?: string[
 	}
 	const env = { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath };
 	const client = createClient({ env });
-	const agentEnv: AgentEnv = { env, cwd: "/tmp", launches: new LaunchRegistry(), agentDir, selfExtension, git: noRepo(), presetsDir: PRESETS_DIR };
+	const agentEnv: AgentEnv = { env, cwd: "/tmp", launches: new LaunchRegistry(), agentDir, selfExtension, git, presetsDir: PRESETS_DIR };
 	return { run: (args) => agent(client, args, agentEnv), agentDir, selfExtension };
 }
 
@@ -103,6 +114,18 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 		expect(result.text).toMatch(/^Lanzado wk en w\d+:p\d+ \(workspace w\d+ "wk" · tab w\d+:t\d+ · cwd \/tmp\)\. /);
 	});
 
+	it("worker without the flag, cwd inside a repository → the preset's worktree reaches the launch: a worktree of its own and the child started in it", async () => {
+		fake = await startFakeHerdr({ worktreesOnDisk: true });
+		const repo = mkdtempSync(join(tmpdir(), "herdr-agent-repo-"));
+		tmpDirs.push(repo);
+		execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+		execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo });
+		const r = rig(fake, { extensions: ["pi-herdr"] }, realGit(repo));
+		await r.run({ preset: "worker", task: "hazlo", name: "wk", cwd: repo });
+		expect(methods()).toContain("worktree.create");
+		expect(fake.requests.find((q) => q.method === "agent.start")?.params).toMatchObject({ name: "wk" });
+	});
+
 	it("worker without the flag, cwd outside a repo → the preset's worktree reaches the launch and its validation refuses it; nothing is created", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { extensions: ["pi-herdr"] });
@@ -110,46 +133,76 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 		expect(fake.requests).toEqual([]);
 	});
 
-	it("unknown preset → an error listing every available name; nothing is created, nothing is even asked of herdr", async () => {
+	it("unknown preset → an error listing every available preset with its description; nothing is created, nothing is even asked of herdr", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		expect(await error(() => r.run({ preset: "boss", task: "t", cwd: "/tmp" }))).toBe('herdr_agent preset "boss" — desconocido; disponibles: master, orchestrator, reviewer, scratch, worker');
+		const listed = [...SHIPPED()].map(([name, preset]) => `  ${name} — ${preset.description}`).join("\n");
+		expect(await error(() => r.run({ preset: "boss", task: "t", cwd: "/tmp" }))).toBe(`herdr_agent preset "boss" — desconocido; disponibles:\n${listed}`);
 		expect(fake.requests).toEqual([]);
 	});
 
-	it("no preset, or a timeout that is not a duration → a validation error before anything", async () => {
+	it("no preset → a validation error before anything", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		expect(await error(() => r.run({ task: "t", cwd: "/tmp" }))).toBe("herdr_agent preset — hace falta el nombre del preset (recibido undefined)");
+		expect(fake.requests).toEqual([]);
+	});
+
+	it("a timeout that is not a duration → the shared duration error, before anything", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
 		expect(await error(() => r.run({ preset: "worker", task: "t", cwd: "/tmp", worktree: false, timeout: "later" }))).toBe('herdr_agent timeout — debe ser una duración: 30s, 45m o 2h (un número entero son segundos); recibido "later"');
 		expect(fake.requests).toEqual([]);
 	});
 });
 
 describe("herdr_agent: the user's file, read on every call", () => {
-	it("a preset added in the file works on the next call, no reload; one with a shipped name replaces it whole", async () => {
+	/** Writes the user's file in the rig's agent dir. */
+	function userFile(rig: Rig, presets: Record<string, unknown>): string {
+		const file = userPresetsFile(rig.agentDir);
+		mkdirSync(dirname(file), { recursive: true });
+		writeFileSync(file, JSON.stringify(presets));
+		return file;
+	}
+
+	it("a preset added in the file works on the next call, no reload", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { extensions: ["pi-herdr"], skills: ["code-review"] });
-		expect(await error(() => r.run({ preset: "mine", task: "t", cwd: "/tmp", name: "m" }))).toMatch(/desconocido; disponibles: master, orchestrator, reviewer, scratch, worker$/);
-		const file = userPresetsFile(r.agentDir);
-		mkdirSync(dirname(file), { recursive: true });
-		writeFileSync(file, JSON.stringify({ mine: { skills: ["code-review"], topology: "pane" }, reviewer: { extensions: [], worktree: true } }));
+		expect(await error(() => r.run({ preset: "mine", task: "t", cwd: "/tmp", name: "m" }))).toMatch(/desconocido; disponibles:/);
+		userFile(r, { mine: { skills: ["code-review"], topology: "pane" } });
 		const mine = await r.run({ preset: "mine", task: "t", cwd: "/tmp", name: "m" });
 		expect(methods().slice(0, 4)).toEqual(["ping", "session.snapshot", "pane.split", "agent.start"]);
 		expect(childArgs()).toEqual(["--no-skills", "--skill", join(r.agentDir, "skills", "code-review", "SKILL.md"), "--no-extensions", "-e", r.selfExtension, "--no-context-files"]);
 		expect(mine.paneId).toMatch(/^w1:p\d+$/);
-		// Replaced whole: the shipped reviewer's worktree false became true, and /tmp is no repo.
+	});
+
+	it("an entry with a shipped name replaces that preset whole", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		userFile(r, { reviewer: { extensions: [], worktree: true } });
+		// The shipped reviewer's worktree false became true, and /tmp is no repo.
 		expect(await error(() => r.run({ preset: "reviewer", task: "t", cwd: "/tmp" }))).toMatch(/^herdr_launch worktree — .*/);
-		// The error lists the user's preset too.
-		expect(await error(() => r.run({ preset: "boss", task: "t", cwd: "/tmp" }))).toMatch(/disponibles: master, orchestrator, reviewer, scratch, worker, mine$/);
+	});
+
+	it("a user preset that omits the topology gets a workspace of its own (D24)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		userFile(r, { mine: { description: "lo mío" } });
+		await r.run({ preset: "mine", task: "t", cwd: "/tmp", name: "m" });
+		expect(methods().slice(0, 3)).toEqual(["ping", "session.snapshot", "workspace.create"]);
+	});
+
+	it("the unknown-preset error lists the user's presets too, after the shipped ones", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		userFile(r, { mine: { description: "lo mío" } });
+		expect(await error(() => r.run({ preset: "boss", task: "t", cwd: "/tmp" }))).toMatch(/\n  worker — .+\n  mine — lo mío$/);
 	});
 
 	it("a malformed file is an error naming it and the path inside — never a fallback to the shipped value", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { extensions: ["pi-herdr"], skills: ["code-review"] });
-		const file = userPresetsFile(r.agentDir);
-		mkdirSync(dirname(file), { recursive: true });
-		writeFileSync(file, JSON.stringify({ reviewer: { skills: "code-review" } }));
+		const file = userFile(r, { reviewer: { skills: "code-review" } });
 		expect(await error(() => r.run({ preset: "reviewer", task: "t", cwd: "/tmp" }))).toBe(`${file}: reviewer.skills — debe ser true (heredar) o una lista de nombres (recibido "code-review")`);
 		expect(fake.requests).toEqual([]);
 	});
@@ -166,15 +219,21 @@ describe("herdr_agent: scratch and the two fields the launch is given in paralle
 		expect(result.text).toContain("Sin encargo");
 	});
 
-	it("launchArgs: the preset as defaults, the call on top; $project is the basename of the agent's cwd; timeout and label travel in the argument object for the launch to read", () => {
+	it("launchArgs: the preset as defaults and the call on top; `$project` is the basename of the agent's cwd", () => {
 		const presets = SHIPPED();
 		const orchestrator = launchArgs(presets.get("orchestrator")!, { task: "t" }, "/home/u/dev/pi-herdr");
 		expect(orchestrator).toMatchObject({ topology: "workspace", worktree: false, label: "pi-herdr", extensions: ["pi-herdr", "pi-monitor"], skills: ["writing-for-agents", "code-review", "finishing-a-development-branch"], contextFiles: false, appendSystemPrompt: expect.stringContaining("orquestador") });
 		expect(launchArgs(presets.get("orchestrator")!, { taskRef: "docs/x.md", cwd: "/home/u/dev/foo" }, "/elsewhere")).toMatchObject({ task: undefined, taskRef: "docs/x.md", cwd: "/home/u/dev/foo", label: "foo" });
-		const worker = launchArgs({ ...presets.get("worker")!, timeout: "2h" }, { task: "t", name: "n" }, "/o");
-		expect(worker).toMatchObject({ name: "n", worktree: true, topology: "workspace", timeout: "2h" });
-		expect(worker.label).toBeUndefined();
-		expect(launchArgs({ ...presets.get("worker")!, timeout: "2h" }, { task: "t", timeout: "45m", worktree: false }, "/o")).toMatchObject({ timeout: "45m", worktree: false });
-		expect(launchArgs(presets.get("scratch")!, {}, "/o")).toMatchObject({ extensions: true, skills: true, contextFiles: true, topology: "tab", worktree: false });
+	});
+
+	it("launchArgs: the preset's timeout travels to the launch, and the call's wins; a worker has no label", () => {
+		const worker = { ...SHIPPED().get("worker")!, timeout: "2h" };
+		expect(launchArgs(worker, { task: "t", name: "n" }, "/o")).toMatchObject({ name: "n", worktree: true, topology: "workspace", timeout: "2h" });
+		expect(launchArgs(worker, { task: "t" }, "/o").label).toBeUndefined();
+		expect(launchArgs(worker, { task: "t", timeout: "45m", worktree: false }, "/o")).toMatchObject({ timeout: "45m", worktree: false });
+	});
+
+	it("launchArgs: scratch inherits everything and opens a tab", () => {
+		expect(launchArgs(SHIPPED().get("scratch")!, {}, "/o")).toMatchObject({ extensions: true, skills: true, contextFiles: true, topology: "tab", worktree: false });
 	});
 });

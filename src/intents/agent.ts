@@ -5,10 +5,10 @@
  * Everything else — the task, `cwd`, `name`, the result, the rollback — is `herdr_launch`'s, untouched:
  * it is reached only through its argument object.
  */
-import { basename, resolve } from "node:path";
+import { resolve } from "node:path";
 
 import type { HerdrClient } from "../client/herdr.ts";
-import { DURATION_FORMS, parseDuration } from "../duration.ts";
+import { durationError, parseDuration } from "../duration.ts";
 import { HerdrToolsError } from "../errors.ts";
 import { peek } from "../herdr-types.ts";
 import { loadPresets, resolveLabel, type Preset, resolvePreset, userPresetsFile } from "../presets.ts";
@@ -42,9 +42,7 @@ export type AgentLaunchArgs = LaunchArgs & { timeout?: string; label?: string };
 export async function agent(client: HerdrClient, args: AgentArgs, env: AgentEnv): Promise<LaunchResult> {
 	const what = "herdr_agent preset";
 	if (typeof args.preset !== "string" || args.preset.trim() === "") throw HerdrToolsError.validation(what, `hace falta el nombre del preset (recibido ${peek(args.preset)})`);
-	if (args.timeout !== undefined && parseDuration(args.timeout) === undefined) {
-		throw HerdrToolsError.validation("herdr_agent timeout", `debe ser una duración: ${DURATION_FORMS} (un número entero son segundos); recibido ${peek(args.timeout)}`);
-	}
+	if (args.timeout !== undefined && parseDuration(args.timeout) === undefined) throw durationError("herdr_agent timeout", args.timeout);
 	const preset = resolvePreset(args.preset, loadPresets({ dir: env.presetsDir, userFile: userPresetsFile(env.agentDir) }), what);
 	return launch(client, launchArgs(preset, args, env.cwd), env);
 }
@@ -66,7 +64,7 @@ export function launchArgs(preset: Preset, args: AgentArgs, defaultCwd: string):
 		...(preset.appendSystemPrompt !== undefined ? { appendSystemPrompt: preset.appendSystemPrompt } : {}),
 		topology: preset.topology,
 		worktree: args.worktree ?? preset.worktree,
-		...(preset.label === undefined ? {} : { label: resolveLabel(preset.label, basename(resolve(cwd))) }),
+		...(preset.label === undefined ? {} : { label: resolveLabel(preset.label, resolve(cwd)) }),
 		...(timeout === undefined ? {} : { timeout }),
 	};
 }

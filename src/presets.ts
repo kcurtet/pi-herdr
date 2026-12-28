@@ -10,9 +10,9 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
-import { DURATION_FORMS, parseDuration } from "./duration.ts";
+import { durationError, parseDuration } from "./duration.ts";
 import { HerdrToolsError } from "./errors.ts";
-import { isRecord, peek, type Topology } from "./herdr-types.ts";
+import { AGENT_NAME_RE, isRecord, isTopology, peek, type Topology } from "./herdr-types.ts";
 import { isThinkingLevel } from "./tiers.ts";
 
 /** A preset, after the schema: every optional field is present only when it was given. */
@@ -42,10 +42,7 @@ export interface PresetsSource {
 
 /** The value of `label` that means «the basename of cwd». */
 export const PROJECT_LABEL = "$project";
-/** A preset name: like an agent's, so it can be one. */
-const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 const KEYS = ["description", "extensions", "skills", "contextFiles", "model", "thinking", "appendSystemPrompt", "worktree", "topology", "label", "timeout"];
-const TOPOLOGIES: Topology[] = ["tab", "pane", "workspace"];
 
 /** The shipped presets: `presets/` next to the extension's entry file. */
 export function presetsDirFor(entryFile: string): string {
@@ -67,75 +64,124 @@ function invalid(what: string, where: string | undefined, why: string): HerdrToo
 	return HerdrToolsError.validation(where === undefined ? what : `${what}: ${where}`, why);
 }
 
+/** The code of a failed read (`ENOENT`, `EISDIR`…), or the error itself when it carries none. */
+function errno(err: unknown): string {
+	return err instanceof Error && "code" in err ? String(err.code) : String(err);
+}
+
 function readJson(path: string, what: string): unknown {
 	let text: string;
 	try {
 		text = readFileSync(path, "utf8");
 	} catch (err) {
-		throw invalid(what, undefined, `no se puede leer (${(err as NodeJS.ErrnoException).code ?? err})`);
+		throw invalid(what, undefined, `no se puede leer (${errno(err)})`);
 	}
 	try {
 		return JSON.parse(text);
 	} catch (err) {
-		throw invalid(what, undefined, `no es JSON: ${(err as Error).message}`);
+		throw invalid(what, undefined, `no es JSON: ${err instanceof Error ? err.message : String(err)}`);
 	}
 }
 
-/** An optional string: `undefined` when absent, a non-empty string otherwise. */
-function optionalString(raw: Record<string, unknown>, key: string, what: string, at: (key: string) => string): string | undefined {
-	const value = raw[key];
-	if (value === undefined) return undefined;
-	if (typeof value !== "string" || value.trim() === "") throw invalid(what, at(key), `debe ser un texto no vacío (recibido ${peek(value)})`);
-	return value;
-}
+/**
+ * Reads the fields of one raw preset, each reported where it sits: `worktree` in a shipped file,
+ * `mine.timeout` in the user's. A bad value is a validation error that names the file and the path inside it.
+ */
+class PresetFields {
+	constructor(
+		private readonly raw: Record<string, unknown>,
+		private readonly what: string,
+		private readonly where: string | undefined,
+	) {}
 
-/** An optional closed list of names, or `true` to inherit: `undefined` when absent, else every entry a non-empty string (`[]` allowed). */
-function nameList(raw: Record<string, unknown>, key: string, what: string, at: (key: string) => string): true | string[] | undefined {
-	const value = raw[key];
-	if (value === undefined) return undefined;
-	if (value === true) return true;
-	if (!Array.isArray(value)) throw invalid(what, at(key), `debe ser true (heredar) o una lista de nombres (recibido ${peek(value)})`);
-	return value.map((item, i) => {
-		if (typeof item !== "string" || item.trim() === "") throw invalid(what, `${at(key)}[${i}]`, `debe ser un nombre no vacío (recibido ${peek(item)})`);
-		return item;
-	});
-}
+	/** Refuses a key the schema does not have — a typo is never a silent default. */
+	knownKeys(): void {
+		for (const key of Object.keys(this.raw)) {
+			if (!KEYS.includes(key)) throw this.invalid(key, `clave desconocida (válidas: ${KEYS.join(", ")})`);
+		}
+	}
 
-function optionalBoolean(raw: Record<string, unknown>, key: string, what: string, at: (key: string) => string): boolean | undefined {
-	const value = raw[key];
-	if (value === undefined) return undefined;
-	if (typeof value !== "boolean") throw invalid(what, at(key), `debe ser true o false (recibido ${peek(value)})`);
-	return value;
+	/** An optional non-empty string: `undefined` when absent. */
+	string(key: string): string | undefined {
+		const value = this.raw[key];
+		if (value === undefined) return undefined;
+		if (typeof value !== "string" || value.trim() === "") throw this.invalid(key, `debe ser un texto no vacío (recibido ${peek(value)})`);
+		return value;
+	}
+
+	/** An optional closed list of names, or `true` to inherit: `undefined` when absent, else every entry a non-empty string (`[]` allowed). */
+	nameList(key: string): true | string[] | undefined {
+		const value = this.raw[key];
+		if (value === undefined) return undefined;
+		if (value === true) return true;
+		if (!Array.isArray(value)) throw this.invalid(key, `debe ser true (heredar) o una lista de nombres (recibido ${peek(value)})`);
+		return value.map((item, i) => {
+			if (typeof item !== "string" || item.trim() === "") throw this.invalid(`${key}[${i}]`, `debe ser un nombre no vacío (recibido ${peek(item)})`);
+			return item;
+		});
+	}
+
+	/** An optional boolean: `undefined` when absent. */
+	boolean(key: string): boolean | undefined {
+		const value = this.raw[key];
+		if (value === undefined) return undefined;
+		if (typeof value !== "boolean") throw this.invalid(key, `debe ser true o false (recibido ${peek(value)})`);
+		return value;
+	}
+
+	/** An optional thinking level: `undefined` when absent. */
+	thinking(): string | undefined {
+		const value = this.raw.thinking;
+		if (value !== undefined && !isThinkingLevel(value)) throw this.invalid("thinking", `debe ser un nivel de thinking (recibido ${peek(value)})`);
+		return value;
+	}
+
+	/** The topology; absent → `workspace` (D24: an agent gets a workspace of its own). */
+	topology(): Topology {
+		const value = this.raw.topology ?? "workspace";
+		if (!isTopology(value)) throw this.invalid("topology", `debe ser tab, pane o workspace (recibido ${peek(value)})`);
+		return value;
+	}
+
+	/** An optional duration string; absent → `undefined`. */
+	timeout(): string | undefined {
+		const value = this.raw.timeout;
+		if (value !== undefined && (typeof value !== "string" || parseDuration(value) === undefined)) throw durationError(`${this.what}: ${this.at("timeout")}`, value);
+		return value;
+	}
+
+	private at(key: string): string {
+		return this.where === undefined ? key : `${this.where}.${key}`;
+	}
+
+	private invalid(key: string, why: string): HerdrToolsError {
+		return invalid(this.what, this.at(key), why);
+	}
 }
 
 /** The one schema: a preset as JSON (a shipped file, or one entry of the user's file). `where` is the path inside the file already seen (`worker` in the user's). */
 export function parsePreset(raw: unknown, what: string, where?: string): Preset {
 	if (!isRecord(raw)) throw invalid(what, where, `debe ser un objeto (recibido ${peek(raw)})`);
-	const at = (key: string): string => (where === undefined ? key : `${where}.${key}`);
-	for (const key of Object.keys(raw)) if (!KEYS.includes(key)) throw invalid(what, at(key), `clave desconocida (válidas: ${KEYS.join(", ")})`);
-	const description = optionalString(raw, "description", what, at);
-	const extensions = nameList(raw, "extensions", what, at);
-	const skills = nameList(raw, "skills", what, at);
-	const contextFiles = optionalBoolean(raw, "contextFiles", what, at);
-	const worktree = optionalBoolean(raw, "worktree", what, at);
-	const model = optionalString(raw, "model", what, at);
-	const thinking = raw.thinking;
-	if (thinking !== undefined && !isThinkingLevel(thinking)) throw invalid(what, at("thinking"), `debe ser un nivel de thinking (recibido ${peek(thinking)})`);
-	const appendSystemPrompt = optionalString(raw, "appendSystemPrompt", what, at);
-	const topology = raw.topology === undefined ? "tab" : raw.topology;
-	if (!TOPOLOGIES.includes(topology as Topology)) throw invalid(what, at("topology"), `debe ser tab, pane o workspace (recibido ${peek(topology)})`);
-	const label = optionalString(raw, "label", what, at);
-	const timeout = raw.timeout;
-	if (timeout !== undefined && (typeof timeout !== "string" || parseDuration(timeout) === undefined)) {
-		throw invalid(what, at("timeout"), `debe ser una duración: ${DURATION_FORMS} (un número entero son segundos) (recibido ${peek(timeout)})`);
-	}
+	const fields = new PresetFields(raw, what, where);
+	fields.knownKeys();
+	const description = fields.string("description");
+	const extensions = fields.nameList("extensions");
+	const skills = fields.nameList("skills");
+	const contextFiles = fields.boolean("contextFiles");
+	const worktree = fields.boolean("worktree");
+	const model = fields.string("model");
+	const thinking = fields.thinking();
+	const appendSystemPrompt = fields.string("appendSystemPrompt");
+	const topology = fields.topology();
+	const label = fields.string("label");
+	const timeout = fields.timeout();
 	return {
 		description: description ?? "",
 		extensions: extensions ?? [],
 		skills: skills ?? [],
 		contextFiles: contextFiles ?? false,
 		worktree: worktree ?? false,
-		topology: topology as Topology,
+		topology,
 		...(model !== undefined ? { model } : {}),
 		...(thinking !== undefined ? { thinking } : {}),
 		...(appendSystemPrompt !== undefined ? { appendSystemPrompt } : {}),
@@ -154,7 +200,7 @@ export function loadPresets(source: PresetsSource): Map<string, Preset> {
 	try {
 		files = readdirSync(source.dir).filter((file) => file.endsWith(".json")).sort();
 	} catch (err) {
-		throw invalid("presets", undefined, `no se puede leer ${source.dir} (${(err as NodeJS.ErrnoException).code ?? err})`);
+		throw invalid("presets", undefined, `no se puede leer ${source.dir} (${errno(err)})`);
 	}
 	for (const file of files) {
 		const path = join(source.dir, file);
@@ -165,15 +211,19 @@ export function loadPresets(source: PresetsSource): Map<string, Preset> {
 	const parsed = readJson(what, what);
 	if (!isRecord(parsed)) throw invalid(what, undefined, `debe ser un objeto: un preset por nombre (recibido ${peek(parsed)})`);
 	for (const [name, raw] of Object.entries(parsed)) {
-		if (!NAME.test(name)) throw invalid(what, name, `nombre de preset inválido (${NAME})`);
+		if (!AGENT_NAME_RE.test(name)) throw invalid(what, name, `nombre de preset inválido (${AGENT_NAME_RE})`);
 		presets.set(name, parsePreset(raw, what, name));
 	}
 	return presets;
 }
 
-/** The preset by name; an unknown one is an error listing every available name, before anything is created. */
+/**
+ * The preset by name; an unknown one is an error listing every available preset with its description,
+ * one per line, before anything is created.
+ */
 export function resolvePreset(name: string, presets: Map<string, Preset>, what: string): Preset {
 	const preset = presets.get(name);
-	if (preset === undefined) throw HerdrToolsError.validation(`${what} "${name}"`, `desconocido; disponibles: ${[...presets.keys()].join(", ")}`);
-	return preset;
+	if (preset !== undefined) return preset;
+	const available = [...presets].map(([presetName, { description }]) => `  ${presetName} — ${description}`);
+	throw HerdrToolsError.validation(`${what} "${name}"`, `desconocido; disponibles:\n${available.join("\n")}`);
 }

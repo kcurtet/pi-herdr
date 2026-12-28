@@ -223,7 +223,7 @@ Five ship with the extension (`presets/*.json`; the defaults the ruling of #93 f
 | `scratch` | **true** (everything installed) | **true** | false | tab (this session's workspace) · — | none: «ábreme un pi aquí para hablar» |
 
 - **The user's file, read on every call** (no reload): `~/.pi/agent/herdr-tools/presets.json`, an object of presets by name. An entry with a shipped name replaces it whole; a new name joins the list. The same schema as the shipped files: `description`, `extensions` (`true` = inherit everything, a list = only those, `[]` = none), `skills` (likewise), `contextFiles`, `model?`, `thinking?`, `appendSystemPrompt?`, `worktree`, `topology`, `label?` (`"$project"` = the basename of the agent's `cwd`), `timeout?` (`30s`, `45m`, `2h`). A malformed file is an error naming the file and the path inside (`…/presets.json: reviewer.skills — debe ser true (heredar) o una lista de nombres (recibido "code-review")`), never a fallback to the shipped value.
-- **Unknown preset**: `herdr_agent preset "boss" — desconocido; disponibles: master, orchestrator, reviewer, scratch, worker` — nothing created, nothing asked of herdr.
+- **Unknown preset**: `herdr_agent preset "boss" — desconocido; disponibles:` followed by one line per preset, `name — description` (the shipped ones first, then the user's) — nothing created, nothing asked of herdr. A user preset that omits `topology` gets a workspace of its own (D24).
 - **The result is `herdr_launch`'s**: the ids, `blocked`, `note`, the rollback on failure, and the launch record this session keeps, so `herdr_close` closes it by name without `force`.
 
 ### `herdr_delegate` — one-shot delegation, in a batch (spec D3/D4, #60; keep rounds and clock, #61)

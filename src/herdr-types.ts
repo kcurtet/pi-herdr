@@ -12,6 +12,11 @@ export const EXPECTED_PROTOCOL = 22;
 
 /** Where a dispatched agent lives (spec §4.2 `topology`). */
 export type Topology = "tab" | "pane" | "workspace";
+export const TOPOLOGIES: readonly Topology[] = ["tab", "pane", "workspace"];
+
+export function isTopology(value: unknown): value is Topology {
+	return TOPOLOGIES.some((topology) => topology === value);
+}
 
 export type AgentStatus = "idle" | "working" | "blocked" | "done" | "unknown";
 export type ReadSource = "visible" | "recent" | "recent_unwrapped" | "detection";

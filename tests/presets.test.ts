@@ -60,8 +60,8 @@ describe("the shipped presets (#93)", () => {
 });
 
 describe("the schema: one for the shipped files and the user's", () => {
-	it("defaults: nothing given is an empty, closed, non-worktree preset in a tab", () => {
-		expect(parsePreset({}, "f", "x")).toEqual({ description: "", extensions: [], skills: [], contextFiles: false, worktree: false, topology: "tab" });
+	it("defaults: nothing given is an empty, closed, non-worktree preset in a workspace of its own (D24)", () => {
+		expect(parsePreset({}, "f", "x")).toEqual({ description: "", extensions: [], skills: [], contextFiles: false, worktree: false, topology: "workspace" });
 	});
 
 	it("every field, with true for inherit and a duration for timeout; optional fields appear only when given", () => {
@@ -86,8 +86,8 @@ describe("the schema: one for the shipped files and the user's", () => {
 			[{ model: "" }, "f: model — debe ser un texto no vacío (recibido \"\")"],
 			[{ thinking: "high " }, "f: thinking — debe ser un nivel de thinking (recibido \"high \")"],
 			[{ topology: "split" }, "f: topology — debe ser tab, pane o workspace (recibido \"split\")"],
-			[{ timeout: 45 }, "f: timeout — debe ser una duración: 30s, 45m o 2h (un número entero son segundos) (recibido 45)"],
-			[{ timeout: "1h30" }, "f: timeout — debe ser una duración: 30s, 45m o 2h (un número entero son segundos) (recibido \"1h30\")"],
+			[{ timeout: 45 }, "f: timeout — debe ser una duración: 30s, 45m o 2h (un número entero son segundos); recibido 45"],
+			[{ timeout: "1h30" }, "f: timeout — debe ser una duración: 30s, 45m o 2h (un número entero son segundos); recibido \"1h30\""],
 			[{ label: "  " }, "f: label — debe ser un texto no vacío (recibido \"  \")"],
 		];
 		for (const [raw, expected] of cases) expect(why(() => parsePreset(raw, "f")), JSON.stringify(raw)).toBe(expected);
@@ -120,7 +120,7 @@ describe("the user's file: read on every call, replaced by name, added by name",
 		const presets = loadPresets(s);
 		expect([...presets.keys()]).toEqual(["a", "b", "mine"]);
 		// Replaced whole: nothing of the shipped one survives.
-		expect(presets.get("b")).toEqual({ description: "", extensions: [], skills: [], contextFiles: false, worktree: true, topology: "tab", label: "lit" });
+		expect(presets.get("b")).toEqual({ description: "", extensions: [], skills: [], contextFiles: false, worktree: true, topology: "workspace", label: "lit" });
 		expect(presets.get("mine")).toMatchObject({ extensions: true });
 		expect(presets.get("a")).toMatchObject({ skills: ["a"], worktree: true });
 	});
@@ -136,13 +136,16 @@ describe("the user's file: read on every call, replaced by name, added by name",
 		expect(loadPresets(s).has("mine")).toBe(false);
 	});
 
-	it("malformed: the error names the file (and the entry and field inside it); nothing falls back to a shipped value", () => {
+	it("malformed: the error names the file; nothing falls back to a shipped value", () => {
 		const s = source();
-		writeFileSync(join(s.dir, "a.json"), "{}");
 		s.write("{ not json");
 		expect(why(() => loadPresets(s))).toMatch(/^.* — no es JSON: /);
 		s.write("[]");
 		expect(why(() => loadPresets(s))).toBe(`${s.userFile} — debe ser un objeto: un preset por nombre (recibido [])`);
+	});
+
+	it("malformed: the error names the entry and the field inside the file", () => {
+		const s = source();
 		s.write(JSON.stringify({ "Bad Name": {} }));
 		expect(why(() => loadPresets(s))).toBe(`${s.userFile}: Bad Name — nombre de preset inválido (/^[a-z][a-z0-9_-]{0,31}$/)`);
 		s.write(JSON.stringify({ a: { worktree: "yes" } }));
@@ -163,12 +166,12 @@ describe("the user's file: read on every call, replaced by name, added by name",
 });
 
 describe("resolvePreset", () => {
-	it("unknown → an error listing every available name, shipped first then the user's; nothing else is decided", () => {
+	it("unknown → an error listing every available preset, one per line with its description, shipped first then the user's", () => {
 		const presets = new Map<string, ReturnType<typeof parsePreset>>([
-			["master", parsePreset({}, "f")],
-			["mine", parsePreset({}, "f")],
+			["master", parsePreset({ description: "el pi del usuario" }, "f")],
+			["mine", parsePreset({ description: "lo mío" }, "f")],
 		]);
-		expect(why(() => resolvePreset("worker", presets, "herdr_agent preset"))).toBe('herdr_agent preset "worker" — desconocido; disponibles: master, mine');
-		expect(() => resolvePreset("mine", presets, "herdr_agent preset")).not.toThrow();
+		expect(why(() => resolvePreset("worker", presets, "herdr_agent preset"))).toBe('herdr_agent preset "worker" — desconocido; disponibles:\n  master — el pi del usuario\n  mine — lo mío');
+		expect(resolvePreset("mine", presets, "herdr_agent preset")).toBe(presets.get("mine"));
 	});
 });

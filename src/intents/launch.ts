@@ -18,7 +18,7 @@ import { AGENT_BLOCKED, AGENT_READY_WAIT_MS, type HerdrClient } from "../client/
 import { type CreatedTopology, MalformedCreateError, closeTopology, createTopology } from "../client/topology.ts";
 import { hasWorktree } from "../client/worktree.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
-import type { AgentInfo, SessionSnapshot, Topology } from "../herdr-types.ts";
+import { isTopology, TOPOLOGIES, type AgentInfo, type SessionSnapshot, type Topology } from "../herdr-types.ts";
 import { buildPiArgs } from "../piargs.ts";
 import { effectiveTiers } from "../tiers.ts";
 import { type LaunchRecord, LaunchRegistry, targetFor } from "../session/launches.ts";
@@ -181,12 +181,11 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan 
 /** The three topologies, named like every other refused value. */
 function parseTopology(value: string, tool: string): Topology {
 	const t = value.trim();
-	if (!TOPOLOGIES.includes(t as Topology)) throw HerdrToolsError.validation(`${tool} topology "${t}"`, `debe ser uno de ${TOPOLOGIES.join("|")}`);
+	if (!isTopology(t)) throw HerdrToolsError.validation(`${tool} topology "${t}"`, `debe ser uno de ${TOPOLOGIES.join("|")}`);
 	return t as Topology;
 }
 
-/** Where a launch lives: a tab, a pane or a workspace. */
-const TOPOLOGIES = ["tab", "pane", "workspace"] as const;
+/** Where a launch lives: a tab, a pane or a workspace (`isTopology`, herdr-types.ts). */
 
 /** The default kind of an agent: pi, the only one whose CLI flags the shared params carry. */
 const DEFAULT_KIND = "pi";
