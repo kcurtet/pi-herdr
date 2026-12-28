@@ -533,6 +533,27 @@ describe("herdr_launch: malformed creation reply (#69)", () => {
 		expect(r.launches.live()).toEqual([]);
 		expect(fake.requests.filter((q) => /\.close$/.test(q.method)).map((q) => q.params)).toEqual([{ pane_id: split.paneId }]);
 	});
+
+	// m2, ending (a) for a tab: the candidates are the unlocated tab records, and only a tab of this session's workspace counts; with several, the label names the one that ends — or nothing is guessed.
+	it("two unlocated tab records and a force close by tab id: a tab of another workspace ends nothing, a tab of this workspace no record is named by ends nothing, and one a record is named by ends that record; by name with force, the last one ends naming the kind searched", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const note = "herdr tab.create — respuesta malformada (tab_id ausente): {}";
+		for (const name of ["alfa", "beta"]) r.launches.markUnlocated(r.launches.add({ name, topology: "tab", cwd: "/tmp", createdAt: 0 }), note);
+		// Opened by hand: in this session's workspace a tab labelled like one record and one labelled like none; in another workspace, one labelled like a record.
+		const match = await r.client.createTab({ cwd: "/tmp", label: "beta", workspaceId: "w1" });
+		const unnamed = await r.client.createTab({ cwd: "/tmp", label: "otro", workspaceId: "w1" });
+		const elsewhere = await r.client.createTab({ cwd: "/tmp", label: "beta", workspaceId: "w2" });
+		expect(await r.close({ targets: [elsewhere.tabId], force: true })).toBe(`${elsewhere.tabId} cerrado (tab ${elsewhere.tabId})`);
+		expect(await r.close({ targets: [unnamed.tabId], force: true })).toBe(`${unnamed.tabId} cerrado (tab ${unnamed.tabId})`);
+		expect(r.launches.live().map((x) => x.name)).toEqual(["alfa", "beta"]);
+		expect(await r.close({ targets: [match.tabId], force: true })).toBe(`${match.tabId} cerrado (tab ${match.tabId}); beta marcado cerrado (lanzado sin id: su creación respondió mal formada)`);
+		expect(r.launches.live().map((x) => x.name)).toEqual(["alfa"]);
+		expect(fake.requests.filter((q) => q.method === "tab.close").map((q) => q.params)).toEqual([{ tab_id: elsewhere.tabId }, { tab_id: unnamed.tabId }, { tab_id: match.tabId }]);
+		// Nothing of its kind carries the last one's name and the model forces it: the record ends, naming the kind that was searched.
+		expect(await r.close({ targets: ["alfa"], force: true })).toBe("alfa marcado cerrado — ningún tab de esta workspace lleva su nombre y se cerró con force (¿cerrado a mano por su id?); nombre liberado");
+		expect(r.launches.live()).toEqual([]);
+	});
 });
 
 describe("herdr_launch: close and status hints", () => {
