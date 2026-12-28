@@ -32,19 +32,15 @@ export interface AgentEnv extends LaunchEnv {
 	presetsDir: string;
 }
 
-/**
- * What `herdr_launch` takes, plus `timeout` and `label` — the two a preset carries that its argument object is
- * given in parallel (#92). Passed through here, so they apply the moment the launch reads them; until then the
- * launch names the workspace after the agent and runs without a clock.
- */
-export type AgentLaunchArgs = LaunchArgs & { timeout?: string; label?: string };
+/** What the launch takes: the preset's defaults with the call's explicit fields on top, `timeout` and `label` included. */
+export type AgentLaunchArgs = LaunchArgs;
 
 export async function agent(client: HerdrClient, args: AgentArgs, env: AgentEnv): Promise<LaunchResult> {
 	const what = "herdr_agent preset";
 	if (typeof args.preset !== "string" || args.preset.trim() === "") throw HerdrToolsError.validation(what, `hace falta el nombre del preset (recibido ${peek(args.preset)})`);
 	if (args.timeout !== undefined && parseDuration(args.timeout) === undefined) throw durationError("herdr_agent timeout", args.timeout);
 	const preset = resolvePreset(args.preset, loadPresets({ dir: env.presetsDir, userFile: userPresetsFile(env.agentDir) }), what);
-	return launch(client, launchArgs(preset, args, env.cwd), env);
+	return launch(client, launchArgs(preset, args, env.cwd), env, "herdr_agent");
 }
 
 /** The launch's argument object: the preset as defaults, the call's explicit fields on top. `$project` resolves against the agent's cwd, as the launch takes it. */

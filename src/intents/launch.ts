@@ -318,15 +318,16 @@ async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): 
  * Starts the agent, prompts it and returns at once. A failed step undoes what the previous ones
  * created; the error names the step, herdr's reason and what was undone.
  */
-export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchEnv): Promise<LaunchResult> {
-	const { name, created, plan, record, text, wt, note } = await launchWithoutPrompt({ client, args, env });
+/** `tool` signs every refusal of the launch: herdr_launch by default, herdr_agent when a preset is behind it (#93). */
+export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchEnv, tool = "herdr_launch"): Promise<LaunchResult> {
+	const { name, created, plan, record, text, wt, note } = await launchWithoutPrompt({ client, args, env, tool });
 	let blocked = false;
 	if (text) {
 		try {
 			await promptWhenReady(client, { target: name, text, retryMs: env.promptRetryMs ?? PROMPT_RETRY_MS }, env.promptWaitMs ?? PROMPT_WAIT_MS);
 		} catch (cause) {
 			// R2: blocked when the prompt is submitted — nothing was sent; the agent waits for a human, so it is kept.
-			if (!(cause instanceof HerdrMethodError && cause.code === AGENT_BLOCKED)) await rollbackLaunch({ client, env, record, failure: { kind: "start", cause } });
+			if (!(cause instanceof HerdrMethodError && cause.code === AGENT_BLOCKED)) await rollbackLaunch({ client, env, record, failure: { kind: "start", cause }, tool });
 			blocked = true;
 		}
 	}

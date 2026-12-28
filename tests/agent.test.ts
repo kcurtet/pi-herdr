@@ -129,7 +129,7 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 	it("worker without the flag, cwd outside a repo → the preset's worktree reaches the launch and its validation refuses it; nothing is created", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { extensions: ["pi-herdr"] });
-		expect(await error(() => r.run({ preset: "worker", task: "hazlo", cwd: "/tmp" }))).toMatch(/^herdr_launch worktree — .*/);
+		expect(await error(() => r.run({ preset: "worker", task: "hazlo", cwd: "/tmp" }))).toMatch(/^herdr_agent worktree — .*/);
 		expect(fake.requests).toEqual([]);
 	});
 
@@ -181,7 +181,7 @@ describe("herdr_agent: the user's file, read on every call", () => {
 		const r = rig(fake);
 		userFile(r, { reviewer: { extensions: [], worktree: true } });
 		// The shipped reviewer's worktree false became true, and /tmp is no repo.
-		expect(await error(() => r.run({ preset: "reviewer", task: "t", cwd: "/tmp" }))).toMatch(/^herdr_launch worktree — .*/);
+		expect(await error(() => r.run({ preset: "reviewer", task: "t", cwd: "/tmp" }))).toMatch(/^herdr_agent worktree — .*/);
 	});
 
 	it("a user preset that omits the topology gets a workspace of its own (D24)", async () => {
@@ -208,7 +208,7 @@ describe("herdr_agent: the user's file, read on every call", () => {
 	});
 });
 
-describe("herdr_agent: scratch and the two fields the launch is given in parallel (#92)", () => {
+describe("herdr_agent: scratch, and the two fields the launch is given (#93)", () => {
 	it("scratch: a tab in this session's workspace, the user's whole profile inherited (no flag at all), no task → the agent starts idle", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
