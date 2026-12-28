@@ -2,6 +2,19 @@
 
 Read by pi ("Extension Updates" at startup after a package update): one `## [<version>] - <date>` section per release, matched against `version` in `package.json`.
 
+## [2.0.0]
+
+### Breaking — the v1 state layer is deleted (#65, spec #54)
+
+herdr-tools 2.0 is stateless tools over herdr plus the harness's own job notifier: nothing is persisted, nothing is read from a config file, nothing re-arms at `session_start`. The only state is the two in-memory, per-session registries (the panes this session opened, the agents it launched — hints for `herdr_close` / `herdr_status`), empty on every start. Twelve tools remain: `herdr_status`, `herdr_read`, `herdr_close`, `herdr_open`, `herdr_layout`, `herdr_launch`, `herdr_delegate`, `herdr_run`, `herdr_keys`, `herdr_send`, `herdr_ask`, `herdr_watch`.
+
+- **Tools removed**: `herdr_dispatch` and `herdr_unwatch`, with their intents and tests. To launch without waiting: `herdr_launch`; to wait for an agent: `herdr_watch` or `herdr_delegate` — a pi-monitor job, never a subscription of this extension. A prompt using an old name gets «unknown tool».
+- **`/herdr` command removed** (the dispatch defaults and their completions).
+- **Config file removed**: `<agentDir>/extensions-config/herdr-tools.json` is ignored if present and can be deleted; the one-time migration of `pi-dispatch.json` is gone with it. The three tiers (`frontier` / `standard` / `fast`) are the builtin constants in code — `model` / `thinking` params still win over the tier, field by field.
+- **State removed**: the dispatch registry no longer travels in the pi session — `herdr-dispatch` / `herdr-dispatch-close` entries are neither written nor read (old ones, and the legacy `dispatch-record` / `dispatch-close`, stay in the session file, unread). The `herdr-dispatch` notifications with `triggerTurn` are gone with the lifecycle.
+- **Re-arm on `session_start` removed**: no registry rebuild, no protocol check, no snapshot/reconcile, no global `events.subscribe` at start — the extension registers no `session_start` / `session_shutdown` handler at all. A restart starts with empty hints: an agent launched before is visible in `herdr_status` but no longer «ours» (closing it takes `force`), and the shutdown no longer closes live dispatches on `quit` / `new` — its notices for dispatches that did not close and for kept worktrees (#52) are gone with it.
+- **Event feed removed**: nothing is subscribed or re-armed after a tool call, and `herdr_status` no longer prints `(vigilado)`.
+
 ## [Unreleased]
 
 ### Tooling
