@@ -14,7 +14,10 @@
  * only — the panes without an agent that the model opened (#37: herdr_open,
  * herdr_run's own) and the agents it launched with herdr_launch (#56) — and both
  * are empty again on every start. Waiting for an agent is a job (herdr_watch,
- * herdr_delegate; #62), never a subscription of this extension.
+ * herdr_delegate; #62), never a subscription of this extension — with one
+ * exception, #92: the launches this session prompted are followed by the
+ * extension's own watcher (one timer over the live records), whose notices
+ * (SETTLED/BLOCKED/GONE/TIMEOUT) are messages that start this session's turn.
  */
 import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -37,6 +40,7 @@ import { STATUS_DEFAULT_LINES, STATUS_MAX_AGENT_READS, status } from "./src/inte
 import { gitRunner } from "./src/git.ts";
 import { OwnedRegistry } from "./src/session/owned.ts";
 import { LaunchRegistry } from "./src/session/launches.ts";
+import { createWatcher } from "./src/watcher/watcher.ts";
 import { delegate, type MonitorSeam } from "./src/intents/delegate.ts";
 import { isRecord } from "./src/herdr-types.ts";
 
@@ -204,6 +208,21 @@ const LaunchParams = Type.Object(
 			Type.String({
 				description:
 					"Solo con worktree. Comando de preparación de UNA línea que corre en el panel del worktree antes de arrancar el agente (el shell interactivo del usuario lo teclea tal cual). Ausente o \"auto\": se detecta por el lockfile (pnpm-lock.yaml → pnpm install --frozen-lockfile, bun.lock/bun.lockb → bun install, yarn.lock → yarn install --immutable, uv.lock → uv sync --locked, package-lock.json → npm ci; sin lockfile conocido, nada — el resultado lo dice). \"none\": sin setup. Sin `;` (un comando anterior podría fallar y dar OK igual), sin empezar por `#` (comentario). Máximo 10 min y sin comillas sin cerrar; si falla o no termina, todo se deshace y el agente no arranca.",
+			}),
+		),
+		timeout: Type.Optional(
+			Type.String({
+				description: "#92: reloj del watcher mientras el agente trabaja — 30s, 45m, 2h (entero > 0 con unidad s|m|h). Al agotarse recibirás TIMEOUT <nombre> <panel> con sus últimas líneas; lo lanzado SIGUE en herdr (no se cierra). Sin él, no hay reloj.",
+			}),
+		),
+		close: Type.Optional(
+			Type.Boolean({
+				description: "#92: true → al asentar limpio (idle|done) el watcher cierra lo lanzado (CLOSED en el aviso). Nunca en BLOCKED, GONE o TIMEOUT: ahí lo cierras tú con herdr_close. Default false.",
+			}),
+		),
+		label: Type.Optional(
+			Type.String({
+				description: "El label de la workspace (o tab) que se crea; default = nombre del agente. Sin efecto con worktree (ahí el label es el nombre del agente).",
 			}),
 		),
 	},
@@ -449,6 +468,20 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	const owned = new OwnedRegistry();
 	// Agents this session launched with herdr_launch (#56): nothing waits for them, nothing is persisted. Memory only.
 	const launches = new LaunchRegistry();
+	// #92: the extension's own watcher — one timer over the live launches it prompted; a settle, a blocked, a gone or a timeout is a message that starts this session's turn.
+	const watcher = createWatcher({
+		client,
+		launches,
+		deliver: (text) => void pi.sendMessage({ customType: "herdr-tools", content: text, display: true }, { triggerTurn: true }),
+	});
+	// #65 still holds at load: no handler, no timer. Both come with the first prompted launch, never before.
+	let armed = false;
+	const armWatcher = () => {
+		if (armed) return;
+		armed = true;
+		pi.on("session_shutdown", () => watcher.stop());
+		watcher.start();
+	};
 	// Git from this process for the launch's worktree (#38 and its rollback).
 	const git = gitRunner;
 
@@ -555,12 +588,15 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Devuelve sus ids (name, paneId, tabId, workspaceId, cwd) y `blocked`: true cuando herdr rechazó el encargo con agent_blocked — nada se envió y el agente se queda, esperando a un humano en su panel. Si un paso falla, se deshace lo creado y el error nombra el paso y el motivo de herdr. " +
 			"Cómo arranca el pi hijo se controla con skills, extensions, contextFiles, appendSystemPrompt y tier/model/thinking (con kind ≠ pi son error; tiers builtin solamente) y con worktree/setupCommand. " +
 			"Con worktree (por defecto si cwd está en un repo git): worktree:true crea el worktree, corre el setup (setupCommand, lockfile o \"none\") ANTES de arrancar y su cwd es el worktree; la topology se ignora. " +
-			"Lo lanzado queda en memoria de esta sesión: herdr_close lo cierra por nombre sin force y herdr_status lo marca (lanzado por esta sesión).",
+			"Lo lanzado queda en memoria de esta sesión: herdr_close lo cierra por nombre sin force y herdr_status lo marca (lanzado por esta sesión). " +
+			"#92: con encargo, el watcher de la extensión te avisa en cuanto asienta (SETTLED <estado> <nombre> <panel> + sus últimas líneas), y también con BLOCKED, GONE o TIMEOUT — no hace falta que esperes con un job; `timeout` pone reloj, `close` cierra al asentar limpio.",
 		promptSnippet: "lanzar un agente en herdr sin esperar (workspace propia, sin encargo si quieres)",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: LaunchParams,
 		async execute(_id, params) {
 			const result = await launch(client, params, { env, cwd, agentDir, selfExtension, launches, git: { run: git } });
+			// #92: the timer runs only while there is something to watch (started here, never at session_start).
+			if (launches.live().some((rec) => rec.watch && rec.prompted)) armWatcher();
 			return { content: [{ type: "text", text: result.text }], details: { name: result.name, paneId: result.paneId, tabId: result.tabId, workspaceId: result.workspaceId, cwd: result.cwd, ...(result.branch ? { branch: result.branch } : {}), ...(result.setup ? { setup: result.setup } : {}), ...(result.note ? { note: result.note } : {}), blocked: result.blocked } };
 		},
 	});

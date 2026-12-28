@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -13,6 +13,7 @@ import { OwnedRegistry } from "../src/session/owned.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 import { basename } from "node:path";
 import { SETUP_OUTPUT_TAIL_CHARS, type Git } from "../src/intents/worktree.ts";
+import { createWatcher, WATCH_POLL_MS } from "../src/watcher/watcher.ts";
 
 let fake: FakeHerdr | undefined;
 const tmpDirs: string[] = [];
@@ -965,5 +966,57 @@ describe("herdr_launch: timeout, close and label (#92)", () => {
 		const result = await r.run({ task: "responde solo OK", cwd: "/tmp", label: "revision 1" });
 		expect(result.name).toBe("responde-solo");
 		expect(fake.requests.find((q) => q.method === "workspace.create")?.params).toEqual({ cwd: "/tmp", label: "revision 1", focus: false });
+	});
+
+	it("end to end: a real launch, then the watcher tells SETTLED with the agent's lines — and TIMEOUT when the clock runs out, the launch kept", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const delivered: string[] = [];
+		// The poll's round-trips counted, so a tick is never advanced while the previous poll is still out (the watcher drops an overlapping tick — right in production, a race here).
+		const out = { n: 0 };
+		const track =
+			<A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>
+			(...args: A): Promise<R> => {
+				out.n++;
+				return fn(...args).finally(() => {
+					out.n--;
+				});
+			};
+		const watcher = createWatcher({ client: { ...r.client, getAgent: track(r.client.getAgent.bind(r.client)), readAgent: track(r.client.readAgent.bind(r.client)) }, launches: r.launches, deliver: (text) => delivered.push(text) });
+		const quick = await r.run({ task: "responde solo OK", cwd: "/tmp" });
+		const slow = await r.run({ task: "tarda", cwd: "/tmp", name: "slow", timeout: "1s" });
+		fake.setStatus(slow.paneId, "working");
+		// Real launches behind (real timers for the prompt), the watcher runs on fake time; its socket round-trips are flushed with the real timer captured before faking.
+		const realSetTimeout = globalThis.setTimeout;
+		const until = async (cond: () => boolean) => {
+			// Two quiet 5 ms turns in a row: the poll's round-trips are over (a gap between two of them never is that long).
+			let quiet = 0;
+			for (let i = 0; i < 400 && quiet < 2; i++) {
+				await new Promise<void>((resolve) => realSetTimeout(resolve, 5));
+				quiet = cond() && out.n === 0 ? quiet + 1 : 0;
+			}
+			expect(cond(), JSON.stringify({ delivered, tail: fake!.requests.slice(-8).map((q) => q.method) })).toBe(true);
+		};
+		vi.useFakeTimers();
+		try {
+			watcher.start();
+			await vi.advanceTimersByTimeAsync(WATCH_POLL_MS);
+			await until(() => delivered.length >= 1);
+			// The prompt went and the fake's agent is idle: a turn shorter than the poll is still a settle (v1's rule), with its lines.
+			expect(delivered[0]).toMatch(new RegExp(`^SETTLED idle responde-solo ${quick.paneId}\\n`));
+			expect(delivered[0]).toContain("OK");
+			await vi.advanceTimersByTimeAsync(WATCH_POLL_MS);
+			await until(() => delivered.length >= 2);
+			expect(delivered[1]).toMatch(new RegExp(`^TIMEOUT slow ${slow.paneId}\\n`));
+			fake.setStatus(slow.paneId, "idle");
+			await vi.advanceTimersByTimeAsync(WATCH_POLL_MS);
+			await until(() => delivered.length >= 3);
+			expect(delivered[2]).toMatch(new RegExp(`^SETTLED idle slow ${slow.paneId}\\n`));
+			// Nothing was closed by the watcher: both launches are still this session's.
+			expect(r.launches.live().map((l) => l.name)).toEqual(["responde-solo", "slow"]);
+		} finally {
+			watcher.stop();
+			vi.useRealTimers();
+		}
 	});
 });
