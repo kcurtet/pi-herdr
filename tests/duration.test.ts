@@ -35,7 +35,7 @@ describe("parseDuration: the one parser of `timeout` (#88)", () => {
 		}
 	});
 
-	it("refused: anything that is not a string — a bare number (the schema's union lets it through to the handler), NaN, null, undefined, objects", () => {
+	it("refused: anything that is not a string — a bare number (the schema's union lets a number through to the handler), NaN, Infinity, null, undefined, objects, arrays, booleans", () => {
 		for (const bad of [0, 45, -3, 1.5, Number.NaN, Number.POSITIVE_INFINITY, null, undefined, {}, ["45m"], true]) {
 			expect(parseDuration(bad), String(bad)).toBeUndefined();
 		}

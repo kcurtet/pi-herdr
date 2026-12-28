@@ -146,6 +146,9 @@ describe("extension glue", () => {
 		expect(agentTool.description).toMatch(/sin reload/);
 		expect(agentTool.description).toMatch(/idle/);
 		expect(JSON.stringify([...f.tools.values()].map((t) => t.description))).not.toMatch(/herdr-tools\.json|`\/herdr`|herdr_dispatch|herdr_unwatch/);
+		// No model-facing text cites a ticket: the numbers mean nothing to the model (descriptions and every parameter's).
+		const modelFacing = [...f.tools.values()].flatMap((t) => [t.description, ...Object.values((t.parameters.properties ?? {}) as Record<string, { description?: string }>).map((p) => p.description ?? "")]);
+		expect(modelFacing.filter((text) => /#\d+[:.)]/.test(text))).toEqual([]);
 		expect(f.commands.size).toBe(0);
 		const close = f.tools.get("herdr_close")!;
 		expect(close.parameters.$id).toBe("HerdrCloseParams");

@@ -113,6 +113,62 @@ describe("the watcher (#92)", () => {
 		expect(notices[0].split("\n")[0]).toBe("SETTLED idle worker w2:p1");
 	});
 
+	it("a delivery that throws is swallowed: no unhandled rejection, and the next notice still goes out", async () => {
+		const s = stub("idle", " ok\n");
+		const launches = new LaunchRegistry();
+		record(launches, { prompted: true });
+		const unhandled: unknown[] = [];
+		const onUnhandled = (reason: unknown): void => {
+			unhandled.push(reason);
+		};
+		process.on("unhandledRejection", onUnhandled);
+		const notices: string[] = [];
+		let refuse = true;
+		createWatcher({
+			client: s.client,
+			launches,
+			deliver: (text) => {
+				if (refuse) throw new Error("the session is gone");
+				notices.push(text);
+			},
+			git: NO_GIT,
+		})
+			.start();
+		try {
+			await tick();
+			s.status = "working";
+			await tick();
+			refuse = false;
+			s.status = "blocked";
+			await tick();
+			// The rejection, if any, is reported once this macrotask ends: yield once with the real loop.
+			vi.useRealTimers();
+			await new Promise<void>((resolve) => setImmediate(resolve));
+		} finally {
+			process.off("unhandledRejection", onUnhandled);
+		}
+		expect(unhandled).toEqual([]);
+		expect(notices.map((text) => text.split("\n")[0])).toEqual(["BLOCKED worker w2:p1"]);
+	});
+
+	it("the timer never keeps the process alive: one interval at the poll's period, unref'd once", () => {
+		const unref = vi.fn();
+		const setIntervalSpy = vi.spyOn(globalThis, "setInterval").mockReturnValue({ unref } as unknown as NodeJS.Timeout);
+		try {
+			const s = stub("working");
+			const launches = new LaunchRegistry();
+			record(launches, { prompted: true });
+			const watcher = createWatcher({ client: s.client, launches, deliver: () => {}, git: NO_GIT });
+			watcher.start();
+			watcher.start();
+			expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+			expect(setIntervalSpy.mock.calls[0]?.[1]).toBe(WATCH_POLL_MS);
+			expect(unref).toHaveBeenCalledTimes(1);
+		} finally {
+			setIntervalSpy.mockRestore();
+		}
+	});
+
 	it("carries at most twelve clean lines", async () => {
 		const s = stub("working", Array.from({ length: 40 }, (_, i) => ` line ${i + 1}\n`).join(""));
 		const launches = new LaunchRegistry();

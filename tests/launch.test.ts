@@ -116,6 +116,17 @@ describe("herdr_launch: task optional", () => {
 		expect(methods(fake)).not.toContain("agent.prompt");
 		expect(result.text).toContain("Sin encargo");
 	});
+
+	it("no task, but `timeout` or `close` given → the result says both do nothing: no prompt, nothing to time or to close", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ cwd: "/tmp", timeout: "1m", close: true });
+		expect(result.text).toContain("Sin encargo");
+		expect(result.text).toContain("timeout y close no hacen nada sin encargo");
+		// The record is un-prompted: the watcher never follows it, so the clock and the close are inert there too.
+		expect(r.launches.live()[0]).toEqual(expect.objectContaining({ prompted: false }));
+		expect(methods(fake)).not.toContain("agent.prompt");
+	});
 });
 
 describe("herdr_launch: topologies", () => {
@@ -974,7 +985,9 @@ describe("herdr_launch: timeout, close and label (#92)", () => {
 	it("`timeout` 0, junk or empty → refused before anything is created", async () => {
 		fake = await startFakeHerdr();
 		for (const bad of ["0", "later", " ", "1.5m"]) {
-			await expect(rig(fake).run({ task: "x", cwd: "/tmp", timeout: bad })).rejects.toThrow(/^herdr-tools: herdr_launch timeout — /);
+			await expect(rig(fake).run({ task: "x", cwd: "/tmp", timeout: bad })).rejects.toThrow(
+				`herdr-tools: herdr_launch timeout — debe ser una duración: 30s, 45m o 2h (un número entero son segundos); recibido "${bad}"`,
+			);
 		}
 		expect(methods(fake).filter((m) => m === "workspace.create")).toHaveLength(0);
 	});

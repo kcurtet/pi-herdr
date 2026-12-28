@@ -227,12 +227,12 @@ const LaunchParams = Type.Object(
 		),
 		timeout: Type.Optional(
 			Type.String({
-				description: "#92: reloj del watcher mientras el agente trabaja — 30s, 45m, 2h (entero > 0 con unidad s|m|h). Al agotarse recibirás TIMEOUT <nombre> <panel> con sus últimas líneas; lo lanzado SIGUE en herdr (no se cierra). Sin él, no hay reloj.",
+				description: "Reloj del watcher mientras el agente trabaja: una duración — 30s, 45m, 2h, 1h30m, o un entero solo (son segundos). Al agotarse recibirás TIMEOUT <nombre> <panel> con sus últimas líneas; lo lanzado SIGUE en herdr (no se cierra). Sin él, no hay reloj; sin encargo (ni task ni taskRef) no hace nada.",
 			}),
 		),
 		close: Type.Optional(
 			Type.Boolean({
-				description: "#92: true → al asentar limpio (idle|done) el watcher cierra lo lanzado (CLOSED en el aviso). Nunca en BLOCKED, GONE o TIMEOUT: ahí lo cierras tú con herdr_close. Default false.",
+				description: "True → al asentar limpio (idle|done) el watcher cierra lo lanzado (CLOSED en el aviso). Nunca en BLOCKED, GONE o TIMEOUT: ahí lo cierras tú con herdr_close. Default false; sin encargo (ni task ni taskRef) no hace nada.",
 			}),
 		),
 		label: Type.Optional(
@@ -374,22 +374,22 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	// Agents this session launched with herdr_launch (#56): nothing waits for them, nothing is persisted. Memory only.
 	const launches = new LaunchRegistry();
 	// #92: the extension's own watcher — one timer over the live launches it prompted; a settle, a blocked, a gone or a timeout is a message that starts this session's turn.
-	const git = gitRunner;
 	const watcher = createWatcher({
 		client,
 		launches,
 		deliver: (text) => void pi.sendMessage({ customType: "herdr-tools", content: text, display: true }, { triggerTurn: true }),
-		git: { run: git },
+		// Git from this process for the launch's worktree (#38, its rollback and the D7 rule).
+		git: { run: gitRunner },
 	});
 	// #65 still holds at load: no handler, no timer. Both come with the first prompted launch, never before.
 	let armed = false;
+	/** Arms the watcher once anything this session prompted is live: the timer runs only while there is something to watch (started here, never at session_start). */
 	const armWatcher = () => {
-		if (armed) return;
+		if (armed || !launches.live().some((rec) => rec.prompted)) return;
 		armed = true;
 		pi.on("session_shutdown", () => watcher.stop());
 		watcher.start();
 	};
-	// Git from this process for the launch's worktree (#38 and its rollback).
 
 	pi.registerTool({
 		name: "herdr_status",
@@ -446,7 +446,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
 		parameters: CloseParams,
 		async execute(_id, params) {
-			const text = await closeTargets({ client, owned, launches, env, git: { run: git } }, params);
+			const text = await closeTargets({ client, owned, launches, env, git: { run: gitRunner } }, params);
 			return { content: [{ type: "text", text }], details: { targets: params.targets, force: params.force === true } };
 		},
 	});
@@ -496,14 +496,13 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Cómo arranca el pi hijo se controla con skills, extensions, contextFiles, appendSystemPrompt y tier/model/thinking (con kind ≠ pi son error; tiers builtin solamente) y con worktree/setupCommand. " +
 			"Con worktree (por defecto si cwd está en un repo git): worktree:true crea el worktree, corre el setup (setupCommand, lockfile o \"none\") ANTES de arrancar y su cwd es el worktree; la topology se ignora. " +
 			"Lo lanzado queda en memoria de esta sesión: herdr_close lo cierra por nombre sin force y herdr_status lo marca (lanzado por esta sesión). " +
-			"#92: con encargo, el watcher de la extensión te avisa en cuanto asienta (SETTLED <estado> <nombre> <panel> + sus últimas líneas), y también con BLOCKED, GONE o TIMEOUT — no hace falta que esperes con un job; `timeout` pone reloj, `close` cierra al asentar limpio.",
+			"Con encargo, el watcher de la extensión te avisa en cuanto asienta (SETTLED <estado> <nombre> <panel> + sus últimas líneas), y también con BLOCKED, GONE o TIMEOUT — no hace falta que esperes con un job; `timeout` pone reloj, `close` cierra al asentar limpio.",
 		promptSnippet: "lanzar un agente en herdr sin esperar (workspace propia, sin encargo si quieres)",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: LaunchParams,
 		async execute(_id, params) {
-			const result = await launch(client, params, { env, cwd, agentDir, selfExtension, launches, git: { run: git } });
-			// #92: the timer runs only while there is something to watch (started here, never at session_start).
-			if (launches.live().some((rec) => rec.prompted)) armWatcher();
+			const result = await launch(client, params, { env, cwd, agentDir, selfExtension, launches, git: { run: gitRunner } });
+			armWatcher();
 			return { content: [{ type: "text", text: result.text }], details: launchDetails(result) };
 		},
 	});
@@ -519,9 +518,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: AgentParams,
 		async execute(_id, params) {
-			const result = await agent(client, params, { env, cwd, agentDir, selfExtension, launches, git: { run: git }, presetsDir });
-			// #92: the timer runs only while there is something to watch (started here, never at session_start).
-			if (launches.live().some((rec) => rec.prompted)) armWatcher();
+			const result = await agent(client, params, { env, cwd, agentDir, selfExtension, launches, git: { run: gitRunner }, presetsDir });
+			armWatcher();
 			return { content: [{ type: "text", text: result.text }], details: launchDetails(result) };
 		},
 	});

@@ -9,7 +9,7 @@
  * Spaces around are trimmed. Anything else is refused (`undefined`): an empty string, a unit alone (`"m"`),
  * an unknown unit (`"45x"`), decimals, an out-of-order or repeated unit, a bare number after a unit (`"1h30"`),
  * zero (however written), negatives, a value too large to be a safe count of milliseconds — and anything that is
- * not a string: a bare number (`45`: the parameter is declared a string, so the schema refuses it before it reaches here;
+ * not a string: a bare number (`45` — the parameter is declared a string, so the schema refuses it before it reaches here),
  * NaN, null. The caller is the authority for a model that bypasses the schema.
  */
 

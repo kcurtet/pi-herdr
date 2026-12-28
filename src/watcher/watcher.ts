@@ -45,7 +45,16 @@ export interface Watcher {
 
 export function createWatcher(deps: WatcherDependencies): Watcher {
 	const watched = new Map<LaunchRecord, Watched>();
-	const ctx: PollContext = { ...deps, active: () => running };
+	// A delivery that throws (the session it reported to is gone, a handler that refuses) is swallowed: a notice nobody can
+	// receive is not an error, and an unhandled rejection would be. There is nothing to log it to.
+	const deliver = (text: string): void => {
+		try {
+			deps.deliver(text);
+		} catch {
+			// Swallowed on purpose.
+		}
+	};
+	const ctx: PollContext = { ...deps, deliver, active: () => running };
 	let timer: NodeJS.Timeout | undefined;
 	let ticking = false;
 	let running = false;
@@ -62,8 +71,9 @@ export function createWatcher(deps: WatcherDependencies): Watcher {
 		start() {
 			if (timer !== undefined) return;
 			running = true;
-			timer = setInterval(tick, deps.pollMs ?? WATCH_POLL_MS);
-			timer.unref();
+		timer = setInterval(tick, deps.pollMs ?? WATCH_POLL_MS);
+		// Never keeps the process alive: the timer is the session's guest, not its host.
+		timer.unref();
 		},
 		stop() {
 			running = false;

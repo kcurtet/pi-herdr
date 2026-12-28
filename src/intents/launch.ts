@@ -16,7 +16,7 @@
 import { AGENT_BLOCKED, AGENT_READY_WAIT_MS, type HerdrClient } from "../client/herdr.ts";
 import { type CreatedTopology, MalformedCreateError, closeTopology, createTopology } from "../client/topology.ts";
 import { hasWorktree } from "../client/worktree.ts";
-import { DURATION_FORMS, parseDuration } from "../duration.ts";
+import { durationError, parseDuration } from "../duration.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { isTopology, TOPOLOGIES, type AgentInfo, type SessionSnapshot, type Topology } from "../herdr-types.ts";
 import { buildPiArgs } from "../piargs.ts";
@@ -194,10 +194,10 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan 
 	return { task, name, cwd, topology, topologyGiven, kind, piArgs, carriesSelf, worktree: args.worktree, setupCommand: args.setupCommand, timeoutMs, timeout: args.timeout, close: args.close === true, label };
 }
 
-/** #92: a given `timeout` is a duration or a refusal (`0` never is one); nothing is created before it is checked. */
+/** #92: a given `timeout` is a duration or the shared refusal (the forms, and what was received); nothing is created before it is checked. */
 function parseTimeout(raw: string, tool: string): number {
 	const ms = parseDuration(raw);
-	if (ms === undefined) throw HerdrToolsError.validation(`${tool} timeout`, `espera ${DURATION_FORMS} (un entero mayor que 0), recibido "${raw}"`);
+	if (ms === undefined) throw durationError(`${tool} timeout`, raw);
 	return ms;
 }
 
@@ -526,7 +526,11 @@ function launchedText(
 	if (state === "blocked") {
 		return `${head} ATENCIÓN: el encargo NO se envió — herdr lo rechazó con agent_blocked: ${name} espera aprobación o input de un humano en ${created.paneId}. Decide ahí; cuando pase a idle, pásale el encargo con herdr_send.`;
 	}
-	if (state === "none") return `${head} Sin encargo: queda idle, listo para que le escribas (herdr_send) o para un humano.`;
+	if (state === "none") {
+		// The clock and the close hang off the prompt: without one, neither can ever act.
+		const inert = plan.timeout !== undefined || plan.close ? " (timeout y close no hacen nada sin encargo: no hay reloj ni cierre)" : "";
+		return `${head} Sin encargo: queda idle, listo para que le escribas (herdr_send) o para un humano.${inert}`;
+	}
 	const timeout = plan.timeout === undefined ? "" : ` Timeout ${plan.timeout}: si no asienta antes, recibirás TIMEOUT y lo lanzado sigue en herdr.`;
 	const close = plan.close ? " close: al asentar (idle|done) se cierra solo lo lanzado (CLOSED); en BLOCKED, GONE o TIMEOUT nunca." : "";
 	return `${head} No espera nada aquí: el watcher te avisa en cuanto asiente (idle|done) — SETTLED <estado> ${name} ${created.paneId}, con sus últimas líneas — y también con BLOCKED, GONE o TIMEOUT.${timeout}${close} Mientras: herdr_status, herdr_read; ciérralo con herdr_close.`;
