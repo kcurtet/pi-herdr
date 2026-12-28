@@ -44,6 +44,6 @@ export function agentLinesFilter(lines: number): string {
 }
 
 /** `<herdr> <agent|pane> read <target> --source recent-unwrapped --lines <window> | <filter>`: the read step of a job. */
-export function readLinesStep(herdr: string, kind: "agent" | "pane", target: string, lines: number): string {
+export function readLinesStep(herdr: string, { kind, target }: { kind: "agent" | "pane"; target: string }, lines: number): string {
 	return `${herdr} ${kind} read ${target} --source recent-unwrapped --lines ${rawWindowFor(lines)} 2>/dev/null | ${agentLinesFilter(lines)}`;
 }

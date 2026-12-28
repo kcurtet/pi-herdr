@@ -7,10 +7,10 @@
  * a backgrounded `wait` under a watchdog that polls so a target that vanishes is `GONE`, never a hang.
  */
 
-import { DEFAULT_LINES, MAX_LINES, MONITOR_MAX_TTL_MS, NOTICE_LINE_CHARS } from "./protocol.ts";
+import { DEFAULT_LINES, EXIT_FAILED, EXIT_GONE, MAX_LINES, MONITOR_MAX_TTL_MS, NOTICE_LINE_CHARS } from "./protocol.ts";
 import { readLinesStep } from "./agent-lines.ts";
 import { shellQuote } from "./settle.ts";
-import { AGENT_POLL_MS, EXIT_FAILED, EXIT_GONE, FAILED, PANE_POLL_MS } from "./watch-protocol.ts";
+import { DONE, FAILED, IDLE, MATCH, POLL_MS } from "./watch-protocol.ts";
 
 /** What pi-monitor is told: persistent (no deadline) for the maximum TTL; `untilExit` only when the job ends by itself. */
 export interface WatchJob {
@@ -20,8 +20,8 @@ export interface WatchJob {
 }
 
 interface JobBase {
-	/** The herdr binary (an absolute path, or a name on PATH). */
-	herdrBin: string;
+	/** The herdr binary (an absolute path, or a name on PATH); default `herdr`. */
+	herdrBin?: string;
 	/** The poll of the watchdog (and of the pane predicate): default 2 s; tests shorten it. */
 	pollMs?: number;
 	/** Clean lines printed after the protocol line (default 10, at most 12). */
@@ -46,10 +46,10 @@ export interface PaneWatchInput extends JobBase {
 /** herdr_run's waitOutput: the latest 40 lines of the pane (source recent), no timeout. */
 const WAIT_OUTPUT_LINES = 40;
 
-function base(input: JobBase, defaultPollMs: number): { herdr: string; sleep: string; lines: number; untilExit: boolean } {
+function base(input: JobBase): { herdr: string; sleep: string; lines: number; untilExit: boolean } {
 	return {
-		herdr: shellQuote(input.herdrBin.trim() || "herdr"),
-		sleep: String(Math.max(0.01, (input.pollMs ?? defaultPollMs) / 1_000)),
+		herdr: shellQuote(input.herdrBin?.trim() || "herdr"),
+		sleep: String(Math.max(0.01, (input.pollMs ?? POLL_MS) / 1_000)),
 		lines: Math.max(1, Math.min(MAX_LINES, input.lines ?? DEFAULT_LINES)),
 		untilExit: input.keep !== true,
 	};
@@ -108,10 +108,10 @@ export function watchdog(w: Watchdog): string[] {
  * waited to its settle. keep: waits for `working` whatever the state now, then the settle, prints, loops.
  */
 export function agentWatchJob(input: AgentWatchInput): WatchJob {
-	const { herdr, sleep, lines, untilExit } = base(input, AGENT_POLL_MS);
+	const { herdr, sleep, lines, untilExit } = base(input);
 	const name = shellQuote(input.name);
 	const pane = shellQuote(input.paneId);
-	const read = readLinesStep(herdr, "agent", pane, lines);
+	const read = readLinesStep(herdr, { kind: "agent", target: pane }, lines);
 	const target = `${name} ${pane}`;
 	const description = `herdr_watch ${input.name} (${input.paneId})`;
 	const command = [
@@ -129,7 +129,7 @@ export function agentWatchJob(input: AgentWatchInput): WatchJob {
 		// An observed settle: the wait's envelope is in $out. completion_seq only once settled; blocked has none.
 		"report() {",
 		`  status=$(grep -o '"agent_status":"[a-z]*"' "$out" | head -n 1 | cut -d'"' -f4)`,
-		`  [ -n "$status" ] || fail "agent wait" "$out"`,
+		`  [ -n "$status" ] || fail "agent wait" "$(cat "$out")"`,
 		`  seq=$(grep -o '"completion_seq":[0-9]*' "$out" | head -n 1 | cut -d: -f2)`,
 		`  echo "SETTLED $status ${target} \${seq:--}"`,
 		`  ${read}`,
@@ -153,7 +153,7 @@ export function agentWatchJob(input: AgentWatchInput): WatchJob {
 					`status=$(printf '%s' "$info" | grep -o '"agent_status":"[a-z]*"' | head -n 1 | cut -d'"' -f4)`,
 					'case "$status" in',
 					"  working) wait_agent --until idle --until done --until blocked; report ;;",
-					`  *) echo "IDLE ${name} \${status:-unknown}"; exit 0 ;;`,
+					`  *) echo "${IDLE} ${name} \${status:-unknown}"; exit 0 ;;`,
 					"esac",
 				]),
 	].join("\n");
@@ -169,12 +169,14 @@ const MATCHED_LINE = String.raw`line=$(sed -n 's/.*"result":{"matched_line":"\(\
  * foreground process at all), polled every 2 s. Already at its prompt at start is `IDLE <pane>`;
  * otherwise `DONE <pane>` when the shell is back. keep: after a DONE, waits until the foreground leaves
  * the shell again, then for its return, loops. With `match`: `pane wait-output` (herdr_run's waitOutput
- * semantics) under the watchdog → `MATCH <pane> <line>`; one-shot only (the intent refuses keep + match).
+ * semantics) under the watchdog → `MATCH <pane> <line>`; one-shot only (keep + match is refused here,
+ * and by the intent with the orchestrator's text).
  */
 export function paneWatchJob(input: PaneWatchInput): WatchJob {
-	const { herdr, sleep, lines, untilExit } = base(input, PANE_POLL_MS);
+	if (input.keep && input.match) throw new Error("paneWatchJob: keep with match — wait-output has no cursor, a second wait would re-match the same line (ruling 1)");
+	const { herdr, sleep, lines, untilExit } = base(input);
 	const pane = shellQuote(input.paneId);
-	const read = readLinesStep(herdr, "pane", pane, lines);
+	const read = readLinesStep(herdr, { kind: "pane", target: pane }, lines);
 	const description = `herdr_watch pane ${input.paneId}`;
 	const processInfo = `pane process-info --pane ${pane}`;
 	const head = [
@@ -211,7 +213,7 @@ export function paneWatchJob(input: PaneWatchInput): WatchJob {
 				`  ${MATCHED_LINE}`,
 				`  [ -n "$line" ] || fail "pane wait-output" "sin matched_line"`,
 				// The whole protocol line under the notice budget: the matched line can be long.
-				String.raw`  printf '%s\n' "MATCH ${pane} $line" | LC_ALL=C.UTF-8 cut -c1-${NOTICE_LINE_CHARS}`,
+				String.raw`  printf '%s\n' "${MATCH} ${pane} $line" | LC_ALL=C.UTF-8 cut -c1-${NOTICE_LINE_CHARS}`,
 				`  ${read}`,
 			]
 		: [
@@ -222,14 +224,14 @@ export function paneWatchJob(input: PaneWatchInput): WatchJob {
 							"while :; do",
 							`  while at_shell; do sleep ${sleep}; foreground; done`,
 							`  while sleep ${sleep}; foreground; ! at_shell; do :; done`,
-							`  echo "DONE ${pane}"`,
+							`  echo "${DONE} ${pane}"`,
 							`  ${read}`,
 							"done",
 						]
 					: [
-							`  if at_shell; then echo "IDLE ${pane}"; exit 0; fi`,
+							`  if at_shell; then echo "${IDLE} ${pane}"; exit 0; fi`,
 							`  while sleep ${sleep}; foreground; ! at_shell; do :; done`,
-							`  echo "DONE ${pane}"`,
+							`  echo "${DONE} ${pane}"`,
 							`  ${read}`,
 						]),
 			];

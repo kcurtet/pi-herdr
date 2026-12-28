@@ -96,7 +96,7 @@ function validate(args: WatchJobArgs): { kind: "agent" | "pane"; target: string;
 	return { kind, target, keep, lines, ...(match ? { match } : {}) };
 }
 
-/** Ruling (2): the target must exist now. An agent is found by name or pane_id; a pane by its id (an agent pane is allowed: the predicate is the shell's). */
+/** Ruling (2): the target must exist now. An agent is found by name or pane_id; a pane by its id (an agent pane is allowed: the predicate is the shell's — but never the own pane: its foreground is this pi until the session ends). */
 function resolve(snapshot: SessionSnapshot, plan: ReturnType<typeof validate>, env: Record<string, string | undefined>): { paneId: string; name?: string } {
 	if (plan.kind === "agent") {
 		const agent = snapshot.agents.find((a) => a.name === plan.target) ?? snapshot.agents.find((a) => a.pane_id === plan.target);
@@ -105,6 +105,7 @@ function resolve(snapshot: SessionSnapshot, plan: ReturnType<typeof validate>, e
 		return { paneId: agent.pane_id, ...(agent.name ? { name: agent.name } : {}) };
 	}
 	if (!snapshot.panes.some((p) => p.pane_id === plan.target)) throw HerdrToolsError.validation(`herdr_watch pane "${plan.target}"`, `no existe; paneles: ${describePanes(snapshot)}`);
+	if (plan.target === env.HERDR_PANE_ID) throw HerdrToolsError.validation(`herdr_watch pane "${plan.target}"`, `es tu propio panel (${plan.target}): su foreground es este pi, que no acaba hasta la sesión; vigila a otros paneles`);
 	return { paneId: plan.target };
 }
 
@@ -113,7 +114,7 @@ export async function watchJob({ client, args, seam, opts = {} }: WatchJobComman
 	// Spec §4: without herdr every tool fails with the clear `sin herdr` error — so the target is resolved before pi-monitor is consulted.
 	const { paneId, name } = resolve(await client.snapshot(), plan, opts.env ?? {});
 	if (!seam.hasMonitor) return { text: missingMonitor(plan.kind), description: "", target: plan.kind, paneId, ...(name ? { name } : {}), keep: plan.keep };
-	const job: WatchJob = plan.kind === "agent" ? agentWatchJob({ name: name ?? paneId, paneId, herdrBin: opts.herdrBin ?? "herdr", pollMs: opts.pollMs, lines: plan.lines, keep: plan.keep }) : paneWatchJob({ paneId, herdrBin: opts.herdrBin ?? "herdr", pollMs: opts.pollMs, lines: plan.lines, keep: plan.keep, match: plan.match });
+	const job: WatchJob = plan.kind === "agent" ? agentWatchJob({ name: name ?? paneId, paneId, herdrBin: opts.herdrBin, pollMs: opts.pollMs, lines: plan.lines, keep: plan.keep }) : paneWatchJob({ paneId, herdrBin: opts.herdrBin, pollMs: opts.pollMs, lines: plan.lines, keep: plan.keep, match: plan.match });
 	const started = await seam.startJob(job.monitorArgs);
 	if (started.isError || !started.taskId) throw HerdrToolsError.validation("herdr_watch", `pi-monitor no arrancó el job: ${started.text.trim() || (started.isError ? "isError sin texto" : "sin taskId")}`);
 	const what =
