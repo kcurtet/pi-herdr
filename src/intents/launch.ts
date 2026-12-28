@@ -429,7 +429,9 @@ async function undoMalformedCreate({ client, env, record, cause }: { client: Her
 	const where = `${record.topology} · ${record.name}`;
 	const why = withoutPrefix(cause);
 	env.launches.markUnlocated(record, why);
-	throw HerdrToolsError.validation(`herdr_launch rollback (${where})`, `${why}; ${where} NO cerrado: la respuesta no trajo su id y puede seguir en herdr — sigue siendo de esta sesión; ciérralo con herdr_close`);
+	// m1: a workspace or tab carries the agent's name as its label (herdr_close resolves it); a split pane carries none — closed by hand, by its id.
+	const byHand = record.topology === "pane" ? "ciérralo a mano: herdr_status + herdr_close con force:true por su id" : "ciérralo con herdr_close";
+	throw HerdrToolsError.validation(`herdr_launch rollback (${where})`, `${why}; ${where} NO cerrado: la respuesta no trajo su id y puede seguir en herdr — sigue siendo de esta sesión; ${byHand}`);
 }
 
 export async function rollbackLaunch({ client, env, record, failure, tool = "herdr_launch", repoRoot }: RollbackCommand): Promise<never> {
