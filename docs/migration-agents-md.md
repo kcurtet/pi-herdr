@@ -1,59 +1,68 @@
 # Migration of the external references: `~/.pi/agent/AGENTS.md` and the memory notes
 
-Everything in this file lives **outside the repository**: nothing here was edited. The exact edits are proposed for the orchestrator to apply (ticket #41, spec #32 §12: "fuera del repo: actualizar las referencias al nombre de tools antiguas"). After the rename there are no aliases: a prompt that calls `dispatch`, `dispatch_prompt`, `dispatch_read`, `dispatch_stop`, `dispatch_agents`, `dispatch_watch`, `dispatch_unwatch` or `/dispatch` gets "unknown tool".
+Everything in this file lives **outside the repository**: nothing here was edited. The exact edits are proposed for the orchestrator to apply (ticket NUT-55, release 3.0.0). After 3.0.0 there are no aliases: a prompt that calls `herdr_dispatch`, `herdr_delegate`, `herdr_watch`, `herdr_unwatch`, `/herdr` or `keepOpen` gets «unknown tool» or a validation error.
 
-## 1. `~/.pi/agent/AGENTS.md` — proposed unified diff
+## 1. `~/.pi/agent/AGENTS.md` — proposed edit (the «AGENTS.md draft» of NUT-55)
 
-Two changes: the SDD rule that names the dispatch tool (line 45), and the section "Interactive Terminal" (lines 48–51), which describes a `herdr` shell command and says nothing about the tools. It is replaced by the eleven tools and `/herdr`.
+Two changes: the SDD rule that names the dispatch tool (line 46), and the section «herdr (interactive terminal)» (lines 49–51), which still describes the 1.x tools (`herdr_dispatch`, `herdr_watch` / `herdr_unwatch`, `/herdr`). Apply by hand — the file has 51 lines today and the same 51 after.
 
-To apply it, extract lines 12–27 of the block below (the `---` / `+++` headers through the last `+` line) to a file and run `patch ~/.pi/agent/AGENTS.md < <that file>` — verified: it applies cleanly, `patch --dry-run` exits 0 — or apply it by hand:
+**Line 46 — today:**
 
-```diff
---- /home/kx/.pi/agent/AGENTS.md
-+++ /home/kx/.pi/agent/AGENTS.md
-@@ -42,10 +42,9 @@
- - No code without an approved spec (GitHub issue) and tickets (GitHub issues) with vertical slices.
- - `.allium` contracts in the repo (behavior surface, `allium check`); decisions live in the GitHub issues.
- - Progress ledger in `.sdd/<feature>/progress.md`; rulings and deviations documented there.
--- Review with fresh context (agent dispatched via `dispatch`), no blind self-review. The orchestrator consolidates: merge to main only after a MERGE verdict, with the full suite green on main after every merge.
-+- Review with fresh context (agent dispatched via `herdr_dispatch`), no blind self-review. The orchestrator consolidates: merge to main only after a MERGE verdict, with the full suite green on main after every merge.
- - At the end: verify the full suite, turn leftovers into issues, close the branch with the matching skill.
- 
--## Interactive Terminal
--
--When the `HERDR_ENV` environment variable is present, you can use the `herdr` command to open the CachyOS interactive terminal. This terminal lets you run commands, inspect the system, and perform administrative tasks safely and in a controlled way.
-+## herdr (interactive terminal)
- 
-+When `HERDR_ENV` is present you run inside a pane of herdr and the `herdr-tools` extension lets you operate it with eleven tools — one call per intention, over herdr's socket (no `herdr …` shell commands): `herdr_status` (how every workspace/tab/pane/agent is doing), `herdr_read` (clean output of an agent or pane), `herdr_dispatch` (launch an agent with a task in ONE call; its result arrives later as a `settled`/`blocked`/`gone` event that starts your turn — keep working), `herdr_send` / `herdr_ask` (message another pi agent without waiting / ask it and get its answer), `herdr_watch` / `herdr_unwatch` (events of an agent you did not dispatch), `herdr_open` / `herdr_run` / `herdr_keys` (empty tab, pane or workspace; a command in a pane; key presses), `herdr_close` (what this session created; anything else needs `force: true`). `/herdr` shows and sets the dispatch defaults (`/herdr config <key> <value>`, `/herdr config reset [key]`). A dispatched pi gets the same tools and is told who its orchestrator is, so it can `herdr_ask` you instead of guessing. Contract and limits: the extension's README (`kcurtet/pi-herdr`).
+```
+- Review with fresh context (agent dispatched via `herdr_dispatch`), no blind self-review. The orchestrator consolidates: merge to main only after a MERGE verdict, with the full suite green on main after every merge.
 ```
 
-The file has 51 lines today; the result has 50. The wording of the new section is a proposal: it is global instructions loaded into every session, so it is deliberately one paragraph; the README carries the contract.
+**Line 46 — proposed:**
+
+```
+- Review with fresh context (agent launched via `herdr_agent({ preset: "reviewer", task })`), no blind self-review. The orchestrator consolidates: merge to main only after a MERGE verdict, with the full suite green on main after every merge.
+```
+
+**Lines 49–51 — today:**
+
+```
+## herdr (interactive terminal)
+
+When `HERDR_ENV` is present you run inside a pane of herdr and the `herdr-tools` extension lets you operate it with eleven tools — one call per intention, over herdr's socket (no `herdr …` shell commands): `herdr_status` (how every workspace/tab/pane/agent is doing), `herdr_read` (clean output of an agent or pane), `herdr_dispatch` (launch an agent with a task in ONE call; its result arrives later as a `settled`/`blocked`/`gone` event that starts your turn — keep working), `herdr_send` / `herdr_ask` (message another pi agent without waiting / ask it and get its answer), `herdr_watch` / `herdr_unwatch` (events of an agent you did not dispatch), `herdr_open` / `herdr_run` / `herdr_keys` (empty tab, pane or workspace; a command in a pane; key presses), `herdr_close` (what this session created; anything else needs `force: true`). `/herdr` shows and sets the dispatch defaults (`/herdr config <key> <value>`, `/herdr config reset [key]`). A dispatched pi gets the same tools and is told who its orchestrator is, so it can `herdr_ask` you instead of guessing. Contract and limits: the extension's README (`kcurtet/pi-herdr`).
+```
+
+**Lines 49–51 — proposed:**
+
+```
+## herdr (interactive terminal)
+
+When `HERDR_ENV` is present you run inside a pane of herdr and the `herdr-tools` extension lets you operate it with eleven tools — one call per intention, over herdr's socket (no `herdr …` shell commands): `herdr_status` (how every workspace/tab/pane/agent is doing, locally or on a saved machine with `machine`), `herdr_read` (clean output of an agent or pane), `herdr_agent` (launch an agent by preset — `worker`, `reviewer`, `orchestrator`, `master`, `scratch` — with a task in ONE call; its settle arrives by itself as a `SETTLED`/`BLOCKED`/`GONE`/`TIMEOUT` message that starts your turn — keep working), `herdr_launch` (the same without a preset, with the child's pi flags, `timeout` and `close`), `herdr_send` / `herdr_ask` (message another pi agent without waiting / ask it and get its answer), `herdr_open` / `herdr_run` / `herdr_keys` / `herdr_layout` (empty tab, pane or workspace; a command in a pane; key presses; move, swap, resize, zoom, split, rename, focus), `herdr_close` (what this session created; anything else needs `force: true`). Launch builders from the repository's main checkout with the worktree on — `herdr_agent({ preset: "worker" })` does it by default: herdr creates the worktree and the agent appears as a workspace nested under yours; never create worktrees by hand (a `cwd` that is already a worktree is refused). A launched pi gets the same tools and is told who its orchestrator is, so it can `herdr_ask` you instead of guessing. Contract and limits: the extension's README (`kcurtet/pi-herdr`).
+```
+
+The wording is a proposal: it is global instructions loaded into every session, so it stays one paragraph; the README carries the contract. Kevin's rule of NUT-148 is the sentence «Launch builders from the repository's main checkout with the worktree on … never create worktrees by hand».
 
 ## 2. Other residual references found by grep (outside the repo)
 
-Search run on 2026-12-26 from `#41` (read-only): `grep -rn 'dispatch_prompt\|dispatch_read\|dispatch_stop\|dispatch_agents\|dispatch_watch\|dispatch_unwatch\|/dispatch\|\bdispatch\b\|pi-dispatch'` over `~/.pi/agent` and `~/.agents`, without `sessions/`, `install/`, `git/` (the installed package itself), `npm/` and the memory backups. The bare `dispatch` is also the ordinary noun ("un dispatch", "sub-dispatch") in Spanish and English notes, so its hits are read by hand: excluding the new `herdr_*` names and the archives (`archive-pi-memory/`), the only hits that **name the tool** are `AGENTS.md:45` (the hunk above) and `USER.md:369` (first row below).
+Search run on 2026-12-28 (read-only): `grep -rn -E 'herdr_dispatch|herdr_delegate|herdr_watch|herdr_unwatch|/herdr\b|pi-dispatch|keepOpen' --include='*.md'` over `~/.pi/agent`, without `sessions/`, `install/`, `git/`, `npm/`, `archive-pi-memory/`, the `.retired-*` / `.recovery-*` backups and `herdr-tools/briefs/`. The bare `dispatch` is also the ordinary noun in Spanish and English notes, so it was left out of the pattern; the `dispatch_*` names of pi-dispatch are history (USER.md:1011 already says so).
 
-### Active instructions (a name that no longer exists after the update)
+### Active instructions (a name that no longer exists after 3.0.0)
 
 | File:line | Today | Proposed |
 |---|---|---|
-| `~/.pi/agent/pi-hermes-memory/USER.md:369` | `… pi-herdr (la extensión que implementa `dispatch`, ~/dev/pi-herdr) …` — a description in the present tense, loaded into every session | **Active reference**: rewrite in the same step as `AGENTS.md` (it names the tool that no longer exists after the update) — `pi-herdr (la extensión que implementa las tools `herdr_*`, ~/dev/pi-herdr)` |
-| `~/.pi/agent/projects-memory/nyx/skills/nyx-sdd-pipeline/SKILL.md:17` | `6. Ronda de arreglo única con el implementador vivo (dispatch_prompt): …` | `(herdr_send)` — a second round to a live dispatch is `herdr_send`; with `interrupt: true` it also aborts the tool call in course |
-| `~/.pi/agent/projects-memory/nyx/MEMORY.md:63` | `Regla de Kevin: MAX 1 agente en vuelo, cerrar siempre con dispatch_stop tras settle (ya en failure memory).` | append, do not rewrite: "2026-12-26: `dispatch_stop` → `herdr_close`; sin `keepOpen` el despacho se cierra solo al asentar" |
-| `~/.pi/agent/projects-memory/nyx/MEMORY.md:69` | `Regla estricta: MÁXIMO 1 agente en vuelo, dispatch_stop al settle.` | idem |
-| `~/.pi/agent/pi-hermes-memory/USER.md:421` and `:561` (same note twice) | `… cancelar los agentes en Z.ai (dispatch_stop), relanzar en openai-codex …` — also says `kind: codex` falls with pi-dispatch's validation → `kind: pi` + `model:` | append: "`dispatch_stop` → `herdr_close`"; and re-check whether `kind: codex` is now accepted by `herdr_dispatch` (any non-pi kind is; without pi flags) |
-| `~/.pi/agent/pi-hermes-memory/USER.md:929` and `:979` (same note twice) | `… reutilizar el agente vivo con dispatch_prompt (conserva contexto) en vez de crear delegates` | append: "`dispatch_prompt` → `herdr_send` (el agente vivo es un despacho `keepOpen`)" |
+| `~/.pi/agent/AGENTS.md:46` | `agent dispatched via \`herdr_dispatch\`` | section 1 above |
+| `~/.pi/agent/AGENTS.md:51` | the 1.x section (`herdr_dispatch`, `herdr_watch` / `herdr_unwatch`, `/herdr`) | section 1 above |
+| `~/.pi/agent/pi-hermes-memory/USER.md:57` | «Delegación de reviews/checks/builder-checks: usar `herdr_dispatch` (agente visible en pane) por defecto, no `pi -p` vía monitor» — a preference loaded into every session | append: «2026-12-28: `herdr_dispatch` → `herdr_agent({ preset: "reviewer" | "worker", task })`; el settle llega solo (SETTLED)» |
 
-### Historical notes (lessons about the old extension — history, not instructions)
+### Kevin's v2 decisions that 3.0.0 superseded (history — append, do not rewrite)
 
-They describe behaviour of `pi-dispatch` that the rewrite changed (steering swallowed by the `esc`, `dispatch_agents` returning every historical record, `agent_not_idle` on a working agent…). Rewriting them would falsify the log; the suggestion is one note at the top of each file saying that everything before 2026-12-26 about `dispatch*` refers to `pi-dispatch` and that the current contract is the extension's README.
+These notes record decisions for the 2.0 draft that v3 replaced (#91–#94). Rewriting them would falsify the log; the suggestion is one line appended to each, or one note at the top of USER.md saying that everything dated 2026-12-27 about `herdr_delegate` / `keepOpen` refers to the 2.0 draft and that 3.0.0 is `herdr_launch` / `herdr_agent` with the watcher.
 
-- `~/.pi/agent/pi-hermes-memory/failures.md` — 67 lines: `dispatch_prompt` ×32, `dispatch_stop` ×18, `dispatch_read` ×14, `dispatch_agents` ×3.
-- `~/.pi/agent/projects-memory/pi-monitor/MEMORY.md:33` — `(5) git worktree remove may be needed after dispatch_stop if the worktree survives`.
-- `~/.pi/agent/projects-memory/nutux-labs/MEMORY.md:47` — `… despierta al experto que tenga correo (dispatch_prompt)`.
-- `~/.pi/agent/projects-memory/pi-herdr/MEMORY.md:13` — describes the OLD code of main (`pi-dispatch` 0.1.0) on purpose ("referencia tras decidir borrar el local").
-- `~/.pi/agent/pi-hermes-memory/.USER.md.retired-*` / `.recovery-*` (≈45 files) — backups of the memory extension; leave them.
+| File:line | What it says | What 3.0.0 does |
+|---|---|---|
+| `USER.md:1077`, `:1081`, `:1093` | `herdr_delegate` is a BATCH — `tasks: [{ task \| taskRef, …overrides }]` with top-level defaults and per-item overrides | `herdr_delegate` is gone (#94): one `herdr_launch` or `herdr_agent` per agent; the settle of each arrives by itself (the extension's watcher) — nothing to batch |
+| `USER.md:1229`, `:1241` | a `progress` option for `herdr_delegate` — a pulse for the orchestrator | not built; with the watcher every settle, `BLOCKED`, `GONE` and `TIMEOUT` is a message, and `herdr_status({ scope })` / `herdr_read` are the pulse on demand |
+| `USER.md:1181`, `:1201`, `:1225` | `keepOpen` to keep an agent for another round | `keepOpen` is gone: `close: false` is the default (the agent stays; `herdr_send` / `herdr_ask` for another round, `herdr_close` when done); `close: true` closes on a clean settle |
+| `USER.md:1011` | «Correspondencia de nombres tras herdr-tools v1 (2026-12-27): la extensión pi-dispatch dejó de existir…» | append: «2026-12-28, 3.0.0: `herdr_dispatch` → `herdr_launch` / `herdr_agent`; `herdr_watch` / `herdr_unwatch` / `herdr_delegate` → nada (el watcher de la extensión); `/herdr` y `herdr-tools.json` → los presets» |
+
+### Not re-checked in this pass
+
+The notes of `~/.pi/agent/projects-memory/nyx/` (`MEMORY.md:63`, `:69`, `skills/nyx-sdd-pipeline/SKILL.md:17`) named `dispatch_stop` / `dispatch_prompt` on 2026-12-26 and were listed in the 1.0.0 migration; whether they were updated then was not verified today — a `grep -rn 'dispatch_stop\|dispatch_prompt' ~/.pi/agent/projects-memory` answers it.
 
 ### In the repository
 
-After this ticket the only remaining occurrences are the legacy-config migration in `src/config.ts` (`LEGACY_CONFIG_FILENAME`, `pi-dispatch.json`) and the tests of that migration (`tests/config.test.ts`, `tests/piargs-dispatch.test.ts`), which have to name the file they migrate. The README mentions the old names only in its migration section.
+After 3.0.0 the old names appear in the README only inside «Migration from 1.x», and in the CHANGELOG only in the sections that record their removal.

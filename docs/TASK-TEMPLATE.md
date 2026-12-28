@@ -1,8 +1,8 @@
-# Plantilla de encargo (`task` de `herdr_dispatch`)
+# Plantilla de encargo (`task` de `herdr_launch` y `herdr_agent`)
 
 El `task` es lo **único** que el agente ve. Todo encargo que tarde >30 min o toque artefactos publicados sigue esta estructura. Cada sección existe por una falla real (autopsia del pipeline de clips, 17-dic-2026, repo `clipping`): 3 rondas de re-render por un encargo que no fijaba el formato y citaba un precedente sin mirarlo.
 
-**Cómo usarla:** rellena el fichero (p.ej. `tasks/<encargo>.md`) y despáchalo con `herdr_dispatch({ taskRef: <path> })`; lo específico de esta tirada va en `task` como «notas de esta vez». Las secciones marcadas ★ son las que, si faltan, producen rondas extra.
+**Cómo usarla:** rellena el fichero (p.ej. `tasks/<encargo>.md`) y lánzalo con `herdr_launch({ taskRef: <path> })` o `herdr_agent({ preset: "worker", taskRef: <path> })`; lo específico de esta tirada va en `task` como «notas de esta vez». Las secciones marcadas ★ son las que, si faltan, producen rondas extra.
 
 ---
 
@@ -20,7 +20,7 @@ El `task` es lo **único** que el agente ve. Todo encargo que tarde >30 min o to
 
 **Formato de salida** — Fichero(s) y dónde, tabla, frames, informe: qué debe existir al terminar y cómo lo lees tú.
 
-**★ Time-box** — «Entrega en X min con lo que tengas, sin más análisis». Si se agota: para y reporta estado.
+**★ Time-box** — «Entrega en X min con lo que tengas, sin más análisis». Si se agota: para y reporta estado. Ponlo también como `timeout` del lanzamiento (`"45m"`): al agotarse te llega un aviso `TIMEOUT`, nada se cierra.
 
 **Reglas duras** — Qué no tocar (publicados, backups, credenciales, ficheros ajenos), qué no decidir solo.
 
@@ -45,15 +45,15 @@ Reglas duras — No tocar publicados/*.mp4. Backups -oldsubs.mp4 antes de re-ren
 Decisión no prevista — Parar y reportar con opciones; no decidir formato ni subs por tu cuenta.
 ```
 
-## Después de despachar (para el orquestador)
+## Después de lanzar (para el orquestador)
 
-- El resultado LLEGA SOLO: un aviso `[<name>] settled (idle|done)` con su salida limpia dispara tu turno; sin `keepOpen` el agente ya está cerrado. No hace falta preguntar «cómo vas».
+- El resultado LLEGA SOLO: el watcher de la extensión te avisa con `SETTLED <idle|done> <nombre> <panel>` y sus últimas líneas, y ese aviso arranca tu turno; con `close: true` el agente ya está cerrado. No hace falta preguntar «cómo vas».
 - `herdr_status` (árbol y estado de todos) y `herdr_read` (salida limpia de uno) para mirar sin esperar.
-- `herdr_send` para otra ronda a un despacho `keepOpen` (cada ronda trae otro `settled`); `herdr_ask` cuando necesitas su respuesta.
-- `herdr_close` para cerrar antes de tiempo (un `blocked`, un `keepOpen` que ya no quieres).
-- Un hijo pi lleva estas mismas tools y recibe el trailer `[herdr] Orquestador: …`: su «decisión no prevista» puede llegar como un `herdr_ask` a ti.
+- `herdr_send` para otra ronda a un agente lanzado (cada ronda trae otro `SETTLED`); `herdr_ask` cuando necesitas su respuesta.
+- `herdr_close` para cerrar antes de tiempo (un `blocked`, un agente que ya no quieres): un lanzamiento con worktree solo se borra si el checkout está limpio y la rama está en su base (D7).
+- Un hijo pi lleva estas mismas tools (salvo `extensions: true`) y recibe el trailer `[herdr] Orquestador: …`: su «decisión no prevista» puede llegar como un `herdr_ask` a ti.
 
-## Checklist antes de despachar (para el orquestador)
+## Checklist antes de lanzar (para el orquestador)
 
 - [ ] ¿Objetivo en una frase? ¿Fuente de verdad con path? ¿Inspección previa?
 - [ ] ¿Criterio de éxito **verificable** (comando/artefacto + esperado)?
