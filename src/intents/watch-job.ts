@@ -96,7 +96,7 @@ function validate(args: WatchJobArgs): { kind: "agent" | "pane"; target: string;
 	return { kind, target, keep, lines, ...(match ? { match } : {}) };
 }
 
-/** Ruling (2): the target must exist now. An agent is found by name or pane_id; a pane by its id (an agent pane is allowed: the predicate is the shell's). */
+/** Ruling (2): the target must exist now. An agent is found by name or pane_id; a pane by its id (an agent pane is allowed: the predicate is the shell's — but never the own pane: its foreground is this pi until the session ends). */
 function resolve(snapshot: SessionSnapshot, plan: ReturnType<typeof validate>, env: Record<string, string | undefined>): { paneId: string; name?: string } {
 	if (plan.kind === "agent") {
 		const agent = snapshot.agents.find((a) => a.name === plan.target) ?? snapshot.agents.find((a) => a.pane_id === plan.target);
@@ -105,6 +105,7 @@ function resolve(snapshot: SessionSnapshot, plan: ReturnType<typeof validate>, e
 		return { paneId: agent.pane_id, ...(agent.name ? { name: agent.name } : {}) };
 	}
 	if (!snapshot.panes.some((p) => p.pane_id === plan.target)) throw HerdrToolsError.validation(`herdr_watch pane "${plan.target}"`, `no existe; paneles: ${describePanes(snapshot)}`);
+	if (plan.target === env.HERDR_PANE_ID) throw HerdrToolsError.validation(`herdr_watch pane "${plan.target}"`, `es tu propio panel (${plan.target}): su foreground es este pi, que no acaba hasta la sesión; vigila a otros paneles`);
 	return { paneId: plan.target };
 }
 

@@ -159,6 +159,16 @@ describe("herdr_watch v2 through the tool (#62)", () => {
 		expect(m.calls).toEqual([]);
 	});
 
+	it("your own pane is refused as a pane too (with or without match): its foreground is this pi, busy until the session ends — nothing starts", async () => {
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake);
+		await f.emit("session_start");
+		const m = monitorCtx();
+		await expect(f.tools.get("herdr_watch")!.execute("c1", { pane: "w1:p1" }, undefined, undefined, m.ctx)).rejects.toThrow('herdr-tools: herdr_watch pane "w1:p1" — es tu propio panel (w1:p1): su foreground es este pi');
+		await expect(f.tools.get("herdr_watch")!.execute("c2", { pane: "w1:p1", match: "FIN" }, undefined, undefined, m.ctx)).rejects.toThrow('herdr-tools: herdr_watch pane "w1:p1" — es tu propio panel (w1:p1)');
+		expect(m.calls).toEqual([]);
+	});
+
 	it("exactly one target per call", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
