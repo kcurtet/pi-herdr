@@ -152,21 +152,6 @@ export async function closeTopology(
 	return client.closeWorkspace(target.targetId);
 }
 
-/** What the cleanup rule (D2, NUT-151) reads of a workspace: whether it is still empty. */
-export interface WorkspaceSummary {
-	id: string;
-	tabCount: number;
-}
-
-/** `workspace.get` (NUT-151): the workspace's tab count — the cleanup closes a workspace only while it is still empty. */
-export async function getWorkspace(transport: Transport, workspaceId: string): Promise<WorkspaceSummary> {
-	const result: unknown = await transport.request("workspace.get", { workspace_id: workspaceId });
-	if (!isRecord(result) || result.type !== "workspace_info" || !isRecord(result.workspace) || typeof result.workspace.tab_count !== "number") {
-		throw HerdrToolsError.validation("herdr workspace.get", `respuesta malformada (esperado workspace_info.workspace.tab_count): ${peek(result)}`);
-	}
-	return { id: requiredString(result.workspace, "workspace_id", "workspace.get"), tabCount: result.workspace.tab_count };
-}
-
 /** herdr's codes when the tab / pane / workspace to close is already gone (closed by hand, herdr restarted). */
 export const TARGET_NOT_FOUND: ReadonlySet<string> = new Set(["pane_not_found", "tab_not_found", "workspace_not_found"]);
 

@@ -168,7 +168,7 @@ export function sampleSnapshot(): SessionSnapshot {
 		],
 		panes: [
 			pane("w1:p1", "w1", "w1:t1", "/home/kx/dev/pi-herdr", "pi", "working", true),
-			pane("w1:p2", "w1", "w1:t1", "/home/kx/dev/pi-herdr", null, "idle", false),
+			pane("w1:p2", "w1", "w1:t1", "/home/kx/dev/pi-herdr", null, "unknown", false),
 			pane("w2:p1", "w2", "w2:t1", "/home/kx/dev/nyx", "pi", "idle", false),
 			pane("w2:p2", "w2", "w2:t1", "/home/kx/dev/nyx", "claude", "done", false),
 		],
@@ -349,7 +349,6 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			["tab.close", (req) => closeTab(String(req.params.tab_id))],
 			["pane.close", (req) => closePane(String(req.params.pane_id))],
 			["workspace.close", (req) => closeWorkspace(String(req.params.workspace_id))],
-			["workspace.get", (req) => workspaceInfo(String(req.params.workspace_id))], // NUT-151: the cleanup rule's read
 			["agent.start", (req) => startAgent(req.params)],
 			["agent.prompt", (req) => promptAgent(req.params)],
 			["agent.wait", (req) => waitAgent(req)],
@@ -376,7 +375,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		const tabId = nextId(`${workspaceId}:t`, state.snapshot.tabs.map((t) => t.tab_id));
 		const paneId = nextId(`${workspaceId}:p`, state.snapshot.panes.map((p) => p.pane_id));
 		const tab: TabInfo = { tab_id: tabId, workspace_id: workspaceId, number: state.snapshot.tabs.length + 1, label: String(params.label ?? ""), focused: false, pane_count: 1, agent_status: "idle" };
-		const newPane = pane(paneId, workspaceId, tabId, String(params.cwd ?? null), null, "idle", false);
+		const newPane = pane(paneId, workspaceId, tabId, String(params.cwd ?? null), null, "unknown", false);
 		newPane.revision = 0;
 		state.snapshot.tabs.push(tab);
 		state.snapshot.panes.push(newPane);
@@ -391,7 +390,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		const target = state.snapshot.panes.find((p) => p.pane_id === String(params.target_pane_id));
 		if (!target) return { error: { code: "pane_not_found", message: `pane ${String(params.target_pane_id)} not found` } };
 		const paneId = nextId(`${target.workspace_id}:p`, state.snapshot.panes.map((p) => p.pane_id));
-		const newPane = pane(paneId, target.workspace_id, target.tab_id, String(params.cwd ?? null), null, "idle", false);
+		const newPane = pane(paneId, target.workspace_id, target.tab_id, String(params.cwd ?? null), null, "unknown", false);
 		newPane.revision = 0;
 		state.snapshot.panes.push(newPane);
 		const tab = state.snapshot.tabs.find((t) => t.tab_id === target.tab_id);
@@ -417,7 +416,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			agent_status: "idle",
 		};
 		const tab: TabInfo = { tab_id: tabId, workspace_id: workspaceId, number: 1, label: String(params.label ?? ""), focused: false, pane_count: 1, agent_status: "idle" };
-		const newPane = pane(paneId, workspaceId, tabId, String(params.cwd ?? null), null, "idle", false);
+		const newPane = pane(paneId, workspaceId, tabId, String(params.cwd ?? null), null, "unknown", false);
 		newPane.revision = 0;
 		state.snapshot.workspaces.push(ws);
 		state.snapshot.tabs.push(tab);
@@ -541,13 +540,6 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		state.snapshot.workspaces = state.snapshot.workspaces.filter((w) => w.workspace_id !== workspaceId);
 		push("workspace_closed", { type: "workspace_closed", workspace_id: workspaceId, workspace: null });
 		return { result: { type: "ok" } };
-	}
-
-	/** `workspace.get` (shape verified live, NUT-151): the workspace as the snapshot has it, or `workspace_not_found`. */
-	function workspaceInfo(workspaceId: string): FakeReply {
-		const ws = state.snapshot.workspaces.find((w) => w.workspace_id === workspaceId);
-		if (!ws) return { error: { code: "workspace_not_found", message: `workspace ${workspaceId} not found` } };
-		return { result: { type: "workspace_info", workspace: ws } };
 	}
 
 	// ---- agents ----

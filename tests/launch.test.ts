@@ -856,14 +856,51 @@ describe("herdr_launch: worktree by default (#59)", () => {
 		expect(r.launches.live()).toEqual([]);
 	});
 
-	it("`workspace.get` refused → the repository's workspace stays, the error says why, no workspace.close (NUT-151)", async () => {
+	it("the snapshot is refused at the undo → the repository's workspace stays, the error says why, no workspace.close (NUT-151)", async () => {
 		fake = await startFakeHerdr(REPO_WS_OPENED);
 		const r = worktreeRig(fake);
-		fake.failOnce("workspace.get", { code: "internal_error", message: "boom" });
+		// The fourth snapshot is the undo's: the launch's, the one after the creation, the setup's (herdr_run), then this one.
+		let snapshots = 0;
+		fake.after("session.snapshot", () => (++snapshots === 4 ? { error: { code: "internal_error", message: "boom" } } : undefined));
 		void scriptSetupInCreatedPane(fake, "FAIL", "__HERDR_SETUP_FAIL__");
 		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo }));
-		expect(err?.message.replace(/^herdr-tools: /, "")).toMatch(/^herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_launch setup "npm ci" — falló[\s\S]*; worktree responde-solo eliminado \(rama responde-solo eliminada\); workspace (\S+) \(la del repo\) conservada — herdr workspace\.get: internal_error — boom, workspace \1 · responde-solo cerrado$/);
+		expect(err?.message.replace(/^herdr-tools: /, "")).toMatch(/^herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_launch setup "npm ci" — falló[\s\S]*; worktree responde-solo eliminado \(rama responde-solo eliminada\); workspace (\S+) \(la del repo\) conservada — herdr session\.snapshot: internal_error — boom, workspace \1 · responde-solo cerrado$/);
 		expect(methods(fake)).not.toContain("workspace.close");
+	});
+
+	// M2: the fresh workspace counts only when it is labelled like the repository — on both paths.
+	const relabelTheFreshWorkspace = (server: FakeHerdr, onCall: number, repoName: string): void => {
+		let snapshots = 0;
+		server.after("session.snapshot", (_req, reply) => {
+			if (++snapshots !== onCall) return;
+			const result = reply.result as { snapshot: import("../src/herdr-types.ts").SessionSnapshot };
+			const snapshot = { ...result.snapshot, workspaces: result.snapshot.workspaces.map((w) => (w.label === repoName ? { ...w, label: "other" } : w)) };
+			return { result: { ...result, snapshot } };
+		});
+	};
+
+	it("a fresh workspace under another label is not the repository's → nothing on the record, nothing is ever closed (NUT-151)", async () => {
+		fake = await startFakeHerdr(REPO_WS_OPENED);
+		const r = worktreeRig(fake);
+		relabelTheFreshWorkspace(fake, 2, basename(r.repo));
+		void scriptSetupInCreatedPane(fake, "OK");
+		await r.run({ task: "responde solo OK", cwd: r.repo });
+		expect(r.launches.live()).toHaveLength(1);
+		expect(r.launches.live()[0].repoWorkspaceId).toBeUndefined();
+		expect(methods(fake)).not.toContain("workspace.close");
+		expect((await r.client.snapshot()).workspaces.map((w) => w.label)).toContain(basename(r.repo)); // it stays, under its real label
+	});
+
+	it("`worktree.create` fails and the fresh workspace is under another label → herdr's error as it came, that workspace stays (NUT-151)", async () => {
+		fake = await startFakeHerdr(REPO_WS_OPENED);
+		const r = worktreeRig(fake);
+		fake.failWorktreeCreate("worktree_create_failed", "git died");
+		relabelTheFreshWorkspace(fake, 2, basename(r.repo));
+		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo }));
+		expect(err?.message).toMatch(/^herdr-tools: herdr worktree\.create: worktree_create_failed — git died$/);
+		expect(methods(fake)).not.toContain("workspace.close");
+		expect(r.launches.live()).toEqual([]);
+		expect((await r.client.snapshot()).workspaces.map((w) => w.label)).toContain(basename(r.repo)); // it stays, under its real label
 	});
 
 	it("`worktree.create` fails after herdr opened the repository's workspace → the undo closes it (bare) and the error says so; nothing else was created (NUT-151)", async () => {

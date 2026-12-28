@@ -226,19 +226,20 @@ async function closeOwn(client: HerdrClient, owned: OwnedRegistry, rec: OwnedRec
 
 /** What a close needs to judge and remove a worktree launch (D7): herdr and git. */
 export interface CloseDeps {
-	client: Pick<HerdrClient, "closeTab" | "closePane" | "closeWorkspace" | "removeWorktree" | "getWorkspace" | "snapshot">;
+	client: Pick<HerdrClient, "closeTab" | "closePane" | "closeWorkspace" | "removeWorktree" | "snapshot">;
 	git: Git;
 }
 
 /** What the cleanup rule of the repo workspace needs of herdr (D2, NUT-151). */
-export type EmptyWorkspaceClient = Pick<HerdrClient, "getWorkspace" | "snapshot" | "closeWorkspace">;
+export type EmptyWorkspaceClient = Pick<HerdrClient, "snapshot" | "closeWorkspace">;
 
 /**
- * A bare pane (verified live, herdr 0.9.5): no agent kind, status `unknown` (the fake's bare panes say `idle`).
- * Anything else in a pane — an agent kind (live or exited), `working` (something runs), a field missing — is not bare.
+ * A bare pane (verified live, herdr 0.9.5; the fake says the same): no agent kind and status `unknown` — a shell
+ * nobody typed into. Anything else is not bare: an agent kind (live or exited), `idle`/`done` (a pane that had, or
+ * waits for, an agent), `working` (something runs), a field missing (unknown shape).
  */
 function bare(p: PaneInfo): boolean {
-	return (p.agent ?? null) === null && (p.agent_status === "unknown" || p.agent_status === "idle");
+	return (p.agent ?? null) === null && p.agent_status === "unknown";
 }
 
 /** Why the workspace stays, or "" when nothing lives in it (only bare panes, no agent). */
@@ -250,6 +251,8 @@ function livesIn(snapshot: SessionSnapshot, workspaceId: string): string {
 	if (withAgent.length > 0) return `un panel con agente (${withAgent.map((p) => p.pane_id).join(", ")})`;
 	const running = panes.find((p) => p.agent_status === "working");
 	if (running) return `un panel con algo en marcha (${running.pane_id})`;
+	const waiting = panes.find((p) => !bare(p) && (p.agent_status === "idle" || p.agent_status === "done"));
+	if (waiting) return `un panel que espera o perdió su agente (${waiting.pane_id}, ${waiting.agent_status})`;
 	const odd = panes.find((p) => !bare(p));
 	if (odd) return `un panel sin forma conocida (${odd.pane_id})`;
 	return "";
@@ -257,27 +260,20 @@ function livesIn(snapshot: SessionSnapshot, workspaceId: string): string {
 
 /**
  * D2 (NUT-151): at cleanup the workspace herdr opened for the repository is closed **only if nothing lives in it** —
- * no agent, only bare panes (read from the snapshot: `workspace.get` carries counts and `agent_status`, never the
- * panes — verified live). One with an agent, something running or a pane of unknown shape stays, and the line says
- * why; a refused `workspace.get` (other than the workspace being gone, the live server's normal answer after a
- * removal) or a refused snapshot keeps it too, said. A failed `workspace.close` is a note, never a failure of the
- * cleanup. Never throws; "" when there is nothing to say.
+ * no agent, only bare panes — judged on the snapshot (the one read that lists panes; verified live: `workspace.get`
+ * carries counts only). One with an agent, something running or a pane of unknown shape stays, and the line says why;
+ * a refused snapshot keeps it too, said. A workspace the snapshot no longer lists is gone already (closed by hand):
+ * nothing to decide, nothing said. A failed `workspace.close` is a note, never a failure of the cleanup. Never
+ * throws; "" when there is nothing to say.
  */
 export async function closeEmptyWorkspace(client: EmptyWorkspaceClient, workspaceId: string): Promise<string> {
 	const kept = (why: string): string => `; workspace ${workspaceId} (la del repo) conservada — ${why}`;
-	try {
-		await client.getWorkspace(workspaceId);
-	} catch (err) {
-		if (err instanceof HerdrMethodError && err.code === "workspace_not_found") return "";
-		return kept(withoutPrefix(err));
-	}
 	let snapshot: SessionSnapshot;
 	try {
 		snapshot = await client.snapshot();
 	} catch (err) {
 		return kept(withoutPrefix(err));
 	}
-	// Gone between the two reads (closed by hand): nothing left to decide.
 	if (!snapshot.workspaces.some((w) => w.workspace_id === workspaceId)) return "";
 	const why = livesIn(snapshot, workspaceId);
 	if (why !== "") return kept(why);
@@ -352,7 +348,7 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: { dep
 		const branchNote = deleted.deleted ? `rama ${branch} eliminada` : `rama ${branch} conservada: ${deleted.reason}`;
 		// D2 (NUT-151): the workspace herdr opened for the repository, if any — only while nothing lives in it (a note either way; never fails the close).
 		const emptied = rec.repoWorkspaceId !== undefined ? await closeEmptyWorkspace(client, rec.repoWorkspaceId) : "";
-		return gone ? `workspace ${gone} ya no existía (el checkout puede seguir: git worktree remove --force ${rec.cwd}); ${branchNote}; ${rec.name} cerrado (${where})` : `worktree ${rec.name} eliminado (${branchNote})${emptied}; ${rec.name} cerrado (${where})`;
+		return gone ? `workspace ${gone} ya no existía (el checkout puede seguir: git worktree remove --force ${rec.cwd}); ${branchNote}${emptied}; ${rec.name} cerrado (${where})` : `worktree ${rec.name} eliminado (${branchNote})${emptied}; ${rec.name} cerrado (${where})`;
 	} catch (err) {
 		return `${rec.name} NO cerrado — ${withoutPrefix(err)}; sigue siendo de esta sesión; si persiste: ${byHand}`;
 	}

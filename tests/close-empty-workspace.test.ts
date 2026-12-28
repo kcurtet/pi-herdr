@@ -1,13 +1,14 @@
 // NUT-151 (D2): at cleanup the workspace herdr opened for the REPOSITORY is closed only if nothing lives in it — no
-// agent, only bare panes; one with an agent, something running or a pane of unknown shape stays and the line says why,
-// a refused `workspace.get` / snapshot keeps it, a failed `workspace.close` is a note, never a failure of the close.
-// The worktree's own workspace is never the target. The rollback's pair lives in launch.test.ts.
+// agent, only bare panes (judged on the snapshot); one with an agent, something running or a pane of unknown shape
+// stays and the line says why, a refused snapshot keeps it, a failed `workspace.close` is a note, never a failure of
+// the close. The worktree's own workspace is never the target. The rollback's pair lives in launch.test.ts.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
+import { HerdrMethodError } from "../src/errors.ts";
 import { gitRunner } from "../src/git.ts";
 import { closeWorktree, type CloseDeps } from "../src/intents/close.ts";
 import { LaunchRegistry } from "../src/session/launches.ts";
@@ -38,26 +39,25 @@ function repo(): string {
 	return dir;
 }
 
-/** The worktree's removal goes through without closing anything; everything else is the real client on the fake. */
-function herdr(server: FakeHerdr, path: string): { client: CloseDeps["client"]; c: HerdrClient } {
+/** Everything on the real client over the fake; `worktree.remove` goes through without closing anything unless `remove` says otherwise. */
+function herdr(server: FakeHerdr, path: string, remove?: CloseDeps["client"]["removeWorktree"]): { client: CloseDeps["client"]; c: HerdrClient } {
 	const c = createClient({ env: { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath } });
 	const client: CloseDeps["client"] = {
 		closeTab: (id) => c.closeTab(id),
 		closePane: (id) => c.closePane(id),
 		closeWorkspace: (id) => c.closeWorkspace(id),
-		removeWorktree: async (workspaceId) => ({ workspaceId, path, forced: false }),
-		getWorkspace: (id) => c.getWorkspace(id),
+		removeWorktree: remove ?? (async (workspaceId) => ({ workspaceId, path, forced: false })),
 		snapshot: () => c.snapshot(),
 	};
 	return { client, c };
 }
 
-/** A launched worktree (`wk` at `path`) whose record knows the repo workspace `repoWorkspaceId`; its own workspace is `w9` (never a target). */
-function launched(path: string, repoWorkspaceId: string | undefined): { launches: LaunchRegistry; rec: ReturnType<LaunchRegistry["add"]> } {
+/** A launched worktree (`wk` at `path`, its workspace `wtWs`) whose record knows the repo workspace `repoWorkspaceId` when given. */
+function launched(path: string, repoWorkspaceId: string | undefined, wtWs = "w9"): { launches: LaunchRegistry; rec: ReturnType<LaunchRegistry["add"]> } {
 	const launches = new LaunchRegistry();
 	const rec = launches.add({ name: "wk", topology: "workspace", cwd: path, branch: "wk", base: "main", mainCheckout: repo(), createdAt: 0 });
-	rec.targetId = "w9";
-	rec.workspaceId = "w9";
+	rec.targetId = wtWs;
+	rec.workspaceId = wtWs;
 	if (repoWorkspaceId !== undefined) rec.repoWorkspaceId = repoWorkspaceId;
 	return { launches, rec };
 }
@@ -86,6 +86,20 @@ describe("herdr_close of a worktree launch: the repo workspace closes only if no
 		expect(rec.status).toBe("closed");
 	});
 
+	it("the worktree's workspace is already gone (herdr answers workspace_not_found) → the repo workspace is still judged and closed, and that line says so too", async () => {
+		fake = await startFakeHerdr();
+		const path = "/nowhere/wk";
+		const repoWs = await repoWorkspaceIn(fake);
+		const { client } = herdr(fake, path, async () => {
+			throw new HerdrMethodError("worktree.remove", "workspace_not_found", "workspace w9 not found");
+		});
+		const { launches, rec } = launched(path, repoWs);
+
+		expect(await closeWorktree({ deps: { client, git: gitReal }, launches, rec })).toBe(`workspace w9 ya no existía (el checkout puede seguir: git worktree remove --force ${path}); rama wk eliminada; workspace ${repoWs} (la del repo) cerrada${TAIL}`);
+		expect(closed(fake)).toEqual([repoWs]);
+		expect(rec.status).toBe("closed");
+	});
+
 	it("an agent lives there → it stays, the line names it, nothing is closed", async () => {
 		fake = await startFakeHerdr();
 		const path = "/nowhere/wk";
@@ -99,20 +113,25 @@ describe("herdr_close of a worktree launch: the repo workspace closes only if no
 		expect(rec.status).toBe("closed");
 	});
 
-	it("something runs in a bare pane → it stays, said", async () => {
+	it("a pane that is not bare (an idle shell after its agent, or something running) → it stays, said", async () => {
 		fake = await startFakeHerdr();
 		const path = "/nowhere/wk";
 		const repoWs = await repoWorkspaceIn(fake);
 		const { client, c } = herdr(fake, path);
 		const snap = await c.snapshot();
+		// The live server's "not bare" shapes: `working` is something running; `idle` without an agent kind is a pane that waits for one.
 		fake.on("session.snapshot", () => ({ result: { type: "session_snapshot", snapshot: { ...snap, panes: snap.panes.map((p) => (p.workspace_id === repoWs ? { ...p, agent_status: "working" } : p)) } } }));
 		const { launches, rec } = launched(path, repoWs);
-
 		expect(await closeWorktree({ deps: { client, git: gitReal }, launches, rec })).toBe(`worktree wk eliminado (rama wk eliminada); workspace ${repoWs} (la del repo) conservada — un panel con algo en marcha (${repoWs}:p1)${TAIL}`);
+		expect(closed(fake)).toEqual([]);
+
+		fake.on("session.snapshot", () => ({ result: { type: "session_snapshot", snapshot: { ...snap, panes: snap.panes.map((p) => (p.workspace_id === repoWs ? { ...p, agent_status: "idle" } : p)) } } }));
+		const again = launched(path, repoWs);
+		expect(await closeWorktree({ deps: { client, git: gitReal }, launches: again.launches, rec: again.rec })).toBe(`worktree wk eliminado (rama wk eliminada); workspace ${repoWs} (la del repo) conservada — un panel que espera o perdió su agente (${repoWs}:p1, idle)${TAIL}`);
 		expect(closed(fake)).toEqual([]);
 	});
 
-	it("a pane of unknown shape → it stays, said", async () => {
+	it("a pane of unknown shape (a field missing) → it stays, said", async () => {
 		fake = await startFakeHerdr();
 		const path = "/nowhere/wk";
 		const repoWs = await repoWorkspaceIn(fake);
@@ -138,26 +157,13 @@ describe("herdr_close of a worktree launch: the repo workspace closes only if no
 		expect(rec.status).toBe("closed");
 	});
 
-	it("`workspace.get` says gone (the live server's normal answer) → nothing to decide, nothing said", async () => {
+	it("the snapshot no longer lists it (closed by hand) → nothing to decide, nothing said", async () => {
 		fake = await startFakeHerdr();
 		const path = "/nowhere/wk";
 		const { client } = herdr(fake, path);
 		const { launches, rec } = launched(path, "w404");
 
 		expect(await closeWorktree({ deps: { client, git: gitReal }, launches, rec })).toBe(`worktree wk eliminado (rama wk eliminada)${TAIL}`);
-		expect(asked(fake, "session.snapshot")).toBe(0);
-		expect(closed(fake)).toEqual([]);
-	});
-
-	it("`workspace.get` refused for another reason → the workspace stays, said", async () => {
-		fake = await startFakeHerdr();
-		const path = "/nowhere/wk";
-		const repoWs = await repoWorkspaceIn(fake);
-		const { client } = herdr(fake, path);
-		const { launches, rec } = launched(path, repoWs);
-		fake.failOnce("workspace.get", { code: "internal_error", message: "boom" });
-
-		expect(await closeWorktree({ deps: { client, git: gitReal }, launches, rec })).toBe(`worktree wk eliminado (rama wk eliminada); workspace ${repoWs} (la del repo) conservada — herdr workspace.get: internal_error — boom${TAIL}`);
 		expect(closed(fake)).toEqual([]);
 	});
 
@@ -173,27 +179,25 @@ describe("herdr_close of a worktree launch: the repo workspace closes only if no
 		expect(rec.status).toBe("closed");
 	});
 
-	it("no repo workspace on the record (herdr knew the repo) → nothing is asked of herdr beyond the removal; the worktree's own workspace is never the target", async () => {
+	it("the worktree's own workspace is never the target: no repo workspace on the record (herdr knew the repo) → the removal takes its workspace down like the live server, the bare workspace that happens to exist stays, nothing else is asked", async () => {
 		fake = await startFakeHerdr();
 		const path = "/nowhere/wk";
-		await repoWorkspaceIn(fake); // a bare workspace exists — and is not the record's: it stays
-		const { client } = herdr(fake, path);
-		const { launches, rec } = launched(path, undefined);
+		const bare = await repoWorkspaceIn(fake); // a bare workspace exists — and is not the record's
+		const { client, c } = herdr(fake, path);
+		const wtWs = (await c.createWorkspace({ cwd: path, label: "wk" })).workspaceId; // the worktree's own, real in the fake
+		const removals: string[] = [];
+		const liveLike = herdr(fake, path, async (workspaceId) => {
+			removals.push(workspaceId);
+			await c.closeWorkspace(workspaceId); // what the live server does with it
+			return { workspaceId, path, forced: false };
+		});
+		const { launches, rec } = launched(path, undefined, wtWs);
 
-		expect(await closeWorktree({ deps: { client, git: gitReal }, launches, rec })).toBe(`worktree wk eliminado (rama wk eliminada)${TAIL}`);
-		expect(asked(fake, "workspace.get")).toBe(0);
+		expect(await closeWorktree({ deps: { client: liveLike.client, git: gitReal }, launches, rec })).toBe(`worktree wk eliminado (rama wk eliminada); wk cerrado (workspace ${wtWs} · wk)`);
+		expect(removals).toEqual([wtWs]);
 		expect(asked(fake, "session.snapshot")).toBe(0);
-		expect(closed(fake)).toEqual([]);
-	});
-});
-
-describe("the client's `workspace.get` (NUT-151)", () => {
-	it("answers {id, tabCount} from `workspace_info.workspace`, keeps herdr's `workspace_not_found`, and names a malformed reply", async () => {
-		fake = await startFakeHerdr();
-		const { c } = herdr(fake, "/nowhere/wk");
-		expect(await c.getWorkspace("w1")).toEqual({ id: "w1", tabCount: 1 });
-		await expect(c.getWorkspace("w404")).rejects.toThrow(/^herdr-tools: herdr workspace\.get: workspace_not_found — workspace w404 not found$/);
-		fake.on("workspace.get", () => ({ result: { type: "workspace_info", workspace: { workspace_id: "w1" } } }));
-		await expect(c.getWorkspace("w1")).rejects.toThrow(/respuesta malformada \(esperado workspace_info\.workspace\.tab_count\)/);
+		expect(closed(fake).filter((id) => id !== wtWs)).toEqual([]); // the one close is the removal's own
+		expect((await c.snapshot()).workspaces.map((w) => w.workspace_id)).toContain(bare);
+		expect((await c.snapshot()).workspaces.map((w) => w.workspace_id)).not.toContain(wtWs);
 	});
 });
