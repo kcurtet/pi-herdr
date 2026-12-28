@@ -12,7 +12,7 @@
 		"index.ts",
 		"src/",
 		"presets/",
-		"docs/",
+		"docs/TASK-TEMPLATE.md",
 		"README.md",
 		"CHANGELOG.md"
 	],
