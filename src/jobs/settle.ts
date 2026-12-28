@@ -10,8 +10,10 @@
  *   the agent vanishes while a child of the job waits → the watchdog kills it → GONE
  *   the job's clock (timeoutMinutes), or the prompt's own timeout, runs out → the child killed, the lines, what was launched closed → TIMEOUT
  *   keep → SETTLED + the lines + KEPT, then every later turn the same (what was launched stays: herdr_close ends it)
- *   a worktree launch (#64, D7) → before the close: clean and merged into its base → WORKTREE_REMOVED (herdr removed it with its workspace),
- *   else WORKTREE_KEPT <path> <reason> (dirty, unmerged, git: …, herdr's refusal) and the checkout stays, its workspace kept open for a human
+ *   a worktree launch (#64, D7) → before the close: clean and merged into its base → WORKTREE_REMOVED (herdr removed it with its workspace; then
+ *     its branch with `branch -d`, never `-D`: a leftover branch is a collision for the next launch of the same name),
+ *     else WORKTREE_KEPT <path> <reason> (dirty, unmerged, git: …, herdr: <code>) and the checkout stays, its workspace kept open for a human
+ *   refused on a worktree child (REJECTED) → the same end step (cleanup rule, close): the prompt was never typed, nothing of value exists; exit 4
  *
  * Every herdr child of the job is spawned directly, so `pid` IS the herdr process: a kill of it reaches herdr
  * (a subshell around it would orphan it), and pi-monitor's kill of the process group reaches it too.
@@ -42,11 +44,12 @@ export interface SettleJobInput {
 	/** #61: report every settle and keep what was launched for the next turn; `herdr_close` ends it. */
 	keep?: boolean;
 	/**
-	 * #64 (D7): the child works in a worktree the launch created — its herdr workspace and the branch the checkout was
-	 * born from. The cleanup step exists only when `cwd` is a launch's checkout by the path convention
+	 * #64 (D7): the child works in a worktree the launch created — its herdr workspace, the branch the checkout was
+	 * born from, the repo that branch lives in and the branch itself (the worktree's name: `branch -d` after the removal,
+	 * the launch's undo's rule). The cleanup step exists only when `cwd` is a launch's checkout by the path convention
 	 * (`isConventionWorktreePath`): ours is recognised by the path, never by a record, and another cwd gets no step.
 	 */
-	worktree?: { workspaceId: string; base: string };
+	worktree?: { workspaceId: string; base: string; repo: string; branch: string };
 }
 
 export interface SettleJob {
@@ -146,7 +149,7 @@ export function settleJob(input: SettleJobInput): SettleJob {
 		`deadline=${hasClock ? `$(( $(date +%s) + ${clockSeconds} ))` : "0"}`,
 		`text=$(printf '%b' ${printfArg(input.task)})`,
 		"removed=0",
-		...(worktree ? [`wt=${shellQuote(input.cwd)}`, `ws=${shellQuote(worktree.workspaceId)}`, `base=${shellQuote(worktree.base)}`] : []),
+		...(worktree ? [`wt=${shellQuote(input.cwd)}`, `ws=${shellQuote(worktree.workspaceId)}`, `base=${shellQuote(worktree.base)}`, `repo=${shellQuote(worktree.repo)}`, `branch=${shellQuote(worktree.branch)}`] : []),
 		"",
 		"# The agent's last clean lines (notice budget: LINES of NOTICE_LINE_CHARS).",
 		`agent_lines() { "$herdr" agent read "$name" --source recent-unwrapped --lines ${rawWindowFor(lines)} 2>/dev/null | ${AGENT_LINES_FILTER.replaceAll("LINES", String(lines))}; }`,
@@ -179,8 +182,18 @@ export function settleJob(input: SettleJobInput): SettleJob {
 					"    1) worktree_kept unmerged; return;;",
 					`    *) worktree_kept "git: \${reason:-exit $rc}"; return;;`,
 					"  esac",
-					`  if "$herdr" worktree remove --workspace "$ws" >"$end/wt" 2>&1; then echo "${WORKTREE_REMOVED} $wt"; removed=1`,
-					`  else rc=$?; reason=$(head -n 1 "$end/wt"); worktree_kept "\${reason:-herdr exit $rc}"; fi`,
+					`  if "$herdr" worktree remove --workspace "$ws" >"$end/wt" 2>&1; then removed=1; branch_delete`,
+					"  # herdr's refusal: the code on the line, the envelope itself on the job's stderr (the log pi-monitor keeps).",
+					"  else",
+					`    rc=$?; cat "$end/wt" >&2; err=$(grep -o '"code":"[^"]*"' "$end/wt" | head -n 1 | cut -d'"' -f4); reason=$(head -n 1 "$end/wt")`,
+					`    worktree_kept "herdr: \${err:-\${reason:-herdr exit $rc}}"`,
+					"  fi",
+					"}",
+					"# The branch goes as the launch's undo takes it (launch.ts): branch -d, never -D. A leftover branch is a collision for the",
+					"# next launch of the same name (resolveWorktreeName), so its refusal is said on the line; the exit code does not change.",
+					"branch_delete() {",
+					`  if git -C "$repo" branch -d "$branch" >"$end/branch" 2>&1; then echo "${WORKTREE_REMOVED} $wt (branch $branch deleted)"`,
+					`  else rc=$?; reason=$(head -n 1 "$end/branch"); echo "${WORKTREE_REMOVED} $wt (branch $branch kept: \${reason:-git exit $rc})"; fi`,
 					"}",
 			]
 			: []),
@@ -241,7 +254,7 @@ export function settleJob(input: SettleJobInput): SettleJob {
 		'    TIMEOUT*) echo "$line"; agent_lines; finish 4;;',
 		'    GONE*) echo "$line"; exit 3;;',
 		'    BLOCKED* | STALLED*) echo "$line"; exit 0;;',
-		'    REJECTED*) echo "$line"; exit 4;;',
+		'    REJECTED*) echo "$line"; ' + (worktree ? "finish 4;;" : "exit 4;;"),
 		"  esac",
 		"}",
 		"",

@@ -23,13 +23,15 @@ interface Run {
 	code: number;
 	lines: string[];
 	calls: string[];
+	/** The job's stderr: pi-monitor's log of the job (what is not on a line is said here). */
+	stderr: string;
 }
 
 const input = (overrides: Partial<SettleJobInput> = {}): SettleJobInput => ({ name: "t-1", paneId: "w9:p3", tabId: "w9:t2", cwd: "/tmp", task: "x", topology: "tab", pollMs: 20, ...overrides });
 
 function run(f: FakeHerdrBin, job: ReturnType<typeof settleJob>, env: Record<string, string> = {}): Run {
 	const r = spawnSync("/bin/sh", ["-c", job.command], { encoding: "utf8", env: f.env(env) });
-	return { code: r.status ?? -1, lines: r.stdout.split("\n").filter((l) => l !== ""), calls: callsOf(f) };
+	return { code: r.status ?? -1, lines: r.stdout.split("\n").filter((l) => l !== ""), calls: callsOf(f), stderr: r.stderr };
 }
 
 /** The job as pi-monitor runs it: its own process group (`detached: true`). Resolves when it has written its child's pid; `out` is the job's output once it exits (listened from the spawn: a job that ends before the test listens must not lose its exit). */
@@ -144,11 +146,12 @@ describe("settle job: the prompt's own refusals end the job with the tab kept", 
 		expect(r.lines.at(-1)).toBe("CLOSED w9:t2");
 	});
 
-	it("any other refusal → REJECTED with herdr's code, exit 4", () => {
+	it("any other refusal → REJECTED with herdr's code, exit 4 (no worktree: no end step, the tab stays as before)", () => {
 		const f = fake();
 		f.setMode("busy");
 		const r = run(f, settleJob(input()));
 		expect(r).toMatchObject({ code: EXIT_FAILED, lines: ["REJECTED t-1 w9:p3 w9:t2 — agent_busy"] });
+		expect(r.calls.some((c) => /close|worktree|agent read/.test(c))).toBe(false);
 	});
 
 	it("the child goes blocked mid-turn (a tool approval): BLOCKED in today's shape, exit 0, nothing read, the tab KEPT — the human decides", () => {
@@ -409,19 +412,53 @@ describe("settle job: the worktree cleanup rule at the end step (#64)", () => {
 		process.env.HOME = realHome;
 		rmSync(home, { recursive: true, force: true });
 	});
-	/** A worktree launch: the agent's cwd is the checkout, the launch's ids, the base the checkout was born from. */
-	const wtInput = (overrides: Partial<SettleJobInput> = {}): SettleJobInput => input({ cwd: wt, topology: "workspace", worktree: { workspaceId: "w9", base: "main" }, ...overrides });
+	/** A worktree launch: the agent's cwd is the checkout, the launch's ids, the base the checkout was born from, the repo and the branch (the name). */
+	const wtInput = (overrides: Partial<SettleJobInput> = {}): SettleJobInput => input({ cwd: wt, topology: "workspace", worktree: { workspaceId: "w9", base: "main", repo, branch: "t-1" }, ...overrides });
 	const verbs = (f: FakeHerdrBin) => callsOf(f).map((c) => c.split(" |")[0]).filter((v) => /worktree|tab /.test(v));
+	/** The fake's `worktree remove` really removes the checkout (like herdr's): only then can git delete its branch. */
+	const realRemoval = (f: FakeHerdrBin) => writeFileSync(f.wtReal, `${repo}\n${wt}\n`);
+	const branches = () => git(repo, "branch", "--format=%(refname:short)").split("\n");
 
-	it("clean and merged → WORKTREE_REMOVED <path>, then CLOSED <tab>: the removal closed the workspace, so no close call follows", () => {
+	it("clean and merged → WORKTREE_REMOVED <path> (branch <name> deleted), then CLOSED <tab>: the removal closed the workspace, so no close call follows; the branch is gone", () => {
 		const f = fake();
+		realRemoval(f);
 		const r = run(f, settleJob(wtInput()));
 		expect(r.code).toBe(0);
-		expect(r.lines.slice(-2)).toEqual([`${WORKTREE_REMOVED} ${wt}`, "CLOSED w9:t2"]);
+		expect(r.lines.slice(-2)).toEqual([`${WORKTREE_REMOVED} ${wt} (branch t-1 deleted)`, "CLOSED w9:t2"]);
 		expect(r.lines.slice(0, -2)).toHaveLength(1 + AGENT_LINES);
 		expect(callsOf(f).filter((c) => c.startsWith("worktree remove"))).toEqual(["worktree remove | --workspace | w9 |"]);
 		// the workspace went with the removal (verified live, herdr 0.9.5): a `tab close` would only be refused
 		expect(r.calls.some((c) => /close|tab create/.test(c))).toBe(false);
+		// the checkout is gone (herdr's part) and so is its branch, with `branch -d` (the launch's undo does the same, launch.ts)
+		expect(existsSync(wt)).toBe(false);
+		expect(branches()).toEqual(["main"]);
+	});
+
+	it("the base is not the repo's checked-out branch: herdr removed the checkout (merged into the base), but `branch -d` refuses (not merged into HEAD) → the note carries git's first line, the branch stays, exit 0", () => {
+		git(repo, "branch", "dev");
+		writeFileSync(join(wt, "g.txt"), "work\n");
+		git(wt, "add", ".");
+		git(wt, "commit", "-q", "-m", "work");
+		git(repo, "branch", "-f", "dev", "t-1");
+		const f = fake();
+		realRemoval(f);
+		const r = run(f, settleJob(wtInput({ worktree: { workspaceId: "w9", base: "dev", repo, branch: "t-1" } })));
+		expect(r.code).toBe(0);
+		expect(r.lines.at(-1)).toBe("CLOSED w9:t2");
+		expect(r.lines.at(-2)).toMatch(new RegExp(`^${WORKTREE_REMOVED} ${wt.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\(branch t-1 kept: (error|fatal): `));
+		expect(existsSync(wt)).toBe(false);
+		expect(branches()).toEqual(["dev", "main", "t-1"]);
+	});
+
+	it("REJECTED (the prompt refused) on a worktree child → the end step runs anyway: WORKTREE_REMOVED <path> (branch <name> deleted), CLOSED <tab>, exit 4 — the prompt was never typed, nothing of value exists", () => {
+		const f = fake();
+		f.setMode("busy");
+		realRemoval(f);
+		const r = run(f, settleJob(wtInput()));
+		expect(r.code).toBe(EXIT_FAILED);
+		expect(r.lines).toEqual(["REJECTED t-1 w9:p3 w9:t2 — agent_busy", `${WORKTREE_REMOVED} ${wt} (branch t-1 deleted)`, "CLOSED w9:t2"]);
+		expect(r.calls.some((c) => c.startsWith("agent read"))).toBe(false);
+		expect(branches()).toEqual(["main"]);
 	});
 
 	it.each([
@@ -453,19 +490,20 @@ describe("settle job: the worktree cleanup rule at the end step (#64)", () => {
 
 	it("merged, but its base is unknown to git → kept, the reason `git: <first stderr line>`; nothing is removed", () => {
 		const f = fake();
-		const r = run(f, settleJob(wtInput({ worktree: { workspaceId: "w9", base: "no-such-branch" } })));
+		const r = run(f, settleJob(wtInput({ worktree: { workspaceId: "w9", base: "no-such-branch", repo, branch: "t-1" } })));
 		expect(r.code).toBe(0);
 		expect(r.lines.at(-1)).toBe("CLOSED w9:t2");
 		expect(r.lines.at(-2)).toMatch(new RegExp(`^${WORKTREE_KEPT} ${wt.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} git: fatal: `));
 		expect(r.calls.some((c) => c.startsWith("worktree remove"))).toBe(false);
 	});
 
-	it("herdr refuses the removal → WORKTREE_KEPT <path> <herdr's first stderr line>, never forced; the workspace stays", () => {
+	it("herdr refuses the removal → WORKTREE_KEPT <path> herdr: <code>, never forced (the envelope itself goes to the job's stderr, the log); the workspace stays", () => {
 		const f = fake();
 		writeFileSync(f.wtRemoveFail, "");
 		const r = run(f, settleJob(wtInput()));
 		expect(r.code).toBe(0);
-		expect(r.lines.slice(-2)).toEqual([`${WORKTREE_KEPT} ${wt} {"error":{"code":"dirty_worktree_requires_force","message":"the checkout has uncommitted changes"},"id":"cli:worktree:remove"}`, "CLOSED w9:t2"]);
+		expect(r.lines.slice(-2)).toEqual([`${WORKTREE_KEPT} ${wt} herdr: dirty_worktree_requires_force`, "CLOSED w9:t2"]);
+		expect(r.stderr).toContain('"message":"the checkout has uncommitted changes"');
 		expect(r.calls.filter((c) => c.startsWith("worktree remove")).map((c) => c.trim())).toEqual(["worktree remove | --workspace | w9 |"]);
 		expect(verbs(f)).toEqual(["worktree remove", "tab create", "tab close"]);
 	});
@@ -496,7 +534,7 @@ describe("settle job: the worktree cleanup rule at the end step (#64)", () => {
 
 	it("a cwd that is not the launch's convention path → no cleanup step at all (ours by path, never by a record)", () => {
 		const f = fake();
-		const job = settleJob(input({ worktree: { workspaceId: "w9", base: "main" }, cwd: "/tmp" }));
+		const job = settleJob(input({ worktree: { workspaceId: "w9", base: "main", repo, branch: "t-1" }, cwd: "/tmp" }));
 		expect(job.command).not.toMatch(/WORKTREE_|worktree remove|tab create/);
 		const r = run(f, job);
 		expect(r.lines.at(-1)).toBe("CLOSED w9:t2");
@@ -506,10 +544,12 @@ describe("settle job: the worktree cleanup rule at the end step (#64)", () => {
 		expect(settleJob(input({ cwd: wt })).command).not.toContain("worktree remove");
 	});
 
-	it("the job carries the worktree's path, workspace and base quoted (a path with a space survives)", () => {
-		const job = settleJob(wtInput({ worktree: { workspaceId: "w9", base: "main" } }));
+	it("the job carries the worktree's path, workspace, base, repo and branch quoted (a path with a space survives)", () => {
+		const job = settleJob(wtInput({ worktree: { workspaceId: "w9", base: "main", repo, branch: "t-1" } }));
 		expect(job.command).toContain(`wt=${shellQuote(wt)}`);
 		expect(job.command).toContain("ws=w9");
 		expect(job.command).toContain("base=main");
+		expect(job.command).toContain(`\nrepo=${shellQuote(repo)}\n`);
+		expect(job.command).toContain("\nbranch=t-1\n");
 	});
 });

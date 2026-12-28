@@ -8,10 +8,12 @@
  *   STALLED <name> <paneId> <tabId>     no working state within 5 s (agent_prompt_stalled): tab kept
  *   GONE <name> <paneId> <tabId>        the agent vanished while a child of the job waited (watchdog)
  *   TIMEOUT <name> <paneId> <tabId>     the prompt's --timeout expired, or the job's own clock (timeoutMinutes) ran out
- *   REJECTED <name> <paneId> <tabId> — <code>   any other herdr refusal: herdr's error code, or `herdr exit N` when its stderr carried none
+ *   REJECTED <name> <paneId> <tabId> — <code>   any other herdr refusal: herdr's error code, or `herdr exit N` when its stderr carried none; a worktree
+ *                                          child gets the end step first (#64: the cleanup rule, the close — nothing of value exists)
  *   CLOSED <tabId | paneId>             after a settle (or a timeout), what the launch created was closed (a pane launch: its pane)
- *   WORKTREE_REMOVED <path>            #64, before CLOSED: the child's worktree was clean and merged into its base, herdr removed it (and its workspace)
- *   WORKTREE_KEPT <path> <reason>      #64, before CLOSED: dirty | unmerged | git: <first stderr line> | herdr's first stderr line — the checkout and its workspace stay for a human
+ *   WORKTREE_REMOVED <path> (branch <name> deleted | kept: <git's first line>)   #64, before CLOSED: the child's worktree was clean and merged into its base,
+ *                                          herdr removed it (and its workspace), then its branch with `branch -d` (a refusal is said, the code unchanged)
+ *   WORKTREE_KEPT <path> <reason>      #64, before CLOSED: dirty | unmerged | git: <first stderr line> | herdr: <code> — the checkout and its workspace stay for a human
  *   KEPT <tabId | paneId>               with `keep`, after a settle: what was launched stays for the next turn (herdr_close ends it)
  *   TAB-CLOSE-FAILED <tabId | paneId> — …   herdr refused that close: herdr_close can retry
  *

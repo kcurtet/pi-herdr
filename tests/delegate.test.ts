@@ -354,6 +354,9 @@ describe("herdr_delegate: worktree per item (#64)", () => {
 		expect(r.jobs[0]!.command).toContain(`wt=${shellQuote(a.cwd ?? "?")}`);
 		expect(r.jobs[0]!.command).toContain(`\nws=${a.workspaceId ?? "?"}\n`);
 		expect(r.jobs[0]!.command).toContain(`\nbase=main\n`);
+		// #64: the repo and the branch (the worktree's name) for the `branch -d` after the removal
+		expect(r.jobs[0]!.command).toContain(`\nrepo=${shellQuote(repo)}\n`);
+		expect(r.jobs[0]!.command).toContain("\nbranch=wt-item\n");
 		expect(r.jobs[0]!.command).toContain("worktree remove --workspace");
 		// the other item: in place, nothing of a worktree in its job
 		expect(b.cwd).toBe("/tmp");

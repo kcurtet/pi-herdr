@@ -182,9 +182,10 @@ async function delegateOne({ client, item, index, env, seam, opts }: ItemCommand
 		// The cwd and the topology as they came out (a worktree launch, #59, changes both), not as planned.
 		// The job's clock is the job's own (never pi-monitor's `timeout_ms`): the settle job takes it in ms, rounded up to the second.
 		// `keep` is normalised like `timeoutMinutes` is validated: only the boolean `true` keeps (a model bypassing the schema with `keep: "yes"` gets a one-shot job and no `keep` in the entry).
-		// #64: a worktree launch hands the job its workspace (the removal's target) and the base the checkout was born from; the job
-		// decides by the cwd's path alone whether it is ours (the convention), so the job carries no step for another cwd.
-		const job = settleJob({ name: prepared.name, paneId: prepared.created.paneId, tabId: prepared.created.tabId, cwd: prepared.cwd, task: prepared.text, topology: prepared.record.topology, herdrBin: opts.herdrBin, pollMs: opts.pollMs, keep: keep === true, timeoutMs: timeoutMinutes === undefined ? undefined : timeoutMinutes * 60_000, ...(prepared.wt ? { worktree: { workspaceId: prepared.created.workspaceId, base: prepared.wt.base } } : {}) });
+		// #64: a worktree launch hands the job its workspace (the removal's target), the base the checkout was born from, and the repo and the
+		// branch (the worktree's name) for the `branch -d` after the removal (the launch's undo's rule); the job decides by the cwd's
+		// path alone whether it is ours (the convention), so the job carries no step for another cwd.
+		const job = settleJob({ name: prepared.name, paneId: prepared.created.paneId, tabId: prepared.created.tabId, cwd: prepared.cwd, task: prepared.text, topology: prepared.record.topology, herdrBin: opts.herdrBin, pollMs: opts.pollMs, keep: keep === true, timeoutMs: timeoutMinutes === undefined ? undefined : timeoutMinutes * 60_000, ...(prepared.wt ? { worktree: { workspaceId: prepared.created.workspaceId, base: prepared.wt.base, repo: prepared.wt.repo.root, branch: prepared.name } } : {}) });
 		const started = await seam.startJob(job.monitorArgs);
 		if (started.isError || !started.taskId) {
 			const reason = started.text.trim() || (started.isError ? "pi-monitor devolvió isError sin texto" : "pi-monitor no devolvió taskId");
