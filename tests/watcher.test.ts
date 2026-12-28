@@ -53,14 +53,19 @@ class Stub {
 const stub = (status: AgentStatus, output = " OK\n"): Stub => new Stub(status, output);
 
 interface WatchOptions {
+	/** Its task was submitted: working from the start, its clock (if any) running from `promptedAt`. */
 	prompted?: boolean;
+	/** When the prompt went (ms); a prompted record gets the fake `now` unless it says so. */
+	promptedAt?: number;
 	timeoutMs?: number;
 	close?: boolean;
+	name?: string;
 }
 
 /** A launched agent this session owns: `worker`, a workspace of its own. */
 function record(launches: LaunchRegistry, opts: WatchOptions = {}): LaunchRecord {
-	const rec = launches.add({ name: "worker", topology: "workspace", cwd: "/tmp", createdAt: 1, watch: true, ...opts });
+	const { prompted, ...rest } = opts;
+	const rec = launches.add({ name: "worker", topology: "workspace", cwd: "/tmp", createdAt: 1, watch: true, ...(prompted ? { prompted: true, promptedAt: Date.now() } : {}), ...rest });
 	launches.markCreated(rec, { paneId: PANE, tabId: "w2:t1", workspaceId: "w2" });
 	return rec;
 }
@@ -181,14 +186,14 @@ describe("the watcher (#92)", () => {
 		expect(notices[0].split("\n")[0]).toBe("SETTLED idle worker w2:p1");
 	});
 
-	it("delivers TIMEOUT after the duration and keeps the tab (close never acts on it)", async () => {
+	it("delivers TIMEOUT after the duration, counted from the prompt, and keeps the tab (close never acts on it)", async () => {
 		const s = stub("working");
 		const launches = new LaunchRegistry();
 		record(launches, { prompted: true, timeoutMs: 60_000, close: true });
 		const notices: string[] = [];
 		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text) }).start();
 		await tick();
-		await vi.advanceTimersByTimeAsync(58_000);
+		await vi.advanceTimersByTimeAsync(56_000);
 		expect(notices).toEqual([]);
 		await tick();
 		expect(notices[0].split("\n")[0]).toBe("TIMEOUT worker w2:p1");
@@ -198,7 +203,20 @@ describe("the watcher (#92)", () => {
 		expect(notices).toHaveLength(1);
 	});
 
-	it("after a TIMEOUT the later settle is still told and the clock re-arms on the next turn", async () => {
+	it("the clock starts at the prompt, not at the first poll: TIMEOUT lands at promptedAt + timeoutMs", async () => {
+		const s = stub("working");
+		const launches = new LaunchRegistry();
+		// Prompted 10 s before the watcher's first poll: the deadline is 20 s from now, not 32 (a poll's clock would say so).
+		record(launches, { prompted: true, timeoutMs: 30_000, promptedAt: Date.now() - 10_000 });
+		const notices: string[] = [];
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text) }).start();
+		await vi.advanceTimersByTimeAsync(18_000);
+		expect(notices).toEqual([]);
+		await tick();
+		expect(notices.map((n) => n.split("\n")[0])).toEqual(["TIMEOUT worker w2:p1"]);
+	});
+
+	it("after a TIMEOUT the later settle is still told; the clock was the prompt's, once, and does not re-arm on the next turn", async () => {
 		const s = stub("working");
 		const launches = new LaunchRegistry();
 		record(launches, { prompted: true, timeoutMs: 60_000 });
@@ -210,8 +228,25 @@ describe("the watcher (#92)", () => {
 		await tick();
 		s.status = "working";
 		await tick();
-		await vi.advanceTimersByTimeAsync(60_000);
-		expect(notices.map((n) => n.split("\n")[0])).toEqual(["TIMEOUT worker w2:p1", "SETTLED idle worker w2:p1", "TIMEOUT worker w2:p1"]);
+		await vi.advanceTimersByTimeAsync(120_000);
+		expect(notices.map((n) => n.split("\n")[0])).toEqual(["TIMEOUT worker w2:p1", "SETTLED idle worker w2:p1"]);
+	});
+
+	it("BLOCKED keeps the original deadline: the resume is not re-armed and TIMEOUT lands on the prompt's clock", async () => {
+		const s = stub("working");
+		const launches = new LaunchRegistry();
+		record(launches, { prompted: true, timeoutMs: 10_000 });
+		const notices: string[] = [];
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text) }).start();
+		await tick();
+		s.status = "blocked";
+		await tick();
+		s.status = "working";
+		await tick();
+		await tick();
+		expect(notices.map((n) => n.split("\n")[0])).toEqual(["BLOCKED worker w2:p1"]);
+		await tick();
+		expect(notices.map((n) => n.split("\n")[0])).toEqual(["BLOCKED worker w2:p1", "TIMEOUT worker w2:p1"]);
 	});
 
 	it("reads the visible screen of a working agent when TIMEOUT finds herdr refusing its history", async () => {
@@ -254,19 +289,20 @@ describe("the watcher (#92)", () => {
 		expect(launches.find("worker")).toBeDefined();
 	});
 
-	it("an unprompted launch has no clock and no settle until it works", async () => {
+	it("never polls or tells an unprompted launch, clock or not: it is the user's, not the launcher's", async () => {
 		const s = stub("idle");
 		const launches = new LaunchRegistry();
 		record(launches, { timeoutMs: 1000 });
 		const notices: string[] = [];
 		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text) }).start();
-		await vi.advanceTimersByTimeAsync(5000);
-		expect(notices).toEqual([]);
 		s.status = "working";
 		await tick();
 		s.status = "idle";
 		await tick();
-		expect(notices.map((n) => n.split("\n")[0])).toEqual(["SETTLED idle worker w2:p1"]);
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(s.client.getAgent).not.toHaveBeenCalled();
+		expect(s.client.readAgent).not.toHaveBeenCalled();
+		expect(notices).toEqual([]);
 	});
 
 	it("stops with the session: nothing is polled after stop", async () => {
@@ -282,6 +318,39 @@ describe("the watcher (#92)", () => {
 		await tick();
 		expect(s.client.getAgent.mock.calls.length).toBe(polls);
 	});
+
+	it("stop() stops a poll in flight: nothing is delivered or thrown after it, and the next record is never asked", async () => {
+		const s = stub("working");
+		const launches = new LaunchRegistry();
+		record(launches, { prompted: true });
+		record(launches, { prompted: true, name: "other" });
+		const notices: string[] = [];
+		let stopped = false;
+		// After session_shutdown pi is stale: a deliver then throws — the unhandled rejection this test is about.
+		const watcher = createWatcher({
+			client: s.client,
+			launches,
+			deliver: (text) => {
+				if (stopped) throw new Error("stale pi: the session is gone");
+				notices.push(text);
+			},
+		});
+		watcher.start();
+		await tick();
+		const polls = s.client.getAgent.mock.calls.length;
+		// The next poll hangs on worker's question; the session ends while it is out.
+		s.status = "idle";
+		let answer: (value: AgentInfo) => void = () => {};
+		s.client.getAgent.mockImplementationOnce(() => new Promise<AgentInfo>((resolve) => (answer = resolve)));
+		await tick();
+		stopped = true;
+		watcher.stop();
+		answer(info("idle"));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(notices).toEqual([]);
+		expect(s.client.readAgent).not.toHaveBeenCalled();
+		expect(s.client.getAgent.mock.calls.length).toBe(polls + 1);
+	});
 });
 
 
@@ -292,62 +361,63 @@ describe("advance: v1's rules per record", () => {
 
 	it("a first reading is only a baseline", () => {
 		const s = w();
-		expect(advance(s, "idle", { now, timeoutMs: 5000 })).toEqual(none);
+		expect(advance(s, "idle", now)).toEqual(none);
 		expect(s).toEqual({ last: "idle", deadline: undefined });
 	});
 
-	it("arms the clock when the agent starts working, once", () => {
-		const s = w("idle");
-		expect(advance(s, "working", { now, timeoutMs: 5000 })).toEqual(none);
+	it("a working reading arms nothing: the deadline is the seed's, from the prompt", () => {
+		const s = w("idle", now + 5000);
+		expect(advance(s, "working", now)).toEqual(none);
 		expect(s).toEqual({ last: "working", deadline: now + 5000 });
-		expect(advance(s, "working", { now: now + 1000, timeoutMs: 5000 })).toEqual(none);
+		expect(advance(s, "working", now + 1000)).toEqual(none);
 		expect(s.deadline).toBe(now + 5000);
 	});
 
 	it("no timeout asked, no clock", () => {
 		const s = w("idle");
-		advance(s, "working", { now, timeoutMs: undefined });
+		advance(s, "working", now);
 		expect(s.deadline).toBeUndefined();
 	});
 
 	it("settles from working only, disarming the clock", () => {
 		const s = w("working", now);
-		expect(advance(s, "done", { now, timeoutMs: 5000 })).toEqual({ kind: "settled", state: "done" });
+		expect(advance(s, "done", now)).toEqual({ kind: "settled", state: "done" });
 		expect(s).toEqual({ last: "done", deadline: undefined });
 		const b = w("blocked");
-		expect(advance(b, "idle", { now, timeoutMs: 5000 })).toEqual(none);
+		expect(advance(b, "idle", now)).toEqual(none);
 		expect(b).toEqual({ last: "idle", deadline: undefined });
 	});
 
 	it("blocked is told from working only, and keeps the clock running", () => {
 		const s = w("working", now);
-		expect(advance(s, "blocked", { now, timeoutMs: 5000 })).toEqual({ kind: "blocked" });
+		expect(advance(s, "blocked", now)).toEqual({ kind: "blocked" });
 		expect(s).toEqual({ last: "blocked", deadline: now });
 		const i = w("idle");
-		expect(advance(i, "blocked", { now, timeoutMs: 5000 })).toEqual(none);
+		expect(advance(i, "blocked", now)).toEqual(none);
 	});
 
-	it("working again after blocked re-arms the clock", () => {
-		const s = w("blocked");
-		advance(s, "working", { now, timeoutMs: 5000 });
+	it("working again after blocked keeps the original deadline: a resume does not re-arm, and the clock still runs", () => {
+		const s = w("blocked", now + 5000);
+		expect(advance(s, "working", now + 1000)).toEqual(none);
 		expect(s.deadline).toBe(now + 5000);
+		expect(advance(s, "working", now + 5000)).toEqual({ kind: "timeout" });
 	});
 
 	it("unknown changes nothing", () => {
 		const s = w("working", now + 1000);
-		expect(advance(s, "unknown", { now, timeoutMs: 5000 })).toEqual(none);
+		expect(advance(s, "unknown", now)).toEqual(none);
 		expect(s).toEqual({ last: "working", deadline: now + 1000 });
 	});
 
 	it("times out when the deadline passes while the agent works, once", () => {
 		const s = w("working", now - 1);
-		expect(advance(s, "working", { now, timeoutMs: 5000 })).toEqual({ kind: "timeout" });
+		expect(advance(s, "working", now)).toEqual({ kind: "timeout" });
 		expect(s.deadline).toBeUndefined();
-		expect(advance(s, "working", { now: now + 10_000, timeoutMs: 5000 })).toEqual(none);
+		expect(advance(s, "working", now + 10_000)).toEqual(none);
 	});
 
 	it("a settle on the tick the deadline passes wins over the timeout", () => {
 		const s = w("working", now - 1);
-		expect(advance(s, "idle", { now, timeoutMs: 5000 })).toEqual({ kind: "settled", state: "idle" });
+		expect(advance(s, "idle", now)).toEqual({ kind: "settled", state: "idle" });
 	});
 });

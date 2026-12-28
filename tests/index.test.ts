@@ -307,15 +307,21 @@ describe("extension glue: herdr_launch through the tool", () => {
 		expect(fake!.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: (result.details as { workspaceId: string }).workspaceId }]);
 	});
 
-	it("#92: a prompted launch arms the watcher (one handler, session_shutdown, which stops it); a launch without a task arms nothing", async () => {
+	it("#92: a prompted launch arms the watcher — one handler, session_shutdown, which stops it", async () => {
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake);
+		const result = await f.tools.get("herdr_launch")!.execute("call-2", { task: "responde solo OK", cwd: "/tmp" });
+		expect(text(result)).toMatch(/el watcher te avisa en cuanto asiente/);
+		expect([...f.handlers.keys()]).toEqual(["session_shutdown"]);
+		// pi has no unregister: the handler stays and its stop is idempotent (watcher.test.ts).
+		await f.handlers.get("session_shutdown")!({ reason: "quit" }, undefined);
+	});
+
+	it("#92: a launch without a task arms nothing", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
 		await f.tools.get("herdr_launch")!.execute("call-1", { cwd: "/tmp" });
 		expect([...f.handlers.keys()]).toEqual([]);
-		const result = await f.tools.get("herdr_launch")!.execute("call-2", { task: "responde solo OK", cwd: "/tmp" });
-		expect(text(result)).toMatch(/el watcher te avisa en cuanto asiente/);
-		expect([...f.handlers.keys()]).toEqual(["session_shutdown"]);
-		await f.handlers.get("session_shutdown")!({ reason: "quit" }, undefined);
 	});
 });
 

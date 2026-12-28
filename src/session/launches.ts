@@ -33,6 +33,8 @@ export interface LaunchRecord {
 	watch?: boolean;
 	/** #92: its task was submitted — working from the start for the watcher. */
 	prompted?: boolean;
+	/** #92: when the prompt went (ms) — the watcher's clock starts there, not at the first poll. */
+	promptedAt?: number;
 	/** #92: `timeout` on the launch — the watcher's clock while the agent works. */
 	timeoutMs?: number;
 	/** #92: `close` on the launch — a clean settle closes what was launched. */

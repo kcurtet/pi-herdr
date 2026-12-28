@@ -25,6 +25,13 @@ export interface WatcherDependencies {
 	launches: Pick<LaunchRegistry, "live" | "pending" | "markClosed">;
 	/** Gets each notice: the session delivers it as a message that starts the launcher's turn. */
 	deliver: (text: string) => void;
+	/** The poll's period; the tests' seam (the production default is 2 s). */
+	pollMs?: number;
+}
+/** What a poll works with: the dependencies plus whether the watcher is still running. */
+interface PollContext extends WatcherDependencies {
+	/** False once `stop()` ran: a poll in flight ends quietly, delivering nothing (the session may be gone). */
+	active(): boolean;
 }
 
 export interface Watcher {
@@ -35,13 +42,15 @@ export interface Watcher {
 
 export function createWatcher(deps: WatcherDependencies): Watcher {
 	const watched = new Map<LaunchRecord, Watched>();
+	const ctx: PollContext = { ...deps, active: () => running };
 	let timer: NodeJS.Timeout | undefined;
 	let ticking = false;
+	let running = false;
 
 	function tick(): void {
 		if (ticking) return;
 		ticking = true;
-		void poll(deps, watched).finally(() => {
+		void poll(ctx, watched).finally(() => {
 			ticking = false;
 		});
 	}
@@ -49,10 +58,12 @@ export function createWatcher(deps: WatcherDependencies): Watcher {
 	return {
 		start() {
 			if (timer !== undefined) return;
-			timer = setInterval(tick, WATCH_POLL_MS);
+			running = true;
+			timer = setInterval(tick, deps.pollMs ?? WATCH_POLL_MS);
 			timer.unref();
 		},
 		stop() {
+			running = false;
 			if (timer === undefined) return;
 			clearInterval(timer);
 			timer = undefined;
@@ -61,62 +72,69 @@ export function createWatcher(deps: WatcherDependencies): Watcher {
 }
 
 /** One poll of every live launch: sequentially, one herdr question at a time; a failed question decides nothing. */
-async function poll(deps: WatcherDependencies, watched: Map<LaunchRecord, Watched>): Promise<void> {
-	const now = Date.now();
-	for (const rec of deps.launches.live()) {
-		if (rec.watch !== true || deps.launches.pending(rec.name)) continue;
-		const state = watched.get(rec) ?? seed(rec, now);
+async function poll(ctx: PollContext, watched: Map<LaunchRecord, Watched>): Promise<void> {
+	for (const rec of ctx.launches.live()) {
+		// Checked per record: after stop() the loop ends here, and a poll in flight never reaches the next one.
+		if (!ctx.active()) return;
+		if (!followable(ctx, rec)) continue;
+		const state = watched.get(rec) ?? seed(rec);
 		if (state.gone) continue;
 		watched.set(rec, state);
-		await watchOne(deps, state, rec, now);
+		await watchOne(ctx, state, rec);
 	}
 }
 
+/** Only what this session prompted is followed: an un-prompted launch is the user's, never told. */
+function followable(ctx: PollContext, rec: LaunchRecord): boolean {
+	return rec.watch === true && rec.prompted === true && !ctx.launches.pending(rec.name);
+}
+
 /**
- * A prompted launch is working from its start: its clock runs from the launch and a turn
- * shorter than the poll is still seen as a settle. An idle launch has no clock until it works.
+ * A prompted launch is working from its start: its clock runs from the prompt (`promptedAt`,
+ * stamped when the prompt went) and a turn shorter than the poll is still seen as a settle.
  */
-function seed(rec: LaunchRecord, now: number): Watched {
-	if (rec.prompted) return { last: "working", deadline: rec.timeoutMs === undefined ? undefined : now + rec.timeoutMs };
-	return { last: undefined, deadline: undefined };
+function seed(rec: LaunchRecord): Watched {
+	const deadline = rec.promptedAt !== undefined && rec.timeoutMs !== undefined ? rec.promptedAt + rec.timeoutMs : undefined;
+	return { last: "working", deadline };
 }
 
 function isGone(err: unknown): boolean {
 	return err instanceof HerdrMethodError && err.code === "agent_not_found";
 }
 
-async function watchOne(deps: WatcherDependencies, state: Watched, rec: LaunchRecord, now: number): Promise<void> {
+async function watchOne(ctx: PollContext, state: Watched, rec: LaunchRecord): Promise<void> {
 	const read = async (): Promise<AgentStatus | undefined> => {
 		try {
-			return (await deps.client.getAgent(rec.name)).agent_status;
+			return (await ctx.client.getAgent(rec.name)).agent_status;
 		} catch (err) {
 			if (!isGone(err)) return undefined;
 			state.gone = true;
-			deps.deliver(`GONE ${rec.name} ${rec.paneId}`);
+			if (ctx.active()) ctx.deliver(`GONE ${rec.name} ${rec.paneId}`);
 			return undefined;
 		}
 	};
 	let status = await read();
-	if (status === undefined) return;
+	if (status === undefined || !ctx.active()) return;
 	// §6.3 anti-blip: the settle candidate is re-read before it is told; the re-read is the reading.
 	if (state.last === "working" && (status === "idle" || status === "done")) {
 		status = await read();
-		if (status === undefined) return;
+		if (status === undefined || !ctx.active()) return;
 	}
-	const transition = advance(state, status, { now, timeoutMs: rec.timeoutMs });
+	const transition = advance(state, status, Date.now());
 	if (transition.kind === "none") return;
 	const head =
 		transition.kind === "settled" ? `SETTLED ${transition.state} ${rec.name} ${rec.paneId}` : transition.kind === "blocked" ? `BLOCKED ${rec.name} ${rec.paneId}` : `TIMEOUT ${rec.name} ${rec.paneId}`;
-	const lines = await outputLines(deps, rec);
-	const tail = transition.kind === "settled" && rec.close === true ? await closeLaunched(deps, rec) : undefined;
-	deps.deliver([head, ...lines, ...(tail === undefined ? [] : [tail])].join("\n"));
+	const lines = await outputLines(ctx, rec);
+	if (!ctx.active()) return;
+	const tail = transition.kind === "settled" && rec.close === true ? await closeLaunched(ctx, rec) : undefined;
+	ctx.deliver([head, ...lines, ...(tail === undefined ? [] : [tail])].join("\n"));
 }
 
 /** The agent's last clean lines; a working agent's visible screen when herdr refuses its history; unreadable → one line says so. */
-async function outputLines(deps: WatcherDependencies, rec: LaunchRecord): Promise<string[]> {
+async function outputLines(ctx: PollContext, rec: LaunchRecord): Promise<string[]> {
 	const rawLines = rawWindowFor(WATCHER_LINES);
 	try {
-		const output = await readWithWorkingFallback(deps.client, { rawLines, paneId: rec.paneId }, () => deps.client.readAgent(rec.name, { rawLines }));
+		const output = await readWithWorkingFallback(ctx.client, { rawLines, paneId: rec.paneId }, () => ctx.client.readAgent(rec.name, { rawLines }));
 		return lastCleanLines(output.text, WATCHER_LINES);
 	} catch (err) {
 		return [`(sin captura de salida — ${withoutPrefix(err)})`];
@@ -124,17 +142,17 @@ async function outputLines(deps: WatcherDependencies, rec: LaunchRecord): Promis
 }
 
 /** `close: true` — a clean settle closes what was launched; a failed close keeps the record live for `herdr_close`. */
-async function closeLaunched(deps: WatcherDependencies, rec: LaunchRecord): Promise<string> {
+async function closeLaunched(ctx: PollContext, rec: LaunchRecord): Promise<string> {
 	const where = `${rec.topology} ${rec.targetId}`;
 	try {
-		await closeTopology(deps.client, rec);
+		await closeTopology(ctx.client, rec);
 	} catch (err) {
 		if (err instanceof HerdrMethodError && TARGET_NOT_FOUND.has(err.code)) {
-			deps.launches.markClosed(rec);
+			ctx.launches.markClosed(rec);
 			return `CLOSED ${where} (ya no existía en herdr)`;
 		}
 		return `⚠ ${rec.name} NO cerrado — ${withoutPrefix(err)}; sigue siendo de esta sesión: ciérralo con herdr_close`;
 	}
-	deps.launches.markClosed(rec);
+	ctx.launches.markClosed(rec);
 	return `CLOSED ${where}`;
 }
