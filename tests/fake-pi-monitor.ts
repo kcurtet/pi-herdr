@@ -8,7 +8,9 @@
  * notice with the whole ring, whatever went out before. Under `untilExit` nothing is pending: the final notice is the only one.
  */
 export const MONITOR_TAIL_LINES = 15;
-const FLUSH_MS = 2_000;
+/** pi-monitor's debounce: the pending lines go out 2 s after the last new one (the job's pause after a protocol line is longer). */
+export const MONITOR_FLUSH_MS = 2_000;
+const FLUSH_MS = MONITOR_FLUSH_MS;
 const MAX_WAIT_MS = 30_000;
 const LINE_CHARS = 500;
 

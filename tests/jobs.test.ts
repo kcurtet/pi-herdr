@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { rawWindowFor } from "../src/readclean.ts";
 import { conventionWorktreePathFor } from "../src/intents/worktree.ts";
 import { shellQuote, settleJob, type SettleJobInput } from "../src/jobs/settle.ts";
-import { BLOCKED_MARKER, DEFAULT_LINES, EXIT_FAILED, EXIT_GONE, MAX_LINES, MONITOR_MAX_TTL_MS, TAB_CLOSE_FAILED, WORKTREE_KEPT, WORKTREE_REMOVED } from "../src/jobs/protocol.ts";
+import { BLOCKED_MARKER, DEFAULT_LINES, EXIT_FAILED, EXIT_GONE, MAX_LINES, MONITOR_MAX_TTL_MS, PROTOCOL_PAUSE_MS, TAB_CLOSE_FAILED, WORKTREE_KEPT, WORKTREE_REMOVED } from "../src/jobs/protocol.ts";
 import { callsOf, fakeHerdrBin, removeFake, type FakeHerdrBin } from "./fake-herdr-bin.ts";
-import { MONITOR_TAIL_LINES, watchOutput } from "./fake-pi-monitor.ts";
+import { MONITOR_FLUSH_MS, MONITOR_TAIL_LINES, watchOutput } from "./fake-pi-monitor.ts";
 
 const fakes: FakeHerdrBin[] = [];
 afterEach(() => {
@@ -28,12 +28,21 @@ interface Run {
 	stderr: string;
 }
 
-const input = (overrides: Partial<SettleJobInput> = {}): SettleJobInput => ({ name: "t-1", paneId: "w9:p3", tabId: "w9:t2", cwd: "/tmp", task: "x", topology: "tab", pollMs: 20, ...overrides });
+const input = (overrides: Partial<SettleJobInput> = {}): SettleJobInput => ({ name: "t-1", paneId: "w9:p3", tabId: "w9:t2", cwd: "/tmp", task: "x", topology: "tab", pollMs: 20, pauseMs: 20, ...overrides });
 
 function run(f: FakeHerdrBin, job: ReturnType<typeof settleJob>, env: Record<string, string> = {}): Run {
 	const r = spawnSync("/bin/sh", ["-c", job.command], { encoding: "utf8", env: f.env(env) });
 	return { code: r.status ?? -1, lines: r.stdout.split("\n").filter((l) => l !== ""), calls: callsOf(f), stderr: r.stderr };
 }
+
+/** The job run, then its output replayed through the fake pi-monitor with the job's own monitor call: stdout, then stderr (spawnSync keeps them apart; only a worktree refusal prints to stderr). */
+function watched(f: FakeHerdrBin, job: ReturnType<typeof settleJob>, at: (line: string, i: number) => number): Run & { watch: ReturnType<typeof watchOutput> } {
+	const r = run(f, job);
+	const output = [...r.lines, ...r.stderr.split("\n").filter((l) => l !== "")].join("\n");
+	return { ...r, watch: watchOutput(job.monitorArgs, output, at, `exit ${r.code}`) };
+}
+/** The job's own timing (#86): a protocol line at 0, what follows it PROTOCOL_PAUSE_MS later (the job's pause, past pi-monitor's flush), then 50 ms apart. */
+const pausedBurst = (_line: string, i: number): number => (i === 0 ? 0 : PROTOCOL_PAUSE_MS + (i - 1) * 50);
 
 /** The job as pi-monitor runs it: its own process group (`detached: true`). Resolves when it has written its child's pid; `out` is the job's output once it exits (listened from the spawn: a job that ends before the test listens must not lose its exit). */
 async function spawnUntilChild(f: FakeHerdrBin, job: ReturnType<typeof settleJob>, mode: string): Promise<{ child: ChildProcess; herdrPid: number; out: Promise<string> }> {
@@ -534,6 +543,17 @@ describe("settle job: the worktree cleanup rule at the end step (#64)", () => {
 		expect(existsSync(wt)).toBe(true);
 	});
 
+	it("the notices of a 16-line settle (12 agent lines, WORKTREE_KEPT, the spare-tab note, CLOSED; #86): SETTLED as its own event, and the final notice is the tail ring — the other 15 lines; nothing lost", () => {
+		const f = fake();
+		writeFileSync(join(wt, "new.txt"), "x\n");
+		writeFileSync(f.tabCreateFail, "");
+		const { lines, watch } = watched(f, settleJob(wtInput({ lines: MAX_LINES })), pausedBurst);
+		expect(lines).toHaveLength(16);
+		expect(lines.slice(-3)).toEqual([`${WORKTREE_KEPT} ${wt} dirty`, "workspace w9 may have closed (its spare tab was not created)", "CLOSED w9:t2"]);
+		expect(watch.notices).toEqual([{ final: false, lines: [lines[0]] }, { final: true, reason: "exit 0", lines: lines.slice(1) }]);
+		expect(lines.slice(1)).toHaveLength(MONITOR_TAIL_LINES);
+	});
+
 	it("TIMEOUT with a dirty worktree → the agent's lines, WORKTREE_KEPT <path> dirty, the tab closed (a spare tab keeps the workspace), exit 4", () => {
 		const f = fake();
 		f.setMode("timeout");
@@ -584,13 +604,7 @@ describe("settle job: the worktree cleanup rule at the end step (#64)", () => {
 });
 
 describe("settle job: the notices, as pi-monitor (≥ aa0f9d5) delivers them (#86)", () => {
-	/** The job run, then its output replayed through the fake pi-monitor with the job's own monitor call: stdout, then stderr (spawnSync keeps them apart; only a worktree refusal prints to stderr). */
-	function watched(f: FakeHerdrBin, job: ReturnType<typeof settleJob>, at: (line: string, i: number) => number): ReturnType<typeof run> & { watch: ReturnType<typeof watchOutput> } {
-		const r = run(f, job);
-		const output = [...r.lines, ...r.stderr.split("\n").filter((l) => l !== "")].join("\n");
-		return { ...r, watch: watchOutput(job.monitorArgs, output, at, `exit ${r.code}`) };
-	}
-	/** A burst: a line every 50 ms. */
+	/** A burst with no pause: what the job prints after a protocol line nothing follows. */
 	const burst = (_line: string, i: number) => i * 50;
 	const SETTLED = "SETTLED done t-1 w9:p3 w9:t2 264";
 
@@ -598,56 +612,59 @@ describe("settle job: the notices, as pi-monitor (≥ aa0f9d5) delivers them (#8
 		expect(settleJob(input()).monitorArgs).not.toHaveProperty("untilExit");
 	});
 
-	it("a settle in one burst: one notice, the final one — SETTLED, the agent's lines, CLOSED: the tail ring holds them all", () => {
-		const { code, lines, watch } = watched(fake(), settleJob(input()), burst);
+	it("the pause after a protocol line that more lines follow (`say`, `kept`): 2.5 s by default — past pi-monitor's 2 s flush — and 0.02 s when the tests shorten it", () => {
+		expect(PROTOCOL_PAUSE_MS).toBeGreaterThan(MONITOR_FLUSH_MS);
+		const command = settleJob(input({ pauseMs: undefined })).command;
+		expect(command).toContain("pause=2.5");
+		expect(command).toContain("say() { echo \"$line\"; sleep \"$pause\"; }");
+		expect(command).toContain("kept() { echo 'KEPT w9:t2'; sleep \"$pause\"; }");
+		expect(command).toMatch(/SETTLED\*\) say; agent_lines; return;;/);
+		expect(command).toMatch(/TIMEOUT\*\) say; agent_lines; finish 4;;/);
+		expect(command).toMatch(/REJECTED\*\) say; finish 4;;/);
+		// nothing follows these: the exit delivers the line in the final notice
+		expect(command).toMatch(/GONE\*\) echo "\$line"; exit 3;;/);
+		expect(command).toMatch(/BLOCKED\* \| STALLED\*\) echo "\$line"; exit 0;;/);
+		expect(settleJob(input()).command).toContain("pause=0.02");
+	});
+
+	it.each([{ n: DEFAULT_LINES, total: 12 }, { n: MAX_LINES, total: 14 }])("a settle in one burst after the pause ($n agent lines → $total lines): TWO notices — SETTLED as its own event, then the final one with the whole tail", ({ n, total }) => {
+		const { code, lines, watch } = watched(fake(), settleJob(input({ lines: n })), pausedBurst);
 		expect(code).toBe(0);
-		expect(lines).toHaveLength(2 + AGENT_LINES);
-		expect(watch.notices).toEqual([{ final: true, reason: "exit 0", lines: [SETTLED, ...lines.slice(1, -1), "CLOSED w9:t2"] }]);
+		expect(lines).toHaveLength(total);
+		expect(watch.notices).toEqual([{ final: false, lines: [SETTLED] }, { final: true, reason: "exit 0", lines: [SETTLED, ...lines.slice(1, -1), "CLOSED w9:t2"] }]);
 	});
 
-	it("a slow read after SETTLED (3 s): SETTLED goes out as an event at the 2 s flush, and the final notice still carries the whole tail", () => {
-		const { lines, watch } = watched(fake(), settleJob(input()), (_line, i) => (i === 0 ? 0 : 3_000 + i * 50));
-		expect(watch.notices).toHaveLength(2);
-		expect(watch.notices[0]).toEqual({ final: false, lines: [SETTLED] });
-		expect(watch.notices[1]).toEqual({ final: true, reason: "exit 0", lines: [SETTLED, ...lines.slice(1, -1), "CLOSED w9:t2"] });
-	});
-
-	it("a 24-line settle (keep: a round, then the clock in the next turn): the round went out as an event; the final notice is the tail — lines 10–24: the reply's end, KEPT, TIMEOUT, the second reply, CLOSED; nothing lost", () => {
+	it("a 24-line settle (keep: a round, then the clock in the next turn): every protocol line went out as its own event — SETTLED, TIMEOUT — and the first round's tail between them; the final notice is the tail ring, lines 10–24: the reply's end, KEPT, TIMEOUT, the second reply, CLOSED; nothing lost", () => {
 		const f = fake();
 		writeFileSync(f.waits, WORKING);
 		writeFileSync(f.clockPast, "2"); // the clock runs out during the second round's second wait
-		// the first round in a burst; the next turn (herdr_send) came 10 minutes later
-		const { code, lines, watch } = watched(f, settleJob(input({ keep: true, timeoutMs: 60_000 })), (_line, i) => (i < 12 ? i * 50 : 600_000 + (i - 12) * 50));
+		// round 1 under the job's timing; the next turn (herdr_send) came 10 minutes later, its settle under the same timing
+		const at = (_line: string, i: number) => (i < 12 ? pausedBurst(_line, i) : 600_000 + pausedBurst(_line, i - 12));
+		const { code, lines, watch } = watched(f, settleJob(input({ keep: true, timeoutMs: 60_000 })), at);
 		expect(code).toBe(EXIT_FAILED);
 		expect(lines).toHaveLength(24);
-		expect(watch.notices).toHaveLength(2);
-		// 2 s after its KEPT, with the next turn far away, the round went out as it was
-		expect(watch.notices[0]).toEqual({ final: false, lines: lines.slice(0, 12) });
-		const last = watch.notices[1]!;
-		expect(last).toMatchObject({ final: true, reason: `exit ${EXIT_FAILED}` });
+		expect(watch.notices).toEqual([{ final: false, lines: [lines[0]] }, { final: false, lines: lines.slice(1, 12) }, { final: false, lines: [lines[12]] }, { final: true, reason: `exit ${EXIT_FAILED}`, lines: lines.slice(9) }]);
+		const last = watch.notices[3]!;
 		expect(last.lines).toHaveLength(MONITOR_TAIL_LINES);
-		expect(last.lines).toEqual(lines.slice(9));
 		expect(last.lines.slice(0, 3)).toEqual([lines[9], lines[10], "KEPT w9:t2"]);
 		expect(last.lines[3]).toBe("TIMEOUT t-1 w9:p3 w9:t2");
 		expect(last.lines.slice(4, -1)).toHaveLength(AGENT_LINES);
 		expect(last.lines.at(-1)).toBe("CLOSED w9:t2");
 	});
 
-	it("a 25-line settle (keep: two rounds, then GONE): the first round went out as an event; the final notice is lines 11–25 — the first reply's end, KEPT, the second SETTLED, its reply, KEPT, GONE", () => {
+	it("a 25-line settle (keep: two rounds, then GONE): SETTLED went out as its own event twice, each round's tail after it; the final notice is lines 11–25 — the first reply's end, KEPT, the second SETTLED, its reply, KEPT, GONE", () => {
 		const f = fake();
 		writeFileSync(f.waits, [WORKING, DONE_167].join("\n"));
 		writeFileSync(f.noWaits, ""); // the round after the scripted ones finds nobody: the loop ends
-		// the first round in a burst; the next turn (herdr_send) came 10 minutes later
-		const { code, lines, watch } = watched(f, settleJob(input({ keep: true })), (_line, i) => (i < 12 ? i * 50 : 600_000 + (i - 12) * 50));
+		// round 1 under the job's timing; the next turn (herdr_send) came 10 minutes later, its round under the same timing; GONE followed its KEPT at once
+		const at = (_line: string, i: number) => (i < 12 ? pausedBurst(_line, i) : 600_000 + pausedBurst(_line, i - 12));
+		const { code, lines, watch } = watched(f, settleJob(input({ keep: true })), at);
 		expect(code).toBe(EXIT_GONE);
 		expect(lines).toHaveLength(25);
 		expect(lines[12]).toBe("SETTLED done t-1 w9:p3 w9:t2 167");
-		expect(watch.notices).toHaveLength(2);
-		expect(watch.notices[0]).toEqual({ final: false, lines: lines.slice(0, 12) });
-		const last = watch.notices[1]!;
-		expect(last).toMatchObject({ final: true, reason: `exit ${EXIT_GONE}` });
+		expect(watch.notices).toEqual([{ final: false, lines: [lines[0]] }, { final: false, lines: lines.slice(1, 12) }, { final: false, lines: [lines[12]] }, { final: true, reason: `exit ${EXIT_GONE}`, lines: lines.slice(10) }]);
+		const last = watch.notices[3]!;
 		expect(last.lines).toHaveLength(MONITOR_TAIL_LINES);
-		expect(last.lines).toEqual(lines.slice(10));
 		expect(last.lines.slice(0, 3)).toEqual([lines[10], "KEPT w9:t2", lines[12]]);
 		expect(last.lines.slice(3, -2)).toEqual(lines.slice(13, 23));
 		expect(last.lines.slice(-2)).toEqual(["KEPT w9:t2", "GONE t-1 w9:p3 w9:t2"]);
