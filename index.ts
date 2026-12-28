@@ -487,12 +487,14 @@ interface MonitorContext {
 
 /**
  * The seam: pi-monitor's `monitor` tool, when this pi loaded it. The nested call goes through pi's own validation and
- * hooks; `details.logs` (the job's stdout/stderr files) is passed through for the tools that return it.
+ * hooks; `details.logs` (the job's stdout/stderr files) is passed through for the tools that return it. A pi that
+ * gives no execution context (bare tool calls, the tests' glue) has no nested call to make: no monitor.
  */
-function monitorSeam(ctx: MonitorContext): MonitorSeam {
+function monitorSeam(ctx: MonitorContext | undefined): MonitorSeam {
 	return {
-		hasMonitor: ctx.tools.some((t) => t.name === "monitor"),
+		hasMonitor: ctx?.tools.some((t) => t.name === "monitor") === true,
 		async startJob(args) {
+			if (!ctx) throw new Error("herdr-tools: monitorSeam.startJob called without an execution context");
 			const outcome = await ctx.executeTool("monitor", args);
 			const details = isRecord(outcome.result?.details) ? outcome.result.details : {};
 			const content = outcome.result?.content;
@@ -869,19 +871,20 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		description:
 			"Deja un mensaje a otro agente de herdr, SIN esperar respuesta: el texto se teclea en su panel con la trama `[Mensaje de <tú> <tu pane>]` delante. " +
 			"`to` = nombre de agente o pane_id (w1:p2), tal como salen en herdr_status; si no existe, el error lista los agentes. " +
-			"El estado del receptor se verifica antes de teclear: idle|done → turno nuevo; working → steering (lo procesa al terminar la tool call en curso, dentro de ese mismo turno — verificado en vivo: sustituye la consigna que ese turno aún tenía pendiente); " +
-			"blocked o arrancando → `queued`: se entrega en cuanto pase a idle|working|done (si no lo vigilas, en la próxima llamada a herdr_send/herdr_ask que lo encuentre libre). " +
-			"`interrupt: true` SOLO actúa si el receptor está verificado working: primero el mensaje, luego `esc` (aborta la tool call en curso) y 5 s de gracia; a un receptor idle/done/blocked jamás se le envía esc. " +
-			"Verificado en vivo (pi 1.12): tras el abort el mensaje queda en el editor del receptor sin enviar; al ver ese asentamiento se le envía un `enter` (solo con el receptor verificado idle|done) y lo procesa como turno nuevo: recibirás `[nombre] interrupt: … recibirás su settled`. Si está blocked o el enter falla, recibes `[nombre] interrupted — …` (el despacho sigue vivo; el mensaje sigue en su editor: un `enter` con herdr_keys lo envía). " +
+			"El estado del receptor se verifica antes de teclear: idle|done → turno nuevo; working → steering (lo procesa al terminar la tool call en curso, dentro de ese mismo turno — verificado en vivo: sustituye la consigna que ese turno aún tenía pendiente). " +
+			"blocked o arrancando → `queued`: un job de pi-monitor (taskId en la respuesta) espera su primer working o su idle|done y teclea el mensaje entonces (steering, o turno nuevo); su aviso al asentar dirá `DELIVERED <r> <estado>`, `REJECTED agent_blocked <r>` (se puso blocked antes: nada tecleado, no se reencola — tú decides) o `GONE <r> <pane>`. " +
+			"`interrupt: true` SOLO actúa si el receptor está verificado working: un job deja el mensaje en su editor (sin enter) y envía `esc` (aborta la tool call en curso): el mensaje queda en el editor del receptor; 5 s de gracia, espera su settle y le envía `enter` solo con el receptor verificado idle|done → lo procesa como turno nuevo. A un receptor idle/done/blocked jamás se le envía esc. " +
+			"Su aviso al asentar dirá `INTERRUPTED <r> <estado>` o `INTERRUPT_FAILED <r> — <paso>` (si el mensaje sigue en su editor, lo dice: un `enter` con herdr_keys lo envía), o `DELIVERED <r> <estado>` si el receptor ya había asentado cuando arrancó el job (lo verifica de nuevo: con idle|done el mensaje va como turno nuevo, sin esc). " +
 			"Trade-off del enter: si un humano había dejado texto tecleado en el editor del receptor, se envía junto con el mensaje. " +
-			"Si el receptor no es un despacho de esta sesión ni está vigilado (herdr_watch), no recibirás sus eventos y la respuesta lo dice. No es RPC: el otro decide qué hace con el mensaje.",
+			"Sin pi-monitor (sin tool `monitor`): la forma inmediata funciona igual; `queued` e `interrupt` responden una línea con el comando de instalación y la receta (nada se arranca). " +
+			"No es RPC: el otro decide qué hace con el mensaje.",
 		promptSnippet: "dejar un mensaje a otro agente de herdr sin esperar respuesta",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: SendParams,
-		async execute(_id, params) {
-			const result = await send(client, params, { env, lifecycle });
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			const result = await send(client, params, { env, seam: monitorSeam(ctx), herdrBin: env.HERDR_BIN_PATH });
 			await rearmFeed();
-			return { content: [{ type: "text", text: result.text }], details: { to: params.to, outcome: result.outcome, target: result.target, paneId: result.paneId, sent: result.sent } };
+			return { content: [{ type: "text", text: result.text }], details: { to: params.to, outcome: result.outcome, target: result.target, paneId: result.paneId, sent: result.sent, ...(result.taskId !== undefined ? { taskId: result.taskId } : {}) } };
 		},
 	});
 
@@ -894,12 +897,12 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"NO es RPC: la respuesta es el último turno del otro, aproximado por sus últimas `lines` líneas limpias tras el eco de la pregunta (puede incluir su razonamiento); si el eco no aparece en la lectura o no hay nada tras él, la salida lo avisa con ⚠ (puede ser el turno anterior, o una respuesta aún sin pintar). " +
 			"Receptor idle|done → prompt con espera server-side; working → la pregunta entra como steering y se responde en su próximo asentamiento (verificado: sustituye la consigna pendiente de ese turno). " +
 			"Resultados: la respuesta; `blocked` (se bloqueó esperando a un humano: sus últimas líneas); `timeout` (`timeoutMs`, corta cualquier interbloqueo: estado actual y últimas líneas; la pregunta sigue en su turno). " +
-			"Si YA está blocked → error inmediato, sin cola. Máximo UNA pregunta en vuelo por receptor: otra mientras, error inmediato.",
+			"Si YA está blocked → error inmediato, sin cola. Dos preguntas al mismo receptor se aceptan ambas (la segunda entra como steering detrás de la primera).",
 		promptSnippet: "preguntar a otro agente de herdr y recibir su respuesta",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: AskParams,
 		async execute(_id, params) {
-			const result = await ask(client, params, { env, lifecycle });
+			const result = await ask(client, params, { env });
 			await rearmFeed();
 			return { content: [{ type: "text", text: result.text }], details: { to: params.to, outcome: result.outcome, target: result.target, paneId: result.paneId, state: result.state, answer: result.answer, ...(result.echoFound !== undefined ? { echoFound: result.echoFound } : {}) } };
 		},
