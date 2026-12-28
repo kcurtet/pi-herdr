@@ -8,10 +8,16 @@
  *   STALLED <name> <paneId> <tabId>     no working state within 5 s (agent_prompt_stalled): tab kept
  *   GONE <name> <paneId> <tabId>        the agent vanished while a child of the job waited (watchdog)
  *   TIMEOUT <name> <paneId> <tabId>     the prompt's --timeout expired, or the job's own clock (timeoutMinutes) ran out
- *   REJECTED <name> <paneId> <tabId> — <code>   any other herdr refusal: herdr's error code, or `herdr exit N` when its stderr carried none
+ *   REJECTED <name> <paneId> <tabId> — <code>   any other herdr refusal: herdr's error code, or `herdr exit N` when its stderr carried none; a worktree
+ *                                          child gets the end step first (#64: the cleanup rule, the close — nothing of value exists) — except `agent_busy`:
+ *                                          `— agent_busy: the agent is working; tab kept`, no end step (a live agent is never closed)
  *   CLOSED <tabId | paneId>             after a settle (or a timeout), what the launch created was closed (a pane launch: its pane)
+ *   WORKTREE_REMOVED <path> (branch <name> deleted | kept: <git's first line>)   #64, before CLOSED: the child's worktree was clean and merged into its base,
+ *                                          herdr removed it (and its workspace), then its branch with `branch -d` (a refusal is said, the code unchanged)
+ *   WORKTREE_KEPT <path> <reason>      #64, before CLOSED: dirty | unmerged | git: <first stderr line> | herdr: <code> — the checkout and its workspace stay for a human
+ *                                          (+ a line `workspace <ws> may have closed (…)` when the spare tab that keeps that workspace open could not be created)
  *   KEPT <tabId | paneId>               with `keep`, after a settle: what was launched stays for the next turn (herdr_close ends it)
- *   TAB-CLOSE-FAILED <tabId | paneId> — …   herdr refused that close: herdr_close can retry
+ *   TAB-CLOSE-FAILED <tabId | paneId> — …   herdr refused that close (`herdr refused the close: <its first answer line>`): herdr_close can retry
  *
  *   The mailbox jobs (#63, mailbox.ts) name the receiver (<name>, else <pane>) and exit 0, 3 or 4:
  *   DELIVERED <r> <state>               a herdr_send's message was typed: steering (working) or a new turn (idle|done)
@@ -33,6 +39,9 @@ export const REJECTED = "REJECTED";
 export const CLOSED = "CLOSED";
 export const KEPT = "KEPT";
 export const TAB_CLOSE_FAILED = "TAB-CLOSE-FAILED";
+/** #64 (spec D7): the worktree cleanup rule at the end step — one of them, before CLOSED, only for a worktree launch. */
+export const WORKTREE_REMOVED = "WORKTREE_REMOVED";
+export const WORKTREE_KEPT = "WORKTREE_KEPT";
 /** #63: the mailbox jobs' lines (mailbox.ts). */
 export const DELIVERED = "DELIVERED";
 export const INTERRUPTED = "INTERRUPTED";

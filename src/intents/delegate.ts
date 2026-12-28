@@ -5,7 +5,8 @@
  * its settle, prints the protocol and closes what was launched — the tool returns at once with the entry.
  * The job's own params (#61): `keep` (every settle reported, what was launched kept for the next turn) and
  * `timeoutMinutes` (the job's clock). Both are a top-level default and a per-item override, like the launch
- * params, and never reach the launch.
+ * params, and never reach the launch. Per-item `worktree`/`setupCommand` (#64) are the launch's, and a
+ * worktree launch's job applies the cleanup rule (D7) at the end: clean and merged → removed; else kept, said why.
  *
  * Items run strictly in order, one at a time (R-60c), each on its own: a failed item is undone
  * alone (#56's rollback) and does not stop the others. Without pi-monitor nothing is launched
@@ -100,7 +101,7 @@ function pendingText(item: LaunchArgs, env: LaunchEnv): string | undefined {
 }
 
 /** The top-level params an item inherits: the launch keys and the job's two, and nothing else — an unknown top-level prop (`task`, `name`, …) is never a default. */
-const LAUNCH_DEFAULT_KEYS = ["cwd", "kind", "topology", "skills", "extensions", "contextFiles", "appendSystemPrompt", "tier", "model", "thinking"] as const;
+const LAUNCH_DEFAULT_KEYS = ["cwd", "kind", "topology", "skills", "extensions", "contextFiles", "appendSystemPrompt", "tier", "model", "thinking", "worktree", "setupCommand"] as const;
 const JOB_DEFAULT_KEYS: readonly (keyof JobParams)[] = ["keep", "timeoutMinutes"];
 
 function itemDefaults(args: DelegateArgs): Partial<LaunchArgs & JobParams> {
@@ -172,16 +173,19 @@ async function delegateOne({ client, item, index, env, seam, opts }: ItemCommand
 	let prepared: Awaited<ReturnType<typeof launchWithoutPrompt>> | undefined;
 	const { keep, timeoutMinutes, ...launchArgs } = item;
 	try {
-		// Never in a worktree before #64: the settle job closes the tab but nothing removes a checkout, so #59's default (a
-		// worktree whenever `cwd` is in a repo) is opted out here; the `worktree`/`setupCommand` params arrive with #64.
-		prepared = await launchWithoutPrompt({ client, args: { ...launchArgs, worktree: false }, env, tool: "herdr_delegate" });
+		// #64: per-item `worktree`/`setupCommand` go through the launch's worktree path (#59's default inside a repo too); the
+		// settle job applies the cleanup rule at the end (D7): only a clean, merged checkout goes.
+		prepared = await launchWithoutPrompt({ client, args: launchArgs, env, tool: "herdr_delegate" });
 		// The authority on the size: the exact text that travels (trailer included); the launch is undone with the rest.
 		const bytes = encodedBytes(prepared.text);
 		if (bytes > MAX_TASK_BYTES) throw HerdrToolsError.validation(`herdr_delegate tasks[${index}]`, tooBig(bytes));
 		// The cwd and the topology as they came out (a worktree launch, #59, changes both), not as planned.
 		// The job's clock is the job's own (never pi-monitor's `timeout_ms`): the settle job takes it in ms, rounded up to the second.
 		// `keep` is normalised like `timeoutMinutes` is validated: only the boolean `true` keeps (a model bypassing the schema with `keep: "yes"` gets a one-shot job and no `keep` in the entry).
-		const job = settleJob({ name: prepared.name, paneId: prepared.created.paneId, tabId: prepared.created.tabId, cwd: prepared.cwd, task: prepared.text, topology: prepared.record.topology, herdrBin: opts.herdrBin, pollMs: opts.pollMs, keep: keep === true, timeoutMs: timeoutMinutes === undefined ? undefined : timeoutMinutes * 60_000 });
+		// #64: a worktree launch hands the job its workspace (the removal's target), the base the checkout was born from, and the repo and the
+		// branch (the worktree's name) for the `branch -d` after the removal (the launch's undo's rule); the job decides by the cwd's
+		// path alone whether it is ours (the convention), so the job carries no step for another cwd.
+		const job = settleJob({ name: prepared.name, paneId: prepared.created.paneId, tabId: prepared.created.tabId, cwd: prepared.cwd, task: prepared.text, topology: prepared.record.topology, herdrBin: opts.herdrBin, pollMs: opts.pollMs, keep: keep === true, timeoutMs: timeoutMinutes === undefined ? undefined : timeoutMinutes * 60_000, ...(prepared.wt ? { worktree: { workspaceId: prepared.created.workspaceId, base: prepared.wt.base, repo: prepared.wt.repo.root, branch: prepared.name } } : {}) });
 		const started = await seam.startJob(job.monitorArgs);
 		if (started.isError || !started.taskId) {
 			const reason = started.text.trim() || (started.isError ? "pi-monitor devolvió isError sin texto" : "pi-monitor no devolvió taskId");

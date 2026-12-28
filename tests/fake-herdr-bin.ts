@@ -11,7 +11,11 @@ import { BLOCKED_MARKER } from "../src/jobs/protocol.ts";
  *   `gone`         exists → `agent get` answers agent_not_found (in `done-slow`: only once `done` exists — a handshake)
  *   `noWaits`      exists → `agent get` answers gone once a wait HANGS with `waits` exhausted (the keep rounds, after the scripted ones)
  *   `waits`        one JSON answer per line: each `agent wait` consumes the next; `hang`, or none left → it never matches
- *   `closeFail`    exists → the next close exits 1
+ *   `closeFail`    exists → the next close is refused like herdr refuses (an envelope on stderr, exit 1: `tab_not_found` / `pane_not_found`)
+ *   `wtRemoveFail` exists → the next `worktree remove` is refused like herdr refuses a dirty checkout (the envelope on stderr, exit 1; #64)
+ *   `wtReal`       exists (two lines: the repo root, the checkout's path) → `worktree remove` really runs git's removal of that checkout, like
+ *                 herdr's (the #64 branch-deletion tests, with real git)
+ *   `tabCreateFail` exists → the next `tab create` exits 1 (#64)
  *   `gets`         `agent get` answers for the #63 mailbox jobs, by phase (the watchdog probes too, so not per call): line 1 before any
  *                 `agent wait`, line 2 once one was called; absent → working
  *   `keysFail`     exists → the next `pane send-keys` (of the key inside it, or of any key when empty) exits 1 with an envelope (#63)
@@ -43,6 +47,9 @@ export interface FakeHerdrBin {
 	getFail: string;
 	notReady: string;
 	closeFail: string;
+	wtRemoveFail: string;
+	wtReal: string;
+	tabCreateFail: string;
 	done: string;
 	child: string;
 	hanging: string;
@@ -80,7 +87,7 @@ export function fakeHerdrBin(opts: { spaced?: boolean } = {}): FakeHerdrBin {
 	// The binaries (`herdr`, `date`) live in `binDir`: under a directory with a space when `spaced`, like a HERDR_BIN_PATH that has one.
 	const binDir = opts.spaced ? join(dir, "with space") : dir;
 	if (binDir !== dir) mkdirSync(binDir);
-	const paths = { log: file("calls.log"), blocked: file("blocked"), mode: file("mode"), gone: file("gone"), noWaits: file("no-waits"), waits: file("waits"), gets: file("gets"), keysFail: file("keys-fail"), textFail: file("text-fail"), waitFail: file("wait-fail"), getFail: file("get-fail"), notReady: file("not-ready"), closeFail: file("close-fail"), done: file("done"), child: file("child"), hanging: file("hanging"), now: file("now"), clockPast: file("clock-past"), waitsSeen: file("waits-seen") };
+	const paths = { log: file("calls.log"), blocked: file("blocked"), mode: file("mode"), gone: file("gone"), noWaits: file("no-waits"), waits: file("waits"), gets: file("gets"), keysFail: file("keys-fail"), textFail: file("text-fail"), waitFail: file("wait-fail"), getFail: file("get-fail"), notReady: file("not-ready"), closeFail: file("close-fail"), wtRemoveFail: file("wt-remove-fail"), wtReal: file("wt-real"), tabCreateFail: file("tab-create-fail"), done: file("done"), child: file("child"), hanging: file("hanging"), now: file("now"), clockPast: file("clock-past"), waitsSeen: file("waits-seen") };
 	writeFileSync(paths.now, String(1_800_000_000));
 	const bin = join(binDir, "herdr");
 	writeFileSync(
@@ -135,7 +142,16 @@ export function fakeHerdrBin(opts: { spaced?: boolean } = {}): FakeHerdrBin {
 			'    if [ -f "$FAKE_KEYS_FAIL" ] && { [ ! -s "$FAKE_KEYS_FAIL" ] || [ "$(cat "$FAKE_KEYS_FAIL")" = "$4" ]; }; then rm -f "$FAKE_KEYS_FAIL"; echo \'{"error":{"code":"pane_not_found","message":"no pane"},"id":"cli:pane:send-keys"}\' >&2; exit 1; fi',
 			'    exit 0;;',
 			'  "tab close" | "pane close")',
-			'    if [ -f "$FAKE_CLOSE_FAIL" ]; then rm -f "$FAKE_CLOSE_FAIL"; exit 1; fi',
+			'    if [ -f "$FAKE_CLOSE_FAIL" ]; then rm -f "$FAKE_CLOSE_FAIL"; echo \'{"error":{"code":"\'${1}\'_not_found","message":"no such \'${1}\'"},"id":"cli:\'${1}\':close"}\' >&2; exit 1; fi',
+			'    exit 0;;',
+			// #64: the worktree's removal at the end step — herdr's refusal for a dirty checkout, exactly on stderr with exit 1; or, told the repo and
+			// the checkout, git's real removal (the branch-deletion tests: `branch -d` refuses a branch still checked out there)
+			'  "worktree remove")',
+			'    if [ -f "$FAKE_WT_REMOVE_FAIL" ]; then rm -f "$FAKE_WT_REMOVE_FAIL"; echo \'{"error":{"code":"dirty_worktree_requires_force","message":"the checkout has uncommitted changes"},"id":"cli:worktree:remove"}\' >&2; exit 1; fi',
+			'    if [ -f "$FAKE_WT_REAL" ]; then git -C "$(sed -n 1p "$FAKE_WT_REAL")" worktree remove "$(sed -n 2p "$FAKE_WT_REAL")" >/dev/null 2>&1; exit $?; fi',
+			'    exit 0;;',
+			'  "tab create")',
+			'    if [ -f "$FAKE_TAB_CREATE_FAIL" ]; then rm -f "$FAKE_TAB_CREATE_FAIL"; exit 1; fi',
 			'    exit 0;;',
 			'esac',
 			'echo "unexpected $*" >&2; exit 9',
@@ -149,7 +165,7 @@ export function fakeHerdrBin(opts: { spaced?: boolean } = {}): FakeHerdrBin {
 		bin,
 		dir,
 		...paths,
-		env: (extra) => ({ PATH: `${binDir}:${process.env.PATH ?? ""}`, FAKE_LOG: paths.log, FAKE_MODE: paths.mode, FAKE_BLOCKED: paths.blocked, FAKE_GONE: paths.gone, FAKE_NO_WAITS: paths.noWaits, FAKE_WAITS: paths.waits, FAKE_GETS: paths.gets, FAKE_KEYS_FAIL: paths.keysFail, FAKE_TEXT_FAIL: paths.textFail, FAKE_WAIT_FAIL: paths.waitFail, FAKE_GET_FAIL: paths.getFail, FAKE_NOT_READY: paths.notReady, FAKE_CLOSE_FAIL: paths.closeFail, FAKE_DONE: paths.done, FAKE_CHILD: paths.child, FAKE_HANGING: paths.hanging, FAKE_NOW: paths.now, FAKE_CLOCK_PAST: paths.clockPast, FAKE_WAITS_SEEN: paths.waitsSeen, HOME: process.env.HOME ?? "", ...extra }),
+		env: (extra) => ({ PATH: `${binDir}:${process.env.PATH ?? ""}`, FAKE_LOG: paths.log, FAKE_MODE: paths.mode, FAKE_BLOCKED: paths.blocked, FAKE_GONE: paths.gone, FAKE_NO_WAITS: paths.noWaits, FAKE_WAITS: paths.waits, FAKE_GETS: paths.gets, FAKE_KEYS_FAIL: paths.keysFail, FAKE_TEXT_FAIL: paths.textFail, FAKE_WAIT_FAIL: paths.waitFail, FAKE_GET_FAIL: paths.getFail, FAKE_NOT_READY: paths.notReady, FAKE_CLOSE_FAIL: paths.closeFail, FAKE_WT_REMOVE_FAIL: paths.wtRemoveFail, FAKE_WT_REAL: paths.wtReal, FAKE_TAB_CREATE_FAIL: paths.tabCreateFail, FAKE_DONE: paths.done, FAKE_CHILD: paths.child, FAKE_HANGING: paths.hanging, FAKE_NOW: paths.now, FAKE_CLOCK_PAST: paths.clockPast, FAKE_WAITS_SEEN: paths.waitsSeen, HOME: process.env.HOME ?? "", ...extra }),
 		setMode: (mode) => writeFileSync(paths.mode, mode),
 		failOnce: (step, key) => writeFileSync({ "pane.sendText": paths.textFail, "pane.sendKeys": paths.keysFail, "agent.wait": paths.waitFail, "agent.get": paths.getFail }[step], key ?? ""),
 		notReadyTimes: (times) => writeFileSync(paths.notReady, String(times)),

@@ -10,13 +10,19 @@
  *   the agent vanishes while a child of the job waits → the watchdog kills it → GONE
  *   the job's clock (timeoutMinutes), or the prompt's own timeout, runs out → the child killed, the lines, what was launched closed → TIMEOUT
  *   keep → SETTLED + the lines + KEPT, then every later turn the same (what was launched stays: herdr_close ends it)
+ *   a worktree launch (#64, D7) → before the close: clean and merged into its base → WORKTREE_REMOVED (herdr removed it with its workspace; then
+ *     its branch with `branch -d`, never `-D`: a leftover branch is a collision for the next launch of the same name),
+ *     else WORKTREE_KEPT <path> <reason> (dirty, unmerged, git: …, herdr: <code>) and the checkout stays, its workspace kept open for a human
+ *   refused on a worktree child (REJECTED) → the same end step (cleanup rule, close): the prompt was never typed, nothing of value exists; exit 4 —
+ *     except `agent_busy`: the agent is alive and working (someone typed in its pane before the job's prompt), so the tab is kept, like BLOCKED
  *
  * Every herdr child of the job is spawned directly, so `pid` IS the herdr process: a kill of it reaches herdr
  * (a subshell around it would orphan it), and pi-monitor's kill of the process group reaches it too.
  */
 
 import { rawWindowFor, SIGNALS } from "../readclean.ts";
-import { BLOCKED, BLOCKED_MARKER, CLOSED, DEFAULT_LINES, GONE, KEPT, MAX_LINES, MONITOR_MAX_TTL_MS, NOTICE_LINE_CHARS, REJECTED, SETTLED, STALLED, STATE_BLOCKED, STATE_DONE, STATE_IDLE, STATE_WORKING, TAB_CLOSE_FAILED, TIMEOUT } from "./protocol.ts";
+import { isConventionWorktreePath } from "../intents/worktree.ts";
+import { BLOCKED, BLOCKED_MARKER, CLOSED, DEFAULT_LINES, GONE, KEPT, MAX_LINES, MONITOR_MAX_TTL_MS, NOTICE_LINE_CHARS, REJECTED, SETTLED, STALLED, STATE_BLOCKED, STATE_DONE, STATE_IDLE, STATE_WORKING, TAB_CLOSE_FAILED, TIMEOUT, WORKTREE_KEPT, WORKTREE_REMOVED } from "./protocol.ts";
 import type { Topology } from "../herdr-types.ts";
 
 export interface SettleJobInput {
@@ -38,6 +44,13 @@ export interface SettleJobInput {
 	timeoutMs?: number;
 	/** #61: report every settle and keep what was launched for the next turn; `herdr_close` ends it. */
 	keep?: boolean;
+	/**
+	 * #64 (D7): the child works in a worktree the launch created — its herdr workspace, the branch the checkout was
+	 * born from, the repo that branch lives in and the branch itself (the worktree's name: `branch -d` after the removal,
+	 * the launch's undo's rule). The cleanup step exists only when `cwd` is a launch's checkout by the path convention
+	 * (`isConventionWorktreePath`): ours is recognised by the path, never by a record, and another cwd gets no step.
+	 */
+	worktree?: { workspaceId: string; base: string; repo: string; branch: string };
 }
 
 export interface SettleJob {
@@ -115,6 +128,8 @@ export function settleJob(input: SettleJobInput): SettleJob {
 	// The clock is a whole number of seconds (date +%s); 0 ms is a clock that is already past: tests use it to fire at the first poll. Absent → none.
 	const hasClock = input.timeoutMs !== undefined;
 	const clockSeconds = hasClock ? Math.max(0, Math.ceil(input.timeoutMs! / 1000)) : 0;
+	// #64: the cleanup step only for a worktree of ours — a cwd at the launch's convention path (never a record).
+	const worktree = input.worktree !== undefined && isConventionWorktreePath(input.cwd) ? input.worktree : undefined;
 	const description = `herdr_delegate ${input.name} (${input.cwd})`;
 	const command = [
 		"set -u",
@@ -132,24 +147,62 @@ export function settleJob(input: SettleJobInput): SettleJob {
 		`pane=${pane}`,
 		`tab=${tab}`,
 		`poll=${sleep}`,
-		hasClock ? `deadline=$(( $(date +%s) + ${clockSeconds} ))` : "deadline=0",
+		`deadline=${hasClock ? `$(( $(date +%s) + ${clockSeconds} ))` : "0"}`,
 		`text=$(printf '%b' ${printfArg(input.task)})`,
+		...(worktree ? ["removed=0", `wt=${shellQuote(input.cwd)}`, `ws=${shellQuote(worktree.workspaceId)}`, `base=${shellQuote(worktree.base)}`, `repo=${shellQuote(worktree.repo)}`, `branch=${shellQuote(worktree.branch)}`] : []),
 		"",
 		"# The agent's last clean lines (notice budget: LINES of NOTICE_LINE_CHARS).",
 		`agent_lines() { "$herdr" agent read "$name" --source recent-unwrapped --lines ${rawWindowFor(lines)} 2>/dev/null | ${AGENT_LINES_FILTER.replaceAll("LINES", String(lines))}; }`,
 		"",
-		"# The end step's close: what the launch created, once. Prints CLOSED or TAB-CLOSE-FAILED (Spanish: the orchestrator reads it).",
+		"# The end step's close: what the launch created, once. Prints CLOSED, or TAB-CLOSE-FAILED with herdr's first answer line (English: every protocol line is, #54).",
 		"close() {",
-		`  if "$herdr" ${closeVerb} ${launchedId} >/dev/null 2>&1; then echo '${CLOSED} ${launchedId}'`,
-		`  else echo '${TAB_CLOSE_FAILED} ${launchedId} — herdr rechazó el close: ciérralo con herdr_close'; return 1`,
+		`  if "$herdr" ${closeVerb} ${launchedId} >"$end/close" 2>&1; then echo '${CLOSED} ${launchedId}'`,
+		`  else rc=$?; answer=$(head -n 1 "$end/close"); echo '${TAB_CLOSE_FAILED} ${launchedId} — herdr refused the close: '"\${answer:-herdr exit $rc}"; return 1`,
 		"  fi",
 		"}",
 		"",
 		"# The end step, single-shot: the clock, the prompt's own timeout and the watchdog can all get here, and what was launched is",
 		"# closed once — the first takes the flag directory, the others leave with the same code. $1: the exit code (1 when the close failed).",
+		...(worktree
+			? [
+					"# #64 (spec D7): the worktree cleanup rule, BEFORE the close. The checkout goes only when it is clean (untracked files count)",
+					"# and its HEAD is merged into its base; otherwise it is kept, with its workspace, for a human. Read-only git; never forced.",
+					"worktree_kept() {",
+					`  echo "${WORKTREE_KEPT} $wt $1"`,
+					"  # herdr closes a workspace with its last tab (0.9.5, verified): a plain tab in the checkout takes the agent's place before its tab goes.",
+					"  # Without that tab the close below closes the workspace too: said — the checkout stays on disk either way.",
+					`  "$herdr" tab create --workspace "$ws" --cwd "$wt" --no-focus >/dev/null 2>&1 || echo "workspace $ws may have closed (its spare tab was not created)"`,
+					"}",
+					"worktree_cleanup() {",
+					`  porcelain=$(git -C "$wt" status --porcelain 2>"$end/git"); rc=$?; reason=$(head -n 1 "$end/git")`,
+					`  [ "$rc" -eq 0 ] || { worktree_kept "git: \${reason:-exit $rc}"; return; }`,
+					`  [ -z "$porcelain" ] || { worktree_kept dirty; return; }`,
+					`  git -C "$wt" merge-base --is-ancestor HEAD "$base" 2>"$end/git"; rc=$?; reason=$(head -n 1 "$end/git")`,
+					"  case \"$rc\" in",
+					"    0) ;;",
+					"    1) worktree_kept unmerged; return;;",
+					`    *) worktree_kept "git: \${reason:-exit $rc}"; return;;`,
+					"  esac",
+					`  if "$herdr" worktree remove --workspace "$ws" >"$end/wt" 2>&1; then removed=1; branch_delete`,
+					"  # herdr's refusal: the code on the line, the envelope itself on the job's stderr (the log pi-monitor keeps).",
+					"  else",
+					`    rc=$?; cat "$end/wt" >&2; err=$(grep -o '"code":"[^"]*"' "$end/wt" | head -n 1 | cut -d'"' -f4); reason=$(head -n 1 "$end/wt")`,
+					`    worktree_kept "herdr: \${err:-\${reason:-herdr exit $rc}}"`,
+					"  fi",
+					"}",
+					"# The branch goes as the launch's undo takes it (launch.ts): branch -d, never -D. A leftover branch is a collision for the",
+					"# next launch of the same name (resolveWorktreeName), so its refusal is said on the line; the exit code does not change.",
+					"branch_delete() {",
+					`  if git -C "$repo" branch -d "$branch" >"$end/branch" 2>&1; then echo "${WORKTREE_REMOVED} $wt (branch $branch deleted)"`,
+					`  else rc=$?; reason=$(head -n 1 "$end/branch"); echo "${WORKTREE_REMOVED} $wt (branch $branch kept: \${reason:-git exit $rc})"; fi`,
+					"}",
+			]
+			: []),
 		"finish() {",
 		`  mkdir "$end" 2>/dev/null || exit "$1"`,
-		"  close || exit 1",
+		...(worktree ? ["  worktree_cleanup"] : []),
+		// #64: a removed worktree took its workspace with it (herdr closes it on `worktree remove`): nothing is left to close.
+		...(worktree ? [`  if [ "$removed" = 1 ]; then echo '${CLOSED} ${launchedId}'`, "  else close || exit 1", "  fi"] : ["  close || exit 1"]),
 		`  exit "$1"`,
 		"}",
 		"",
@@ -183,6 +236,8 @@ export function settleJob(input: SettleJobInput): SettleJob {
 		`    if grep -q '"code":"agent_prompt_stalled"' "$out"; then line='${STALLED} ${where}'; return; fi`,
 		`    if grep -q '"code":"timeout"' "$out"; then line='${TIMEOUT} ${where}'; return; fi`,
 		`    if grep -q '"code":"agent_not_found"' "$out"; then line='${GONE} ${where}'; return; fi`,
+		// #64: `agent_busy` means a live, working agent (someone typed in the child's pane before the job's prompt): never closed by the end step, the tab kept like BLOCKED.
+		`    if grep -q '"code":"agent_busy"' "$out"; then line='${REJECTED} ${where} — agent_busy: the agent is working; tab kept'; return; fi`,
 		`    err=$(grep -o '"code":"[^"]*"' "$out" | head -n 1 | cut -d'"' -f4)`,
 		`    line="${REJECTED} ${where} — \${err:-herdr exit $code}"`,
 		"    return",
@@ -202,7 +257,8 @@ export function settleJob(input: SettleJobInput): SettleJob {
 		'    TIMEOUT*) echo "$line"; agent_lines; finish 4;;',
 		'    GONE*) echo "$line"; exit 3;;',
 		'    BLOCKED* | STALLED*) echo "$line"; exit 0;;',
-		'    REJECTED*) echo "$line"; exit 4;;',
+		...(worktree ? ['    REJECTED*" — agent_busy:"*) echo "$line"; exit 4;;'] : []),
+		'    REJECTED*) echo "$line"; ' + (worktree ? "finish 4;;" : "exit 4;;"),
 		"  esac",
 		"}",
 		"",
