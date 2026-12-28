@@ -1,13 +1,21 @@
 {
 	"name": "pi-herdr",
-	"version": "1.0.0",
+	"version": "3.0.0",
 	"type": "module",
-	"description": "herdr-tools: operate herdr from pi over its unix socket (status, read, dispatch, messaging) — one tool call per intent",
+	"description": "herdr-tools: operate herdr from pi over its unix socket (status, read, launch, layout, messaging) — one tool call per intent",
 	"keywords": [
 		"pi-package"
 	],
 	"license": "MIT",
 	"repository": "github:kcurtet/pi-herdr",
+	"files": [
+		"index.ts",
+		"src/",
+		"presets/",
+		"docs/",
+		"README.md",
+		"CHANGELOG.md"
+	],
 	"pi": {
 		"extensions": [
 			"./index.ts"
