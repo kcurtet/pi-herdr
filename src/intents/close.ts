@@ -263,11 +263,12 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: { dep
 	const branch = rec.branch ?? "";
 	const where = `${target.topology} ${target.targetId} · ${rec.name}`;
 	const byHand = `a mano: herdr worktree remove --force --workspace ${rec.workspaceId} y git branch -d ${branch}`;
-	// NUT-149: the guard before any judgement — a shared worktree stays while a live record still uses it.
+	// NUT-149: the guard before any judgement — a shared worktree stays while a live record still uses it. It ignores `force` on purpose, as D7's rule does: the sharers are live agents this session launched, not this close's to kill — they are closed by name first, one by one.
 	const sharing = launches.sharingWith(rec);
 	if (sharing.length > 0) {
 		const names = sharing.map((r) => r.name).join(", ");
-		return `${rec.name} NO cerrado — worktree compartido con ${names} (viven en su workspace ${where}) y herdr se los llevaría con el worktree; ciérralos primero (herdr_close ${names}); el worktree y su workspace siguen ahí y siguen siendo de esta sesión`;
+		const n = sharing.length;
+		return `${rec.name} NO cerrado — worktree compartido con ${names} (${n === 1 ? "vive" : "viven"} en su ${where}) y herdr se ${n === 1 ? "lo" : "los"} llevaría con el worktree; ciérralos primero (herdr_close ${names}); el worktree y su workspace siguen ahí y siguen siendo de esta sesión`;
 	}
 	try {
 		// The checkout can be gone already (closed by hand): nothing to judge then.

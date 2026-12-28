@@ -1140,7 +1140,7 @@ describe("herdr_launch: one workspace per feature (NUT-149)", () => {
 		const r = sharedRig(fake);
 		await r.run({ task: "x", name: "x", cwd: r.linked });
 		expect(await r.close({ targets: ["owner"] })).toBe(
-			"owner NO cerrado — worktree compartido con x (viven en su workspace workspace w1 · owner) y herdr se los llevaría con el worktree; ciérralos primero (herdr_close x); el worktree y su workspace siguen ahí y siguen siendo de esta sesión",
+			"owner NO cerrado — worktree compartido con x (vive en su workspace w1 · owner) y herdr se lo llevaría con el worktree; ciérralos primero (herdr_close x); el worktree y su workspace siguen ahí y siguen siendo de esta sesión",
 		);
 		expect(methods(fake)).not.toContain("worktree.remove");
 		expect(r.owner.status).toBe("live");
