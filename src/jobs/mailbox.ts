@@ -11,17 +11,19 @@
  *     REJECTED agent_blocked <r> the receiver turned blocked before the prompt: nothing typed, not re-queued
  *     REJECTED <r> — <code>     any other herdr refusal (its code, or its first stderr line)
  *     GONE <r> <pane>           the receiver vanished while the job waited
- *   interrupt: agent get (working, else nothing is typed) → pane send-text → pane send-keys esc → grace →
- *              agent wait <pane> --until idle --until done → agent get → pane send-keys enter
+ *   interrupt: agent get (working → the interrupt; idle|done → the message as a new turn; else nothing is typed)
+ *              → pane send-text → pane send-keys esc → grace → agent wait <pane> --until idle --until done
+ *              → agent get → pane send-keys enter
  *     INTERRUPTED <r> <state>   the abort settled, the receiver verified idle|done, enter sent: a new turn
  *     INTERRUPT_FAILED <r> — …  the step and the reason; whether the message is still in the editor is said
  *     DELIVERED <r> <idle|done>  the receiver had settled by the time the job ran: the message as a new turn, no esc
+ *     REJECTED agent_blocked <r> the settled receiver turned blocked before the prompt: nothing typed
  *
  * Exit codes as the settle job's: 0 the expected outcome; 3 gone; 4 herdr refused or the receiver's state
  * stopped the sequence (the line says which).
  */
 
-import { AGENT_NOT_FOUND, DELIVERED, EXIT_FAILED, EXIT_GONE, GONE, INTERRUPTED, INTERRUPT_FAILED, MONITOR_MAX_TTL_MS, REJECTED, STATE_DONE, STATE_IDLE, STATE_WORKING } from "./protocol.ts";
+import { AGENT_NOT_FOUND, DELIVERED, EXIT_FAILED, EXIT_GONE, GONE, INTERRUPTED, INTERRUPT_FAILED, MONITOR_MAX_TTL_MS, REJECTED, STATE_BLOCKED, STATE_DONE, STATE_IDLE, STATE_WORKING } from "./protocol.ts";
 import { shellQuote } from "./settle.ts";
 import { failFn, watchdog, type Watchdog } from "./watch.ts";
 
@@ -29,6 +31,11 @@ import { failFn, watchdog, type Watchdog } from "./watch.ts";
 export const INTERRUPT_GRACE_MS = 5_000;
 /** The watchdog's poll while the job waits (spec: 2 s; tests shorten it). */
 export const MAILBOX_POLL_MS = 2_000;
+/**
+ * How many times the submission is tried again while the receiver answers `agent_not_ready` (still launching:
+ * idle with `launch_pending`, a state predicate matches at once but the prompt is refused): one per poll, 20 s.
+ */
+export const LAUNCH_RETRIES = 10;
 
 /** What `ctx.executeTool("monitor", …)` takes: one-shot, persistent for the maximum TTL (the settle job's). */
 export interface MailboxJob {
@@ -69,8 +76,12 @@ function base(input: JobBase): { herdr: string; pane: string; label: string; tex
 	};
 }
 
-/** `agent get`'s status, as a shell function over an envelope in $1: sets `status`. */
-const STATUS_OF = ['status_of() { status=$(printf \'%s\' "$1" | grep -o \'"agent_status":"[a-z]*"\' | head -n 1 | cut -d\'"\' -f4); }', "info_of() { info=$(\"$herdr\" agent get \"$pane\" 2>&1); code=$?; }"];
+/** The shell helpers over herdr's envelopes: `status_of` reads the status of the envelope in $1 into `status`; `info_of` runs `agent get` into `info` with its exit code in `code`; `submit` types the message, trying again `LAUNCH_RETRIES` times while the receiver is still launching (exit 0 submitted; else 1 with herdr's last answer in `$out`). */
+const FUNCTIONS = [
+	'status_of() { status=$(printf \'%s\' "$1" | grep -o \'"agent_status":"[a-z]*"\' | head -n 1 | cut -d\'"\' -f4); }',
+	"info_of() { info=$(\"$herdr\" agent get \"$pane\" 2>&1); code=$?; }",
+	`submit() { tries=0; while ! "$herdr" agent prompt "$pane" "$text" >"$out" 2>&1; do grep -q '"code":"agent_not_ready"' "$out" || return 1; tries=$((tries + 1)); [ "$tries" -lt ${LAUNCH_RETRIES} ] || return 1; sleep "$poll"; done; return 0; }`,
+];
 
 /** The head every mailbox job shares: the temp file (`$out`, named after `prefix` when mktemp fails), the child's pid, the traps (a TERM to this shell alone must not orphan the child). */
 function head(prefix: string, vars: ReturnType<typeof base>): string[] {
@@ -104,17 +115,17 @@ export function queuedSendJob(input: QueuedSendInput): MailboxJob {
 	const command = [
 		...head("herdr-send", vars),
 		...failFn(REJECTED, label),
-		...STATUS_OF,
+		...FUNCTIONS,
 		// 1. The receiver's first working, or its idle|done (under the gone watchdog: an orphaned wait on a vanished agent never exits by itself).
 		`"$herdr" agent wait "$pane" --until ${STATE_WORKING} --until ${STATE_IDLE} --until ${STATE_DONE} >"$out" 2>&1 &`,
 		"pid=$!",
 		...watchdog(watchdogLines),
 		// pid= once the child is reaped: the TERM trap must never kill a stale pid (one the OS reused).
 		"pid=",
-		`status=$(grep -o '"agent_status":"[a-z]*"' "$out" | head -n 1 | cut -d'"' -f4)`,
+		`status_of "$(cat "$out")"`,
 		`[ -n "$status" ] || fail "agent wait" "$(cat "$out")"`,
-		// 2. The single submission. Delivered means typed, not read.
-		`if "$herdr" agent prompt "$pane" "$text" >"$out" 2>&1; then echo "${DELIVERED} ${label} $status"; exit 0; fi`,
+		// 2. The single submission (retried only while the receiver is still launching). Delivered means typed, not read.
+		`if submit; then echo "${DELIVERED} ${label} $status"; exit 0; fi`,
 		`if grep -q '"code":"agent_blocked"' "$out"; then echo '${REJECTED} agent_blocked ${label}'; exit ${EXIT_FAILED}; fi`,
 		`fail "agent prompt" "$(cat "$out")"`,
 	].join("\n");
@@ -143,7 +154,7 @@ export function interruptJob(input: InterruptInput): MailboxJob {
 		...head("herdr-interrupt", vars),
 		`grace=${grace}`,
 		...failFn(INTERRUPT_FAILED, label),
-		...STATUS_OF,
+		...FUNCTIONS,
 		// 0. The job's own verification (the tool's is stale by now). working → the interrupt; idle|done → the message as a new turn, as the tool delivers it; anything else → nothing typed.
 		`info_of`,
 		`if [ "$code" -ne 0 ]; then`,
@@ -154,11 +165,11 @@ export function interruptJob(input: InterruptInput): MailboxJob {
 		`case "$status" in`,
 		`  ${STATE_WORKING}) ;;`,
 		`  ${STATE_IDLE} | ${STATE_DONE})`,
-		`    if "$herdr" agent prompt "$pane" "$text" >"$out" 2>&1; then echo "${DELIVERED} ${label} $status"; exit 0; fi`,
+		`    if submit; then echo "${DELIVERED} ${label} $status"; exit 0; fi`,
 		`    if grep -q '"code":"agent_blocked"' "$out"; then echo '${REJECTED} agent_blocked ${label}'; exit ${EXIT_FAILED}; fi`,
 		`    fail "agent prompt (nada tecleado)" "$(cat "$out")"`,
 		`    ;;`,
-		`  blocked) echo "${INTERRUPT_FAILED} ${label} — está bloqueado: nada tecleado, sin esc"; exit ${EXIT_FAILED};;`,
+		`  ${STATE_BLOCKED}) echo "${INTERRUPT_FAILED} ${label} — está bloqueado: nada tecleado, sin esc"; exit ${EXIT_FAILED};;`,
 		`  *) echo "${INTERRUPT_FAILED} ${label} — está \${status:-unknown}: nada tecleado, sin esc"; exit ${EXIT_FAILED};;`,
 		"esac",
 		// 1. The message in the editor, no enter. Refused: nothing was typed, the editor untouched (said: the line always says whether the message is in the editor).

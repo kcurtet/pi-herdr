@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { INTERRUPT_GRACE_MS, interruptJob, MAILBOX_POLL_MS, queuedSendJob, type InterruptInput, type QueuedSendInput } from "../src/jobs/mailbox.ts";
+import { INTERRUPT_GRACE_MS, interruptJob, LAUNCH_RETRIES, MAILBOX_POLL_MS, queuedSendJob, type InterruptInput, type QueuedSendInput } from "../src/jobs/mailbox.ts";
 import { EXIT_FAILED, EXIT_GONE, MONITOR_MAX_TTL_MS } from "../src/jobs/protocol.ts";
 import { callsOf, fakeHerdrBin, removeFake, type FakeHerdrBin } from "./fake-herdr-bin.ts";
 
@@ -158,13 +158,51 @@ describe("queued send job", () => {
 		expect(queued({ pollMs: undefined }).command).toContain("poll=2");
 	});
 
-	it("the interrupt's default grace: 5 s", () => {
-		expect(INTERRUPT_GRACE_MS).toBe(5_000);
-		expect(interrupt({ graceMs: undefined }).command).toContain("grace=5");
+	it("agent wait refused → REJECTED names the step with herdr's answer, exit 4, nothing typed", () => {
+		const f = fake();
+		f.failOnce("agent.wait");
+		const r = run(f, queued().command);
+		expect(r.code).toBe(EXIT_FAILED);
+		expect(r.lines).toEqual(["REJECTED beta — agent wait (exit 1): timeout"]);
+		expect(r.calls.filter((c) => !probes(c)).map((c) => c.split(" | ")[0])).toEqual(["agent wait"]);
+	});
+
+	it("a receiver still launching: agent_not_ready retried until it takes the message → DELIVERED, one prompt per try", () => {
+		const f = fake();
+		writeFileSync(f.waits, `${DONE}\n`);
+		f.notReadyTimes(2);
+		const r = run(f, queued().command);
+		expect(r.lines).toEqual(["DELIVERED beta done"]);
+		expect(r.code).toBe(0);
+		expect(r.calls.filter((c) => c.startsWith("agent prompt")).length).toBe(3);
+	});
+
+	it(`a receiver that never finishes launching: agent_not_ready ${LAUNCH_RETRIES} times → REJECTED with that code, exit 4`, () => {
+		const f = fake();
+		f.setMode("launching");
+		writeFileSync(f.waits, `${DONE}\n`);
+		const r = run(f, queued().command);
+		expect(r.code).toBe(EXIT_FAILED);
+		expect(r.lines).toHaveLength(1);
+		expect(r.lines[0]).toMatch(/^REJECTED beta — agent prompt: .*agent_not_ready/);
+		expect(r.calls.filter((c) => c.startsWith("agent prompt")).length).toBe(LAUNCH_RETRIES);
 	});
 });
 
 describe("interrupt job", () => {
+	it("the interrupt's default grace: 5 s", () => {
+		expect(INTERRUPT_GRACE_MS).toBe(5_000);
+		expect(interrupt({ graceMs: undefined }).command).toContain("grace=5");
+	});
+
+	it("agent get refused (not gone) at the job's own verification → INTERRUPT_FAILED names the step and the answer, exit 4, nothing typed", () => {
+		const f = fake();
+		f.failOnce("agent.get");
+		const r = run(f, interrupt().command);
+		expect(r.code).toBe(EXIT_FAILED);
+		expect(r.lines).toEqual(["INTERRUPT_FAILED beta — agent get (exit 1): socket_error"]);
+		expect(steps(r)).toEqual(["agent get w2:p1"]);
+	});
 	/** The herdr calls in order as `verb pane key`, the watchdog's probes dropped (they are indistinguishable from step 4's `agent get` in the log; step 0's is the first call). */
 	const steps = (r: Run): string[] => r.calls.filter((c, i) => i === 0 || !probes(c)).map((c) => c.split("|").map((f) => f.trim()).filter((f, i) => f !== "" || i < 2).join(" "));
 

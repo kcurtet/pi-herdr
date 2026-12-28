@@ -15,8 +15,9 @@
  *     receiver's EDITOR (`send-text`, no enter), sends `esc` (abort of the tool call in course), waits
  *     a grace and the settle, and sends `enter` to the receiver VERIFIED idle|done — with pi 1.12 the
  *     abort leaves the message in the editor unsent, so the enter makes it a new turn (ruling D-a).
- *     Its notice reports `INTERRUPTED` or `INTERRUPT_FAILED` (the step and whether the message is
- *     still in the editor). An `esc` to an idle or blocked receiver is never sent: herdr takes it and
+ *     Its notice reports `INTERRUPTED`, `INTERRUPT_FAILED` (the step and whether the message is
+ *     still in the editor) or `DELIVERED` when the receiver had already settled by the time the job
+ *     ran (the job verifies the state again). An `esc` to an idle or blocked receiver is never sent: herdr takes it and
  *     the receiver's pi would clear its editor with it. Trade-off of the `enter`: text a human had
  *     typed in the receiver's editor goes with the message.
  *
@@ -75,11 +76,12 @@ interface Ctx {
 
 /** The message on its way: the receiver (its pane is herdr's target for the jobs, its label names it in the protocol lines) and the framed text. */
 interface Message {
-	target: string;
-	paneId: string;
 	receiver: Receiver;
 	text: string;
 }
+
+const targetOf = (message: Message): string => message.receiver.target;
+const paneOf = (message: Message): string => message.receiver.agent.pane_id;
 
 /** A remark appended to the answer: `warn` marks the ones the model must not skip. */
 interface Note {
@@ -103,18 +105,16 @@ export async function send(client: HerdrClient, args: SendArgs, env: SendEnv): P
 	const snapshot = await client.snapshot();
 	const receiver = resolveReceiver(snapshot, { to, tool: "herdr_send", env: env.env });
 	const message: Message = {
-		target: receiver.target,
-		paneId: receiver.agent.pane_id,
 		receiver,
 		text: messageFrame(senderOf(snapshot, env.env, what), args.text.trim()),
 	};
 	const ctx: Ctx = { client, seam: env.seam, herdrBin: env.herdrBin, what };
-	const state = await client.getAgent(message.target);
+	const state = await client.getAgent(targetOf(message));
 	if (!promptable(state)) return queue(ctx, message, { state: state.agent_status, detail: whyDetail(state.agent_status === "blocked" ? "blocked" : "arrancando") });
 	// The interrupt job types the message itself (in the editor, no enter): nothing is prompted before it.
 	if (args.interrupt === true && state.agent_status === "working" && ctx.seam.hasMonitor) return interrupt(ctx, message);
 	try {
-		await client.promptAgent({ target: message.target, text: message.text });
+		await client.promptAgent({ target: targetOf(message), text: message.text });
 	} catch (err) {
 		// The state changed between `agent.get` and the prompt (it got blocked, or it is launching): the message is not lost.
 		if (err instanceof HerdrMethodError && NOT_FREE.has(err.code)) return queue(ctx, message, { state: state.agent_status, detail: whyDetail(err.code) });
@@ -131,7 +131,8 @@ export async function send(client: HerdrClient, args: SendArgs, env: SendEnv): P
  */
 function interruptNotes(ctx: Ctx, message: Message, state: AgentStatus): SendResult {
 	if (state !== "working") return { ...result(message), outcome: "delivered", text: [note(deliveredText(message.receiver, state)), noEscNote(message.receiver.label, state)].map(render).join(" ") };
-	const recipe = `herdr pane send-keys ${message.paneId} esc && sleep ${INTERRUPT_GRACE_MS / 1000} && herdr agent wait ${message.paneId} --until idle --until done && herdr pane send-keys ${message.paneId} enter`;
+	const pane = paneOf(message);
+	const recipe = `herdr pane send-keys ${pane} esc && sleep ${INTERRUPT_GRACE_MS / 1000} && herdr agent wait ${pane} --until idle --until done && herdr pane send-keys ${pane} enter`;
 	const warn = `interrupt sin job: el mensaje entró como steering y no se aborta nada — sin pi-monitor nadie envía el esc, así que nada queda en su editor; para interrumpir a mano el texto ya está en su turno, va solo el resto. ${missingMonitor(recipe)}`;
 	return { ...result(message), outcome: "delivered", text: [note(deliveredText(message.receiver, state)), warnNote(warn)].map(render).join(" ") };
 }
@@ -144,9 +145,10 @@ function whyDetail(why: string): string {
 /** A receiver that cannot take the prompt now: a job waits for it (without pi-monitor, nothing is typed and the recipe says how). */
 async function queue(ctx: Ctx, message: Message, why: { state: AgentStatus; detail: string }): Promise<SendResult> {
 	const { receiver } = message;
-	const job = queuedSendJob({ paneId: message.paneId, label: receiver.label, text: message.text, herdrBin: ctx.herdrBin });
+	const job = queuedSendJob({ paneId: paneOf(message), label: receiver.label, text: message.text, herdrBin: ctx.herdrBin });
 	if (!ctx.seam.hasMonitor) {
-		const recipe = `herdr agent wait ${message.paneId} --until working --until idle --until done && herdr agent prompt ${message.paneId} <texto>`;
+		const pane = paneOf(message);
+		const recipe = `herdr agent wait ${pane} --until working --until idle --until done && herdr agent prompt ${pane} <texto>`;
 		return { ...result(message), outcome: "not-queued", text: `Enviado a ${describeState(receiver, why.state)}: NO en cola — ${why.detail}. ${missingMonitor(recipe)}` };
 	}
 	const taskId = await startJob(ctx, job);
@@ -165,13 +167,13 @@ async function queue(ctx: Ctx, message: Message, why: { state: AgentStatus; deta
  */
 async function interrupt(ctx: Ctx, message: Message): Promise<SendResult> {
 	const { receiver } = message;
-	const job = interruptJob({ paneId: message.paneId, label: receiver.label, text: message.text, herdrBin: ctx.herdrBin });
+	const job = interruptJob({ paneId: paneOf(message), label: receiver.label, text: message.text, herdrBin: ctx.herdrBin });
 	const taskId = await startJob(ctx, job);
 	return {
 		...result(message),
 		outcome: "interrupting",
 		taskId,
-		text: `Enviado a ${describeState(receiver, "working")}: interrupt en curso (job ${taskId}) — el mensaje va a su editor, el esc aborta la tool call en curso, ${INTERRUPT_GRACE_MS / 1000} s de gracia, espera su settle y le envía un enter: lo procesa como turno nuevo (su aviso dirá INTERRUPTED o INTERRUPT_FAILED, con el paso y si el mensaje sigue en su editor).`,
+		text: `Enviado a ${describeState(receiver, "working")}: interrupt en curso (job ${taskId}) — el mensaje va a su editor, el esc aborta la tool call en curso, ${INTERRUPT_GRACE_MS / 1000} s de gracia, espera su settle y le envía un enter: lo procesa como turno nuevo (su aviso dirá INTERRUPTED, o INTERRUPT_FAILED con el paso y si el mensaje sigue en su editor, o DELIVERED si el receptor ya había asentado cuando arrancó el job: lo verifica de nuevo).`,
 	};
 }
 
@@ -194,7 +196,7 @@ function render(n: Note): string {
 }
 
 function result(message: Message): Pick<SendResult, "target" | "paneId" | "sent"> {
-	return { target: message.target, paneId: message.paneId, sent: message.text };
+	return { target: targetOf(message), paneId: paneOf(message), sent: message.text };
 }
 
 /** The sender: this pi's identity; without a pane there is nobody to answer to. */
