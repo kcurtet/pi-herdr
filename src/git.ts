@@ -3,7 +3,7 @@
  * pane — the reads of a worktree launch (`rev-parse`, `symbolic-ref`,
  * `show-ref`; intents/worktree.ts) and `branch -d` in the undo of a failed
  * launch. The settle job judges the checkout itself, in its own shell
- * (`status --porcelain`; jobs/settle.ts). One runner, injectable, so the
+ * (`status --porcelain`; the launch's rollback and close). One runner, injectable, so the
  * helpers are testable with real temporary repositories and with a git that
  * refuses. No shell: `execFile` with an argument vector.
  */
