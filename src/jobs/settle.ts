@@ -2,9 +2,9 @@
  * The settle job (spec #54 D3/D4; #60, #61): a shell script pi-monitor runs for one child. It is the
  * single submission — `herdr agent prompt … --wait` — and nothing else ever prompts the child, so
  * the turn that settles is the one the job started (D3). What it prints is the protocol
- * (protocol.ts), one line per fact, every line a pi-monitor event (2 s batches; no `untilExit`, #86) and
- * pi-monitor's final notice carrying the last 15 lines it saw; everything else goes to the job's logs.
- * Pure: this module builds strings and never talks to herdr or pi.
+ * (protocol.ts), one line per fact: a protocol line goes out as an event of its own — the job pauses past pi-monitor's 2 s flush before
+ * printing what follows it (PROTOCOL_PAUSE_MS) — and pi-monitor's final notice carries the last 15 lines it saw; everything else is in the
+ * job's logs and in an earlier event. Pure: this module builds strings and never talks to herdr or pi.
  *
  *   submit → wait (idle|done) → SETTLED + the agent's last clean lines → what was launched closed → CLOSED
  *   refused (agent_blocked / agent_prompt_stalled) or blocked mid-turn → BLOCKED / STALLED, the tab is kept (a human decides)
@@ -23,7 +23,7 @@
 
 import { rawWindowFor, SIGNALS } from "../readclean.ts";
 import { isConventionWorktreePath } from "../intents/worktree.ts";
-import { BLOCKED, BLOCKED_MARKER, CLOSED, DEFAULT_LINES, GONE, KEPT, MAX_LINES, MONITOR_MAX_TTL_MS, NOTICE_LINE_CHARS, REJECTED, SETTLED, STALLED, STATE_BLOCKED, STATE_DONE, STATE_IDLE, STATE_WORKING, TAB_CLOSE_FAILED, TIMEOUT, WORKTREE_KEPT, WORKTREE_REMOVED } from "./protocol.ts";
+import { BLOCKED, BLOCKED_MARKER, CLOSED, DEFAULT_LINES, GONE, KEPT, MAX_LINES, MONITOR_MAX_TTL_MS, NOTICE_LINE_CHARS, PROTOCOL_PAUSE_MS, REJECTED, SETTLED, STALLED, STATE_BLOCKED, STATE_DONE, STATE_IDLE, STATE_WORKING, TAB_CLOSE_FAILED, TIMEOUT, WORKTREE_KEPT, WORKTREE_REMOVED } from "./protocol.ts";
 import type { Topology } from "../herdr-types.ts";
 
 export interface SettleJobInput {
@@ -41,6 +41,8 @@ export interface SettleJobInput {
 	herdrBin?: string;
 	/** Watchdog poll while a child of the job waits (spec: 2 s; tests shorten it). */
 	pollMs?: number;
+	/** #86: the pause after a protocol line that more lines follow, past pi-monitor's 2 s flush (PROTOCOL_PAUSE_MS; tests shorten it). */
+	pauseMs?: number;
 	/** #61: the job's own clock (`timeoutMinutes`). Absent → no clock: the job waits as long as pi-monitor's ttl allows. */
 	timeoutMs?: number;
 	/** #61: report every settle and keep what was launched for the next turn; `herdr_close` ends it. */
@@ -57,7 +59,7 @@ export interface SettleJobInput {
 export interface SettleJob {
 	description: string;
 	command: string;
-	/** What `ctx.executeTool("monitor", …)` takes: no `untilExit` (#86) — every line is an event (2 s batches), and pi-monitor ≥ aa0f9d5 ends with the last 15 lines it saw, delivered or not, so a long settle keeps SETTLED's reply tail and CLOSED in the final notice. */
+	/** What `ctx.executeTool("monitor", …)` takes: no `untilExit` (#86) — every line is an event (2 s batches), each protocol line one of its own (the job pauses after it), and pi-monitor ≥ aa0f9d5 ends with the last 15 lines it saw, delivered or not, so a long settle keeps its reply tail and CLOSED in the final notice. */
 	monitorArgs: { description: string; command: string; persistent: true; ttl_ms: number };
 }
 
@@ -121,6 +123,8 @@ export function settleJob(input: SettleJobInput): SettleJob {
 	const tab = shellQuote(input.tabId);
 	const where = `${name} ${pane} ${tab}`;
 	const sleep = Math.max(0.01, (input.pollMs ?? 2_000) / 1_000);
+	// #86: past pi-monitor's 2 s flush, so the protocol line is an event of its own before the lines after it arrive.
+	const pause = Math.max(0.01, (input.pauseMs ?? PROTOCOL_PAUSE_MS) / 1_000);
 	const keep = input.keep === true;
 	// C1: a pane launch is a split of the ORCHESTRATOR's tab — `tab close` there would close this session's own tab. Only the child's pane goes.
 	const paneLaunch = input.topology === "pane";
@@ -148,6 +152,7 @@ export function settleJob(input: SettleJobInput): SettleJob {
 		`pane=${pane}`,
 		`tab=${tab}`,
 		`poll=${sleep}`,
+		`pause=${pause}`,
 		`deadline=${hasClock ? `$(( $(date +%s) + ${clockSeconds} ))` : "0"}`,
 		`text=$(printf '%b' ${printfArg(input.task)})`,
 		...(worktree ? ["removed=0", `wt=${shellQuote(input.cwd)}`, `ws=${shellQuote(worktree.workspaceId)}`, `base=${shellQuote(worktree.base)}`, `repo=${shellQuote(worktree.repo)}`, `branch=${shellQuote(worktree.branch)}`] : []),
@@ -252,16 +257,23 @@ export function settleJob(input: SettleJobInput): SettleJob {
 		"}",
 		"",
 		"# What the job does with `line`: a settle prints the agent's lines and returns (the caller closes or keeps); the others end the job here.",
+		"# `say` prints a protocol line that more lines follow and pauses past pi-monitor's 2 s flush (#86): the line is an event of its own — a burst",
+		"# would make it vanish from every notice (the final one keeps only the last 15). What nothing follows (GONE, BLOCKED, STALLED, agent_busy) is",
+		"# printed plain: the exit delivers it.",
+		"say() { echo \"$line\"; sleep \"$pause\"; }",
 		"act() {",
 		'  case "$line" in',
-		'    SETTLED*) echo "$line"; agent_lines; return;;',
-		'    TIMEOUT*) echo "$line"; agent_lines; finish 4;;',
+		'    SETTLED*) say; agent_lines; return;;',
+		'    TIMEOUT*) say; agent_lines; finish 4;;',
 		'    GONE*) echo "$line"; exit 3;;',
 		'    BLOCKED* | STALLED*) echo "$line"; exit 0;;',
 		...(worktree ? ['    REJECTED*" — agent_busy:"*) echo "$line"; exit 4;;'] : []),
-		'    REJECTED*) echo "$line"; ' + (worktree ? "finish 4;;" : "exit 4;;"),
+		'    REJECTED*) ' + (worktree ? "say; finish 4;;" : 'echo "$line"; exit 4;;'),
 		"  esac",
 		"}",
+		"",
+		"# Keep's end line, with the same pause: the round's tail goes out before the next turn's protocol line could join it.",
+		`kept() { echo '${KEPT} ${launchedId}'; sleep "$pause"; }`,
 		"",
 		"# A herdr child $pid ends under the watchdog and the clock: its protocol line is in `line` (a hit ended the job inside).",
 		"await() {",
@@ -282,7 +294,7 @@ export function settleJob(input: SettleJobInput): SettleJob {
 		"await",
 		"act",
 		keep ? "# 4. End: what was launched is KEPT for the rounds (5)." : "# 4. End: what the launch created closed.",
-		keep ? `echo '${KEPT} ${launchedId}'` : "finish 0",
+		keep ? "kept" : "finish 0",
 		...(keep
 			? [
 					"# 5. Keep rounds: the next turn, then its settle — each under the watchdog and the clock, each with its own notice.",
@@ -296,7 +308,7 @@ export function settleJob(input: SettleJobInput): SettleJob {
 					"  pid=$!",
 					"  await",
 					"  act",
-					`  echo '${KEPT} ${launchedId}'`,
+					"  kept",
 					"done",
 				]
 			: []),

@@ -552,6 +552,8 @@ describe("settle job: the worktree cleanup rule at the end step (#64)", () => {
 		expect(lines.slice(-3)).toEqual([`${WORKTREE_KEPT} ${wt} dirty`, "workspace w9 may have closed (its spare tab was not created)", "CLOSED w9:t2"]);
 		expect(watch.notices).toEqual([{ final: false, lines: [lines[0]] }, { final: true, reason: "exit 0", lines: lines.slice(1) }]);
 		expect(lines.slice(1)).toHaveLength(MONITOR_TAIL_LINES);
+		// the worktree's REJECTED has the end step after it: the pause is there too
+		expect(settleJob(wtInput()).command).toMatch(/REJECTED\*\) say; finish 4;;/);
 	});
 
 	it("TIMEOUT with a dirty worktree → the agent's lines, WORKTREE_KEPT <path> dirty, the tab closed (a spare tab keeps the workspace), exit 4", () => {
@@ -620,8 +622,8 @@ describe("settle job: the notices, as pi-monitor (≥ aa0f9d5) delivers them (#8
 		expect(command).toContain("kept() { echo 'KEPT w9:t2'; sleep \"$pause\"; }");
 		expect(command).toMatch(/SETTLED\*\) say; agent_lines; return;;/);
 		expect(command).toMatch(/TIMEOUT\*\) say; agent_lines; finish 4;;/);
-		expect(command).toMatch(/REJECTED\*\) say; finish 4;;/);
-		// nothing follows these: the exit delivers the line in the final notice
+		// nothing follows these: the exit delivers the line in the final notice (REJECTED without a worktree: no end step)
+		expect(command).toMatch(/REJECTED\*\) echo "\$line"; exit 4;;/);
 		expect(command).toMatch(/GONE\*\) echo "\$line"; exit 3;;/);
 		expect(command).toMatch(/BLOCKED\* \| STALLED\*\) echo "\$line"; exit 0;;/);
 		expect(settleJob(input()).command).toContain("pause=0.02");
