@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { vi } from "vitest";
 
-/** A shared structural stand-in for the pi API surface this extension uses (the index and machine tests); tests/watch.test.ts keeps its own fake on purpose. */
+/** A shared structural stand-in for the pi API surface this extension uses (the index, watch-job-tool and machine tests). */
 export interface Registered {
 	name: string;
 	label: string;
@@ -48,6 +48,8 @@ export function fakePi(branch: unknown[] = []) {
 		pi: pi as unknown as ExtensionAPI,
 		tools,
 		commands,
+		/** The handlers registered through `pi.on`, by event: a stateless extension registers none (#65). */
+		handlers,
 		sent,
 		sendMessage,
 		entries,

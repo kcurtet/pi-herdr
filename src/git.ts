@@ -8,7 +8,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 
-import type { GitResult } from "../intents/worktree.ts";
+import type { GitResult } from "./intents/worktree.ts";
 
 /** One git call's outcome: exit code and both streams (declared once, in `intents/worktree.ts`). */
 export type { GitResult };

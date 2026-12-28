@@ -42,7 +42,6 @@ describe("herdr_watch v2 through the tool (#62)", () => {
 	it("agent by name: one monitor job, described by the agent, whose command targets its pane", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
-		await f.emit("session_start");
 		const m = monitorCtx();
 		const res = await f.tools.get("herdr_watch")!.execute("c1", { agent: "beta" }, undefined, undefined, m.ctx);
 		expect(res.content[0]?.text).toMatch(/^Vigilando a beta \(w2:p1\) — job mon-1\. /);
@@ -62,7 +61,6 @@ describe("herdr_watch v2 through the tool (#62)", () => {
 	it("agent by pane id resolves to the agent on it", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
-		await f.emit("session_start");
 		const m = monitorCtx();
 		const res = await f.tools.get("herdr_watch")!.execute("c1", { agent: "w2:p1" }, undefined, undefined, m.ctx);
 		expect(res.details).toMatchObject({ taskId: "mon-1", description: "herdr_watch beta (w2:p1)", paneId: "w2:p1", name: "beta" });
@@ -71,7 +69,6 @@ describe("herdr_watch v2 through the tool (#62)", () => {
 	it("pane: the job is the pane predicate (command ended), described by the pane", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
-		await f.emit("session_start");
 		const m = monitorCtx();
 		const res = await f.tools.get("herdr_watch")!.execute("c1", { pane: "w1:p2" }, undefined, undefined, m.ctx);
 		expect(res.content[0]?.text).toMatch(/^Vigilando el panel w1:p2 — job mon-1\. /);
@@ -85,7 +82,6 @@ describe("herdr_watch v2 through the tool (#62)", () => {
 	it("keep: the job outlives its first notice (untilExit false) and the text says so", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
-		await f.emit("session_start");
 		const m = monitorCtx();
 		const res = await f.tools.get("herdr_watch")!.execute("c1", { agent: "beta", keep: true }, undefined, undefined, m.ctx);
 		expect(m.calls[0]?.args).toMatchObject({ untilExit: false });
@@ -96,7 +92,6 @@ describe("herdr_watch v2 through the tool (#62)", () => {
 	it("match on a pane: the job is pane wait-output and the notice is MATCH", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
-		await f.emit("session_start");
 		const m = monitorCtx();
 		const res = await f.tools.get("herdr_watch")!.execute("c1", { pane: "w1:p2", match: "FIN" }, undefined, undefined, m.ctx);
 		expect(String(m.calls[0]?.args.command)).toContain("herdr pane wait-output w1:p2 --match FIN");
@@ -108,7 +103,6 @@ describe("herdr_watch v2 through the tool (#62)", () => {
 	it("ruling 1: keep with match/regex on a pane is refused with the orchestrator's text, and nothing starts", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
-		await f.emit("session_start");
 		const m = monitorCtx();
 		await expect(f.tools.get("herdr_watch")!.execute("c1", { pane: "w1:p2", match: "FIN", keep: true }, undefined, undefined, m.ctx)).rejects.toThrow(
 			'herdr-tools: herdr_watch keep — `keep` es para el predicado "command ended"; para `match`/`regex`, llama sin `keep` y vuelve a llamar cuando quieras otra línea',
@@ -120,7 +114,6 @@ describe("herdr_watch v2 through the tool (#62)", () => {
 	it("match/regex are for a pane, never for an agent (spec D6)", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
-		await f.emit("session_start");
 		const m = monitorCtx();
 		await expect(f.tools.get("herdr_watch")!.execute("c1", { agent: "beta", regex: "x" }, undefined, undefined, m.ctx)).rejects.toThrow("herdr-tools: herdr_watch match/regex — solo con un panel (pane)");
 		expect(m.calls).toEqual([]);
@@ -129,7 +122,6 @@ describe("herdr_watch v2 through the tool (#62)", () => {
 	it("an invalid regex is refused at validation, as herdr_run does: no job is started (not one that ends FAILED exit 4)", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
-		await f.emit("session_start");
 		const m = monitorCtx();
 		await expect(f.tools.get("herdr_watch")!.execute("c1", { pane: "w1:p2", regex: "(" }, undefined, undefined, m.ctx)).rejects.toThrow(/herdr_watch regex — regex inválida/);
 		expect(m.calls).toEqual([]);
@@ -142,7 +134,6 @@ describe("herdr_watch v2 through the tool (#62)", () => {
 	it("ruling 2: a target that does not exist is refused at once, nothing starts, and the error lists what exists", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
-		await f.emit("session_start");
 		const m = monitorCtx();
 		await expect(f.tools.get("herdr_watch")!.execute("c1", { agent: "ghost" }, undefined, undefined, m.ctx)).rejects.toThrow('herdr-tools: herdr_watch agent "ghost" — no existe; agentes: ');
 		await expect(f.tools.get("herdr_watch")!.execute("c2", { agent: "ghost" }, undefined, undefined, m.ctx)).rejects.toThrow(/no existe; agentes: .*beta \(w2:p1, pi, idle\).*; paneles sin agente: w1:p2/);
@@ -153,7 +144,6 @@ describe("herdr_watch v2 through the tool (#62)", () => {
 	it("your own pane is refused: its settles are already your turns", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
-		await f.emit("session_start");
 		const m = monitorCtx();
 		await expect(f.tools.get("herdr_watch")!.execute("c1", { agent: "alpha" }, undefined, undefined, m.ctx)).rejects.toThrow('herdr-tools: herdr_watch agent "alpha" — es tu propio panel (w1:p1)');
 		expect(m.calls).toEqual([]);
@@ -162,7 +152,6 @@ describe("herdr_watch v2 through the tool (#62)", () => {
 	it("your own pane is refused as a pane too (with or without match): its foreground is this pi, busy until the session ends — nothing starts", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
-		await f.emit("session_start");
 		const m = monitorCtx();
 		await expect(f.tools.get("herdr_watch")!.execute("c1", { pane: "w1:p1" }, undefined, undefined, m.ctx)).rejects.toThrow('herdr-tools: herdr_watch pane "w1:p1" — es tu propio panel (w1:p1): su foreground es este pi');
 		await expect(f.tools.get("herdr_watch")!.execute("c2", { pane: "w1:p1", match: "FIN" }, undefined, undefined, m.ctx)).rejects.toThrow('herdr-tools: herdr_watch pane "w1:p1" — es tu propio panel (w1:p1)');
@@ -172,7 +161,6 @@ describe("herdr_watch v2 through the tool (#62)", () => {
 	it("exactly one target per call", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
-		await f.emit("session_start");
 		const m = monitorCtx();
 		await expect(f.tools.get("herdr_watch")!.execute("c1", {}, undefined, undefined, m.ctx)).rejects.toThrow("herdr-tools: herdr_watch target — exactamente uno de agent o pane (un objetivo por llamada)");
 		await expect(f.tools.get("herdr_watch")!.execute("c2", { agent: "beta", pane: "w1:p2" }, undefined, undefined, m.ctx)).rejects.toThrow("exactamente uno de agent o pane");
@@ -182,7 +170,6 @@ describe("herdr_watch v2 through the tool (#62)", () => {
 	it("without pi-monitor: nothing starts, and the answer is one line with the install line and the recipe", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
-		await f.emit("session_start");
 		const m = monitorCtx({ loaded: false });
 		const res = await f.tools.get("herdr_watch")!.execute("c1", { agent: "beta" }, undefined, undefined, m.ctx);
 		const text = res.content[0]?.text ?? "";
@@ -198,7 +185,6 @@ describe("herdr_watch v2 through the tool (#62)", () => {
 	it("a job pi-monitor refuses is an error that names pi-monitor's text", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
-		await f.emit("session_start");
 		const m = monitorCtx({ reply: { isError: true, text: "monitor: ttl_ms must be > 0" } });
 		await expect(f.tools.get("herdr_watch")!.execute("c1", { agent: "beta" }, undefined, undefined, m.ctx)).rejects.toThrow("herdr-tools: herdr_watch — pi-monitor no arrancó el job: monitor: ttl_ms must be > 0");
 	});
@@ -206,7 +192,6 @@ describe("herdr_watch v2 through the tool (#62)", () => {
 	it("details.logs (the job's stdout/stderr files) is passed through", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
-		await f.emit("session_start");
 		const logs = { stdout: "/tmp/t62-logs/mon-7.out", stderr: "/tmp/t62-logs/mon-7.err" };
 		const m = monitorCtx({ reply: { isError: false, text: "Started mon-7", details: { taskId: "mon-7", logs } } });
 		const res = await f.tools.get("herdr_watch")!.execute("c1", { pane: "w1:p2", lines: 4 }, undefined, undefined, m.ctx);

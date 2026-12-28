@@ -3,11 +3,9 @@
  * thinking flags of the dispatched pi. Explicit `model` / `thinking` params win
  * field by field over the tier.
  *
- * No model ids live in the code: the user maps them in the config (`tiers` in
- * herdr-tools.json, see config.ts) over a builtin that only fixes thinking.
- * pi's catalogue exposes cost/contextWindow/rank but no capability order, so
- * "the most capable one" cannot be derived without a fixed list — whoever
- * configures decides.
+ * The three tiers are plain constants (#65: no config file): the builtin that fixes
+ * thinking is all there is. Explicit `model` / `thinking` params still win
+ * field by field over the tier.
  */
 export const TIERS = ["frontier", "standard", "fast"] as const;
 export type Tier = (typeof TIERS)[number];

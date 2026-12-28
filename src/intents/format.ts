@@ -49,11 +49,6 @@ export function agentLine(agent: AgentInfo, home: string | undefined, mark?: str
 	return `● ${where} ${agent.agent_status} ${tilde(agent.cwd, home)}${title}${mark ? ` ${mark}` : ""}`;
 }
 
-/** herdr_status suffix for a watched pane (#35): `(vigilado)` or `(vigilado, keep)`. */
-export function watchedMark(watch: { keep: boolean }): string {
-	return watch.keep ? "(vigilado, keep)" : "(vigilado)";
-}
-
 /** `○ pane (sin agente) cwd`. */
 export function barePaneLine(pane: PaneInfo, home: string | undefined): string {
 	return `○ ${pane.pane_id} (sin agente) ${tilde(pane.cwd, home)}`;

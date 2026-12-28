@@ -4,32 +4,27 @@
  * interrupt are pi-monitor jobs since #63 (their shells, in tests/mailbox-job.test.ts).
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClient, ASK_WIRE_TIMEOUT_MS, type HerdrClient } from "../src/client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError } from "../src/errors.ts";
 import { ask, ASK_LINES, ASK_TIMEOUT_MAX_MS, ASK_TIMEOUT_MS } from "../src/intents/ask.ts";
-import { dispatch } from "../src/intents/dispatch.ts";
 import { identityAddress, identityLabel, messageFrame, orchestratorIdentity, questionFrame, taskTrailer } from "../src/intents/identity.ts";
 import { send, type SendEnv } from "../src/intents/send.ts";
-import { createLifecycle, type DispatchLifecycle, type LifecycleNotification } from "../src/lifecycle/lifecycle.ts";
-import { DispatchRegistry } from "../src/lifecycle/registry.ts";
-import { gitRunner } from "../src/lifecycle/git.ts";
-import { createSetupRunner } from "../src/lifecycle/setup.ts";
-import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription, type InvalidationFeed } from "../src/state/feed.ts";
 import type { AgentInfo, SessionSnapshot } from "../src/herdr-types.ts";
 import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
-import { trackFeed, waitUntil } from "./feed-harness.ts";
+/** Polls `check` every 10 ms for up to 2 s (was tests/feed-harness.ts; the feed itself is gone since #65). */
+async function waitUntil(check: () => boolean, what = "condition"): Promise<void> {
+	const deadline = Date.now() + 2000;
+	while (!check()) {
+		if (Date.now() > deadline) throw new Error(`timeout waiting for ${what}`);
+		await new Promise((r) => setTimeout(r, 10));
+	}
+}
 
 let fake: FakeHerdr | undefined;
-const feeds: InvalidationFeed[] = [];
-const tmpDirs: string[] = [];
 afterEach(async () => {
-	for (const feed of feeds.splice(0)) feed.stop();
 	await fake?.close();
 	fake = undefined;
-	for (const d of tmpDirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
 /** This pi lives in `w1:p1` = `alpha` of the sample snapshot. */
@@ -61,64 +56,18 @@ function monitorRig(): { seam: SendEnv["seam"]; jobs: { description: string; com
 
 interface Rig {
 	client: HerdrClient;
-	registry: DispatchRegistry;
-	lifecycle: DispatchLifecycle;
-	notes: LifecycleNotification[];
 	/** Turn-less notices (queue delivered…): what index.ts shows without starting a turn. */
-	notices: string[];
 	env: Record<string, string | undefined>;
 	/** The subscription is up: pushes reach the lifecycle from now on. */
-	ready: Promise<void>;
 	/** `herdr_dispatch` with this rig's registry/lifecycle; `selfExtension` is a real file (the child gets the tools → the trailer). */
-	runDispatch(args: Record<string, unknown>): ReturnType<typeof dispatch>;
 	/** Lets the debounced signal become a snapshot read, then awaits that read: no fixed sleep. */
-	settled(): Promise<void>;
 }
 
-/** A pi agent dir per rig with no config and no state integration, and this extension's entry pointing at a real file. */
-function tmpAgentDir(): { agentDir: string; selfExtension: string } {
-	const base = mkdtempSync(join(tmpdir(), "herdr-send-ask-"));
-	tmpDirs.push(base);
-	const selfExtension = join(base, "self", "index.ts");
-	mkdirSync(join(base, "self"));
-	writeFileSync(selfExtension, "export default function () {}\n");
-	return { agentDir: join(base, "agent"), selfExtension };
-}
-
-function rig(server: FakeHerdr, opts: { env?: Record<string, string | undefined>; now?: () => number } = {}): Rig {
+function rig(server: FakeHerdr, opts: { env?: Record<string, string | undefined> } = {}): Rig {
 	const env = { ...IN_HERDR, ...opts.env, HERDR_SOCKET_PATH: server.socketPath };
-	const tracked = trackFeed(server);
-	const client = createClient({ env, events: tracked.events });
-	const registry = new DispatchRegistry();
-	const notes: LifecycleNotification[] = [];
-	const notices: string[] = [];
-	const lifecycle = createLifecycle({ client, registry, emit: (n) => notes.push(n), onNotice: (c) => notices.push(c), settleLines: 20, onWatchedChanged: () => feed.refresh(), ownPaneId: env.HERDR_PANE_ID, ...(opts.now ? { now: opts.now } : {}) });
-	const feed = createInvalidationFeed({
-		client,
-		subscriptions: () => [...GLOBAL_SUBSCRIPTIONS, ...lifecycle.watchedPaneIds().map(statusSubscription)],
-		onInvalidate: tracked.onInvalidate(() => lifecycle.invalidate()),
-		debounceMs: 10,
-		reconnectDelaysMs: [5, 5, 5],
-	});
-	feeds.push(feed);
-	const started = feed.start();
-	const pi = tmpAgentDir();
-	const setup = createSetupRunner({ client });
-	return {
-		client,
-		registry,
-		lifecycle,
-		notes,
-		notices,
-		env,
-		ready: started,
-		runDispatch: (args) => dispatch(client, args, { env, cwd: "/tmp", registry, lifecycle, feed, setup, git: gitRunner, cleanup: async () => ({ removed: false, notes: [] }), ...pi }),
-		async settled() {
-			await started;
-			await tracked.settled();
-		},
-	};
+	return { client: createClient({ env }), env };
 }
+
 
 /** The `agent.prompt` requests the fake received, with the exact text typed. */
 function prompts(server: FakeHerdr): { target: string; text: string; wait?: unknown }[] {
@@ -160,27 +109,6 @@ describe("identidad y trama (puras)", () => {
 		expect(taskTrailer({ paneId: "w1:p1", name: undefined })).toBe(
 			"---\n[herdr] Orquestador: pane w1:p1. Para preguntarle algo sin bloquear a un humano: herdr_ask({to: \"w1:p1\"}). Para informar sin esperar respuesta: herdr_send({to: \"w1:p1\"}).",
 		);
-	});
-});
-
-describe("herdr_dispatch: trailer del encargo", () => {
-	it("el encargo despachado termina con el trailer que nombra al orquestador (alpha, el agente de HERDR_PANE_ID)", async () => {
-		const server = await startFakeHerdr();
-		fake = server;
-		const r = rig(server);
-		await r.runDispatch({ task: "responde solo OK" });
-		const prompt = prompts(server).at(-1);
-		expect(prompt?.text).toBe(`responde solo OK\n\n${taskTrailer({ paneId: "w1:p1", name: "alpha" })}`);
-	});
-
-	it("sin nombre el trailer dirige al pane; con extensions:true (herencia nativa, sin inyección) o kind ≠ pi el hijo no lleva la extensión: sin trailer", async () => {
-		const server = await startFakeHerdr();
-		fake = server;
-		const r = rig(server, { env: { HERDR_PANE_ID: "w2:p2" } });
-		await r.runDispatch({ task: "uno", name: "t-uno" });
-		await r.runDispatch({ task: "dos", name: "t-dos", extensions: true });
-		await r.runDispatch({ task: "tres", name: "t-tres", kind: "claude" });
-		expect(prompts(server).map((p) => p.text)).toEqual([`uno\n\n${taskTrailer({ paneId: "w2:p2", name: undefined })}`, "dos", "tres"]);
 	});
 });
 

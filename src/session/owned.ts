@@ -1,13 +1,11 @@
 /**
  * Panes this session created WITHOUT an agent (#37): what `herdr_open` opened and
- * the throwaway panes of `herdr_run`. Sibling of the dispatch registry
- * (lifecycle/registry.ts): those records carry an agent and a lifecycle; these
- * carry only what `herdr_close` needs to close them without `force` — what was
- * created (`topology` + `targetId`) and where it is.
+ * the throwaway panes of `herdr_run`. Sibling of the launch registry
+ * (launches.ts): those records carry an agent; these carry only what `herdr_close`
+ * needs to close them without `force` — what was created (`topology` + `targetId`) and where it is.
  *
- * Memory only, like the watches of #35: nothing is persisted in the session. After a
- * resume these panes are visible in herdr_status but no longer "ours": closing them
- * takes `force:true` (ruling pending on #37).
+ * Memory only (#65): nothing is persisted in the session. After a resume these panes are
+ * visible in herdr_status but no longer "ours": closing them takes `force:true`.
  */
 import type { Topology } from "../herdr-types.ts";
 

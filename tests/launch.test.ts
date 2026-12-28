@@ -8,10 +8,8 @@ import { HerdrToolsError } from "../src/errors.ts";
 import { closeTargets } from "../src/intents/close.ts";
 import { launch, type LaunchEnv } from "../src/intents/launch.ts";
 import { status } from "../src/intents/status.ts";
-import { LaunchRegistry } from "../src/lifecycle/launches.ts";
-import { DispatchRegistry } from "../src/lifecycle/registry.ts";
-import { createLifecycle, type DispatchLifecycle } from "../src/lifecycle/lifecycle.ts";
-import { OwnedRegistry } from "../src/lifecycle/owned.ts";
+import { LaunchRegistry } from "../src/session/launches.ts";
+import { OwnedRegistry } from "../src/session/owned.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 import { basename } from "node:path";
 import { SETUP_OUTPUT_TAIL_CHARS, type Git } from "../src/intents/worktree.ts";
@@ -29,8 +27,6 @@ const IN_HERDR = { HERDR_ENV: "1", HERDR_SOCKET_PATH: "x", HERDR_PANE_ID: "w1:p1
 interface Rig {
 	client: HerdrClient;
 	launches: LaunchRegistry;
-	/** The session's dispatches: names they reserve are taken for a launch too. */
-	registry: DispatchRegistry;
 	/** Env the launch intent receives; `env.HERDR_SOCKET_PATH` is set per test. */
 	env: Record<string, string | undefined>;
 	/** Where `selfExtension` points: created by a test that wants the child to carry this extension. */
@@ -52,19 +48,16 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, op
 	const pi = tmpAgentDir();
 	const client = createClient({ env: herdrEnv });
 	const launches = new LaunchRegistry();
-	const registry = new DispatchRegistry();
 	const owned = new OwnedRegistry();
-	const lifecycle = createLifecycle({ client, registry, emit: () => undefined, settleLines: 20 });
 	const git = opts.git ?? fakeGit({});
-	const launchEnv = { env: herdrEnv, cwd: "/tmp", launches, registry, owned, git, ...pi, ...opts };
+	const launchEnv = { env: herdrEnv, cwd: "/tmp", launches, owned, git, ...pi, ...opts };
 	return {
 		client,
 		launches,
-		registry,
 		env: herdrEnv,
 		selfDir: pi.selfExtension,
 		run: (args) => launch(client, args, launchEnv),
-		close: (args) => closeTargets({ client, registry, lifecycle, owned, launches, env: herdrEnv }, args),
+		close: (args) => closeTargets({ client, owned, launches, env: herdrEnv }, args),
 		status: (args) => status(client, args ?? {}, { home: "/home/u", launched: launches.live() }),
 	};
 }
@@ -215,13 +208,6 @@ describe("herdr_launch: names", () => {
 		await r.run({ name: "gamma", cwd: "/tmp" });
 		expect((await r.run({ task: "gamma", cwd: "/tmp" })).name).toBe("gamma-2");
 	});
-
-	it("the default name never takes a name a dispatch of this session has in flight (both tools coexist)", async () => {
-		fake = await startFakeHerdr();
-		const r = rig(fake);
-		r.registry.reserveName("gamma");
-		expect((await r.run({ task: "gamma", cwd: "/tmp" })).name).toBe("gamma-2");
-	});
 });
 
 describe("herdr_launch: pi knobs", () => {
@@ -287,7 +273,7 @@ describe("herdr_launch: error labels", () => {
 		expect(methods(fake)).toEqual([]);
 	});
 
-	// The shared validators (dispatch.ts, piargs.ts) take the tool's name: from here it is never herdr_dispatch.
+	// The shared validators (launch.ts, piargs.ts) take the tool's name: from here it is never herdr_dispatch.
 	it.each([
 		["kind", { task: "x y z", kind: 3 }, /^herdr-tools: herdr_launch kind — debe ser un nombre de agente \(recibido 3\)$/],
 		["skills with kind ≠ pi", { task: "x y z", kind: "claude", skills: true }, /herdr_launch skills — solo aplican a kind "pi" \(pedido: "claude"\): son flags de la CLI de pi\. Quita esos params o usa kind pi$/],

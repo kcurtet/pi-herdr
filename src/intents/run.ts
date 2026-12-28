@@ -20,7 +20,7 @@ import type { HerdrClient } from "../client/herdr.ts";
 import { RUN_WAIT_DEFAULT_MS, RUN_WAIT_MAX_MS } from "../client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { isRecord, type OutputMatch } from "../herdr-types.ts";
-import { OwnedRegistry } from "../lifecycle/owned.ts";
+import { OwnedRegistry } from "../session/owned.ts";
 import { describeAvailable, parseLines } from "./format.ts";
 import { lastCleanLines, rawWindowFor } from "../readclean.ts";
 

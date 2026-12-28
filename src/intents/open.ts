@@ -13,7 +13,7 @@ import { basename } from "node:path";
 import type { HerdrClient } from "../client/herdr.ts";
 import { HerdrToolsError } from "../errors.ts";
 import type { Topology } from "../herdr-types.ts";
-import { OwnedRegistry } from "../lifecycle/owned.ts";
+import { OwnedRegistry } from "../session/owned.ts";
 
 export const OPEN_TOPOLOGIES = ["tab", "pane", "workspace"] as const satisfies readonly Topology[];
 export const SPLIT_DIRECTIONS = ["right", "down"] as const;
