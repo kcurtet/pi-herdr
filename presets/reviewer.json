@@ -1,5 +1,5 @@
 {
-	"description": "Revisa código: bugs, riesgos, file:line. Sin worktree; su workspace lleva el nombre del agente.",
+	"description": "Revisa código: bugs, riesgos, file:line. Sin worktree ni label: su workspace lleva el nombre del agente.",
 	"extensions": ["pi-herdr"],
 	"skills": ["code-review"],
 	"contextFiles": false,
