@@ -327,8 +327,9 @@ export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchE
 			blocked = true;
 		}
 	}
-	// #92: what the watcher seeds from — prompted means working from the start; a kept blocked launch is not taken for working.
+	// #92: what the watcher seeds from — prompted means working from the start, its clock counting from the prompt; a kept blocked launch is not taken for working.
 	record.prompted = text !== "" && !blocked;
+	if (record.prompted) record.promptedAt = Date.now();
 	return launchResult(name, { record, plan, wt, created, blocked, note });
 }
 
@@ -411,7 +412,9 @@ function launchResult(name: string, ctx: { record: LaunchRecord; plan: LaunchPla
 	const { record, plan, wt, created, blocked } = ctx;
 	const cwd = hasWorktree(created) ? created.worktree.path : plan.cwd;
 	// Said only when `topology` was passed: a worktree always lives in a workspace of its own.
-	const note = wt ? (plan.topologyGiven ? "topology se ignora: el worktree vive en una workspace de herdr propia" : undefined) : ctx.note;
+	// With a worktree the launch lives in a workspace of its own, labelled with the agent's name (#59): a topology or a label asked here is said to be ignored, in one note.
+	const ignored = wt ? [plan.topologyGiven ? "topology se ignora: el worktree vive en una workspace de herdr propia" : undefined, plan.label !== undefined ? "label se ignora: en un worktree el label es el nombre del agente" : undefined].filter((n): n is string => n !== undefined) : [];
+	const note = ignored.length > 0 ? ignored.join("; ") : ctx.note;
 	const setup = wt ? ("command" in wt.setup ? wt.setup.command : "none") : undefined;
 	const state = blocked ? "blocked" : plan.task ? "prompted" : "none";
 	return { name, ...created, cwd, blocked, ...(record.branch ? { branch: record.branch } : {}), ...(setup ? { setup } : {}), ...(note ? { note } : {}), text: launchedText(name, { cwd, topology: record.topology, setup: wt?.setup, note, timeout: plan.timeout, close: plan.close }, created, state) };
