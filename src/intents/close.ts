@@ -93,6 +93,22 @@ function naming(found: Found): string {
 	return `${found.kind} ${found.id}${found.label ? ` "${found.label}"` : ""}`;
 }
 
+/**
+ * #69 (M1): what the lookup of an unlocated record searched when it found nothing — its own kind only (a tab, in
+ * this session's workspace), and for a pane nothing at all (a split carries no label). The line names that kind,
+ * not «nada en herdr».
+ */
+function nothingNamed(rec: LaunchRecord): string {
+	switch (rec.topology) {
+		case "workspace":
+			return "ningún workspace lleva su nombre";
+		case "tab":
+			return "ningún tab de esta workspace lleva su nombre";
+		case "pane":
+			return "un panel no lleva nombre (no se busca por él)";
+	}
+}
+
 export function renderClose(outcome: CloseOutcome): string {
 	switch (outcome.outcome) {
 		case "closed":
@@ -172,12 +188,12 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 			if (unlocated && force) {
 				// m2 (#69): the model forces it — the remedy (looked up and closed by id) was followed, or nothing was ever created: the record ends, like an opening whose target is gone.
 				deps.launches.markClosed(unlocated);
-				lines.push(`${target} marcado cerrado — nada en herdr lleva su nombre y se cerró con force (¿cerrado a mano por su id?); nombre liberado`);
+				lines.push(`${target} marcado cerrado — ${nothingNamed(unlocated)} y se cerró con force (¿cerrado a mano por su id?); nombre liberado`);
 				continue;
 			}
 			lines.push(
 				unlocated
-					? `${target} NO cerrado — su creación respondió mal formada y no dejó su id (${unlocated.note}); nada en herdr lleva su nombre: búscalo con herdr_status y ciérralo con force:true por su id — sigue siendo de esta sesión`
+					? `${target} NO cerrado — su creación respondió mal formada y no dejó su id (${unlocated.note}); ${nothingNamed(unlocated)}: búscalo con herdr_status y ciérralo con force:true por su id — sigue siendo de esta sesión`
 					: `${target} no existe — ${listing(snapshot)}`,
 			);
 			continue;

@@ -481,15 +481,18 @@ describe("herdr_launch: malformed creation reply (#69)", () => {
 		// Opened by hand: tabs labelled like the records — one in this session's workspace, one in another.
 		await r.client.createTab({ cwd: "/tmp", label: "ws-rec", workspaceId: "w1" });
 		await r.client.createTab({ cwd: "/tmp", label: "tab-rec", workspaceId: "w2" });
-		const notFound = (name: string) => `${name} NO cerrado — su creación respondió mal formada y no dejó su id (${note}); nada en herdr lleva su nombre: búscalo con herdr_status y ciérralo con force:true por su id — sigue siendo de esta sesión`;
+		const notFound = (name: string, nothing: string) => `${name} NO cerrado — su creación respondió mal formada y no dejó su id (${note}); ${nothing}: búscalo con herdr_status y ciérralo con force:true por su id — sigue siendo de esta sesión`;
 		fake.requests.length = 0;
-		expect((await r.close({ targets: ["ws-rec", "tab-rec"] })).split("\n")).toEqual([notFound("ws-rec"), notFound("tab-rec")]);
+		expect((await r.close({ targets: ["ws-rec", "tab-rec"] })).split("\n")).toEqual([notFound("ws-rec", "ningún workspace lleva su nombre"), notFound("tab-rec", "ningún tab de esta workspace lleva su nombre")]);
 		expect(fake.requests.filter((q) => /\.close$/.test(q.method))).toEqual([]);
 		expect((await r.client.snapshot()).tabs.filter((t) => t.label === "ws-rec" || t.label === "tab-rec")).toHaveLength(2);
 		// A tab of THIS session's workspace under the tab record's label is the record's: closed, without force.
 		const mine = await r.client.createTab({ cwd: "/tmp", label: "tab-rec", workspaceId: "w1" });
 		expect(await r.close({ targets: ["tab-rec"] })).toBe(`tab-rec cerrado (tab ${mine.tabId})`);
 		expect(r.launches.live().map((x) => x.name)).toEqual(["ws-rec"]);
+		// Nothing of its own kind carries the last one's name and the model forces it: the record ends, naming the kind that was searched.
+		expect(await r.close({ targets: ["ws-rec"], force: true })).toBe("ws-rec marcado cerrado — ningún workspace lleva su nombre y se cerró con force (¿cerrado a mano por su id?); nombre liberado");
+		expect(r.launches.live()).toEqual([]);
 	});
 
 	// m1 + m4: the pane launch — no label to resolve it by, and a remedy that says so.
@@ -507,7 +510,7 @@ describe("herdr_launch: malformed creation reply (#69)", () => {
 		const split = (await r.client.snapshot()).panes.find((p) => p.tab_id === "w1:t1" && !["w1:p1", "w1:p2"].includes(p.pane_id));
 		expect(split).toBeDefined();
 		expect(await r.close({ targets: ["pi"] })).toMatch(
-			/^pi NO cerrado — su creación respondió mal formada y no dejó su id \(herdr pane\.split — respuesta malformada \(pane_id ausente\): .*\); nada en herdr lleva su nombre: búscalo con herdr_status y ciérralo con force:true por su id — sigue siendo de esta sesión$/,
+			/^pi NO cerrado — su creación respondió mal formada y no dejó su id \(herdr pane\.split — respuesta malformada \(pane_id ausente\): .*\); un panel no lleva nombre \(no se busca por él\): búscalo con herdr_status y ciérralo con force:true por su id — sigue siendo de esta sesión$/,
 		);
 		expect(fake.requests.filter((q) => /\.close$/.test(q.method))).toEqual([]);
 		expect(r.launches.live()).toEqual([expect.objectContaining({ name: "pi", topology: "pane", targetId: "", status: "live" })]);
@@ -526,7 +529,7 @@ describe("herdr_launch: malformed creation reply (#69)", () => {
 		expect(r.launches.live()).toEqual([]);
 		// Nothing in herdr carries its name and the model forces its close: the record ends, like an opening whose target is gone.
 		r.launches.markUnlocated(r.launches.add({ name: "otro", topology: "pane", cwd: "/tmp", createdAt: 0 }), note);
-		expect(await r.close({ targets: ["otro"], force: true })).toBe("otro marcado cerrado — nada en herdr lleva su nombre y se cerró con force (¿cerrado a mano por su id?); nombre liberado");
+		expect(await r.close({ targets: ["otro"], force: true })).toBe("otro marcado cerrado — un panel no lleva nombre (no se busca por él) y se cerró con force (¿cerrado a mano por su id?); nombre liberado");
 		expect(r.launches.live()).toEqual([]);
 		expect(fake.requests.filter((q) => /\.close$/.test(q.method)).map((q) => q.params)).toEqual([{ pane_id: split.paneId }]);
 	});
