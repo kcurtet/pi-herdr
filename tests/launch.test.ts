@@ -893,7 +893,7 @@ describe("herdr_launch: worktree by default (#59)", () => {
 		expect(r.launches.live()).toEqual([]);
 	});
 
-	it("the undo itself fails → the error names the by-hand commands (herdr_close never touches a checkout) and the record stays", async () => {
+	it("the undo itself fails → the error names the by-hand commands (herdr_close only undoes a clean worktree whose branch is at its base, D7) and the record stays", async () => {
 		fake = await startFakeHerdr();
 		const r = worktreeRig(fake);
 		void scriptSetupInCreatedPane(fake, "FAIL", "__HERDR_SETUP_FAIL__");
