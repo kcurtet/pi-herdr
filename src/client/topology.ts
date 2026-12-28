@@ -22,6 +22,25 @@ export interface CreatedTopology {
 	workspaceId: string;
 }
 
+/**
+ * #69: a creation that RAN on herdr's side (the request went through) but answered a shape we cannot
+ * parse — a workspace / tab / pane may exist. The error keeps whatever ids the reply did carry, wherever
+ * they sat (any of the three may be missing): the caller closes what it can locate instead of assuming
+ * nothing was created. Same §10 text as any malformed answer.
+ */
+export class MalformedCreateError extends HerdrToolsError {
+	readonly method: string;
+	/** The non-empty ids found in the reply; absent when the reply did not carry them. */
+	readonly ids: Partial<CreatedTopology>;
+
+	constructor(method: string, why: string, ids: Partial<CreatedTopology>) {
+		super(`herdr ${method} — ${why}`);
+		this.name = "MalformedCreateError";
+		this.method = method;
+		this.ids = ids;
+	}
+}
+
 export interface CreateTabOptions {
 	cwd: string;
 	label: string;
@@ -44,12 +63,45 @@ export interface CreateWorkspaceOptions {
 	label: string;
 }
 
+type IdKey = "pane_id" | "tab_id" | "workspace_id";
+
+/** Whatever ids a creation's reply carries, wherever they sit (#69): the first non-empty one per key across its holders. */
+function carriedIds(result: unknown): Partial<CreatedTopology> {
+	const ids: Partial<CreatedTopology> = {};
+	if (!isRecord(result)) return ids;
+	const take = (holder: unknown, key: IdKey, into: "paneId" | "tabId" | "workspaceId") => {
+		const value = isRecord(holder) ? holder[key] : undefined;
+		if (ids[into] === undefined && typeof value === "string" && value.length > 0) ids[into] = value;
+	};
+	for (const holder of [result.workspace, result.tab, result.root_pane, result.pane]) {
+		take(holder, "workspace_id", "workspaceId");
+		take(holder, "tab_id", "tabId");
+		take(holder, "pane_id", "paneId");
+	}
+	return ids;
+}
+
+function malformed(method: string, why: string, result: unknown): MalformedCreateError {
+	return new MalformedCreateError(method, why, carriedIds(result));
+}
+
+/** A non-empty string field of a creation answer, or a `MalformedCreateError` naming the method and carrying what the reply did have (#69). */
+function createdId(holder: Record<string, unknown>, key: IdKey, method: string, result: unknown): string {
+	const value = holder[key];
+	if (typeof value !== "string" || value.length === 0) throw malformed(method, `respuesta malformada (${key} ausente): ${peek(holder)}`, result);
+	return value;
+}
+
+function idsOf(method: string, pane: Record<string, unknown>, tab: Record<string, unknown>, result: unknown): CreatedTopology {
+	return { paneId: createdId(pane, "pane_id", method, result), tabId: createdId(tab, "tab_id", method, result), workspaceId: createdId(pane, "workspace_id", method, result) };
+}
+
 export async function createTab(transport: Transport, opts: CreateTabOptions): Promise<CreatedTopology> {
 	const result: unknown = await transport.request("tab.create", { cwd: opts.cwd, label: opts.label, workspace_id: opts.workspaceId, focus: false });
 	if (!isRecord(result) || result.type !== "tab_created" || !isRecord(result.tab) || !isRecord(result.root_pane)) {
-		throw HerdrToolsError.validation("herdr tab.create", `respuesta malformada (esperado tab_created.tab + root_pane): ${peek(result)}`);
+		throw malformed("tab.create", `respuesta malformada (esperado tab_created.tab + root_pane): ${peek(result)}`, result);
 	}
-	return idsOf(result.root_pane, result.tab);
+	return idsOf("tab.create", result.root_pane, result.tab, result);
 }
 
 export async function splitPane(transport: Transport, opts: SplitPaneOptions): Promise<CreatedTopology> {
@@ -61,17 +113,17 @@ export async function splitPane(transport: Transport, opts: SplitPaneOptions): P
 		ratio: opts.ratio,
 	});
 	if (!isRecord(result) || result.type !== "pane_info" || !isRecord(result.pane)) {
-		throw HerdrToolsError.validation("herdr pane.split", `respuesta malformada (esperado pane_info.pane): ${peek(result)}`);
+		throw malformed("pane.split", `respuesta malformada (esperado pane_info.pane): ${peek(result)}`, result);
 	}
-	return { paneId: requiredString(result.pane, "pane_id", "pane.split"), tabId: requiredString(result.pane, "tab_id", "pane.split"), workspaceId: requiredString(result.pane, "workspace_id", "pane.split") };
+	return idsOf("pane.split", result.pane, result.pane, result);
 }
 
 export async function createWorkspace(transport: Transport, opts: CreateWorkspaceOptions): Promise<CreatedTopology> {
 	const result: unknown = await transport.request("workspace.create", { cwd: opts.cwd, label: opts.label, focus: false });
 	if (!isRecord(result) || result.type !== "workspace_created" || !isRecord(result.workspace) || !isRecord(result.tab) || !isRecord(result.root_pane)) {
-		throw HerdrToolsError.validation("herdr workspace.create", `respuesta malformada (esperado workspace_created.workspace + tab + root_pane): ${peek(result)}`);
+		throw malformed("workspace.create", `respuesta malformada (esperado workspace_created.workspace + tab + root_pane): ${peek(result)}`, result);
 	}
-	return { ...idsOf(result.root_pane, result.tab), workspaceId: requiredString(result.workspace, "workspace_id", "workspace.create") };
+	return { ...idsOf("workspace.create", result.root_pane, result.tab, result), workspaceId: createdId(result.workspace, "workspace_id", "workspace.create", result) };
 }
 
 /**
@@ -116,11 +168,7 @@ export async function closeTarget(transport: Transport, target: { topology: "tab
 	}
 }
 
-function idsOf(pane: Record<string, unknown>, tab: Record<string, unknown>): CreatedTopology {
-	return { paneId: requiredString(pane, "pane_id", "create"), tabId: requiredString(tab, "tab_id", "create"), workspaceId: requiredString(pane, "workspace_id", "create") };
-}
-
-/** A non-empty string field of a creation answer, or a §10 error naming the method. */
+/** A non-empty string field of a creation answer, or a §10 error naming the method (`worktree.create` still: its rollback is not the launch's, #69 leaves it). */
 export function requiredString(record: Record<string, unknown>, key: string, method: string): string {
 	const value = record[key];
 	if (typeof value !== "string" || value.length === 0) {
