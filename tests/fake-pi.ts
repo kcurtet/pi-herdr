@@ -54,11 +54,5 @@ export function fakePi(branch: unknown[] = []) {
 		sendMessage,
 		entries,
 		appendEntry,
-		/** Without a payload a shutdown is a `quit` (what pi emits on exit); the other reasons pass theirs. */
-		async emit(event: "session_start" | "session_shutdown", payload: Record<string, unknown> = event === "session_shutdown" ? { reason: "quit" } : {}): Promise<void> {
-			const h = handlers.get(event);
-			if (!h) throw new Error(`${event} handler not registered`);
-			await h({ type: event, ...payload }, { sessionManager: { getBranch: () => entries } });
-		},
 	};
 }

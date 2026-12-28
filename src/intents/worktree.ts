@@ -3,7 +3,7 @@
  * branch it is born from, what installs the dependency in it — and the line typed
  * into its pane to run that setup. Pure helpers behind the injectable `Git` interface
  * (tests never spawn git, except the one on-disk test; the one production runner is
- * v1's `gitRunner`). Everything that talks to herdr goes through the transports.
+ * `gitRunner`, src/git.ts). Everything that talks to herdr goes through the transports.
  */
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -20,7 +20,7 @@ export interface GitResult {
 /**
  * The local git calls a worktree launch needs (R-59c): `rev-parse`, `symbolic-ref`,
  * `show-ref` — four reads — plus `branch -d` in the undo of a failed launch (never `-D`;
- * a refusal is a note, not a failure). v1's `gitRunner` satisfies it.
+ * a refusal is a note, not a failure). `gitRunner` (src/git.ts) satisfies it.
  */
 export interface Git {
 	run(args: string[], opts: { cwd: string }): Promise<GitResult>;
