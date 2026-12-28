@@ -326,7 +326,7 @@ const CloseParams = Type.Object(
 	{
 		targets: Type.Array(Type.String(), {
 			description:
-				"Agentes lanzados por esta sesión (nombre o pane_id) o paneles/tabs/workspaces por id o label: los creados por esta sesión (herdr_launch/open/run) se cierran sin más; cualquier otro requiere force.",
+				"Agentes lanzados por esta sesión (nombre o pane_id) o paneles/tabs/workspaces por id o label: los creados por esta sesión (herdr_agent, herdr_launch, herdr_open, herdr_run) se cierran sin más; cualquier otro requiere force. Un lanzamiento con branch pierde su worktree solo si el checkout está limpio y la rama está en su base; si no, queda abierto con el motivo y el registro sigue vivo (… NO cerrado — worktree conservado: …).",
 		}),
 		force: Type.Optional(
 			Type.Boolean({
@@ -438,7 +438,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		name: "herdr_close",
 		label: "Herdr Close",
 		description:
-			"Cierra lo que esta sesión creó — agentes lanzados con herdr_launch (nombre o pane_id), paneles/tabs/workspaces de herdr_open y los panes propios conservados de herdr_run — por id o label, sin más. " +
+			"Cierra lo que esta sesión creó — agentes lanzados con herdr_agent o herdr_launch (nombre o pane_id), paneles/tabs/workspaces de herdr_open y los panes propios conservados de herdr_run — por id o label, sin más. " +
+			"Un lanzamiento con branch pierde su worktree solo si el checkout está limpio y la rama está en su base; si no, queda abierto con el motivo y el registro sigue vivo (… NO cerrado — worktree conservado: …). " +
 			"Cualquier otra cosa (abierta a mano, por otro pi, lanzamiento de otra sesión) solo con force:true: sin force la respuesta NO la cierra y te dice qué hay vivo ahí (agentes o un shell sin agente). " +
 			"Un agente blocked se puede cerrar así. Tu propio panel nunca se cierra. Idempotente, una línea por objetivo (cerrado / NO cerrado con el motivo / no existe con lo disponible).",
 		promptSnippet: "cerrar agentes lanzados, paneles o tabs de esta sesión (o ajenos con force)",
