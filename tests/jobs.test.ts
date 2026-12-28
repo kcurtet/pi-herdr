@@ -396,7 +396,7 @@ describe("settle job: the worktree cleanup rule at the end step (#64)", () => {
 	const GIT_ID = ["-c", "user.name=t64", "-c", "user.email=t64@example.com"];
 	const git = (cwd: string, ...args: string[]): string => execFileSync("git", [...GIT_ID, "-C", cwd, ...args], { encoding: "utf8" }).trim();
 	beforeEach(() => {
-		home = mkdtempSync(join(tmpdir(), "herdr-wt-home-"));
+		home = mkdtempSync(join(tmpdir(), "herdr wt home "));
 		process.env.HOME = home;
 		repo = join(home, "repo");
 		mkdirSync(repo);
@@ -571,7 +571,8 @@ describe("settle job: the worktree cleanup rule at the end step (#64)", () => {
 		expect(settleJob(input({ cwd: wt })).command).not.toContain("worktree remove");
 	});
 
-	it("the job carries the worktree's path, workspace, base, repo and branch quoted (a path with a space survives)", () => {
+	it("the job carries the worktree's path, workspace, base, repo and branch quoted (the temp home has a space, so every path above really has one)", () => {
+		expect(wt).toContain(" ");
 		const job = settleJob(wtInput({ worktree: { workspaceId: "w9", base: "main", repo, branch: "t-1" } }));
 		expect(job.command).toContain(`wt=${shellQuote(wt)}`);
 		expect(job.command).toContain("ws=w9");
