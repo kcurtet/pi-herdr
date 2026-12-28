@@ -12,7 +12,7 @@ import type { HerdrClient } from "../client/herdr.ts";
 import { closeTopology, TARGET_NOT_FOUND } from "../client/topology.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { describeAgents, describeAvailable } from "./format.ts";
-import type { AgentInfo, SessionSnapshot } from "../herdr-types.ts";
+import type { AgentInfo, SessionSnapshot, Topology } from "../herdr-types.ts";
 import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
 import type { LaunchRecord, LaunchRegistry } from "../lifecycle/launches.ts";
 import type { OwnedRecord, OwnedRegistry } from "../lifecycle/owned.ts";
@@ -151,8 +151,14 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 		}
 		// 4. Anything else in herdr.
 		const found = findIn(await snapshotOf(), target, deps.env?.HERDR_PANE_ID);
+		// #69: a launch whose creation answered malformed without its id has no location: herdr is asked what carries its name (the label it was created with).
+		const unlocated = deps.launches.unlocated(target);
 		if (!found) {
-			lines.push(`${target} no existe — ${listing(await snapshotOf())}`);
+			lines.push(
+				unlocated
+					? `${target} NO cerrado — su creación respondió mal formada y no dejó su id (${unlocated.note}); nada en herdr lleva su nombre: búscalo con herdr_status y ciérralo con force:true por su id — sigue siendo de esta sesión`
+					: `${target} no existe — ${listing(await snapshotOf())}`,
+			);
 			continue;
 		}
 		if (found.holdsOwnPane) {
@@ -163,8 +169,13 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 			);
 			continue;
 		}
-		if (!force) {
+		if (!force && !unlocated) {
 			lines.push(`${target} NO cerrado — no lo creó esta sesión (${naming(found)}) y hay vivo ahí: ${alive(found)}; usa force:true para cerrarlo igual`);
+			continue;
+		}
+		if (unlocated) {
+			// #69: this session did create it — herdr just never said where; the label says, and the record ends with it.
+			lines.push(await closeLaunched(client, deps.launches, unlocated, { topology: found.kind, targetId: found.id }));
 			continue;
 		}
 		try {
@@ -205,10 +216,10 @@ async function closeOwn(client: HerdrClient, owned: OwnedRegistry, rec: OwnedRec
 	return `${rec.targetId} cerrado (${rec.topology} ${rec.targetId})`;
 }
 
-/** A launched agent (#56): its topology is closed without `force` — closing it is what the record is for. */
-async function closeLaunched(client: HerdrClient, launches: LaunchRegistry, rec: LaunchRecord): Promise<string> {
+/** A launched agent (#56): its topology is closed without `force` — closing it is what the record is for. `target` overrides the record's own location (#69: an unlocated record resolved by its label). */
+async function closeLaunched(client: HerdrClient, launches: LaunchRegistry, rec: LaunchRecord, target: { topology: Topology; targetId: string } = rec): Promise<string> {
 	try {
-		await closeTopology(client, rec);
+		await closeTopology(client, target);
 	} catch (err) {
 		if (err instanceof HerdrMethodError && NOT_FOUND.has(err.code)) {
 			launches.markClosed(rec);
@@ -217,7 +228,7 @@ async function closeLaunched(client: HerdrClient, launches: LaunchRegistry, rec:
 		return `${rec.name} NO cerrado — ${withoutPrefix(err)}; sigue siendo de esta sesión: reinténtalo`;
 	}
 	launches.markClosed(rec);
-	return `${rec.name} cerrado (${rec.topology} ${rec.targetId})`;
+	return `${rec.name} cerrado (${target.topology} ${target.targetId})`;
 }
 
 function listing(snapshot: SessionSnapshot): string {

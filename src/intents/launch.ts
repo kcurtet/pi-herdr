@@ -15,7 +15,7 @@
  */
 
 import { AGENT_BLOCKED, AGENT_READY_WAIT_MS, type HerdrClient } from "../client/herdr.ts";
-import { type CreatedTopology, closeTopology, createTopology } from "../client/topology.ts";
+import { type CreatedTopology, MalformedCreateError, closeTopology, createTopology } from "../client/topology.ts";
 import { hasWorktree } from "../client/worktree.ts";
 import { isTopology, mergeInput, TOPOLOGIES } from "../config.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
@@ -25,7 +25,7 @@ import { effectiveTiers } from "../tiers.ts";
 import type { LaunchRecord, LaunchRegistry } from "../lifecycle/launches.ts";
 import { OwnedRegistry } from "../lifecycle/owned.ts";
 import { PANE_READY_RETRY_MS, PANE_READY_WAIT_MS, PROMPT_RETRY_MS, PROMPT_WAIT_MS, READY_POLL_MS, promptWhenReady, startWhenPaneReady, waitInteractive } from "./agent-start.ts";
-import type { DispatchRegistry } from "../lifecycle/registry.ts";
+import { type DispatchRegistry, targetFor } from "../lifecycle/registry.ts";
 import { DEFAULT_KIND, assertNoPiFlags, parseKind } from "./dispatch.ts";
 import { formatDuration } from "./format.ts";
 import { launchTrailer, orchestratorIdentity } from "./identity.ts";
@@ -331,7 +331,9 @@ export async function launchWithoutPrompt({ client, args, env, tool = "herdr_lau
 	try {
 		created = wt ? await client.createWorktree({ cwd: wt.repo.root, branch: name, base: wt.base, path: cwd, label: name, trustRepository: true }) : await createTopology(client, plan, { name, env: env.env });
 	} catch (cause) {
-		// Nothing was created: nothing to undo — herdr's own error, as it came.
+		// #69: the creation RAN but its answer cannot be parsed — a workspace / tab / pane may exist. Undo what the answer lets us locate.
+		if (cause instanceof MalformedCreateError) await undoMalformedCreate({ client, env, record, cause }); // always throws
+		// Otherwise nothing was created: nothing to undo — herdr's own error, as it came.
 		env.launches.markClosed(record);
 		throw cause;
 	}
@@ -405,6 +407,29 @@ export interface RollbackCommand {
 	tool?: string;
 	/** #59: the repo the worktree's branch lives in (the undo's `branch -d`); absent without a worktree. */
 	repoRoot?: string;
+}
+
+/**
+ * #69: the creating command ran on herdr's side but its answer cannot be parsed, so a workspace / tab / pane
+ * may exist. The id of what was asked for (the workspace of a workspace launch, the tab of a tab launch, the pane
+ * of a pane launch — never the workspace a tab or pane sits in: that one is this session's own) is the best
+ * available locator when the answer carried it: the record takes it and the rollback closes by it like any
+ * failed step. Without it nothing can be closed safely: the record stays live, without a location and with the
+ * error in its note, so `herdr_close` resolves it by name. Either way the error names the step and what became of
+ * the topology — the «TAMBIÉN falló al cerrar» wording when the close fails too.
+ */
+async function undoMalformedCreate({ client, env, record, cause }: { client: HerdrClient; env: LaunchEnv; record: LaunchRecord; cause: MalformedCreateError }): Promise<never> {
+	const partial = (key: keyof CreatedTopology): string => cause.ids[key] ?? "";
+	const ids = { paneId: partial("paneId"), tabId: partial("tabId"), workspaceId: partial("workspaceId") };
+	const targetId = targetFor(record.topology, ids);
+	if (targetId !== "") {
+		env.launches.markCreated(record, ids);
+		return rollbackLaunch({ client, env, record, failure: { kind: "start", cause } }); // always throws: the error says what was undone
+	}
+	const where = `${record.topology} · ${record.name}`;
+	const why = withoutPrefix(cause);
+	env.launches.markUnlocated(record, why);
+	throw HerdrToolsError.validation(`herdr_launch rollback (${where})`, `${why}; ${where} NO cerrado: la respuesta no trajo su id y puede seguir en herdr — sigue siendo de esta sesión; ciérralo con herdr_close`);
 }
 
 export async function rollbackLaunch({ client, env, record, failure, tool = "herdr_launch", repoRoot }: RollbackCommand): Promise<never> {

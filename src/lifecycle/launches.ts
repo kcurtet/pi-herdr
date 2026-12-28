@@ -23,6 +23,8 @@ export interface LaunchRecord {
 	cwd: string;
 	/** A worktree launch (#59): its branch — the name again, no prefix. */
 	branch?: string;
+	/** #69: why a live record has no location — herdr ran the creation but answered malformed without the id of what was asked; the topology may exist. */
+	note?: string;
 	createdAt: number;
 	status: "live" | "closed";
 }
@@ -42,6 +44,16 @@ export class LaunchRegistry {
 		Object.assign(rec, created, { targetId: targetFor(rec.topology, created) });
 	}
 
+	/** #69: the creation ran but its answer gave no id for what was asked: the record stays live, without a location, the error in its note — `herdr_close` resolves it by name. */
+	markUnlocated(rec: LaunchRecord, note: string): void {
+		rec.note = note;
+	}
+
+	/** #69: the live record named `target` whose creation answered malformed without its id — it may exist in herdr under its name. */
+	unlocated(target: string): LaunchRecord | undefined {
+		return this.live().find((r) => r.name === target && r.targetId === "" && r.note !== undefined);
+	}
+
 	/**
 	 * The live record `target` names: the agent's name, its pane, or — for a tab or
 	 * workspace launch — anything inside what it created. A pane launch is never matched
@@ -56,9 +68,9 @@ export class LaunchRegistry {
 		return live.find((r) => r.topology !== "pane" && (r.tabId === target || r.workspaceId === target || r.paneId === target));
 	}
 
-	/** True while the live record named `target` is still being created: it has no location yet, so there is nothing to close. */
+	/** True while the live record named `target` is still being created: it has no location yet and no note (`unlocated`), so there is nothing to close. */
 	pending(target: string): boolean {
-		return this.live().some((r) => r.name === target && r.targetId === "");
+		return this.live().some((r) => r.name === target && r.targetId === "" && r.note === undefined);
 	}
 
 	live(): LaunchRecord[] {

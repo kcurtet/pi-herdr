@@ -366,6 +366,94 @@ describe("herdr_launch: rollback", () => {
 	});
 });
 
+// ---- #69: herdr created it, but its reply cannot be parsed ----
+
+describe("herdr_launch: malformed creation reply (#69)", () => {
+	/** The creation's reply as the fake built it (it ran: the workspace exists in herdr). */
+	type Created = { result: { workspace: Record<string, unknown>; tab: Record<string, unknown>; root_pane: Record<string, unknown> } };
+
+	it("workspace.create answers without any workspace_id → nothing is guessed or closed, the agent never starts, the record stays LIVE without a location and with the error in its note, the error says it is still this session's; herdr_close by name closes it (resolved by its label)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.after("workspace.create", (_req, reply) => {
+			const { result } = reply as unknown as Created;
+			const strip = (o: Record<string, unknown>) => {
+				const { workspace_id: _gone, ...rest } = o;
+				return rest;
+			};
+			return { result: { ...result, workspace: strip(result.workspace), tab: strip(result.tab), root_pane: strip(result.root_pane) } };
+		});
+		const err = await rejection(r.run({ task: "x", cwd: "/tmp" }));
+		expect(err?.message).toMatch(/^herdr-tools: herdr_launch rollback \(workspace · pi\) — herdr workspace\.create — respuesta malformada \(workspace_id ausente\): .*; workspace · pi NO cerrado: la respuesta no trajo su id y puede seguir en herdr — sigue siendo de esta sesión; ciérralo con herdr_close$/);
+		// Nothing was closed by a guess (the reply still carried a tab id and a pane id) and no agent was started in what may exist.
+		expect(methods(fake)).toEqual(["ping", "session.snapshot", "workspace.create"]);
+		const leaked = (await r.client.snapshot()).workspaces.find((w) => w.label === "pi");
+		expect(leaked).toBeDefined();
+		expect(r.launches.live()).toEqual([expect.objectContaining({ name: "pi", topology: "workspace", targetId: "", paneId: "", tabId: "", workspaceId: "", status: "live", note: expect.stringContaining("herdr workspace.create — respuesta malformada (workspace_id ausente)") })]);
+		// The retry: herdr_close by name resolves what herdr labelled with it and closes it without force.
+		expect(await r.close({ targets: ["pi"] })).toBe(`pi cerrado (workspace ${leaked?.workspace_id})`);
+		expect(fake.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: leaked?.workspace_id }]);
+		expect((await r.client.snapshot()).workspaces.some((w) => w.label === "pi")).toBe(false);
+		expect(r.launches.live()).toEqual([]);
+	});
+
+	it("workspace.create answers with workspace_id but no tab / pane id → closed by the workspace id (the best available locator), nothing stays, the error names the step and what was closed", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.after("workspace.create", (_req, reply) => ({ result: { type: "workspace_created", workspace: (reply as unknown as Created).result.workspace } }));
+		await expect(r.run({ task: "x", cwd: "/tmp" })).rejects.toThrow(
+			/^herdr-tools: herdr_launch rollback \(workspace (w\d+) · pi\) — herdr workspace\.create — respuesta malformada \(esperado workspace_created\.workspace \+ tab \+ root_pane\): .*; workspace \1 · pi cerrado$/,
+		);
+		expect(methods(fake)).toEqual(["ping", "session.snapshot", "workspace.create", "workspace.close"]);
+		expect(fake.requests[3]?.params).toEqual({ workspace_id: expect.stringMatching(/^w\d+$/) });
+		expect((await r.client.snapshot()).workspaces.some((w) => w.label === "pi")).toBe(false);
+		expect(r.launches.live()).toEqual([]);
+	});
+
+	it("…and when that close fails too → the «TAMBIÉN falló al cerrar» branch: the record keeps its location and stays live, herdr_close by name retries it", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.after("workspace.create", (_req, reply) => ({ result: { type: "workspace_created", workspace: (reply as unknown as Created).result.workspace } }));
+		fake.failOnce("workspace.close", { code: "internal_error", message: "boom" });
+		await expect(r.run({ task: "x", cwd: "/tmp" })).rejects.toThrow(
+			/^herdr-tools: herdr_launch rollback \(workspace (w\d+) · pi\) — herdr workspace\.create — respuesta malformada \(esperado workspace_created\.workspace \+ tab \+ root_pane\): .*; workspace \1 · pi TAMBIÉN falló al cerrar: herdr workspace\.close: internal_error — boom — sigue siendo de esta sesión; ciérralo con herdr_close$/,
+		);
+		const [record] = r.launches.live();
+		expect(record).toMatchObject({ name: "pi", topology: "workspace", status: "live" });
+		expect(record?.targetId).toMatch(/^w\d+$/);
+		expect(await r.close({ targets: ["pi"] })).toBe(`pi cerrado (workspace ${record?.targetId})`);
+		expect(r.launches.live()).toEqual([]);
+	});
+
+	it("a tab launch whose tab.create answers without any tab_id (neither tab nor root_pane) → the workspace id is NOT used (it is this session's own workspace): nothing is closed, the record stays live with the error in its note", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.after("tab.create", (_req, reply) => {
+			const { result } = reply as unknown as { result: { tab: Record<string, unknown>; root_pane: Record<string, unknown> } };
+			const strip = ({ tab_id: _gone, ...rest }: Record<string, unknown>) => rest;
+			return { result: { ...result, tab: strip(result.tab), root_pane: strip(result.root_pane) } };
+		});
+		const err = await rejection(r.run({ task: "x", topology: "tab", cwd: "/tmp" }));
+		expect(err?.message).toMatch(/^herdr-tools: herdr_launch rollback \(tab · pi\) — herdr tab\.create — respuesta malformada \(tab_id ausente\): .*; tab · pi NO cerrado: .* — sigue siendo de esta sesión; ciérralo con herdr_close$/);
+		expect(methods(fake)).toEqual(["ping", "session.snapshot", "tab.create"]);
+		expect(r.launches.live()).toEqual([expect.objectContaining({ name: "pi", topology: "tab", targetId: "", status: "live" })]);
+	});
+
+	it("the id counts wherever the reply carries it: tab.create without tab.tab_id but with root_pane.tab_id → that tab is closed (the best available locator)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.after("tab.create", (_req, reply) => {
+			const { result } = reply as unknown as { result: { tab: Record<string, unknown> } };
+			const { tab_id: _gone, ...tab } = result.tab;
+			return { result: { ...result, tab } };
+		});
+		const err = await rejection(r.run({ task: "x", topology: "tab", cwd: "/tmp" }));
+		expect(err?.message).toMatch(/^herdr-tools: herdr_launch rollback \(tab (w\d+:t\d+) · pi\) — herdr tab\.create — respuesta malformada \(tab_id ausente\): .*; tab \1 · pi cerrado$/);
+		expect(methods(fake)).toEqual(["ping", "session.snapshot", "tab.create", "tab.close"]);
+		expect(r.launches.live()).toEqual([]);
+	});
+});
+
 describe("herdr_launch: close and status hints", () => {
 	it("herdr_close by name closes it without force; a second close says it no longer exists (the record is closed once)", async () => {
 		fake = await startFakeHerdr();
