@@ -50,14 +50,14 @@ export async function send(client: HerdrClient, args: SendArgs, env: SendEnv): P
 	const sent = messageFrame(senderOf(snapshot, env.env, what), args.text.trim());
 	const identity = { target: receiver.target, paneId: receiver.agent.pane_id, sent };
 	const state = await client.getAgent(receiver.target);
-	if (!promptable(state)) throw notFree(what, receiver, state.agent_status, whyDetail(state));
+	if (!promptable(state)) throw notFree({ what, receiver, state: state.agent_status, detail: whyDetail(state) });
 	try {
 		await client.promptAgent({ target: receiver.target, text: sent });
 	} catch (err) {
 		// The state changed between `agent.get` and the prompt: nothing was typed, and the error says why.
 		if (err instanceof HerdrMethodError && NOT_FREE.has(err.code)) {
 			const now = await client.getAgent(receiver.target);
-			throw notFree(what, receiver, now.agent_status, whyDetail(state, err.code));
+			throw notFree({ what, receiver, state: now.agent_status, detail: whyDetail(state, err.code) });
 		}
 		throw err;
 	}
@@ -65,7 +65,7 @@ export async function send(client: HerdrClient, args: SendArgs, env: SendEnv): P
 }
 
 /** D27: a receiver that cannot take the prompt is an error of the call — the sender decides what to do. */
-function notFree(what: string, receiver: Receiver, state: AgentStatus, detail: string): HerdrToolsError {
+function notFree({ what, receiver, state, detail }: { what: string; receiver: Receiver; state: AgentStatus; detail: string }): HerdrToolsError {
 	return HerdrToolsError.validation(what, `${describeState(receiver, state)} — ${detail}; nada tecleado (D27: no hay cola): reinténtalo más tarde o avisa a un humano`);
 }
 

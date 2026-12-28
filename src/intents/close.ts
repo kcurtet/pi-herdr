@@ -8,6 +8,8 @@
  * bare shell). Idempotent, one line per target, never throws for one target's
  * failure (the line says what happened).
  */
+import { existsSync } from "node:fs";
+
 import type { HerdrClient } from "../client/herdr.ts";
 import { closeTopology, TARGET_NOT_FOUND } from "../client/topology.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
@@ -16,7 +18,6 @@ import type { AgentInfo, SessionSnapshot, Topology } from "../herdr-types.ts";
 import type { LaunchRecord, LaunchRegistry } from "../session/launches.ts";
 import type { OwnedRecord, OwnedRegistry } from "../session/owned.ts";
 import { checkoutState, deleteBranch, isMergedInto, mainCheckoutOf, type Git } from "./worktree.ts";
-import { existsSync } from "node:fs";
 
 export interface CloseArgs {
 	targets?: string[];
@@ -128,7 +129,7 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 		// 2. An agent this session launched (#56): closed by name, whatever `force` says.
 		const launched = deps.launches.find(target);
 		if (launched) {
-			lines.push(await closeLaunch({ client, git: deps.git }, deps.launches, launched));
+			lines.push(await closeLaunch({ deps: { client, git: deps.git }, launches: deps.launches, rec: launched }));
 			continue;
 		}
 		// One whose creation is still in flight has no location yet (`find` skips it): nothing to close — not even with `force`.
@@ -168,7 +169,7 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 		}
 		if (unlocated) {
 			// #69: this session did create it — herdr just never said where; the label says, and the record ends with it.
-			lines.push(await closeLaunch({ client, git: deps.git }, deps.launches, unlocated, { topology: found.kind, targetId: found.id }));
+			lines.push(await closeLaunch({ deps: { client, git: deps.git }, launches: deps.launches, rec: unlocated, target: { topology: found.kind, targetId: found.id } }));
 			continue;
 		}
 		try {
@@ -234,9 +235,9 @@ export interface CloseDeps {
  * overrides the record's own location (#69: an unlocated record resolved by its label). A worktree launch goes
  * through D7's rule first (`closeWorktree`).
  */
-export async function closeLaunch(deps: CloseDeps, launches: Pick<LaunchRegistry, "markClosed">, rec: LaunchRecord, target: { topology: Topology; targetId: string } = rec): Promise<string> {
+export async function closeLaunch({ deps, launches, rec, target = rec }: { deps: CloseDeps; launches: Pick<LaunchRegistry, "markClosed">; rec: LaunchRecord; target?: { topology: Topology; targetId: string } }): Promise<string> {
 	const client = deps.client;
-	if (rec.branch) return closeWorktree(deps, launches, rec, target);
+	if (rec.branch) return closeWorktree({ deps, launches, rec, target });
 	try {
 		await closeTopology(client, target);
 	} catch (err) {
@@ -255,7 +256,8 @@ export async function closeLaunch(deps: CloseDeps, launches: Pick<LaunchRegistry
  * base — otherwise it stays, with its workspace open and the reason; `branch -d` never forces. The record ends
  * with the removal (or when herdr no longer has the workspace), and stays live while the worktree stays.
  */
-export async function closeWorktree({ client, git }: CloseDeps, launches: Pick<LaunchRegistry, "markClosed">, rec: LaunchRecord, target: { topology: Topology; targetId: string } = rec): Promise<string> {
+export async function closeWorktree({ deps, launches, rec, target = rec }: { deps: CloseDeps; launches: Pick<LaunchRegistry, "markClosed">; rec: LaunchRecord; target?: { topology: Topology; targetId: string } }): Promise<string> {
+	const { client, git } = deps;
 	const branch = rec.branch ?? "";
 	const where = `${target.topology} ${target.targetId} · ${rec.name}`;
 	const byHand = `a mano: herdr worktree remove --force --workspace ${rec.workspaceId} y git branch -d ${branch}`;
@@ -264,7 +266,7 @@ export async function closeWorktree({ client, git }: CloseDeps, launches: Pick<L
 		const present = existsSync(rec.cwd);
 		const main = rec.mainCheckout ?? (await mainCheckoutOf(git, rec.cwd));
 		const state = present ? await checkoutState(git, rec.cwd) : { clean: true, changes: 0 };
-		const merged = !present || (rec.base !== undefined && main !== undefined && (await isMergedInto(git, main, branch, rec.base)));
+		const merged = !present || (rec.base !== undefined && main !== undefined && (await isMergedInto({ git, repoRoot: main, branch, base: rec.base })));
 		if (!state.clean || !merged) {
 			const why = !state.clean ? `el checkout tiene cambios sin commitear (${state.changes} entradas en ${rec.cwd})` : `la rama ${branch} tiene commits sin fusionar en ${rec.base}`;
 			return `${rec.name} NO cerrado — worktree conservado: ${why}; su workspace sigue abierta (${where}) y sigue siendo de esta sesión; cuando lo revises: ${byHand}`;

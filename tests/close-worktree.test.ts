@@ -78,7 +78,7 @@ describe("herdr_close of a worktree launch: the D7 rule (#94)", () => {
 		const { repo, path } = repoWithWorktree();
 		const { launches, rec } = launched(path);
 
-		expect(await closeWorktree({ client: herdrRemovingForReal(repo, path), git: gitReal }, launches, rec)).toBe("worktree wk eliminado (rama wk eliminada); wk cerrado (workspace w9 · wk)");
+		expect(await closeWorktree({ deps: { client: herdrRemovingForReal(repo, path), git: gitReal }, launches, rec })).toBe("worktree wk eliminado (rama wk eliminada); wk cerrado (workspace w9 · wk)");
 		expect(existsSync(path)).toBe(false);
 		expect(branchExists(repo)).toBe("");
 		expect(rec.status).toBe("closed");
@@ -91,7 +91,7 @@ describe("herdr_close of a worktree launch: the D7 rule (#94)", () => {
 		commit(path, "own");
 		const { launches, rec } = launched(path);
 
-		expect(await closeWorktree({ client: herdrRemovingForReal(repo, path), git: gitReal }, launches, rec)).toBe(KEPT_UNMERGED);
+		expect(await closeWorktree({ deps: { client: herdrRemovingForReal(repo, path), git: gitReal }, launches, rec })).toBe(KEPT_UNMERGED);
 		expect(existsSync(path)).toBe(true);
 		expect(rec.status).toBe("live");
 	});
@@ -101,7 +101,7 @@ describe("herdr_close of a worktree launch: the D7 rule (#94)", () => {
 		writeFileSync(join(path, "scratch.txt"), "uncommitted\n");
 		const { launches, rec } = launched(path);
 
-		expect(await closeWorktree({ client: herdrRemovingForReal(repo, path), git: gitReal }, launches, rec)).toBe(
+		expect(await closeWorktree({ deps: { client: herdrRemovingForReal(repo, path), git: gitReal }, launches, rec })).toBe(
 			`wk NO cerrado — worktree conservado: el checkout tiene cambios sin commitear (1 entradas en ${path}); su workspace sigue abierta (workspace w9 · wk) y sigue siendo de esta sesión; cuando lo revises: a mano: herdr worktree remove --force --workspace w9 y git branch -d wk`,
 		);
 		expect(existsSync(path)).toBe(true);
@@ -113,7 +113,7 @@ describe("herdr_close of a worktree launch: the D7 rule (#94)", () => {
 		git(repo, "worktree", "remove", path);
 		const { launches, rec } = launched(path);
 
-		expect(await closeWorktree({ client: gone(), git: gitReal }, launches, rec)).toBe(ALREADY_GONE(path));
+		expect(await closeWorktree({ deps: { client: gone(), git: gitReal }, launches, rec })).toBe(ALREADY_GONE(path));
 		expect(branchExists(repo)).toBe("");
 		expect(rec.status).toBe("closed");
 	});
@@ -123,7 +123,7 @@ describe("herdr_close of a worktree launch: the D7 rule (#94)", () => {
 		git(repo, "worktree", "remove", "--force", path);
 		const { launches, rec } = launched(path);
 
-		expect(await closeWorktree({ client: gone(), git: gitReal }, launches, rec)).toBe(ALREADY_GONE(path));
+		expect(await closeWorktree({ deps: { client: gone(), git: gitReal }, launches, rec })).toBe(ALREADY_GONE(path));
 		expect(branchExists(repo)).toBe("");
 		expect(rec.status).toBe("closed");
 	});
@@ -135,7 +135,7 @@ describe("herdr_close of a worktree launch: the D7 rule (#94)", () => {
 			throw new HerdrMethodError("worktree.remove", "agent_running", "an agent still runs there");
 		});
 
-		expect(await closeWorktree({ client, git: gitReal }, launches, rec)).toBe(
+		expect(await closeWorktree({ deps: { client, git: gitReal }, launches, rec })).toBe(
 			"wk NO cerrado — herdr worktree.remove: agent_running — an agent still runs there; sigue siendo de esta sesión; si persiste: a mano: herdr worktree remove --force --workspace w9 y git branch -d wk",
 		);
 		expect(existsSync(path)).toBe(true);

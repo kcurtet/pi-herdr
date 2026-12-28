@@ -147,7 +147,7 @@ async function outputLines(ctx: PollContext, rec: LaunchRecord): Promise<string[
 /** `close: true` — a clean settle closes what was launched (`herdr_close`'s own path, D7 included); a failed or refused close keeps the record live for `herdr_close`. */
 async function closeLaunched(ctx: PollContext, rec: LaunchRecord): Promise<string> {
 	const where = `${rec.topology} ${rec.targetId}`;
-	const line = await closeLaunch({ client: ctx.client, git: ctx.git }, ctx.launches, rec);
+	const line = await closeLaunch({ deps: { client: ctx.client, git: ctx.git }, launches: ctx.launches, rec });
 	// A worktree's close says what became of the checkout and the branch; a plain close is the CLOSED line itself.
 	return rec.status === "closed" ? `CLOSED ${where}${rec.branch ? ` — ${line}` : ""}` : `⚠ ${line}`;
 }

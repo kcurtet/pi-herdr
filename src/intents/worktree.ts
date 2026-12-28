@@ -57,10 +57,9 @@ export async function findRepoRoot(git: Git, cwd: string): Promise<Repo | undefi
 	const top = await git.run(["rev-parse", "--show-toplevel"], { cwd });
 	const root = top.code === 0 ? top.stdout.trim().split("\n")[0] : "";
 	if (root === "") return undefined;
-	const common = await git.run(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd });
-	// The common dir is `<main checkout>/.git` (absolute); a git that does not know the flag leaves the toplevel's name.
-	const dir = common.code === 0 ? common.stdout.trim().split("\n")[0] : "";
-	return { root, name: basename(dirname(dir || root)), ...(isAbsolute(dir) ? { mainCheckout: dirname(dir) } : {}) };
+	const mainCheckout = await mainCheckoutOf(git, cwd);
+	// The repository is named by its main checkout; a git that does not say which one leaves the toplevel's name.
+	return { root, name: basename(mainCheckout ?? root), ...(mainCheckout !== undefined ? { mainCheckout } : {}) };
 }
 
 /** The main checkout of a linked worktree: the parent of `--git-common-dir` (absolute); undefined where git does not say (not a repository, or a git without the flag). */
@@ -82,7 +81,7 @@ export async function checkoutState(git: Git, cwd: string): Promise<{ clean: boo
 }
 
 /** Whether every commit of `branch` is already in `base` (`merge-base --is-ancestor`): what `branch -d` would accept. */
-export async function isMergedInto(git: Git, repoRoot: string, branch: string, base: string): Promise<boolean> {
+export async function isMergedInto({ git, repoRoot, branch, base }: { git: Git; repoRoot: string; branch: string; base: string }): Promise<boolean> {
 	const answer = await git.run(["merge-base", "--is-ancestor", branch, base], { cwd: repoRoot });
 	return answer.code === 0;
 }
