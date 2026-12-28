@@ -140,7 +140,7 @@ interface LaunchPlan {
 	topologyGiven: boolean;
 	kind: string;
 	piArgs: string[];
-	/** The child has this extension (any kind pi: injected, or inherited from the user's settings with `extensions: true` — R1): the task gets the trailer. */
+	/** The child has this extension (any kind pi without an explicit `extensions` list: injected with `false`, or inherited from the user's settings with `true` — R1; D1: never behind a list): the task gets the trailer. */
 	carriesSelf: boolean;
 	worktree: boolean | undefined;
 	/** #92: `timeout` in ms; `undefined` = no clock. */
@@ -178,15 +178,18 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan 
 	const cwd = (args.cwd ?? "").trim() || env.cwd;
 	assertDirectory(cwd, tool);
 	// The builtin defaults (#65: no config file) — `false` for the three switches.
-	const piArgs =
+	const built =
 		kind === DEFAULT_KIND
 			? buildPiArgs(
 					{ skills: args.skills ?? false, extensions: args.extensions ?? false, contextFiles: args.contextFiles ?? false, appendSystemPrompt: args.appendSystemPrompt, tier: args.tier, model: args.model, thinking: args.thinking, tiers: effectiveTiers() },
 					{ agentDir: env.agentDir, home: env.env.HOME, cwd: env.cwd, selfExtension: env.selfExtension, tool },
-				).args
-			: [];
+				)
+			: { args: [], carriesSelf: false };
+	const piArgs = built.args;
 	// R1: with `extensions: true` nothing is injected, but the child inherits this package from the user's settings: it has the tools all the same.
-	const carriesSelf = kind === DEFAULT_KIND;
+	// D1 (NUT-63): with an explicit list the list is the whole truth — nothing of ours is appended behind it; the child carries this extension
+	// only when the list names this very file, and only then does the task get the mailbox trailer (otherwise the caller reads and closes it itself).
+	const carriesSelf = built.carriesSelf;
 	const task = hasTask(args) ? effectiveTask(args, { cwd: env.cwd, home: env.env.HOME }, tool) : "";
 	const name = args.name === undefined || args.name.trim() === "" ? undefined : assertValidName(args.name.trim(), `${tool} name "${args.name.trim()}"`);
 	const timeoutMs = args.timeout === undefined ? undefined : parseTimeout(args.timeout, tool);

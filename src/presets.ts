@@ -18,7 +18,7 @@ import { isThinkingLevel } from "./tiers.ts";
 /** A preset, after the schema: every optional field is present only when it was given. */
 export interface Preset {
 	description: string;
-	/** `true`: pi's own inheritance (every installed package and the local extensions of its settings). A list: closed — `[]` loads none (the herdr integration and this extension are injected regardless). */
+	/** `true`: pi's own inheritance (every installed package and the local extensions of its settings). A list: closed — `[]` loads none; since D1 (NUT-63) nothing is injected behind a list either: it names `pi-herdr` for the herdr tools, as the shipped presets do. */
 	extensions: true | string[];
 	/** `true`: pi's own skills. A list: closed — `[]` loads none. */
 	skills: true | string[];

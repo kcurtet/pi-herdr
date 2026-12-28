@@ -110,7 +110,7 @@ const AGENT_PARAMS = {
 	extensions: Type.Optional(
 		Type.Union([Type.Boolean(), Type.Array(Type.String(), { minItems: 1 })], {
 			description:
-				"Solo kind pi. false (default): `--no-extensions`. true: pi hereda sus extensiones. Lista de nombres, `owner/repo` o paths: solo esas. Con false o lista siempre se inyectan la integración de estado de herdr y esta misma extensión: el hijo puede usar las tools herdr.",
+				"Solo kind pi. false (default): `--no-extensions` con la integración de estado de herdr y esta misma extensión inyectadas: el hijo puede usar las tools herdr. true: pi hereda sus extensiones. Lista de nombres, `owner/repo` o paths: solo esas, nada se inyecta detrás. Con una lista explícita el hijo no reporta su estado a esta sesión: tú te encargas de leerlo y cerrarlo (herdr_status + herdr_close con force:true por su id).",
 		}),
 	),
 	contextFiles: Type.Optional(

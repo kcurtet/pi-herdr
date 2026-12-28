@@ -95,7 +95,7 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 			name: "rev",
 			kind: "pi",
 			pane_id: result.paneId,
-			args: ["--no-skills", "--skill", join(r.agentDir, "skills", "code-review", "SKILL.md"), "--no-extensions", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "-e", r.selfExtension, "--no-context-files", "--append-system-prompt", SHIPPED().get("reviewer")?.appendSystemPrompt],
+			args: ["--no-skills", "--skill", join(r.agentDir, "skills", "code-review", "SKILL.md"), "--no-extensions", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "--no-context-files", "--append-system-prompt", SHIPPED().get("reviewer")?.appendSystemPrompt],
 			timeout_ms: 60_000,
 		});
 		expect(result).toMatchObject({ name: "rev", paneId: result.paneId, workspaceId: result.workspaceId, cwd: "/tmp", blocked: false });
@@ -108,7 +108,7 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 		const result = await r.run({ preset: "worker", task: "hazlo", name: "wk", cwd: "/tmp", worktree: false });
 		expect(methods()).not.toContain("worktree.create");
 		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "wk", focus: false });
-		expect(childArgs()).toEqual(["--no-skills", "--no-extensions", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "-e", r.selfExtension, "--no-context-files", "--append-system-prompt", SHIPPED().get("worker")?.appendSystemPrompt]);
+		expect(childArgs()).toEqual(["--no-skills", "--no-extensions", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "--no-context-files", "--append-system-prompt", SHIPPED().get("worker")?.appendSystemPrompt]);
 		// The flag was given, so the launch says nothing about repos.
 		expect(result.note).toBeUndefined();
 		expect(result.text).toMatch(/^Lanzado wk en w\d+:p\d+ \(workspace w\d+ "wk" · tab w\d+:t\d+ · cwd \/tmp\)\. /);
@@ -172,7 +172,8 @@ describe("herdr_agent: the user's file, read on every call", () => {
 		userFile(r, { mine: { skills: ["code-review"], topology: "pane" } });
 		const mine = await r.run({ preset: "mine", task: "t", cwd: "/tmp", name: "m" });
 		expect(methods().slice(0, 4)).toEqual(["ping", "session.snapshot", "pane.split", "agent.start"]);
-		expect(childArgs()).toEqual(["--no-skills", "--skill", join(r.agentDir, "skills", "code-review", "SKILL.md"), "--no-extensions", "-e", r.selfExtension, "--no-context-files"]);
+		// D1 (NUT-63): the preset says nothing about extensions → its closed list is empty → nothing is injected behind it.
+		expect(childArgs()).toEqual(["--no-skills", "--skill", join(r.agentDir, "skills", "code-review", "SKILL.md"), "--no-extensions", "--no-context-files"]);
 		expect(mine.paneId).toMatch(/^w1:p\d+$/);
 	});
 

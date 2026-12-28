@@ -631,6 +631,22 @@ describe("herdr_launch: trailer", () => {
 		expect(text).toMatch(/^x\n\n---\n\[herdr\] Orquestador: alpha — to ask, herdr_ask\(\{ to: "alpha" \}\)/);
 	});
 
+	// D1 (NUT-63): an explicit `extensions` list owns the list. The installed package is never appended behind a
+	// dev build (pi refuses a tool registered twice and the child dies at start), and the child carries no herdr
+	// tools of ours: no mailbox trailer either — the caller reads and closes it itself.
+	it("extensions: [devPath] → the child's args carry exactly the list (no installed trailer, no state integration) and the task has no mailbox trailer", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		// The installed package IS on disk: with `extensions` omitted it would be the trailer.
+		withSelfExtension(r);
+		const dev = join(dirname(r.selfDir), "dev-herdr", "index.ts");
+		mkdirSync(dirname(dev), { recursive: true });
+		writeFileSync(dev, "// dev build\n");
+		await r.run({ task: "x", extensions: [dev] });
+		expect(fake.requests.find((q) => q.method === "agent.start")?.params.args).toEqual(["--no-skills", "--no-extensions", "-e", dev, "--no-context-files"]);
+		expect(fake.requests.find((q) => q.method === "agent.prompt")?.params.text).toBe("x");
+	});
+
 	// Ruling #40, as in v1: without HERDR_PANE_ID the orchestrator has no address to put in the trailer.
 	it("no HERDR_PANE_ID (not under herdr's pane) → no trailer", async () => {
 		fake = await startFakeHerdr();
