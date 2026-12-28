@@ -11,7 +11,7 @@ import { BLOCKED_MARKER } from "../src/jobs/protocol.ts";
  *   `gone`         exists → `agent get` answers agent_not_found (in `done-slow`: only once `done` exists — a handshake)
  *   `noWaits`      exists → `agent get` answers gone once a wait HANGS with `waits` exhausted (the keep rounds, after the scripted ones)
  *   `waits`        one JSON answer per line: each `agent wait` consumes the next; `hang`, or none left → it never matches
- *   `closeFail`    exists → the next close exits 1
+ *   `closeFail`    exists → the next close is refused like herdr refuses (an envelope on stderr, exit 1: `tab_not_found` / `pane_not_found`)
  *   `wtRemoveFail` exists → the next `worktree remove` is refused like herdr refuses a dirty checkout (the envelope on stderr, exit 1; #64)
  *   `wtReal`       exists (two lines: the repo root, the checkout's path) → `worktree remove` really runs git's removal of that checkout, like
  *                 herdr's (the #64 branch-deletion tests, with real git)
@@ -142,7 +142,7 @@ export function fakeHerdrBin(opts: { spaced?: boolean } = {}): FakeHerdrBin {
 			'    if [ -f "$FAKE_KEYS_FAIL" ] && { [ ! -s "$FAKE_KEYS_FAIL" ] || [ "$(cat "$FAKE_KEYS_FAIL")" = "$4" ]; }; then rm -f "$FAKE_KEYS_FAIL"; echo \'{"error":{"code":"pane_not_found","message":"no pane"},"id":"cli:pane:send-keys"}\' >&2; exit 1; fi',
 			'    exit 0;;',
 			'  "tab close" | "pane close")',
-			'    if [ -f "$FAKE_CLOSE_FAIL" ]; then rm -f "$FAKE_CLOSE_FAIL"; exit 1; fi',
+			'    if [ -f "$FAKE_CLOSE_FAIL" ]; then rm -f "$FAKE_CLOSE_FAIL"; echo \'{"error":{"code":"\'${1}\'_not_found","message":"no such \'${1}\'"},"id":"cli:\'${1}\':close"}\' >&2; exit 1; fi',
 			'    exit 0;;',
 			// #64: the worktree's removal at the end step — herdr's refusal for a dirty checkout, exactly on stderr with exit 1; or, told the repo and
 			// the checkout, git's real removal (the branch-deletion tests: `branch -d` refuses a branch still checked out there)

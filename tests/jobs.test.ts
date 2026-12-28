@@ -238,12 +238,12 @@ describe("settle job: the end step closes what the launch created", () => {
 		expect(r.calls.some((c) => c.startsWith("pane close"))).toBe(false);
 	});
 
-	it("herdr refuses the close → TAB-CLOSE-FAILED <id> — …, exit 1", () => {
+	it("herdr refuses the close → TAB-CLOSE-FAILED <id> — herdr refused the close: <herdr's first answer line>, exit 1 (English, like every protocol line, #54)", () => {
 		const f = fake();
 		writeFileSync(f.closeFail, "");
 		const r = run(f, job("tab"));
 		expect(r.code).toBe(1);
-		expect(r.lines.at(-1)).toBe(`${TAB_CLOSE_FAILED} w9:t2 — herdr rechazó el close: ciérralo con herdr_close`);
+		expect(r.lines.at(-1)).toBe(`${TAB_CLOSE_FAILED} w9:t2 — herdr refused the close: {"error":{"code":"tab_not_found","message":"no such tab"},"id":"cli:tab:close"}`);
 	});
 });
 
