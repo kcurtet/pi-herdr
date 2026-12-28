@@ -34,7 +34,7 @@ When `HERDR_ENV` is present you run inside a pane of herdr and the `herdr-tools`
 When `HERDR_ENV` is present you run inside a pane of herdr and the `herdr-tools` extension lets you operate it with eleven tools — one call per intention, over herdr's socket (no `herdr …` shell commands): `herdr_status` (how every workspace/tab/pane/agent is doing, locally or on a saved machine with `machine`), `herdr_read` (clean output of an agent or pane), `herdr_agent` (launch an agent by preset — `worker`, `reviewer`, `orchestrator`, `master`, `scratch` — with a task in ONE call; its settle arrives by itself as a `SETTLED`/`BLOCKED`/`GONE`/`TIMEOUT` message that starts your turn — keep working), `herdr_launch` (the same without a preset, with the child's pi flags, `timeout` and `close`), `herdr_send` / `herdr_ask` (message another pi agent without waiting / ask it and get its answer), `herdr_open` / `herdr_run` / `herdr_keys` / `herdr_layout` (empty tab, pane or workspace; a command in a pane; key presses; move, swap, resize, zoom, split, rename, focus), `herdr_close` (what this session created; anything else needs `force: true`). Launch builders from the repository's main checkout with the worktree on — `herdr_agent({ preset: "worker" })` does it by default: herdr creates the worktree and the agent appears as a workspace nested under yours; never create worktrees by hand (a `cwd` that is already a worktree is refused). A launched pi gets the same tools and is told who its orchestrator is, so it can `herdr_ask` you instead of guessing. Contract and limits: the extension's README (`kcurtet/pi-herdr`).
 ```
 
-The wording is a proposal: it is global instructions loaded into every session, so it stays one paragraph; the README carries the contract. Kevin's rule of NUT-148 is the sentence «Launch builders from the repository's main checkout with the worktree on … never create worktrees by hand».
+The wording is a proposal: it is global instructions loaded into every session, so it stays one paragraph; the README carries the contract. The user's rule of NUT-148 is the sentence «Launch builders from the repository's main checkout with the worktree on … never create worktrees by hand».
 
 ## 2. Other residual references found by grep (outside the repo)
 
@@ -48,7 +48,7 @@ Search run on 2026-12-28 (read-only): `grep -rn -E 'herdr_dispatch|herdr_delegat
 | `~/.pi/agent/AGENTS.md:51` | the 1.x section (`herdr_dispatch`, `herdr_watch` / `herdr_unwatch`, `/herdr`) | section 1 above |
 | `~/.pi/agent/pi-hermes-memory/USER.md:57` | «Delegación de reviews/checks/builder-checks: usar `herdr_dispatch` (agente visible en pane) por defecto, no `pi -p` vía monitor» — a preference loaded into every session | append: «2026-12-28: `herdr_dispatch` → `herdr_agent({ preset: "reviewer" | "worker", task })`; el settle llega solo (SETTLED)» |
 
-### Kevin's v2 decisions that 3.0.0 superseded (history — append, do not rewrite)
+### The user's v2 decisions that 3.0.0 superseded (history — append, do not rewrite)
 
 These notes record decisions for the 2.0 draft that v3 replaced (#91–#94). Rewriting them would falsify the log; the suggestion is one line appended to each, or one note at the top of USER.md saying that everything dated 2026-12-27 about `herdr_delegate` / `keepOpen` refers to the 2.0 draft and that 3.0.0 is `herdr_launch` / `herdr_agent` with the watcher.
 
@@ -65,4 +65,4 @@ The notes of `~/.pi/agent/projects-memory/nyx/` (`MEMORY.md:63`, `:69`, `skills/
 
 ### In the repository
 
-After 3.0.0 the old names appear in the README only inside «Migration from 1.x», and in the CHANGELOG only in the sections that record their removal.
+After 3.0.0 the old names appear in the README only inside «Migration from 1.x»; in the CHANGELOG in the sections that record their removal (3.0.0) and in the `[1.0.0]` section, whose «### Tools» list names what 1.0.0 shipped — history, not an instruction.
