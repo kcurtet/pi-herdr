@@ -24,6 +24,7 @@ import { effectiveTiers } from "../tiers.ts";
 import { type LaunchRecord, LaunchRegistry, targetFor } from "../session/launches.ts";
 import { OwnedRegistry } from "../session/owned.ts";
 import { PANE_READY_RETRY_MS, PANE_READY_WAIT_MS, PROMPT_RETRY_MS, PROMPT_WAIT_MS, READY_POLL_MS, promptWhenReady, startWhenPaneReady, waitInteractive } from "./agent-start.ts";
+import { closeEmptyWorkspace } from "./close.ts";
 import { formatDuration } from "./format.ts";
 import { launchTrailer, orchestratorIdentity } from "./identity.ts";
 import { assertValidName, freeName, slugify, suffixCandidates, withSuffix } from "./names.ts";
@@ -423,12 +424,18 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 				: await createTopology(client, plan, { name, env: env.env, label: plan.label });
 	} catch (cause) {
 		// #69: the creation RAN but its answer cannot be parsed — a workspace / tab / pane may exist. Undo what the answer lets us locate.
-		if (cause instanceof MalformedCreateError) await undoMalformedCreate({ client, env, record, cause }); // always throws
-		// Otherwise nothing was created: nothing to undo — herdr's own error, as it came.
+		if (cause instanceof MalformedCreateError) await undoMalformedCreate({ client, env, record, cause, repo: wt ? { before: snapshot, exclude: cause.ids.workspaceId ?? "", repoName: wt.repo.name } : undefined }); // always throws
+		// Otherwise nothing was created — except (NUT-151) the workspace herdr opens for a repository it did not know, before the worktree's.
+		// The record ends here whatever follows (nothing of the worktree exists).
 		env.launches.markClosed(record);
+		// NUT-151: the repository's workspace, if herdr opened one before failing — closed when nothing lives in it; throws herdr's error as it came otherwise.
+		if (wt) await undoRepoWorkspaceOfFailedCreate({ client, record, before: snapshot, cause, repoName: wt.repo.name });
+		// Nothing to undo — herdr's own error, as it came.
 		throw cause;
 	}
 	env.launches.markCreated(record, created);
+	// NUT-151 (D2): the workspace herdr opened for the repository, if any, for the cleanup to close while nothing lives in it.
+	if (wt) await rememberRepoWorkspace({ client, record, before: snapshot, exclude: created.workspaceId, repoName: wt.repo.name });
 	// D7: the dependency is installed in the checkout before any agent runs there (R-59a: a failed setup undoes everything and the agent never starts).
 	const setup = wt?.setup;
 	if (setup && "command" in setup) {
@@ -523,20 +530,66 @@ interface RollbackCommand {
  * error in its note, so `herdr_close` resolves it by name. Either way the error names the step and what became of
  * the topology — the «TAMBIÉN falló al cerrar» wording when the close fails too.
  */
-async function undoMalformedCreate({ client, env, record, cause }: { client: HerdrClient; env: LaunchEnv; record: LaunchRecord; cause: MalformedCreateError }): Promise<never> {
+async function undoMalformedCreate({ client, env, record, cause, repo }: { client: HerdrClient; env: LaunchEnv; record: LaunchRecord; cause: MalformedCreateError; repo?: { before: SessionSnapshot; exclude: string; repoName: string } }): Promise<never> {
 	const partial = (key: keyof CreatedTopology): string => cause.ids[key] ?? "";
 	const ids = { paneId: partial("paneId"), tabId: partial("tabId"), workspaceId: partial("workspaceId") };
 	const targetId = targetFor(record.topology, ids);
 	if (targetId !== "") {
 		env.launches.markCreated(record, ids);
+		// NUT-151: a worktree's rollback closes the repository's workspace too — its id is learned here like after a parsed creation.
+		if (repo) await rememberRepoWorkspace({ client, record, ...repo });
 		return rollbackLaunch({ client, env, record, failure: { kind: "start", cause } }); // always throws: the error says what was undone
 	}
+	// NUT-151: unlocated — the repository's workspace (if herdr opened one) stays: nothing tells its id, and herdr_close resolves this record by the AGENT's label, never the repo's. A human closes it.
 	const where = `${record.topology} · ${record.name}`;
 	const why = withoutPrefix(cause);
 	env.launches.markUnlocated(record, why);
 	// m1: a workspace or tab carries the agent's name as its label (herdr_close resolves it; D24a: or the label asked); a split pane carries none — closed by hand, by its id.
 	const byHand = record.topology === "pane" ? "ciérralo a mano: herdr_status + herdr_close con force:true por su id" : "ciérralo con herdr_close";
 	throw HerdrToolsError.validation(`herdr_launch rollback (${where})`, `${why}; ${where} NO cerrado: la respuesta no trajo su id y puede seguir en herdr — sigue siendo de esta sesión; ${byHand}`);
+}
+
+/**
+ * NUT-151: the workspace herdr opened for the REPOSITORY — present after `worktree.create` and not before, never
+ * `exclude` (the worktree's own), and ALWAYS labelled like the repo (the live server labels it so): a fresh workspace
+ * under another label is not recognized, and the repo workspace — if it is one — stays. Undefined when none matches.
+ */
+function repoWorkspaceOf(ctx: { before: SessionSnapshot; after: SessionSnapshot; exclude?: string; repoName: string }): string | undefined {
+	const known = new Set(ctx.before.workspaces.map((w) => w.workspace_id));
+	const fresh = ctx.after.workspaces.filter((w) => !known.has(w.workspace_id) && w.workspace_id !== ctx.exclude);
+	return fresh.find((w) => w.label === ctx.repoName)?.workspace_id;
+}
+
+/** NUT-151: after a worktree was created, the repo workspace (if herdr opened one) goes on the record; a refused snapshot leaves it undefined and nothing else happens. */
+async function rememberRepoWorkspace(ctx: { client: HerdrClient; record: LaunchRecord; before: SessionSnapshot; exclude: string; repoName: string }): Promise<void> {
+	let after: SessionSnapshot;
+	try {
+		after = await ctx.client.snapshot();
+	} catch {
+		return;
+	}
+	const id = repoWorkspaceOf({ ...ctx, after });
+	if (id !== undefined) ctx.record.repoWorkspaceId = id;
+}
+
+/**
+ * NUT-151: `worktree.create` failed after herdr opened the workspace for the repository (it opens that one first): the
+ * undo closes it if nothing lives in it and the error says so; with no new workspace, a refused snapshot or nothing to
+ * close, herdr's error travels as it came.
+ */
+async function undoRepoWorkspaceOfFailedCreate(ctx: { client: HerdrClient; record: LaunchRecord; before: SessionSnapshot; cause: unknown; repoName: string }): Promise<never> {
+	const { client, record, cause } = ctx;
+	let after: SessionSnapshot;
+	try {
+		after = await client.snapshot();
+	} catch {
+		throw cause;
+	}
+	const repoWorkspaceId = repoWorkspaceOf({ ...ctx, after });
+	if (repoWorkspaceId === undefined) throw cause;
+	const note = await closeEmptyWorkspace(client, repoWorkspaceId);
+	if (note === "") throw cause;
+	throw HerdrToolsError.validation(`herdr_launch rollback (workspace · ${record.name})`, `${withoutPrefix(cause)}${note}`);
 }
 
 async function rollbackLaunch({ client, env, record, failure, tool = "herdr_launch", repoRoot }: RollbackCommand): Promise<never> {
@@ -553,7 +606,9 @@ async function rollbackLaunch({ client, env, record, failure, tool = "herdr_laun
 			}
 			const branch = await deleteBranch(env.git, repoRoot ?? record.cwd, record.branch);
 			const branchNote = branch.deleted ? `rama ${record.branch} eliminada` : `rama ${record.branch} conservada: ${branch.reason}`;
-			undone = gone ? `workspace ${gone} ya no existía (el checkout puede seguir: git worktree remove --force ${record.cwd}); ${branchNote}, ${where} cerrado` : `worktree ${record.name} eliminado (${branchNote}), ${where} cerrado`;
+			// D2 (NUT-151): the repo workspace, if herdr opened one — closed only while nothing lives in it (a note either way; never fails the undo).
+			const emptied = record.repoWorkspaceId !== undefined ? await closeEmptyWorkspace(client, record.repoWorkspaceId) : "";
+			undone = gone ? `workspace ${gone} ya no existía (el checkout puede seguir: git worktree remove --force ${record.cwd}); ${branchNote}${emptied}, ${where} cerrado` : `worktree ${record.name} eliminado (${branchNote})${emptied}, ${where} cerrado`;
 		} else {
 			await closeTopology(client, record);
 			undone = `${where} cerrado`;

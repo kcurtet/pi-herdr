@@ -14,7 +14,7 @@ import type { HerdrClient } from "../client/herdr.ts";
 import { closeTopology, TARGET_NOT_FOUND } from "../client/topology.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { describeAgents, describeAvailable } from "./format.ts";
-import type { AgentInfo, SessionSnapshot, Topology } from "../herdr-types.ts";
+import type { AgentInfo, PaneInfo, SessionSnapshot, Topology } from "../herdr-types.ts";
 import type { LaunchRecord, LaunchRegistry } from "../session/launches.ts";
 import type { OwnedRecord, OwnedRegistry } from "../session/owned.ts";
 import { checkoutState, deleteBranch, isMergedInto, mainCheckoutOf, type Git } from "./worktree.ts";
@@ -226,8 +226,64 @@ async function closeOwn(client: HerdrClient, owned: OwnedRegistry, rec: OwnedRec
 
 /** What a close needs to judge and remove a worktree launch (D7): herdr and git. */
 export interface CloseDeps {
-	client: Pick<HerdrClient, "closeTab" | "closePane" | "closeWorkspace" | "removeWorktree">;
+	client: Pick<HerdrClient, "closeTab" | "closePane" | "closeWorkspace" | "removeWorktree" | "snapshot">;
 	git: Git;
+}
+
+/** What the cleanup rule of the repo workspace needs of herdr (D2, NUT-151). */
+export type EmptyWorkspaceClient = Pick<HerdrClient, "snapshot" | "closeWorkspace">;
+
+/**
+ * A bare pane (verified live, herdr 0.9.5; the fake says the same): no agent kind and status `unknown` — a shell
+ * nobody typed into. Anything else is not bare: an agent kind (live or exited), `idle`/`done` (a pane that had, or
+ * waits for, an agent), `working` (something runs), a field missing (unknown shape).
+ */
+function bare(p: PaneInfo): boolean {
+	return (p.agent ?? null) === null && p.agent_status === "unknown";
+}
+
+/** Why the workspace stays, or "" when nothing lives in it (only bare panes, no agent). */
+function livesIn(snapshot: SessionSnapshot, workspaceId: string): string {
+	const panes = snapshot.panes.filter((p) => p.workspace_id === workspaceId);
+	const agents = snapshot.agents.filter((a) => a.workspace_id === workspaceId);
+	if (agents.length > 0) return `vive ${describeAgents(agents)}`;
+	const withAgent = panes.filter((p) => (p.agent ?? null) !== null);
+	if (withAgent.length > 0) return `un panel con agente (${withAgent.map((p) => p.pane_id).join(", ")})`;
+	const running = panes.find((p) => p.agent_status === "working");
+	if (running) return `un panel con algo en marcha (${running.pane_id})`;
+	const waiting = panes.find((p) => !bare(p) && (p.agent_status === "idle" || p.agent_status === "done"));
+	if (waiting) return `un panel que espera o perdió su agente (${waiting.pane_id}, ${waiting.agent_status})`;
+	const odd = panes.find((p) => !bare(p));
+	if (odd) return `un panel sin forma conocida (${odd.pane_id})`;
+	return "";
+}
+
+/**
+ * D2 (NUT-151): at cleanup the workspace herdr opened for the repository is closed **only if nothing lives in it** —
+ * no agent, only bare panes — judged on the snapshot (the one read that lists panes; verified live: `workspace.get`
+ * carries counts only). One with an agent, something running or a pane of unknown shape stays, and the line says why;
+ * a refused snapshot keeps it too, said. A workspace the snapshot no longer lists is gone already (closed by hand):
+ * nothing to decide, nothing said. A failed `workspace.close` is a note, never a failure of the cleanup. Never
+ * throws; "" when there is nothing to say.
+ */
+export async function closeEmptyWorkspace(client: EmptyWorkspaceClient, workspaceId: string): Promise<string> {
+	const kept = (why: string): string => `; workspace ${workspaceId} (la del repo) conservada — ${why}`;
+	let snapshot: SessionSnapshot;
+	try {
+		snapshot = await client.snapshot();
+	} catch (err) {
+		return kept(withoutPrefix(err));
+	}
+	if (!snapshot.workspaces.some((w) => w.workspace_id === workspaceId)) return "";
+	const why = livesIn(snapshot, workspaceId);
+	if (why !== "") return kept(why);
+	try {
+		await client.closeWorkspace(workspaceId);
+	} catch (err) {
+		if (err instanceof HerdrMethodError && err.code === "workspace_not_found") return "";
+		return `; workspace ${workspaceId} (la del repo) NO cerrada — ${withoutPrefix(err)}`;
+	}
+	return `; workspace ${workspaceId} (la del repo) cerrada`;
 }
 
 /**
@@ -290,7 +346,9 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: { dep
 		const deleted = main !== undefined ? await deleteBranch(git, main, branch) : { deleted: false, reason: "git no dijo cuál es el checkout principal" };
 		launches.markClosed(rec);
 		const branchNote = deleted.deleted ? `rama ${branch} eliminada` : `rama ${branch} conservada: ${deleted.reason}`;
-		return gone ? `workspace ${gone} ya no existía (el checkout puede seguir: git worktree remove --force ${rec.cwd}); ${branchNote}; ${rec.name} cerrado (${where})` : `worktree ${rec.name} eliminado (${branchNote}); ${rec.name} cerrado (${where})`;
+		// D2 (NUT-151): the workspace herdr opened for the repository, if any — only while nothing lives in it (a note either way; never fails the close).
+		const emptied = rec.repoWorkspaceId !== undefined ? await closeEmptyWorkspace(client, rec.repoWorkspaceId) : "";
+		return gone ? `workspace ${gone} ya no existía (el checkout puede seguir: git worktree remove --force ${rec.cwd}); ${branchNote}${emptied}; ${rec.name} cerrado (${where})` : `worktree ${rec.name} eliminado (${branchNote})${emptied}; ${rec.name} cerrado (${where})`;
 	} catch (err) {
 		return `${rec.name} NO cerrado — ${withoutPrefix(err)}; sigue siendo de esta sesión; si persiste: ${byHand}`;
 	}

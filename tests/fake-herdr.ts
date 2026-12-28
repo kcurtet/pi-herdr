@@ -134,6 +134,8 @@ export interface FakeHerdr {
 	releaseSetup(paneId: string): void;
 	/** The worktree the fake created for a workspace: its checkout path, branch and repo root (on-disk mode or not). */
 	worktreeOf(workspaceId: string): { path: string; branch: string; repoRoot: string } | undefined;
+	/** NUT-151 (D2): the next `worktree.create` opens the repository's workspace (as the live server does for a repo it did not know, `repoWorkspace: true`) and then answers this error — the worktree's own is never opened. */
+	failWorktreeCreate(code: string, message: string): void;
 	close(): Promise<void>;
 }
 
@@ -144,6 +146,8 @@ export interface FakeHerdrOptions {
 	reads?: Record<string, string>;
 	/** `worktree.create` / `worktree.remove` run real git on the paths they are given (default: the snapshot only). */
 	worktreesOnDisk?: boolean;
+	/** NUT-151: like the live server on a repository it did not know, `worktree.create` opens a workspace for the repository first (label = repo name, one bare pane at its root) — the id is in no reply. */
+	repoWorkspace?: boolean;
 }
 
 /** Sample snapshot: two workspaces, three panes with agents (one unnamed), one bare pane. */
@@ -164,7 +168,7 @@ export function sampleSnapshot(): SessionSnapshot {
 		],
 		panes: [
 			pane("w1:p1", "w1", "w1:t1", "/home/kx/dev/pi-herdr", "pi", "working", true),
-			pane("w1:p2", "w1", "w1:t1", "/home/kx/dev/pi-herdr", null, "idle", false),
+			pane("w1:p2", "w1", "w1:t1", "/home/kx/dev/pi-herdr", null, "unknown", false),
 			pane("w2:p1", "w2", "w2:t1", "/home/kx/dev/nyx", "pi", "idle", false),
 			pane("w2:p2", "w2", "w2:t1", "/home/kx/dev/nyx", "claude", "done", false),
 		],
@@ -265,6 +269,8 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		answerOnce: new Map<string, { result: unknown }>(),
 		/** workspace_id → the worktree it was opened for. */
 		worktrees: new Map<string, { path: string; branch: string; repoRoot: string }>(),
+		/** NUT-151: the failure the next `worktree.create` answers after opening the repository's workspace. */
+		createFailures: [] as FakeFailure[],
 	};
 	const requests: FakeRequest[] = [];
 	const scriptedSetups = new Map<string, { sentinel: string | undefined; output: string }>();
@@ -369,7 +375,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		const tabId = nextId(`${workspaceId}:t`, state.snapshot.tabs.map((t) => t.tab_id));
 		const paneId = nextId(`${workspaceId}:p`, state.snapshot.panes.map((p) => p.pane_id));
 		const tab: TabInfo = { tab_id: tabId, workspace_id: workspaceId, number: state.snapshot.tabs.length + 1, label: String(params.label ?? ""), focused: false, pane_count: 1, agent_status: "idle" };
-		const newPane = pane(paneId, workspaceId, tabId, String(params.cwd ?? null), null, "idle", false);
+		const newPane = pane(paneId, workspaceId, tabId, String(params.cwd ?? null), null, "unknown", false);
 		newPane.revision = 0;
 		state.snapshot.tabs.push(tab);
 		state.snapshot.panes.push(newPane);
@@ -384,7 +390,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		const target = state.snapshot.panes.find((p) => p.pane_id === String(params.target_pane_id));
 		if (!target) return { error: { code: "pane_not_found", message: `pane ${String(params.target_pane_id)} not found` } };
 		const paneId = nextId(`${target.workspace_id}:p`, state.snapshot.panes.map((p) => p.pane_id));
-		const newPane = pane(paneId, target.workspace_id, target.tab_id, String(params.cwd ?? null), null, "idle", false);
+		const newPane = pane(paneId, target.workspace_id, target.tab_id, String(params.cwd ?? null), null, "unknown", false);
 		newPane.revision = 0;
 		state.snapshot.panes.push(newPane);
 		const tab = state.snapshot.tabs.find((t) => t.tab_id === target.tab_id);
@@ -410,7 +416,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			agent_status: "idle",
 		};
 		const tab: TabInfo = { tab_id: tabId, workspace_id: workspaceId, number: 1, label: String(params.label ?? ""), focused: false, pane_count: 1, agent_status: "idle" };
-		const newPane = pane(paneId, workspaceId, tabId, String(params.cwd ?? null), null, "idle", false);
+		const newPane = pane(paneId, workspaceId, tabId, String(params.cwd ?? null), null, "unknown", false);
 		newPane.revision = 0;
 		state.snapshot.workspaces.push(ws);
 		state.snapshot.tabs.push(tab);
@@ -451,6 +457,10 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		const branch = String(params.branch ?? "");
 		const repoRoot = opts.worktreesOnDisk ? git(["-C", cwd, "rev-parse", "--show-toplevel"]).stdout.trim() : cwd;
 		const repoName = repoRoot.split("/").filter(Boolean).at(-1) ?? "repo";
+		// NUT-151: the repository's workspace comes first (a bare pane at its root, labelled like the repo), and a failed creation leaves it behind.
+		if (opts.repoWorkspace) openWorkspace({ cwd: repoRoot, label: repoName });
+		const failure = state.createFailures.shift();
+		if (failure) return { error: failure };
 		if (opts.worktreesOnDisk) {
 			const added = git(["-C", cwd, "worktree", "add", "-b", branch, path]);
 			if (added.code !== 0) return { error: { code: "worktree_create_failed", message: added.stderr.trim() } };
@@ -969,6 +979,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			release?.();
 		},
 		worktreeOf: (workspaceId) => state.worktrees.get(workspaceId),
+		failWorktreeCreate: (code, message) => void state.createFailures.push({ code, message }),
 		editorText: (paneId) => editor.get(paneId),
 		turnsOf: (paneId) => [...(turns.get(paneId) ?? [])],
 		close: () =>

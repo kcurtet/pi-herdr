@@ -35,12 +35,12 @@ function repoWithWorktree(): { repo: string; path: string } {
 	return { repo, path };
 }
 
-/** A herdr that only answers `worktree.remove` with the given behaviour (the topology closers are never asked for a worktree launch). */
+/** A herdr that only answers `worktree.remove` with the given behaviour (the topology closers are never asked for a worktree launch); `snapshot` is never asked (no repo workspace on these records). */
 function herdrWith(removeWorktree: CloseDeps["client"]["removeWorktree"]): CloseDeps["client"] {
 	const never = async (): Promise<never> => {
 		throw new Error("not asked");
 	};
-	return { closeTab: never, closePane: never, closeWorkspace: never, removeWorktree };
+	return { closeTab: never, closePane: never, closeWorkspace: never, removeWorktree, snapshot: never };
 }
 
 /** `worktree.remove` runs the real `git worktree remove`, like the live server (it refuses a dirty checkout). */

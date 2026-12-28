@@ -51,6 +51,10 @@ class Stub {
 			closePane: vi.fn(async () => {}),
 			closeWorkspace: vi.fn(async () => {}),
 			removeWorktree: vi.fn(async () => ({ workspaceId: "w9", path: "/nowhere", forced: false })),
+			// NUT-151: asked only for a record with a repo workspace (none here).
+			snapshot: vi.fn(async () => {
+				throw new Error("not asked");
+			}),
 		};
 	}
 }
