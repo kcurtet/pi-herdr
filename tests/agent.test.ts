@@ -177,6 +177,22 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 	});
 });
 
+describe("herdr_agent: skills — the call's list is added to the preset's, never replaces it (NUT-171)", () => {
+	it("worker + a skill the preset lacks → the child carries the preset's three first, then the call's, in that order", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake, { extensions: ["pi-herdr"], skills: [...PROCESS_SKILLS, "typescript-clean-code"] });
+		await r.run({ preset: "worker", task: "hazlo", name: "wk", cwd: "/tmp", worktree: false, skills: ["typescript-clean-code"] });
+		expect(skillPaths(childArgs())).toEqual([...PROCESS_SKILLS, "typescript-clean-code"].map((n) => join(r.agentDir, "skills", n, "SKILL.md")));
+	});
+
+	it("a name already in the preset is passed once: the preset's place is its place, the rest follow in the order given", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake, { extensions: ["pi-herdr"], skills: [...PROCESS_SKILLS, "typescript-clean-code"] });
+		await r.run({ preset: "worker", task: "hazlo", name: "wk", cwd: "/tmp", worktree: false, skills: ["verification-before-completion", "typescript-clean-code", "test-driven-development"] });
+		expect(skillPaths(childArgs())).toEqual([...PROCESS_SKILLS, "typescript-clean-code"].map((n) => join(r.agentDir, "skills", n, "SKILL.md")));
+	});
+});
+
 describe("herdr_agent: the user's file, read on every call", () => {
 	/** Writes the user's file in the rig's agent dir. */
 	function userFile(rig: Rig, presets: Record<string, unknown>): string {
@@ -271,5 +287,16 @@ describe("herdr_agent: scratch, and the two fields the launch is given (#93)", (
 
 	it("launchArgs: scratch inherits everything and opens a tab", () => {
 		expect(launchArgs(SHIPPED().get("scratch")!, {}, "/o")).toMatchObject({ extensions: true, skills: true, contextFiles: true, topology: "tab", worktree: false });
+	});
+
+	// NUT-171: the call's `skills` is added to the preset's, never replaces it — `worktree` and `timeout` keep winning.
+	it("launchArgs: a preset that inherits skills (`true`) plus a list stays `true`: everything installed already includes the named ones", () => {
+		expect(launchArgs(SHIPPED().get("scratch")!, { skills: ["code-review"] }, "/o").skills).toBe(true);
+	});
+
+	it("launchArgs: a preset with a list plus the call's list → the preset's first, the call's after, none twice; without the call's, the preset's as given", () => {
+		const worker = SHIPPED().get("worker")!;
+		expect(launchArgs(worker, { skills: ["verification-before-completion", "typescript-clean-code"] }, "/o").skills).toEqual(["test-driven-development", "verification-before-completion", "systematic-debugging", "typescript-clean-code"]);
+		expect(launchArgs(worker, {}, "/o").skills).toEqual(["test-driven-development", "verification-before-completion", "systematic-debugging"]);
 	});
 });
