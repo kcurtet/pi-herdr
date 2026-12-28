@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError } from "../src/errors.ts";
+import { MalformedCreateError } from "../src/client/topology.ts";
 import { PEEK_CHARS } from "../src/herdr-types.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 import { socketEventTransport, type EventConnection } from "../src/transport/events.ts";
@@ -88,6 +89,26 @@ describe("topology mutations against the fake server", () => {
 		const created = await client(fake).createWorkspace({ cwd: "/tmp", label: "t-uno" });
 		expect(fake.requests[1]?.params).toEqual({ cwd: "/tmp", label: "t-uno", focus: false });
 		expect(created).toEqual({ paneId: "w3:p1", tabId: "w3:t1", workspaceId: "w3" });
+	});
+
+	// #69: a creation that ran on herdr's side but answers a shape we cannot parse — the error keeps whatever ids the reply did carry, so the caller can close what may exist.
+	it("a malformed creation answer is a MalformedCreateError that keeps the ids the reply did carry (any of the three may be missing), whatever envelope they sat in", async () => {
+		fake = await startFakeHerdr();
+		fake.on("workspace.create", () => ({ result: { type: "workspace_created", workspace: { workspace_id: "w9" }, tab: { tab_id: "w9:t1" }, root_pane: { cwd: "/tmp" } } }));
+		const c = client(fake);
+		const err = await c.createWorkspace({ cwd: "/tmp", label: "x" }).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(MalformedCreateError);
+		expect(err).toMatchObject({ ids: { workspaceId: "w9", tabId: "w9:t1" } });
+		expect((err as Error).message).toMatch(/^herdr-tools: herdr workspace\.create — respuesta malformada \(pane_id ausente\)/);
+		// A bare envelope: the ids are read wherever they are, the message is the same as before.
+		fake.on("tab.create", () => ({ result: { type: "tab_created", tab: { workspace_id: "w1" } } }));
+		const tabErr = await c.createTab({ cwd: "/tmp", label: "x", workspaceId: "w1" }).catch((e: unknown) => e);
+		expect(tabErr).toBeInstanceOf(MalformedCreateError);
+		expect(tabErr).toMatchObject({ ids: { workspaceId: "w1" } });
+		expect((tabErr as Error).message).toMatch(/^herdr-tools: herdr tab\.create — respuesta malformada \(esperado tab_created\.tab \+ root_pane\)/);
+		fake.on("pane.split", () => ({ result: { type: "pane_info", pane: { pane_id: "w1:p9" } } }));
+		const paneErr = await c.splitPane({ targetPaneId: "w1:p1" }).catch((e: unknown) => e);
+		expect(paneErr).toMatchObject({ ids: { paneId: "w1:p9" } });
 	});
 
 	it("createWorktree (#38) sends {cwd, branch, path, label, focus:false} — no trust_repository — and answers the ids plus the worktree; the pane's cwd is the checkout", async () => {

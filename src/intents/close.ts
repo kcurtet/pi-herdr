@@ -12,7 +12,7 @@ import type { HerdrClient } from "../client/herdr.ts";
 import { closeTopology, TARGET_NOT_FOUND } from "../client/topology.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { describeAgents, describeAvailable } from "./format.ts";
-import type { AgentInfo, SessionSnapshot } from "../herdr-types.ts";
+import type { AgentInfo, SessionSnapshot, Topology } from "../herdr-types.ts";
 import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
 import type { LaunchRecord, LaunchRegistry } from "../lifecycle/launches.ts";
 import type { OwnedRecord, OwnedRegistry } from "../lifecycle/owned.ts";
@@ -46,27 +46,42 @@ interface Found {
 	kind: "workspace" | "tab" | "pane";
 	id: string;
 	label: string;
+	workspaceId: string;
 	agents: AgentInfo[];
 	/** True when this session's own pane is inside. */
 	holdsOwnPane: boolean;
 }
 
-function findIn(snapshot: SessionSnapshot, target: string, ownPane: string | undefined): Found | undefined {
+/**
+ * #69 (M1): where an unlocated record may be looked up — only the kind its topology creates, and a tab only
+ * in this session's workspace (where a tab launch creates it). A label some other kind merely shares authorizes nothing.
+ */
+interface Restriction {
+	kind: Topology;
+	workspaceId: string | undefined;
+}
+
+function findIn(snapshot: SessionSnapshot, target: string, ownPane: string | undefined, restriction?: Restriction): Found | undefined {
 	const agentsIn = (paneIds: string[]) => snapshot.agents.filter((a) => paneIds.includes(a.pane_id));
-	const ws = snapshot.workspaces.find((w) => w.workspace_id === target || w.label === target);
+	const inScope = (kind: Found["kind"], workspaceId: string): boolean => restriction === undefined || (restriction.kind === kind && (kind === "workspace" || workspaceId === restriction.workspaceId));
+	// Under a restriction only a label counts: the name of an unlocated record is what it was created with, never an id.
+	const named = (id: string, label: string): boolean => (restriction === undefined ? id === target || label === target : label === target);
+	const ws = snapshot.workspaces.find((w) => inScope("workspace", w.workspace_id) && named(w.workspace_id, w.label));
 	if (ws) {
 		const paneIds = snapshot.panes.filter((p) => p.workspace_id === ws.workspace_id).map((p) => p.pane_id);
-		return { kind: "workspace", id: ws.workspace_id, label: ws.label, agents: agentsIn(paneIds), holdsOwnPane: paneIds.includes(ownPane ?? "\u0000") };
+		return { kind: "workspace", id: ws.workspace_id, label: ws.label, workspaceId: ws.workspace_id, agents: agentsIn(paneIds), holdsOwnPane: paneIds.includes(ownPane ?? "\u0000") };
 	}
-	const tab = snapshot.tabs.find((t) => t.tab_id === target || t.label === target);
+	const tab = snapshot.tabs.find((t) => inScope("tab", t.workspace_id) && named(t.tab_id, t.label));
 	if (tab) {
 		const paneIds = snapshot.panes.filter((p) => p.tab_id === tab.tab_id).map((p) => p.pane_id);
-		return { kind: "tab", id: tab.tab_id, label: tab.label, agents: agentsIn(paneIds), holdsOwnPane: paneIds.includes(ownPane ?? "\u0000") };
+		return { kind: "tab", id: tab.tab_id, label: tab.label, workspaceId: tab.workspace_id, agents: agentsIn(paneIds), holdsOwnPane: paneIds.includes(ownPane ?? "\u0000") };
 	}
+	// A pane carries no label (a split gets none): an unlocated pane launch is never resolved here — looked up by hand, closed by its id.
+	if (restriction !== undefined) return undefined;
 	const agent = snapshot.agents.find((a) => a.name === target);
 	const paneId = agent?.pane_id ?? target;
 	const pane = snapshot.panes.find((p) => p.pane_id === paneId);
-	if (pane) return { kind: "pane", id: pane.pane_id, label: pane.label ?? "", agents: agentsIn([pane.pane_id]), holdsOwnPane: pane.pane_id === ownPane };
+	if (pane) return { kind: "pane", id: pane.pane_id, label: pane.label ?? "", workspaceId: pane.workspace_id, agents: agentsIn([pane.pane_id]), holdsOwnPane: pane.pane_id === ownPane };
 	return undefined;
 }
 
@@ -76,6 +91,22 @@ function alive(found: Found): string {
 
 function naming(found: Found): string {
 	return `${found.kind} ${found.id}${found.label ? ` "${found.label}"` : ""}`;
+}
+
+/**
+ * #69 (M1): what the lookup of an unlocated record searched when it found nothing — its own kind only (a tab, in
+ * this session's workspace), and for a pane nothing at all (a split carries no label). The line names that kind,
+ * not «nada en herdr».
+ */
+function nothingNamed(rec: LaunchRecord): string {
+	switch (rec.topology) {
+		case "workspace":
+			return "ningún workspace lleva su nombre";
+		case "tab":
+			return "ningún tab de esta workspace lleva su nombre";
+		case "pane":
+			return "un panel no lleva nombre (no se busca por él)";
+	}
 }
 
 export function renderClose(outcome: CloseOutcome): string {
@@ -149,10 +180,22 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 			lines.push(`${target} aún no existe en herdr — se está creando; reinténtalo`);
 			continue;
 		}
-		// 4. Anything else in herdr.
-		const found = findIn(await snapshotOf(), target, deps.env?.HERDR_PANE_ID);
+		// 4. Anything else in herdr. An unlocated record (#69) is looked up by its label, on its own kind only (M1).
+		const unlocated = deps.launches.unlocated(target);
+		const current = await snapshotOf();
+		const found = findIn(current, target, deps.env?.HERDR_PANE_ID, unlocated ? { kind: unlocated.topology, workspaceId: deps.env?.HERDR_WORKSPACE_ID } : undefined);
 		if (!found) {
-			lines.push(`${target} no existe — ${listing(await snapshotOf())}`);
+			if (unlocated && force) {
+				// m2 (#69): the model forces it — the remedy (looked up and closed by id) was followed, or nothing was ever created: the record ends, like an opening whose target is gone.
+				deps.launches.markClosed(unlocated);
+				lines.push(`${target} marcado cerrado — ${nothingNamed(unlocated)} y se cerró con force (¿cerrado a mano por su id?); nombre liberado`);
+				continue;
+			}
+			lines.push(
+				unlocated
+					? `${target} NO cerrado — su creación respondió mal formada y no dejó su id (${unlocated.note}); ${nothingNamed(unlocated)}: búscalo con herdr_status y ciérralo con force:true por su id — sigue siendo de esta sesión`
+					: `${target} no existe — ${listing(current)}`,
+			);
 			continue;
 		}
 		if (found.holdsOwnPane) {
@@ -163,18 +206,37 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 			);
 			continue;
 		}
-		if (!force) {
+		if (!force && !unlocated) {
 			lines.push(`${target} NO cerrado — no lo creó esta sesión (${naming(found)}) y hay vivo ahí: ${alive(found)}; usa force:true para cerrarlo igual`);
+			continue;
+		}
+		if (unlocated) {
+			// #69: this session did create it — herdr just never said where; the label says, and the record ends with it.
+			lines.push(await closeLaunched(client, deps.launches, unlocated, { topology: found.kind, targetId: found.id }));
 			continue;
 		}
 		try {
 			await closeTopology(client, { topology: found.kind, targetId: found.id });
-			lines.push(`${target} cerrado (${found.kind} ${found.id})`);
+			lines.push(`${target} cerrado (${found.kind} ${found.id})${freedUnlocated(deps.launches, found, deps.env?.HERDR_WORKSPACE_ID)}`);
 		} catch (err) {
 			lines.push(`${target} NO cerrado — ${withoutPrefix(err)}`);
 		}
 	}
 	return lines.join("\n");
+}
+
+/**
+ * m2 (#69): the remedy of an unlocated record is to close what it left by id, with `force` — the record ends with
+ * that close, or its name would stay reserved for the session. Which record it was cannot be read off the id: the one
+ * unlocated record of that topology, sitting where this session's launches create (a tab or pane in the session's own
+ * workspace), or the one named by what was closed. With more candidates and no name nothing is guessed: they stay.
+ */
+function freedUnlocated(launches: LaunchRegistry, found: Found, ownWorkspace: string | undefined): string {
+	const candidates = launches.unlocatedOf(found.kind).filter((r) => found.kind === "workspace" || found.workspaceId === ownWorkspace);
+	const rec = candidates.length === 1 ? candidates[0] : candidates.find((r) => r.name === found.label);
+	if (rec === undefined) return "";
+	launches.markClosed(rec);
+	return `; ${rec.name} marcado cerrado (lanzado sin id: su creación respondió mal formada)`;
 }
 
 /** Panes an owned record closes: its own pane, every pane of its tab, or of its workspace — what `closeTopology` will take. */
@@ -205,10 +267,10 @@ async function closeOwn(client: HerdrClient, owned: OwnedRegistry, rec: OwnedRec
 	return `${rec.targetId} cerrado (${rec.topology} ${rec.targetId})`;
 }
 
-/** A launched agent (#56): its topology is closed without `force` — closing it is what the record is for. */
-async function closeLaunched(client: HerdrClient, launches: LaunchRegistry, rec: LaunchRecord): Promise<string> {
+/** A launched agent (#56): its topology is closed without `force` — closing it is what the record is for. `target` overrides the record's own location (#69: an unlocated record resolved by its label). */
+async function closeLaunched(client: HerdrClient, launches: LaunchRegistry, rec: LaunchRecord, target: { topology: Topology; targetId: string } = rec): Promise<string> {
 	try {
-		await closeTopology(client, rec);
+		await closeTopology(client, target);
 	} catch (err) {
 		if (err instanceof HerdrMethodError && NOT_FOUND.has(err.code)) {
 			launches.markClosed(rec);
@@ -217,7 +279,7 @@ async function closeLaunched(client: HerdrClient, launches: LaunchRegistry, rec:
 		return `${rec.name} NO cerrado — ${withoutPrefix(err)}; sigue siendo de esta sesión: reinténtalo`;
 	}
 	launches.markClosed(rec);
-	return `${rec.name} cerrado (${rec.topology} ${rec.targetId})`;
+	return `${rec.name} cerrado (${target.topology} ${target.targetId})`;
 }
 
 function listing(snapshot: SessionSnapshot): string {
