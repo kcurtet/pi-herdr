@@ -2,13 +2,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
-import { delegate, MAX_TASK_BYTES, type MonitorSeam } from "../src/intents/delegate.ts";
+import { delegate, type DelegateEntry, MAX_TASK_BYTES, type MonitorSeam } from "../src/intents/delegate.ts";
 import { launch, type LaunchEnv } from "../src/intents/launch.ts";
 import type { Git } from "../src/intents/worktree.ts";
 import { LaunchRegistry } from "../src/lifecycle/launches.ts";
 import { DispatchRegistry } from "../src/lifecycle/registry.ts";
+import { shellQuote } from "../src/jobs/settle.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 import { GONE, MONITOR_INSTALL, MONITOR_MAX_TTL_MS } from "../src/jobs/protocol.ts";
 
@@ -310,23 +311,64 @@ describe("herdr_launch still prompts itself", () => {
 	});
 });
 
-describe("never in a worktree before #64", () => {
-	it("a cwd inside a git repo still launches a normal agent: the settle job does not clean a checkout, so #59's default is opt-out here", async () => {
+/** #59: the local git of a scratch repository: its toplevel and common dir, `origin/HEAD` → main, no branch yet (the launch picks the slug). */
+function inRepoGit(repo: string): Git {
+	const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
+	const inside = (cwd: string) => cwd === repo || cwd.startsWith(`${repo}/`);
+	return {
+		run: async (args, opts) => {
+			if (args[0] === "rev-parse" && args[1] === "--show-toplevel") return inside(opts.cwd) ? ok(`${repo}\n`) : { code: 128, stdout: "", stderr: "fatal: not a git repository" };
+			if (args[0] === "rev-parse" && args[1] === "--path-format=absolute") return inside(opts.cwd) ? ok(`${repo}/.git\n`) : { code: 128, stdout: "", stderr: "fatal: not a git repository" };
+			if (args[0] === "symbolic-ref") return inside(opts.cwd) ? ok("refs/remotes/origin/main\n") : { code: 1, stdout: "", stderr: "" };
+			if (args[0] === "show-ref") return { code: 1, stdout: "", stderr: "" };
+			return { code: 1, stdout: "", stderr: `unexpected git ${args.join(" ")}` };
+		},
+	};
+}
+
+describe("herdr_delegate: worktree per item (#64)", () => {
+	it("a batch of two, each on its own: an item with `worktree: true` + `setupCommand` goes through the launch's worktree path and its job carries the cleanup rule; an item with `worktree: false` launches in place, no cleanup", async () => {
 		fake = await startFakeHerdr();
-		const dir = mkdtempSync(join(tmpdir(), "herdr-delegate-repo-"));
-		tmpDirs.push(dir);
-		const calls: string[][] = [];
-		const inRepo: Git = {
-			run: async (args) => {
-				calls.push(args);
-				return { code: 0, stdout: `${dir}\n`, stderr: "" };
-			},
-		};
-		const r = rig(fake, { git: inRepo });
-		const result = await r.run({ tasks: [{ task: "x", cwd: dir }] });
-		expect(result.entries[0].error).toBeUndefined();
-		expect(methods(fake)).not.toContain("worktree.create");
-		expect(calls.some((c) => c.includes("--git-common-dir"))).toBe(false);
+		const repo = mkdtempSync(join(tmpdir(), "herdr-delegate-repo-"));
+		tmpDirs.push(repo);
+		const r = rig(fake, { git: inRepoGit(repo) });
+		const pane = new Promise<string>((resolve) => fake!.after("worktree.create", (_req, reply) => resolve((reply.result as { root_pane: { pane_id: string } }).root_pane.pane_id)));
+		void pane.then((paneId) => fake!.scriptSetup(paneId, "OK", "added 1 package"));
+		const result = await r.run({
+			tasks: [
+				{ task: "in a worktree", name: "wt-item", cwd: repo, worktree: true, setupCommand: "npm ci" },
+				{ task: "in place", name: "plain-item", cwd: "/tmp", worktree: false },
+			],
+		});
+		expect(result.entries.map((e) => e.error)).toEqual([undefined, undefined]);
+		const [a, b] = result.entries as [DelegateEntry, DelegateEntry];
+		// the launch's worktree path (#59): worktree.create at the convention path, the setup typed in its pane before agent.start
+		expect(methods(fake).filter((m) => m === "worktree.create")).toHaveLength(1);
+		expect(a.cwd).toBe(fake!.worktreeOf(a.workspaceId!)?.path);
+		expect(a.cwd).toBe(join(process.env.HOME ?? "", ".local", "share", "herdr", "worktrees", basename(repo), "wt-item"));
+		// (the second item's agent.start comes after; only the first item's order is looked at)
+		expect(methods(fake).filter((m) => ["worktree.create", "pane.send_text", "pane.wait_for_output", "agent.start"].includes(m)).slice(0, 4)).toEqual(["worktree.create", "pane.send_text", "pane.wait_for_output", "agent.start"]);
+		// its job applies the cleanup rule (D7): the checkout's path, the worktree's workspace, the base the launch resolved
+		expect(r.jobs).toHaveLength(2);
+		expect(r.jobs[0]!.description).toBe(`herdr_delegate wt-item (${a.cwd})`);
+		expect(r.jobs[0]!.command).toContain(`wt=${shellQuote(a.cwd ?? "?")}`);
+		expect(r.jobs[0]!.command).toContain(`\nws=${a.workspaceId ?? "?"}\n`);
+		expect(r.jobs[0]!.command).toContain(`\nbase=main\n`);
+		expect(r.jobs[0]!.command).toContain("worktree remove --workspace");
+		// the other item: in place, nothing of a worktree in its job
+		expect(b.cwd).toBe("/tmp");
+		expect(r.jobs[1]!.command).not.toMatch(/WORKTREE_|worktree remove|tab create|\nwt=/);
+	});
+
+	it("the default still applies: inside a repo without `worktree` the item works in a worktree of its own (as herdr_launch does, #59)", async () => {
+		fake = await startFakeHerdr();
+		const repo = mkdtempSync(join(tmpdir(), "herdr-delegate-repo-"));
+		tmpDirs.push(repo);
+		const r = rig(fake, { git: inRepoGit(repo) });
+		const result = await r.run({ tasks: [{ task: "x", cwd: repo, setupCommand: "none" }] });
+		expect(result.entries[0]?.error).toBeUndefined();
+		expect(methods(fake)).toContain("worktree.create");
+		expect(r.jobs[0]!.command).toContain("worktree remove --workspace");
 	});
 });
 
