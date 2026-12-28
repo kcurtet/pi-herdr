@@ -15,6 +15,7 @@ import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 import { basename } from "node:path";
 import { SETUP_OUTPUT_TAIL_CHARS, type Git } from "../src/intents/worktree.ts";
 import { createWatcher } from "../src/watcher/watcher.ts";
+import { slugify } from "../src/intents/names.ts";
 
 let fake: FakeHerdr | undefined;
 const tmpDirs: string[] = [];
@@ -1097,6 +1098,61 @@ describe("herdr_launch: one workspace per feature (NUT-149)", () => {
 		return { ...r, linked, owner };
 	}
 	const WHERE = "en la workspace w1 de owner (su worktree, rama owner): un tab de esa workspace, sin worktree ni setup propios";
+	/** NUT-149: an owner as a real worktree launch leaves it — agent and branch both `key`, the record's cwd the convention path — for a launch from the MAIN checkout (`r.repo`, where git's toplevel is the main checkout). */
+	function byNameRig(server: FakeHerdr, key: string, gitState: { branches?: string[] } = {}) {
+		const r = worktreeRig(server, gitState, {}, { lockfile: false });
+		const owner = r.launches.add({ name: key, topology: "workspace", cwd: worktreesPath(basename(r.repo), key), branch: key, base: "main", mainCheckout: r.repo, createdAt: 1 });
+		r.launches.markCreated(owner, { paneId: "w1:p1", tabId: "w1:t2", workspaceId: "w1" });
+		return { ...r, owner, key };
+	}
+	const JOINED = "un tab de esa workspace, sin worktree ni setup propios";
+
+	it("from the MAIN checkout, `name` equal to the branch of a LIVE owner → joins its worktree: one more tab in the owner's workspace, `sharedWith` + note; no worktree.create, no setup, git never asked (no `-2` on the branch); the owner's agent lives under that name, so the agent takes the next free one, said", async () => {
+		fake = await startFakeHerdr();
+		const r = byNameRig(fake, "nut-149", { branches: ["nut-149"] });
+		const result = await r.run({ task: "x", name: "nut-149", cwd: r.repo });
+		expect(methods(fake)).not.toContain("worktree.create");
+		expect(methods(fake)).not.toContain("workspace.create");
+		expect(methods(fake)).not.toContain("pane.send_text");
+		expect(r.git.calls).toEqual([]);
+		expect(fake.requests.find((q) => q.method === "tab.create")?.params).toEqual({ cwd: r.owner.cwd, label: "nut-149-2", workspace_id: "w1", focus: false });
+		expect(fake.requests.find((q) => q.method === "agent.start")?.params).toMatchObject({ name: "nut-149-2", pane_id: result.paneId });
+		const where = `en la workspace w1 de nut-149 (su worktree, rama nut-149): ${JOINED}`;
+		expect(result).toMatchObject({ name: "nut-149-2", workspaceId: "w1", cwd: r.owner.cwd, note: `${where}; nombre nut-149-2: "nut-149" ya es un agente vivo` });
+		expect(result).not.toHaveProperty("branch");
+		expect(result).not.toHaveProperty("setup");
+		expect(r.launches.live().find((x) => x.name === "nut-149-2")).toMatchObject({ topology: "tab", targetId: result.tabId, workspaceId: "w1", sharedWith: "nut-149", status: "live" });
+		expect(r.owner.status).toBe("live");
+	});
+
+	it("the task's slug equal to the branch of a live owner → the same join, no explicit name; the agent is <slug>-2 in that workspace, never a second worktree", async () => {
+		fake = await startFakeHerdr();
+		const task = "nut-149 review";
+		const r = byNameRig(fake, slugify(task), { branches: [slugify(task)] });
+		const result = await r.run({ task, cwd: r.repo });
+		expect(result).toMatchObject({ name: "nut-149-review-2", workspaceId: "w1" });
+		expect(methods(fake)).not.toContain("worktree.create");
+		expect(fake.requests.find((q) => q.method === "tab.create")?.params).toMatchObject({ workspace_id: "w1" });
+	});
+
+	it("the `-2` refusal stays for a branch with no live owner (a dead worktree): `name` equal to an existing branch whose record is closed → refused as before, nothing created", async () => {
+		fake = await startFakeHerdr();
+		const r = byNameRig(fake, "nut-149", { branches: ["nut-149"] });
+		r.launches.markClosed(r.owner);
+		const err = await rejection(r.run({ task: "x", name: "nut-149", cwd: r.repo }));
+		expect(err?.message).toBe('herdr-tools: herdr_launch name "nut-149" — ya existe una rama o un directorio de worktree con ese nombre; prueba "nut-149-2"');
+		expect(fake.requests.map((q) => q.method)).not.toContain("worktree.create");
+		expect(fake.requests.map((q) => q.method)).not.toContain("tab.create");
+	});
+
+	it("worktree: false never joins: `name` equal to a live owner's branch is an explicit normal launch — the ordinary naming applies (here the live agent's name), no tab in the owner's workspace", async () => {
+		fake = await startFakeHerdr();
+		const r = byNameRig(fake, "nut-149");
+		const err = await rejection(r.run({ task: "x", name: "nut-149", cwd: r.repo, worktree: false }));
+		expect(err?.message).toBe('herdr-tools: herdr_launch name "nut-149" — ya existe un agente vivo con ese nombre; prueba "nut-149-2"');
+		expect(fake.requests.map((q) => q.method)).not.toContain("workspace.create");
+		expect(fake.requests.map((q) => q.method)).not.toContain("tab.create");
+	});
 
 	it("cwd inside the linked worktree of a live launch → tab.create in ITS workspace with the checkout as cwd → agent.start: no worktree.create, no workspace.create, no setup; the record and the result say where it went", async () => {
 		fake = await startFakeHerdr();

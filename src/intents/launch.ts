@@ -132,9 +132,12 @@ interface WorktreePlan {
 
 /** NUT-149: the agent joins the worktree of a live launch of this session — a tab in its workspace, no worktree, no setup of its own. */
 interface SharedWorktree {
-	repo: Repo;
+	/** The joined worktree's checkout: git's toplevel when found through `cwd`, the owner's record otherwise (joined by name: no git was asked). */
+	cwd: string;
 	/** The live worktree launch that owns the worktree (its record: workspace, branch). */
 	owner: LaunchRecord;
+	/** NUT-149: joined by name — the `name` (or the task's slug) that equals the owner's branch. The key names the feature and the owner's agent usually lives under it: the agent takes the first free name on it, said in the note. */
+	key?: string;
 }
 
 interface LaunchPlan {
@@ -301,7 +304,9 @@ async function resolveWorktreeName({ plan, snapshot, env, tool, wt }: WorktreeNa
  * too: running it in the real directory is an effect nobody asked for. A `cwd` that is itself a linked
  * worktree is refused with the fix (#94): herdr would refuse it later, after the topology was opened — unless
  * this session launched that worktree and its record is live: then the agent joins it (NUT-149, one workspace
- * per feature; probe: `docs/probe-149.md`).
+ * per feature; probe: `docs/probe-149.md`). NUT-149: the join also comes by NAME, from wherever the launch is —
+ * a `name` (or the task's slug) that is the branch of a live launch joins that worktree before any git is asked:
+ * never a second worktree, never a `-2` on the branch (`worktree: false` is an explicit normal launch, never a join).
  */
 async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): Promise<{ worktree?: WorktreePlan; note?: string; shared?: SharedWorktree }> {
 	const asked = plan.worktree === true;
@@ -310,6 +315,10 @@ async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): 
 		throw HerdrToolsError.validation(`${tool} setupCommand ${JSON.stringify(plan.setupCommand)}`, "solo aplica con un worktree (quita worktree:false para lanzar en uno)");
 	}
 	if (refused) return {};
+	// NUT-149: one workspace per feature — the name asked (explicit, or the task's slug) is the branch of a live launch of this session: join its worktree, wherever this launch comes from (the main checkout included).
+	const key = plan.name ?? (slugify(plan.task) || LAUNCH_DEFAULT_NAME);
+	const byName = env.launches.live().find((r) => r.branch === key && r.targetId !== "");
+	if (byName !== undefined) return { shared: { cwd: byName.cwd, owner: byName, key } };
 	const repo = await findRepoRoot(env.git, plan.cwd);
 	if (repo === undefined) {
 		if (asked) throw HerdrToolsError.validation(`${tool} worktree`, `${plan.cwd} no está en un repo git (worktree:true lo requiere); quita el flag para un lanzamiento normal`);
@@ -319,7 +328,7 @@ async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): 
 	if (repo.mainCheckout !== undefined && repo.mainCheckout !== repo.root) {
 		// NUT-149: a worktree this session launched and still holds is joined, not recreated — herdr itself refuses a second checkout of the same branch (probe 1).
 		const owner = env.launches.live().find((r) => r.branch !== undefined && r.targetId !== "" && r.cwd === repo.root);
-		if (owner !== undefined) return { shared: { repo, owner } };
+		if (owner !== undefined) return { shared: { cwd: repo.root, owner } };
 		throw HerdrToolsError.validation(`${tool} worktree`, `${plan.cwd} es un worktree enlazado (${repo.root}) y herdr no crea un worktree desde otro (linked_worktree_source); lanza desde el checkout principal (${repo.mainCheckout}) o pasa worktree:false`);
 	}
 	const base = await defaultBranch(env.git, repo.root);
@@ -386,17 +395,17 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 	const wt = place.worktree;
 	const shared = place.shared;
 	const snapshot = await client.snapshot();
-	const name = wt ? await resolveWorktreeName({ plan, snapshot, env, tool, wt }) : resolveName({ plan, snapshot, env, tool });
+	const name = wt ? await resolveWorktreeName({ plan, snapshot, env, tool, wt }) : shared?.key !== undefined ? freeName(shared.key, liveNames(snapshot.agents, env), `${tool} name "${shared.key}"`) : resolveName({ plan, snapshot, env, tool });
 	// A worktree always lives in a workspace of its own; an agent joining one lives in a tab of that workspace (NUT-149).
 	const topology: Topology = wt ? "workspace" : shared ? "tab" : plan.topology;
-	const cwd = wt ? conventionWorktreePathFor(wt.repo.name, name) : shared ? shared.repo.root : plan.cwd;
+	const cwd = wt ? conventionWorktreePathFor(wt.repo.name, name) : shared ? shared.cwd : plan.cwd;
 	// The record is the watcher's source (#92): a prompted launch is followed, with its clock and its close — every launch is, so there is no flag.
 	const record = env.launches.add({
 		name,
 		topology,
 		cwd,
 		...(wt ? { branch: name, base: wt.base, mainCheckout: wt.repo.mainCheckout } : {}),
-		...(shared ? { sharedWith: shared.owner.name, note: sharedNote(shared.owner) } : {}),
+		...(shared ? { sharedWith: shared.owner.name, note: sharedNote(shared, name) } : {}),
 		createdAt: Date.now(),
 		timeoutMs: plan.timeoutMs,
 		close: plan.close || undefined,
@@ -437,9 +446,11 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 	}
 }
 
-/** NUT-149: where a shared-worktree agent went, as its record and its result say it. */
-function sharedNote(owner: LaunchRecord): string {
-	return `en la workspace ${owner.workspaceId} de ${owner.name} (su worktree, rama ${owner.branch}): un tab de esa workspace, sin worktree ni setup propios`;
+/** NUT-149: where a shared-worktree agent went, as its record and its result say it — and the name it got, when the join's key was a live agent's. */
+function sharedNote(shared: SharedWorktree, name: string): string {
+	const { owner } = shared;
+	const where = `en la workspace ${owner.workspaceId} de ${owner.name} (su worktree, rama ${owner.branch}): un tab de esa workspace, sin worktree ni setup propios`;
+	return shared.key !== undefined && name !== shared.key ? `${where}; nombre ${name}: "${shared.key}" ya es un agente vivo` : where;
 }
 
 /** The result of a launch that came up: the record plus what the model reads. */
