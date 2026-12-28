@@ -12,9 +12,9 @@
  *       a dirty checkout is refused with code `dirty_worktree_requires_force` unless
  *       `force` is sent; an unknown workspace with `workspace_not_found`.
  *
- * `trust_repository` is optional per call (#59): v1's dispatch leaves it out, a launch
- * passes `true` — the repository is the caller's own cwd. `force` is sent by the launch's
- * undo only (intents/launch.ts, when the agent was never started); v1's cleanup never sends it.
+ * `trust_repository` is optional per call (#59): the launch passes `true` — the
+ * repository is the caller's own cwd. `force` is sent by the launch's undo only
+ * (intents/launch.ts, when the agent was never started).
  */
 import { HerdrToolsError } from "../errors.ts";
 import { isRecord, peek } from "../herdr-types.ts";
@@ -81,7 +81,7 @@ export async function createWorktree(transport: Transport, opts: CreateWorktreeO
 export interface RemoveWorktreeOptions {
 	/**
 	 * Remove a checkout with modified or untracked files too (herdr's `--force`; verified live on the wire,
-	 * #59). Only the launch's undo sends it, and only when the agent was never started: v1's cleanup never does.
+	 * #59). Only the launch's undo sends it, and only when the agent was never started.
 	 */
 	force?: boolean;
 }

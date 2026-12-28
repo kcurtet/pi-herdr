@@ -1,9 +1,9 @@
 /**
- * `herdr_close` — close what this session created (spec §4, #37): a dispatch (its
- * topology is closed through the lifecycle and the record marked closed, #34), an
+ * `herdr_close` — close what this session created (spec §4, #37): an agent of
+ * `herdr_launch` (its topology is closed and the record marked closed, #56), an
  * opening of `herdr_open` or a kept run pane of `herdr_run` (the `OwnedRegistry`),
  * each by name / id / label and without `force`. Anything else — a workspace, tab
- * or pane opened by hand, by another pi, another session's dispatch — is refused
+ * or pane opened by hand, by another pi, another session's launch — is refused
  * unless `force:true`, and the refusal says what lives in there (agents, or a
  * bare shell). Idempotent, one line per target, never throws for one target's
  * failure (the line says what happened).
@@ -13,25 +13,17 @@ import { closeTopology, TARGET_NOT_FOUND } from "../client/topology.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { describeAgents, describeAvailable } from "./format.ts";
 import type { AgentInfo, SessionSnapshot, Topology } from "../herdr-types.ts";
-import type { DispatchLifecycle } from "../lifecycle/lifecycle.ts";
-import type { LaunchRecord, LaunchRegistry } from "../lifecycle/launches.ts";
-import type { OwnedRecord, OwnedRegistry } from "../lifecycle/owned.ts";
-import type { CloseOutcome, DispatchRegistry } from "../lifecycle/registry.ts";
+import type { LaunchRecord, LaunchRegistry } from "../session/launches.ts";
+import type { OwnedRecord, OwnedRegistry } from "../session/owned.ts";
 
 export interface CloseArgs {
 	targets?: string[];
 	force?: boolean;
 }
 
-/** What the dispatch-only close needs: the herdr client, the lifecycle that owns the records, the registry. */
-export interface CloseDeps {
+/** What `herdr_close` needs: the openings/runs and the launches of this session, and where this session's own pane is. */
+export interface CloseAllDeps {
 	client: HerdrClient;
-	lifecycle: DispatchLifecycle;
-	registry: DispatchRegistry;
-}
-
-/** What `herdr_close` needs: the above plus the openings/runs and the launches of this session, and where this session's own pane is. */
-export interface CloseAllDeps extends CloseDeps {
 	owned: OwnedRegistry;
 	/** What `herdr_launch` started (#56): closed by name without `force`. */
 	launches: LaunchRegistry;
@@ -109,46 +101,12 @@ function nothingNamed(rec: LaunchRecord): string {
 	}
 }
 
-export function renderClose(outcome: CloseOutcome): string {
-	switch (outcome.outcome) {
-		case "closed":
-			return `${outcome.name} cerrado (${outcome.topology} ${outcome.targetId})${outcome.notes && outcome.notes.length > 0 ? ` — ${outcome.notes.join("; ")}` : ""}`;
-		case "already-closed":
-			return `${outcome.name} ya estaba cerrado`;
-		case "close-failed":
-			return `${outcome.name} NO cerrado — ${outcome.error}${outcome.notes && outcome.notes.length > 0 ? ` — ${outcome.notes.join("; ")}` : ""}`;
-		case "unknown":
-			return `${outcome.name} no es un despacho de esta sesión (vivos: ${outcome.live.length > 0 ? outcome.live.join(", ") : "ninguno"})`;
-	}
-}
-
-/** Names or pane_ids of this session's dispatches; a pane_id resolves to the agent name first. */
-export function resolveTargets(registry: DispatchRegistry, raw: string[]): string[] {
-	return raw.map((target) => registry.findByPane(target)?.agent ?? target);
-}
-
-/** Dispatches only (the #34 contract, kept for callers that have no `OwnedRegistry`): `herdr_close` itself is `closeTargets`. */
-export async function closeDispatches(deps: CloseDeps, args: CloseArgs): Promise<string> {
-	const { client, lifecycle, registry } = deps;
-	const raw = (args.targets ?? []).map((t) => t.trim()).filter((t) => t !== "");
-	if (raw.length === 0) {
-		throw HerdrToolsError.validation("herdr_close targets", "vacío — pasa el nombre de un agente despachado por esta sesión (o su pane_id)");
-	}
-	// Spec §4: every tool fails with `sin herdr` outside herdr, even when its answer would not need herdr.
-	await client.ensureAvailable();
-	const lines: string[] = [];
-	for (const name of resolveTargets(registry, raw)) {
-		lines.push(renderClose(await lifecycle.close(name)));
-	}
-	return lines.join("\n");
-}
-
 /** One line per target, in order; a target's failure is its line, never a throw. */
 export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise<string> {
-	const { client, lifecycle, registry, owned } = deps;
+	const { client, owned } = deps;
 	const raw = (args.targets ?? []).map((t) => t.trim()).filter((t) => t !== "");
 	if (raw.length === 0) {
-		throw HerdrToolsError.validation("herdr_close targets", "vacío — pasa agentes despachados, paneles/tab/workspaces abiertos por esta sesión (ids o labels), o cualquier objetivo con force:true");
+		throw HerdrToolsError.validation("herdr_close targets", "vacío — pasa agentes lanzados, paneles/tab/workspaces abiertos por esta sesión (ids o labels), o cualquier objetivo con force:true");
 	}
 	const force = args.force === true;
 	// Spec §4: every tool fails with `sin herdr` outside herdr, even when its answer would not need herdr.
@@ -157,19 +115,13 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 	let snapshot: SessionSnapshot | undefined;
 	const snapshotOf = async (): Promise<SessionSnapshot> => (snapshot ??= await client.snapshot());
 	for (const target of raw) {
-		// 1. A dispatch of this session (by agent name or its pane_id): the lifecycle closes it, whatever `force` says.
-		const dispatch = registry.findByPane(target);
-		if (dispatch) {
-			lines.push(renderClose(await lifecycle.close(dispatch.agent)));
-			continue;
-		}
-		// 2. An opening / run pane of this session.
+		// 1. An opening / run pane of this session.
 		const mine = owned.find(target);
 		if (mine) {
 			lines.push(await closeOwn(client, owned, mine, force, await snapshotOf()));
 			continue;
 		}
-		// 3. An agent this session launched (#56): closed by name, whatever `force` says.
+		// 2. An agent this session launched (#56): closed by name, whatever `force` says.
 		const launched = deps.launches.find(target);
 		if (launched) {
 			lines.push(await closeLaunched(client, deps.launches, launched));

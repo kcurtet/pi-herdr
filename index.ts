@@ -2,58 +2,27 @@
  * herdr-tools — pi extension to operate herdr over its unix socket (spec #32).
  *
  * This file is the ONLY place that imports pi. Everything it uses lives below
- * in `src/` (transport ← client ← state ← lifecycle/intents) and is tested
- * without pi.
+ * in `src/` (transport ← client ← intents/jobs/session) and is tested without pi.
  *
  * Tool contract for the model (§4): every tool returns text meant to be read
  * by the model and fails by throwing `Error` with the `herdr-tools:` prefix.
  * Outside herdr the tools are registered all the same and fail with a clear
- * `sin herdr (…)` error; `session_start` warns about it once.
+ * `sin herdr (…)` error.
  *
- * Spec §6.2: every successful tool call re-arms the event feed (`rearmFeed`),
- * so a feed that could not subscribe — or died — starts over with the next
- * tool that works.
- *
- * Panes without an agent that the model opens (#37: herdr_open, herdr_run's own) live in the `OwnedRegistry`: what herdr_close may close without `force`.
- *
- * Lifecycle notifications (#34) are the ONLY messages with `triggerTurn: true`:
- * a dispatched agent's settle/blocked/gone must start a turn of an idle
- * orchestrator. Warnings never do.
- *
- * The dispatch registry travels inside the session (#36, spec §6.1): every
- * record is an `appendEntry` (`herdr-dispatch` / `herdr-dispatch-close`), never
- * sent to the LLM; `session_start` rebuilds it from the branch and reconciles
- * it with herdr before subscribing (`startSession`, src/lifecycle/start.ts).
- *
- * Worktrees (#38): ONE setup runner per process (its queue serializes the setups
- * of concurrent dispatches) and ONE conservative cleanup (git from this process,
- * `worktree.remove` without force), shared by the dispatch rollbacks and the
- * lifecycle (settle, gone, close, shutdown, reconcile).
+ * Stateless (#65): nothing is persisted, nothing is read from a config file and
+ * nothing re-arms at `session_start`. The session keeps two in-memory registries
+ * only — the panes without an agent that the model opened (#37: herdr_open,
+ * herdr_run's own) and the agents it launched with herdr_launch (#56) — and both
+ * are empty again on every start. Waiting for an agent is a job (herdr_watch,
+ * herdr_delegate; #62), never a subscription of this extension.
  */
-import { type ExtensionAPI, type ExtensionCommandContext, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { createClient, type HerdrClient } from "./src/client/herdr.ts";
 import { machineReadClientFor } from "./src/client/machine.ts";
 import { listSavedMachines, type MachineLister } from "./src/machine.ts";
-import {
-	allConfigKeys,
-	configCompletions,
-	configPaths,
-	configValueOptions,
-	formatConfigStatus,
-	formatValue,
-	loadConfig,
-	parseConfigKey,
-	parseConfigValue,
-	readRawConfig,
-	saveConfig,
-	withConfigValue,
-	withoutConfigKey,
-} from "./src/config.ts";
-import type { EventTransport } from "./src/transport/events.ts";
 import type { Transport } from "./src/transport/socket.ts";
-import { withoutPrefix } from "./src/errors.ts";
-import { closeTargets, renderClose } from "./src/intents/close.ts";
+import { closeTargets } from "./src/intents/close.ts";
 import { sendKeys } from "./src/intents/keys.ts";
 import { ASK_LINES, ASK_TIMEOUT_MAX_MS, ASK_TIMEOUT_MS, ask } from "./src/intents/ask.ts";
 import { send } from "./src/intents/send.ts";
@@ -61,23 +30,13 @@ import { openPanel } from "./src/intents/open.ts";
 import { launch } from "./src/intents/launch.ts";
 import { runCommand } from "./src/intents/run.ts";
 import { layout } from "./src/intents/layout.ts";
-import { dispatch, type DispatchResult } from "./src/intents/dispatch.ts";
 import { readAgentOutput } from "./src/intents/read.ts";
 import { READ_DEFAULT_LINES } from "./src/readclean.ts";
-import { unwatch } from "./src/intents/watch.ts";
 import { watchJob } from "./src/intents/watch-job.ts";
 import { STATUS_DEFAULT_LINES, STATUS_MAX_AGENT_READS, status } from "./src/intents/status.ts";
-import { createLifecycle, type LifecycleNotification } from "./src/lifecycle/lifecycle.ts";
-import { createSetupRunner } from "./src/lifecycle/setup.ts";
-import { cleanupWorktree } from "./src/lifecycle/worktree.ts";
-import { gitRunner } from "./src/lifecycle/git.ts";
-import { DISPATCH_CLOSE_TYPE, DISPATCH_RECORD_TYPE } from "./src/lifecycle/persist.ts";
-import { OwnedRegistry } from "./src/lifecycle/owned.ts";
-import { LaunchRegistry } from "./src/lifecycle/launches.ts";
-import { type CloseOutcome, type DispatchRecord, DispatchRegistry } from "./src/lifecycle/registry.ts";
-import { startSession } from "./src/lifecycle/start.ts";
-import { createInvalidationFeed, GLOBAL_SUBSCRIPTIONS, statusSubscription } from "./src/state/feed.ts";
-import { listExtensionNames, listSkillNames } from "./src/piargs.ts";
+import { gitRunner } from "./src/git.ts";
+import { OwnedRegistry } from "./src/session/owned.ts";
+import { LaunchRegistry } from "./src/session/launches.ts";
 import { delegate, type MonitorSeam } from "./src/intents/delegate.ts";
 import { isRecord } from "./src/herdr-types.ts";
 
@@ -122,10 +81,9 @@ const ReadParams = Type.Object(
 );
 
 /**
- * What both `herdr_dispatch` and `herdr_launch` (#56) take with the same meaning: the task and its
- * file, where the agent works, and the pi CLI flags (#39) with their tiers. Each tool spreads them
- * and overrides its own: the task (optional for a launch), the name, the topology and the tier text
- * (R3: a launch has the builtin tiers only — it does not read herdr-tools.json).
+ * What `herdr_launch` (#56) and every item of `herdr_delegate` take with the same meaning: the task and its
+ * file, where the agent works, and the pi CLI flags (#39) with their tiers. The tiers are the builtin three
+ * (R3): nothing is read from a config file (#65).
  */
 const AGENT_PARAMS = {
 	task: Type.Optional(
@@ -160,7 +118,7 @@ const AGENT_PARAMS = {
 	tier: Type.Optional(
 		Type.Union([Type.Literal("frontier"), Type.Literal("standard"), Type.Literal("fast")], {
 			description:
-				"Solo kind pi. Nivel del agente: frontier = thinking high (arquitectura, research), standard = sin flags (ejecución), fast = thinking low (tareas mecánicas). El model/thinking de cada tier se configura en herdr-tools.json (`/herdr`); `model`/`thinking` explícitos ganan campo a campo.",
+				"Solo kind pi. Nivel del agente: frontier = thinking high (arquitectura, research), standard = sin flags (ejecución), fast = thinking low (tareas mecánicas). Tiers builtin solamente — nada se lee de un fichero de config; `model`/`thinking` explícitos ganan campo a campo.",
 		}),
 	),
 	model: Type.Optional(Type.String({ description: "Solo kind pi. `provider/id` explícito (gana al model del tier)." })),
@@ -171,43 +129,6 @@ const AGENT_PARAMS = {
 		),
 	),
 };
-
-const DispatchParams = Type.Object(
-	{
-		...AGENT_PARAMS,
-		name: Type.Optional(
-			Type.String({
-				description:
-					"Nombre del agente (^[a-z][a-z0-9_-]{0,31}$). Por defecto un slug de la task con sufijo anti-colisión (-2…-99). Si un nombre explícito colisiona con un agente vivo, error (te sugiere -2).",
-			}),
-		),
-		topology: Type.Optional(
-			Type.Union([Type.Literal("tab"), Type.Literal("pane"), Type.Literal("workspace")], {
-				description:
-					"Dónde vive: tab (default; tab nueva en la workspace de esta sesión) | pane (split a la derecha del panel de esta sesión) | workspace (workspace nueva con label = name).",
-			}),
-		),
-		keepOpen: Type.Optional(
-			Type.Boolean({
-				description:
-					"false (default): al asentar el agente se cierra su tab/pane/workspace y el despacho queda cerrado. true: el pane queda abierto para más rondas y se te notifica cada settle; ciérralo con herdr_close.",
-			}),
-		),
-		worktree: Type.Optional(
-			Type.Boolean({
-				description:
-					"true: el agente trabaja en un worktree git propio (rama hd/<name> en <repo>/../.hd-worktrees/<name>) dentro de un workspace de herdr solo para él; la topology se ignora y la respuesta lo dice. Requiere que cwd esté en un repo git. Al asentar se limpia sin perder trabajo: se elimina solo si no tiene cambios sin commitear y su rama está fusionada en HEAD; si no, se conserva y el evento lo dice.",
-			}),
-		),
-		setupCommand: Type.Optional(
-			Type.String({
-				description:
-					'Solo con worktree. Comando de preparación que corre en el panel del worktree ANTES de arrancar el agente. Omitido o "auto": se detecta por lockfile en la raíz del repo (pnpm-lock.yaml → pnpm install --frozen-lockfile, bun.lock/bun.lockb → bun install, yarn.lock → yarn install --immutable, uv.lock → uv sync --locked, package-lock.json → npm ci); sin lockfile conocido, error. "none": sin setup. Cualquier otro texto: comando literal, UNA línea que se teclea tal cual en el shell interactivo del usuario de ese panel (fish, bash, zsh…) y solo su FINAL certifica el fin (p. ej. `npm ci && npm run build`): sin `;` (un comando anterior podría fallar y dar OK igual), sin empezar por `#` (comentario) y sin comillas sin cerrar. Máximo 10 min; los setups de despachos concurrentes van uno tras otro.',
-			}),
-		),
-	},
-	{ $id: "HerdrDispatchParams" },
-);
 
 const OpenParams = Type.Object(
 	{
@@ -273,12 +194,6 @@ const LaunchParams = Type.Object(
 					"workspace (default; workspace nueva con label = nombre del agente) | tab (tab nueva en la workspace de esta sesión) | pane (split a la derecha del panel de esta sesión).",
 			}),
 		),
-		tier: Type.Optional(
-			Type.Union([Type.Literal("frontier"), Type.Literal("standard"), Type.Literal("fast")], {
-				description:
-					"Solo kind pi. Nivel del agente: frontier = thinking high (arquitectura, research), standard = sin flags (ejecución), fast = thinking low (tareas mecánicas). Tiers builtin solamente — herdr_launch no lee herdr-tools.json; `model`/`thinking` explícitos ganan campo a campo.",
-			}),
-		),
 		worktree: Type.Optional(
 			Type.Boolean({
 				description:
@@ -303,10 +218,10 @@ const DELEGATE_FIELDS = {
 	extensions: AGENT_PARAMS.extensions,
 	contextFiles: AGENT_PARAMS.contextFiles,
 	appendSystemPrompt: AGENT_PARAMS.appendSystemPrompt,
+	tier: AGENT_PARAMS.tier,
 	model: AGENT_PARAMS.model,
 	thinking: AGENT_PARAMS.thinking,
 	topology: LaunchParams.properties.topology,
-	tier: LaunchParams.properties.tier,
 };
 
 /** #61: the job params of `herdr_delegate` — a default of the batch and a per-item override, like the launch params. They belong to the settle job, never to the launch (`HerdrLaunchParams` stays without them). */
@@ -420,7 +335,8 @@ const AskParams = Type.Object(
 const CloseParams = Type.Object(
 	{
 		targets: Type.Array(Type.String(), {
-			description: "Agentes despachados por esta sesión (nombre o pane_id) o paneles/tabs/workspaces por id o label: los creados por esta sesión (herdr_dispatch/open/run) se cierran sin más; cualquier otro requiere force.",
+			description:
+				"Agentes lanzados por esta sesión (nombre o pane_id) o paneles/tabs/workspaces por id o label: los creados por esta sesión (herdr_launch/open/run) se cierran sin más; cualquier otro requiere force.",
 		}),
 		force: Type.Optional(
 			Type.Boolean({
@@ -472,13 +388,6 @@ const WatchParams = Type.Object(
 	{ $id: "HerdrWatchParams" },
 );
 
-const UnwatchParams = Type.Object(
-	{
-		targets: Type.Optional(Type.Array(Type.String(), { description: "Nombres de agentes o pane_ids que dejan de vigilarse. Omitido = todos." })),
-	},
-	{ $id: "HerdrUnwatchParams" },
-);
-
 /** The slice of pi's execute context that the monitor seam needs (#60, #62). */
 interface MonitorContext {
 	tools: ReadonlyArray<{ name: string }>;
@@ -510,26 +419,18 @@ function monitorSeam(ctx: MonitorContext | undefined): MonitorSeam {
 
 export interface HerdrToolsDeps {
 	env: Record<string, string | undefined>;
-	/** The orchestrator's cwd (default cwd of dispatched agents, base of relative taskRef paths). */
+	/** The orchestrator's cwd (default cwd of launched agents, base of relative taskRef paths). */
 	cwd?: string;
-	/** pi's agent dir (default: pi's own `getAgentDir()`): the config file, the skills/extensions a list names, the state integration. */
+	/** pi's agent dir (default: pi's own `getAgentDir()`): the skills/extensions a list names, the state integration. */
 	agentDir?: string;
-	/** This extension's entry file as it was loaded (default: this very file): injected into every dispatched pi. */
+	/** This extension's entry file as it was loaded (default: this very file): injected into every launched pi. */
 	selfExtension?: string;
-	/** Wire seams (live demos, tests): default to the unix socket at `env.HERDR_SOCKET_PATH`. */
+	/** Wire seam (live demos, tests): default to the unix socket at `env.HERDR_SOCKET_PATH`. */
 	transport?: Transport;
-	events?: EventTransport;
 }
 
 /** Seam for tests: pi calls the default export with one argument. */
 export type HerdrToolsInject = Partial<HerdrToolsDeps>;
-
-/**
- * `customType` of a dispatch's notifications (settled / blocked / gone): a pi custom MESSAGE,
- * it reaches the LLM and triggers turns. Not to be confused with the session ENTRY of the same
- * name, `DISPATCH_RECORD_TYPE` (persist.ts): that one holds the record and never reaches the LLM.
- */
-export const DISPATCH_NOTE_TYPE = "herdr-dispatch";
 
 export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrToolsInject = {}) {
 	const env = inject.env ?? process.env;
@@ -543,121 +444,13 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	// Where this extension was loaded from (verified under pi's jiti loader and under node): the path handed
 	// to the child with `-e`, so it gets the herdr tools too.
 	const selfExtension = inject.selfExtension ?? import.meta.filename;
-	const piResources = { agentDir, home, cwd, selfExtension };
-	const client: HerdrClient = createClient({ env, transport: inject.transport, events: inject.events });
-	// Durable through the session (spec §6.1): custom entries never reach the LLM. A store
-	// failure must not fail the dispatch or the close it describes — reported, that is all.
+	const client: HerdrClient = createClient({ env, transport: inject.transport });
 	// Panes without an agent that this session opened (#37): herdr_open's and herdr_run's own. Memory only.
 	const owned = new OwnedRegistry();
 	// Agents this session launched with herdr_launch (#56): nothing waits for them, nothing is persisted. Memory only.
 	const launches = new LaunchRegistry();
-	const registry = new DispatchRegistry({
-		appendOpened: (record) => persist(DISPATCH_RECORD_TYPE, record),
-		appendClosed: (agent) => persist(DISPATCH_CLOSE_TYPE, { agent }),
-	});
-	function persist(customType: string, data: unknown): void {
-		try {
-			pi.appendEntry(customType, data);
-		} catch (err) {
-			warn(`herdr-tools: el registro de despachos no se pudo guardar en la sesión — ${withoutPrefix(err)}; un resume no recordará este cambio`);
-		}
-	}
-	// #38: git from this process, one setup queue per process, one conservative cleanup for everybody.
+	// Git from this process for the launch's worktree (#38 and its rollback).
 	const git = gitRunner;
-	const setup = createSetupRunner({ client });
-	const cleanup = (record: DispatchRecord) => cleanupWorktree({ client, git }, record);
-	const lifecycle = createLifecycle({
-		client,
-		registry,
-		emit: (n: LifecycleNotification) => {
-			pi.sendMessage({ customType: DISPATCH_NOTE_TYPE, content: n.content, display: true, details: notificationDetails(n) }, { triggerTurn: true });
-		},
-		onError: (err) => warn(`herdr-tools: vigilancia de despachos con problemas — ${withoutPrefix(err)}`),
-		// #40: a queued message that reached its receiver is worth showing, not worth a turn.
-		onNotice: (content) => warn(content),
-		// The feed is created next and this closure only runs on a later tool call or event.
-		onWatchedChanged: () => feed.refresh(),
-		cleanupWorktree: cleanup,
-		// #40: the automatic `enter` of an interrupt never goes to this session's own pane.
-		ownPaneId: env.HERDR_PANE_ID,
-	});
-	const feed = createInvalidationFeed({
-		client,
-		subscriptions: () => [...GLOBAL_SUBSCRIPTIONS, ...lifecycle.watchedPaneIds().map(statusSubscription)],
-		// Returns the promise: the feed awaits it when recovering from a rejected handshake.
-		onInvalidate: () => lifecycle.invalidate().catch((err: unknown) => warn(`herdr-tools: vigilancia de despachos con problemas — ${withoutPrefix(err)}`)),
-		// A line the protocol does not promise: the stream stays up, the line is only reported.
-		onNotice: (reason) => warn(`herdr-tools: línea inesperada en la suscripción de eventos (ignorada) — ${reason}`),
-	});
-
-	// Visible warning without a turn. In pi 1.12.0 `runner.emit` captures a throw from
-	// a handler and forwards it to `emitError` — it never reaches the user as a message —
-	// so everything that fails inside a handler is reported through sendMessage, not thrown.
-	// sendMessage is a stub until pi binds the core; handlers run after that.
-	function warn(content: string): void {
-		pi.sendMessage({ customType: "herdr-tools-error", content, display: true });
-	}
-
-	/** What the config file has to say (unknown keys, migration…) is shown once per session, never as a turn. */
-	const shownConfigWarnings = new Set<string>();
-	function warnConfig(warnings: string[]): void {
-		for (const w of warnings) {
-			if (shownConfigWarnings.has(w)) continue;
-			shownConfigWarnings.add(w);
-			warn(`herdr-tools: config con problemas — ${w}`);
-		}
-	}
-
-	/** After a successful tool call: the tool's result always stands; a refused subscription is a warning. */
-	async function rearmFeed(): Promise<void> {
-		try {
-			await feed.ensureRunning();
-		} catch (err) {
-			warn(`herdr-tools: suscripción de eventos no disponible — ${withoutPrefix(err)}; los eventos de los despachos pueden no llegar (se reintenta en cada tool call)`);
-		}
-	}
-
-	pi.on("session_start", async (_event, ctx) => {
-		// Config warnings (#39): once per session, whatever herdr is up or not.
-		warnConfig(loadConfig({ agentDir }).warnings);
-		// Registry → ping → snapshot/reconcile → global subscription (spec §6.1). The notices are
-		// visible without a turn; a dispatch found done/blocked by the reconcile gets its event
-		// (with turn) like any lifecycle event. The start never throws.
-		await startSession({
-			client,
-			registry,
-			lifecycle,
-			feed,
-			branch: ctx.sessionManager.getBranch(),
-			notice: (kind, content) => pi.sendMessage({ customType: `herdr-tools-${kind}`, content, display: true }),
-		});
-	});
-
-	pi.on("session_shutdown", async (event) => {
-		feed.stop();
-		// Watchers (#35) are memory only: released here, nothing to close for them.
-		lifecycle.unwatchAll();
-		// Dispatches close on `quit` and `new` only. `reload` / `resume` / `fork` leave them live: the next start of
-		// this session reconciles them (re-arms them, or closes what herdr no longer has). Towards ANOTHER session they
-		// stay orphaned on purpose: visible in herdr_status, not closable from there (`herdr_close` only closes this
-		// session's — the generic close arrives with #37); the session that dispatched them re-arms them if resumed.
-		if (event.reason !== "quit" && event.reason !== "new") return;
-		// Close everything live, idempotently; one failure never stops the rest and nothing is thrown
-		// (pi tears the runtime down right after this handler). Whatever could not be closed is
-		// reported: those panes stay open in herdr and nobody is watching them any more — and each
-		// close is a session entry, so the next start of this session finds exactly the live ones.
-		// A worktree that stayed (dirty, unmerged, unreadable…) goes with the outcome as notes (#38, spec §5.4): the
-		// record is closed and no reconcile will ever mention it again, so this is the one place it is said.
-		try {
-			const outcomes = await lifecycle.closeAll();
-			const failed = outcomes.filter((outcome) => outcome.outcome === "close-failed");
-			if (failed.length > 0) warn(`herdr-tools: despachos que NO se cerraron en el shutdown — ciérralos a mano: ${failed.map(renderClose).join("; ")}`);
-			const kept = outcomes.filter((outcome): outcome is Extract<CloseOutcome, { outcome: "closed" }> & { notes: string[] } => outcome.outcome === "closed" && outcome.notes !== undefined);
-			if (kept.length > 0) warn(`herdr-tools: worktrees conservados al cerrar — ${kept.map((outcome) => `${outcome.name}: ${outcome.notes.join("; ")}`).join(" | ")}`);
-		} catch (err) {
-			warn(`herdr-tools: cierre de despachos en shutdown incompleto — ${withoutPrefix(err)}`);
-		}
-	});
 
 	pi.registerTool({
 		name: "herdr_status",
@@ -675,13 +468,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		parameters: StatusParams,
 		async execute(_id, params) {
 			const remote = params.machine !== undefined ? await machineReadClientFor({ env, machine: params.machine }) : undefined;
-			const text = await status(
-				remote?.client ?? client,
-				params,
-				// A remote tree keeps absolute paths (D15): the local $HOME must not abbreviate paths of another machine.
-				remote ? { home: undefined } : { home, watches: lifecycle.watches(), owned: owned.live(), launched: launches.live(), machines: listMachines },
-			);
-			await rearmFeed();
+			const text = await status(remote?.client ?? client, params, remote ? { home: undefined } : { home, owned: owned.live(), launched: launches.live(), machines: listMachines });
 			return {
 				content: [{ type: "text", text }],
 				details: { scope: params.scope ?? null, lines: params.lines ?? STATUS_DEFAULT_LINES, machine: remote?.machine.label ?? null },
@@ -704,31 +491,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		async execute(_id, params) {
 			const remote = params.machine !== undefined ? await machineReadClientFor({ env, machine: params.machine }) : undefined;
 			const text = await readAgentOutput(remote?.client ?? client, params);
-			await rearmFeed();
 			return { content: [{ type: "text", text }], details: { target: params.target, lines: params.lines ?? READ_DEFAULT_LINES, machine: remote?.machine.label ?? null } };
-		},
-	});
-
-	pi.registerTool({
-		name: "herdr_dispatch",
-		label: "Herdr Dispatch",
-		description:
-			"Lanza un agente pi en herdr con un encargo, en UNA llamada, sin bloquearte: abre tab (default), pane (split a la derecha del panel de esta sesión) o workspace nueva, arranca el agente y le envía el encargo. " +
-			"Encargo: `task` (texto) o `taskRef` (fichero de encargo reutilizable; `task` se añade entonces como «notas de esta vez»); sin ninguno, error. " +
-			"`name` opcional (por defecto slug de la task; colisión con un vivo → sufijo -2…-99; nombre explícito colisionado → error). " +
-			"Devuelve ids (agente, pane, task) y vuelve enseguida: el RESULTADO NO está en la respuesta — llega como mensaje que dispara tu turno: `settled (idle|done)` con su salida limpia, `blocked` (espera a un humano; nunca se cierra solo) o `gone` (su pane desapareció). " +
-			"Sin keepOpen, al asentar se cierra solo su tab/pane/workspace; con keepOpen:true queda abierto y se te notifica cada settle (ciérralo con herdr_close). " +
-			"Valida todo antes de crear nada; si el setup, agent.start o el prompt inicial fallan, deshace lo creado (el worktree incluido, sin forzar nada). " +
-			"El encargo termina con un trailer `[herdr] Orquestador: <tu nombre o pane>` que dice al hijo cómo preguntarte (herdr_ask) o informarte (herdr_send) sin bloquear a un humano — va con todo hijo pi que lleve esta extensión (con `extensions: true`, herencia nativa, no se le inyecta y no va). " +
-			"Cómo arranca el pi hijo se controla con skills, extensions, contextFiles, appendSystemPrompt y tier/model/thinking (con kind ≠ pi son error; sus defaults, en `/herdr`) y con worktree/setupCommand (valen con cualquier kind; worktree también tiene default en `/herdr`, setupCommand no). " +
-			"Con worktree:true el agente trabaja en un worktree git propio dentro de su workspace (rama hd/<name>), con su dependencia instalada por setupCommand (lockfile, \"none\" o literal) ANTES de arrancar; al asentar el worktree se elimina solo si está limpio y fusionado (si no, se conserva y el evento lo dice).",
-		promptSnippet: "despachar un agente pi en herdr con un encargo (el resultado llega como evento)",
-		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
-		parameters: DispatchParams,
-		async execute(_id, params) {
-			const result = await dispatch(client, params, { env, cwd, agentDir, selfExtension, registry, lifecycle, feed, git, setup, cleanup });
-			warnConfig(result.configWarnings);
-			return { content: [{ type: "text", text: result.text }], details: dispatchDetails(result) };
 		},
 	});
 
@@ -736,15 +499,14 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		name: "herdr_close",
 		label: "Herdr Close",
 		description:
-			"Cierra lo que esta sesión creó — agentes lanzados con herdr_dispatch (nombre o pane_id), paneles/tabs/workspaces de herdr_open y los panes propios conservados de herdr_run — por id o label, sin más. " +
-			"Cualquier otra cosa (abierta a mano, por otro pi, despacho de otra sesión) solo con force:true: sin force la respuesta NO la cierra y te dice qué hay vivo ahí (agentes o un shell sin agente). " +
+			"Cierra lo que esta sesión creó — agentes lanzados con herdr_launch (nombre o pane_id), paneles/tabs/workspaces de herdr_open y los panes propios conservados de herdr_run — por id o label, sin más. " +
+			"Cualquier otra cosa (abierta a mano, por otro pi, lanzamiento de otra sesión) solo con force:true: sin force la respuesta NO la cierra y te dice qué hay vivo ahí (agentes o un shell sin agente). " +
 			"Un agente blocked se puede cerrar así. Tu propio panel nunca se cierra. Idempotente, una línea por objetivo (cerrado / NO cerrado con el motivo / no existe con lo disponible).",
-		promptSnippet: "cerrar agentes despachados, paneles o tabs de esta sesión (o ajenos con force)",
+		promptSnippet: "cerrar agentes lanzados, paneles o tabs de esta sesión (o ajenos con force)",
 		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
 		parameters: CloseParams,
 		async execute(_id, params) {
-			const text = await closeTargets({ client, lifecycle, registry, owned, launches, env }, params);
-			await rearmFeed();
+			const text = await closeTargets({ client, owned, launches, env }, params);
 			return { content: [{ type: "text", text }], details: { targets: params.targets, force: params.force === true } };
 		},
 	});
@@ -761,7 +523,6 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		parameters: OpenParams,
 		async execute(_id, params) {
 			const result = await openPanel(client, params, { env, cwd, owned });
-			await rearmFeed();
 			return { content: [{ type: "text", text: result.text }], details: { workspaceId: result.workspaceId, tabId: result.tabId, paneId: result.paneId, topology: result.topology, label: result.label } };
 		},
 	});
@@ -781,7 +542,6 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		parameters: LayoutParams,
 		async execute(_id, params) {
 			const result = await layout(client, params, { env });
-			await rearmFeed();
 			return { content: [{ type: "text", text: result.text }], details: { action: result.action } };
 		},
 	});
@@ -793,14 +553,14 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Lanza un agente en herdr en UNA llamada y vuelve enseguida: no espera nada, no lo cierra luego, no persiste nada. " +
 			"Sin encargo (ni task ni taskRef) el agente arranca idle. Default: workspace nueva con label = nombre del agente (slug de la task; sin task, pi); también tab o pane (split a la derecha del tuyo). " +
 			"Devuelve sus ids (name, paneId, tabId, workspaceId, cwd) y `blocked`: true cuando herdr rechazó el encargo con agent_blocked — nada se envió y el agente se queda, esperando a un humano en su panel. Si un paso falla, se deshace lo creado y el error nombra el paso y el motivo de herdr. " +
+			"Cómo arranca el pi hijo se controla con skills, extensions, contextFiles, appendSystemPrompt y tier/model/thinking (con kind ≠ pi son error; tiers builtin solamente) y con worktree/setupCommand. " +
 			"Con worktree (por defecto si cwd está en un repo git): worktree:true crea el worktree, corre el setup (setupCommand, lockfile o \"none\") ANTES de arrancar y su cwd es el worktree; la topology se ignora. " +
 			"Lo lanzado queda en memoria de esta sesión: herdr_close lo cierra por nombre sin force y herdr_status lo marca (lanzado por esta sesión).",
 		promptSnippet: "lanzar un agente en herdr sin esperar (workspace propia, sin encargo si quieres)",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: LaunchParams,
 		async execute(_id, params) {
-			const result = await launch(client, params, { env, cwd, agentDir, selfExtension, launches, registry, git: { run: git } });
-			await rearmFeed();
+			const result = await launch(client, params, { env, cwd, agentDir, selfExtension, launches, git: { run: git } });
 			return { content: [{ type: "text", text: result.text }], details: { name: result.name, paneId: result.paneId, tabId: result.tabId, workspaceId: result.workspaceId, cwd: result.cwd, ...(result.branch ? { branch: result.branch } : {}), ...(result.setup ? { setup: result.setup } : {}), ...(result.note ? { note: result.note } : {}), blocked: result.blocked } };
 		},
 	});
@@ -813,14 +573,13 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Con keep:true no cierra: imprime KEPT y avisa de cada ronda (SETTLED, líneas, KEPT) — el siguiente turno con herdr_send, ciérralo con herdr_close; GONE termina el job. timeoutMinutes es el reloj del job: al agotarse, TIMEOUT <nombre> <panel> <tab> con sus líneas y lo lanzado cerrado (exit 4). Si el agente desaparece mientras el job espera: GONE, exit 3. Un monitor_stop mata el job y su hijo herdr (nada se fuga) pero deja la tab y el agente: los cierra herdr_close. " +
 			"Los items van en orden, uno cada vez e independientes: un item que falla se deshace solo (rollback de herdr_launch) y no detiene a los demás. Devuelve una entrada por item: { index, name, paneId, tabId, taskId } o { index, error }; el aviso de cada job llega como mensaje cuando asienta, no dentro de esta llamada (R-60e). El job corre sin notifyOn ni untilExit (#86): cada línea del protocolo es un evento (lotes de 2 s) y el aviso final lleva las últimas 15 líneas que la vigilancia vio — un asentamiento largo conserva en él el final de la respuesta y CLOSED (pi-monitor ≥ aa0f9d5). Cada línea del protocolo (SETTLED, TIMEOUT, …) llega como evento propio — el job espera 2,5 s tras imprimirla, pasado el lote de 2 s — y el aviso final lleva las últimas 15 líneas: con una respuesta larga, su comienzo está en el log del job (herdr_read), no en un aviso. " +
 			"Sin pi-monitor cargado no se lanza nada: cada entrada trae la línea de instalación y la receta (README). Requiere la extensión pi-monitor (pi install git:github.com/kcurtet/pi-monitor).",
-		promptSnippet: "delegar encargos de una vez a varios agentes y recibir su salida al asentar (lote, en orden)",
+		promptSnippet: "delegar encargos de una sola vez a varios agentes y recibir su salida al asentar (lote, en orden)",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: DelegateParams,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			// The seam (#60): pi-monitor's `monitor` tool, when this pi loaded it; the nested call goes through pi's own validation and hooks.
 			const seam = monitorSeam(ctx);
-			const result = await delegate({ client, args: params, env: { env, cwd, agentDir, selfExtension, launches, registry, git: { run: git } }, seam, opts: { herdrBin: env.HERDR_BIN_PATH } });
-			await rearmFeed();
+			const result = await delegate({ client, args: params, env: { env, cwd, agentDir, selfExtension, launches, git: { run: git } }, seam, opts: { herdrBin: env.HERDR_BIN_PATH } });
 			return { content: [{ type: "text", text: result.text }], details: { entries: result.entries } };
 		},
 	});
@@ -840,7 +599,6 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		parameters: RunParams,
 		async execute(_id, params) {
 			const result = await runCommand(client, params, { env, cwd, owned });
-			await rearmFeed();
 			return {
 				content: [{ type: "text", text: result.text }],
 				details: { paneId: result.paneId, own: result.own, closed: result.closed, timedOut: result.timedOut, waitedMs: result.waitedMs, matchedLine: result.matchedLine },
@@ -860,7 +618,6 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		parameters: KeysParams,
 		async execute(_id, params) {
 			const text = await sendKeys(client, params, { env });
-			await rearmFeed();
 			return { content: [{ type: "text", text }], details: { target: params.target, keys: params.keys } };
 		},
 	});
@@ -872,7 +629,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Deja un mensaje a otro agente de herdr, SIN esperar respuesta: el texto se teclea en su panel con la trama `[Mensaje de <tú> <tu pane>]` delante. " +
 			"`to` = nombre de agente o pane_id (w1:p2), tal como salen en herdr_status; si no existe, el error lista los agentes. " +
 			"El estado del receptor se verifica antes de teclear: idle|done → turno nuevo; working → steering (lo procesa al terminar la tool call en curso, dentro de ese mismo turno — verificado en vivo: sustituye la consigna que ese turno aún tenía pendiente). " +
-			"blocked o arrancando → `queued`: un job de pi-monitor (taskId en la respuesta) espera su primer working o su idle|done y teclea el mensaje entonces (steering, o turno nuevo); su aviso al asentar dirá `DELIVERED <r> <estado>`, `REJECTED agent_blocked <r>` (se puso blocked antes: nada tecleado, no se reencola — tú decides) o `GONE <r> <pane>`. " +
+			"blocked o arrancando → `queued`: un job de pi-monitor (taskId en la respuesta) espera su primer working o su idle|done y teclea el mensaje entonces (steering, o turno nuevo); su aviso al asentar dirá `DELIVERED <r> <estado>`, `REJECTED agent_blocked <r>` (se puso blocked antes: nada tecleado, no reencola — tú decides) o `GONE <r> <pane>`. " +
 			"`interrupt: true` SOLO actúa si el receptor está verificado working: un job deja el mensaje en su editor (sin enter) y envía `esc` (aborta la tool call en curso): el mensaje queda en el editor del receptor; 5 s de gracia, espera su settle y le envía `enter` solo con el receptor verificado idle|done → lo procesa como turno nuevo. A un receptor idle/done/blocked jamás se le envía esc. " +
 			"Su aviso al asentar dirá `INTERRUPTED <r> <estado>` o `INTERRUPT_FAILED <r> — <paso>` (si el mensaje sigue en su editor, lo dice: un `enter` con herdr_keys lo envía), o `DELIVERED <r> <estado>` si el receptor ya había asentado cuando arrancó el job (lo verifica de nuevo: con idle|done el mensaje va como turno nuevo, sin esc). " +
 			"Trade-off del enter: si un humano había dejado texto tecleado en el editor del receptor, se envía junto con el mensaje. " +
@@ -883,7 +640,6 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		parameters: SendParams,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			const result = await send(client, params, { env, seam: monitorSeam(ctx), herdrBin: env.HERDR_BIN_PATH });
-			await rearmFeed();
 			return { content: [{ type: "text", text: result.text }], details: { to: params.to, outcome: result.outcome, target: result.target, paneId: result.paneId, sent: result.sent, ...(result.taskId !== undefined ? { taskId: result.taskId } : {}) } };
 		},
 	});
@@ -903,7 +659,6 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		parameters: AskParams,
 		async execute(_id, params) {
 			const result = await ask(client, params, { env });
-			await rearmFeed();
 			return { content: [{ type: "text", text: result.text }], details: { to: params.to, outcome: result.outcome, target: result.target, paneId: result.paneId, state: result.state, answer: result.answer, ...(result.echoFound !== undefined ? { echoFound: result.echoFound } : {}) } };
 		},
 	});
@@ -923,102 +678,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			// #62: the subscription is a job; the notice (protocol line + the target's last clean lines) arrives as a message.
 			const result = await watchJob({ client, args: params, seam: monitorSeam(ctx), opts: { herdrBin: env.HERDR_BIN_PATH, env } });
-			await rearmFeed();
 			const { text, ...identity } = result;
 			return { content: [{ type: "text", text }], details: identity };
 		},
 	});
-
-	pi.registerTool({
-		name: "herdr_unwatch",
-		label: "Herdr Unwatch",
-		description:
-			"Deja de vigilar agentes de herdr (los que herdr_status marca como `(vigilado)`): resto del contrato v1 de herdr_watch; los jobs de herdr_watch (v2) se paran con `monitor_stop <taskId>`. Por nombre o pane_id, o TODOS si omites `targets`. " +
-			"Tras la llamada no te llega ningún aviso más de esos paneles. No cierra nada.",
-		promptSnippet: "dejar de vigilar agentes de herdr",
-		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-		parameters: UnwatchParams,
-		async execute(_id, params) {
-			const text = await unwatch(client, params, { lifecycle });
-			await rearmFeed();
-			return { content: [{ type: "text", text }], details: { targets: params.targets ?? null } };
-		},
-	});
-
-	// /herdr (spec §8): the dispatch defaults — see them, set one, reset one or all. Pure logic in config.ts.
-	const { path: configPath } = configPaths(agentDir);
-	const resourceNames = () => ({ skillNames: listSkillNames(piResources), extensionNames: listExtensionNames(piResources) });
-	pi.registerCommand("herdr", {
-		description: "Defaults de herdr_dispatch: ver la config efectiva, fijar una key (/herdr config <key> <valor>) o volver a builtin (/herdr config reset [key])",
-		getArgumentCompletions: (argumentPrefix) => configCompletions(argumentPrefix, resourceNames()),
-		handler: async (args, ctx: ExtensionCommandContext) => {
-			const notify = (message: string, type: "info" | "error"): void => ctx.ui.notify(message, type);
-			// A user command reports a failed write (§10) instead of throwing a raw EACCES out of the handler.
-			const persist = (contents: object): boolean => {
-				try {
-					saveConfig(configPath, contents);
-					return true;
-				} catch (err) {
-					notify(`herdr-tools: no se pudo escribir ${configPath} — ${err instanceof Error ? err.message : String(err)}`, "error");
-					return false;
-				}
-			};
-			const parts = args.trim().split(/\s+/).filter(Boolean);
-			if (parts.length === 0 || (parts.length === 1 && parts[0] === "config")) {
-				notify(formatConfigStatus(loadConfig({ agentDir })), "info");
-				return;
-			}
-			if (parts[0] !== "config") {
-				notify(`herdr-tools: subcomando desconocido "${parts[0]}" (config)`, "error");
-				return;
-			}
-			if (parts[1] === "reset") {
-				const key = parts[2];
-				if (key === undefined) {
-					// A total reset empties the file on purpose (spec: "reset sin argumentos → vuelve a builtin").
-					if (persist({})) notify("herdr-tools: config vaciada (todo builtin) — afecta al siguiente despacho", "info");
-					return;
-				}
-				const parsed = parseConfigKey(key);
-				if (!parsed) {
-					notify(`herdr-tools: key desconocida "${key}" (${allConfigKeys().join(", ")})`, "error");
-					return;
-				}
-				if (persist(withoutConfigKey(readRawConfig(configPath), parsed))) notify(`herdr-tools: ${key} vuelto a builtin — afecta al siguiente despacho`, "info");
-				return;
-			}
-			const key = parseConfigKey(parts[1] ?? "");
-			if (!key) {
-				notify(`herdr-tools: key desconocida "${parts[1]}" (${allConfigKeys().join(", ")})`, "error");
-				return;
-			}
-			const raw = parts.slice(2).join(" ");
-			if (!raw) {
-				const options = configValueOptions(key, resourceNames());
-				notify(`herdr-tools: falta el valor de ${key.key} — ${options.length > 0 ? options.join(" | ") : "texto libre"}`, "error");
-				return;
-			}
-			const value = parseConfigValue(key, raw);
-			if (!value.ok) {
-				notify(`herdr-tools: valor "${raw}" no válido para ${key.key} — ${value.why}`, "error");
-				return;
-			}
-			if (persist(withConfigValue(readRawConfig(configPath), key, value.value))) {
-				notify(`herdr-tools: ${key.key} = ${formatValue(value.value)} (config) — afecta al siguiente despacho`, "info");
-			}
-		},
-	});
-}
-
-/** What a notification carries besides its text: a dispatch's agent and state, or the watch it belongs to (#35). */
-function notificationDetails(n: LifecycleNotification): Record<string, unknown> {
-	if (n.kind === "dropped") return { agent: n.agent, kind: n.kind, count: n.count };
-	if ("watch" in n) {
-		return { watch: true, label: n.watch.label, agent: n.watch.agent ?? null, paneId: n.watch.paneId, kind: n.kind, ...(n.kind === "settled" ? { state: n.state, keep: n.watch.keep } : {}) };
-	}
-	return { agent: n.agent, kind: n.kind, ...(n.kind === "settled" ? { state: n.state, keepOpen: n.keepOpen } : {}) };
-}
-
-function dispatchDetails(r: DispatchResult): Record<string, unknown> {
-	return { agent: r.agent, taskId: r.taskId, paneId: r.paneId, tabId: r.tabId, workspaceId: r.workspaceId, keepOpen: r.keepOpen, initialBlocked: r.initialBlocked, ...(r.worktree ? { worktree: r.worktree } : {}), ...(r.setupNote ? { setupNote: r.setupNote } : {}) };
 }

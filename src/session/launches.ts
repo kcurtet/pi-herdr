@@ -5,11 +5,15 @@
  * it by name without `force` and `herdr_status` can hint who launched it. After a
  * resume the agent is still visible in herdr, but no longer "ours".
  *
- * Sibling of the owned registry (lifecycle/owned.ts): these records carry an agent
- * without a lifecycle — nobody follows their status.
+ * Sibling of the owned registry (owned.ts): these records carry an agent without a
+ * lifecycle — nobody follows their status. The session's two registries (#65): memory only.
  */
 import type { Topology } from "../herdr-types.ts";
-import { targetFor } from "./registry.ts";
+
+/** What gets closed by topology: the tab, the pane or the workspace — the one place (launch and its registry, #65). */
+export function targetFor(topology: Topology, ids: { paneId: string; tabId: string; workspaceId: string }): string {
+	return topology === "tab" ? ids.tabId : topology === "pane" ? ids.paneId : ids.workspaceId;
+}
 
 export interface LaunchRecord {
 	/** The agent's name in herdr. */

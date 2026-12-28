@@ -1,5 +1,5 @@
 /**
- * Agent names for a dispatch (spec §4.2): explicit (validated) or a slug of the
+ * Agent names for a launch (spec §4.2): explicit (validated) or a slug of the
  * task with anti-collision suffixes. herdr's rule: `^[a-z][a-z0-9_-]{0,31}$`,
  * unique among live agents.
  */
@@ -61,14 +61,14 @@ export interface NameInput {
 	task: string;
 	/** Explicit name, when the caller passed one. */
 	explicit?: string;
-	/** Live agent names (herdr) + live dispatch names (this session). */
+	/** Live agent names (herdr) + the names of this session's live launches. */
 	taken: Set<string>;
 	/** Fallback when the task yields no slug: `task-<id>`. */
 	taskId: string;
 }
 
 /** herdr's rule, checked before anything is created. Returns the name for chaining. */
-export function assertValidName(name: string, what = `herdr_dispatch name "${name}"`): string {
+export function assertValidName(name: string, what = `herdr_launch name "${name}"`): string {
 	if (!AGENT_NAME_RE.test(name)) {
 		throw HerdrToolsError.validation(
 			what,
@@ -87,17 +87,17 @@ export function resolveAgentName(input: NameInput): string {
 	if (input.explicit !== undefined) {
 		const name = assertValidName(input.explicit);
 		if (input.taken.has(name)) {
-			throw HerdrToolsError.validation(`herdr_dispatch name "${name}"`, `ya existe un agente vivo con ese nombre; prueba "${withSuffix(name, "-2")}"`);
+			throw HerdrToolsError.validation(`herdr_launch name "${name}"`, `ya existe un agente vivo con ese nombre; prueba "${withSuffix(name, "-2")}"`);
 		}
 		return name;
 	}
 	const base = slugify(input.task) || `task-${input.taskId}`;
-	return freeName(base, input.taken, `herdr_dispatch name "${base}"`);
+	return freeName(base, input.taken, `herdr_launch name "${base}"`);
 }
 
 /**
  * The first free name among `base` and `-2`..`-99`; the error names `what` and asks for an explicit name.
- * Shared by dispatch and launch (#56): both suffix the same way against the live names.
+ * Shared by the launch's two namings (#56): the agent's name and the worktree's (branch, directory) suffix the same way against the live names.
  */
 export function freeName(base: string, taken: Set<string>, what: string): string {
 	for (const candidate of [base, ...suffixCandidates(base)]) {

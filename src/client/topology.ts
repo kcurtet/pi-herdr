@@ -8,14 +8,14 @@ import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
 import { isRecord, peek, type Topology } from "../herdr-types.ts";
 import type { Transport } from "../transport/socket.ts";
 
-/** What a dispatch created, by topology: what gets closed is `targetId`. */
+/** What a launch or an open created, by topology: what gets closed is `targetId`. */
 export interface TopologyTarget {
 	topology: Topology;
 	/** tab_id | pane_id | workspace_id, by topology. */
 	targetId: string;
 }
 
-/** The three ids a creation answers with; what the dispatch record keeps. */
+/** The three ids a creation answers with; the launch's own record (the session's registry) keeps them. */
 export interface CreatedTopology {
 	paneId: string;
 	tabId: string;
@@ -128,7 +128,7 @@ export async function createWorkspace(transport: Transport, opts: CreateWorkspac
 
 /**
  * tab → in THIS session's workspace; pane → split of THIS session's pane; workspace → a new one
- * labelled with the agent's name. What `herdr_dispatch` and `herdr_launch` (#56) create without a worktree.
+ * labelled with the agent's name. What `herdr_launch` (#56) creates without a worktree.
  */
 export async function createTopology(
 	client: Pick<HerdrClient, "splitPane" | "createTab" | "createWorkspace">,
@@ -140,7 +140,7 @@ export async function createTopology(
 	return client.createTab({ cwd: plan.cwd, label: opts.name, workspaceId: opts.env.HERDR_WORKSPACE_ID ?? "" });
 }
 
-/** The client's three closes behind one name (a dispatch record is a `TopologyTarget`). */
+/** The client's three closes behind one `TopologyTarget`. */
 export async function closeTopology(
 	client: { closeTab(id: string): Promise<void>; closePane(id: string): Promise<void>; closeWorkspace(id: string): Promise<void> },
 	target: TopologyTarget,

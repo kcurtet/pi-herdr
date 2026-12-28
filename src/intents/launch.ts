@@ -4,7 +4,7 @@
  * remembers it in memory only, so `herdr_close` can close it by name without `force`
  * and `herdr_status` can hint who launched it.
  *
- * The steps are those of the v1 dispatch (intents/dispatch.ts), without its lifecycle:
+ * The steps are those of a launch, without a lifecycle (#65: the v1 dispatch is gone):
  * validate → detect the repo (R-59b, before anything is created) → snapshot → name → create
  * the worktree (when `cwd` is in a git repo, the default) or the topology → run the setup in
  * the worktree's pane, before the agent (#59, spec D7) → start the agent → wait until it is
@@ -17,16 +17,13 @@
 import { AGENT_BLOCKED, AGENT_READY_WAIT_MS, type HerdrClient } from "../client/herdr.ts";
 import { type CreatedTopology, MalformedCreateError, closeTopology, createTopology } from "../client/topology.ts";
 import { hasWorktree } from "../client/worktree.ts";
-import { isTopology, mergeInput, TOPOLOGIES } from "../config.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, SessionSnapshot, Topology } from "../herdr-types.ts";
 import { buildPiArgs } from "../piargs.ts";
 import { effectiveTiers } from "../tiers.ts";
-import type { LaunchRecord, LaunchRegistry } from "../lifecycle/launches.ts";
-import { OwnedRegistry } from "../lifecycle/owned.ts";
+import { type LaunchRecord, LaunchRegistry, targetFor } from "../session/launches.ts";
+import { OwnedRegistry } from "../session/owned.ts";
 import { PANE_READY_RETRY_MS, PANE_READY_WAIT_MS, PROMPT_RETRY_MS, PROMPT_WAIT_MS, READY_POLL_MS, promptWhenReady, startWhenPaneReady, waitInteractive } from "./agent-start.ts";
-import { type DispatchRegistry, targetFor } from "../lifecycle/registry.ts";
-import { DEFAULT_KIND, assertNoPiFlags, parseKind } from "./dispatch.ts";
 import { formatDuration } from "./format.ts";
 import { launchTrailer, orchestratorIdentity } from "./identity.ts";
 import { assertValidName, freeName, slugify, suffixCandidates, withSuffix } from "./names.ts";
@@ -83,8 +80,6 @@ export interface LaunchEnv {
 	/** The orchestrator's cwd (default for the agent). */
 	cwd: string;
 	launches: LaunchRegistry;
-	/** The session's dispatches: while both tools coexist, a name one of them has in flight is taken too. */
-	registry: Pick<DispatchRegistry, "liveNames">;
 	/** pi's agent dir of this session (`getAgentDir()`): the skills/extensions a list names. */
 	agentDir: string;
 	/** This extension's entry file as it was loaded: injected into the child so it gets the herdr tools. */
@@ -168,11 +163,11 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan 
 	}
 	const cwd = (args.cwd ?? "").trim() || env.cwd;
 	assertDirectory(cwd, tool);
-	const merged = mergeInput(args, {});
+	// The builtin defaults (#65: no config file) — `false` for the three switches.
 	const piArgs =
 		kind === DEFAULT_KIND
 			? buildPiArgs(
-					{ skills: merged.skills, extensions: merged.extensions, contextFiles: merged.contextFiles, appendSystemPrompt: args.appendSystemPrompt, tier: args.tier, model: args.model, thinking: args.thinking, tiers: effectiveTiers() },
+					{ skills: args.skills ?? false, extensions: args.extensions ?? false, contextFiles: args.contextFiles ?? false, appendSystemPrompt: args.appendSystemPrompt, tier: args.tier, model: args.model, thinking: args.thinking, tiers: effectiveTiers() },
 					{ agentDir: env.agentDir, home: env.env.HOME, cwd: env.cwd, selfExtension: env.selfExtension, tool },
 				).args
 			: [];
@@ -183,23 +178,48 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan 
 	return { task, name, cwd, topology, topologyGiven, kind, piArgs, carriesSelf, worktree: args.worktree, setupCommand: args.setupCommand };
 }
 
-/** The three of v1 (config.ts `TOPOLOGIES`), named like every other refused value. */
+/** The three topologies, named like every other refused value. */
 function parseTopology(value: string, tool: string): Topology {
 	const t = value.trim();
-	if (!isTopology(t)) throw HerdrToolsError.validation(`${tool} topology "${t}"`, `debe ser uno de ${TOPOLOGIES.join("|")}`);
-	return t;
+	if (!TOPOLOGIES.includes(t as Topology)) throw HerdrToolsError.validation(`${tool} topology "${t}"`, `debe ser uno de ${TOPOLOGIES.join("|")}`);
+	return t as Topology;
+}
+
+/** Where a launch lives: a tab, a pane or a workspace. */
+const TOPOLOGIES = ["tab", "pane", "workspace"] as const;
+
+/** The default kind of an agent: pi, the only one whose CLI flags the shared params carry. */
+const DEFAULT_KIND = "pi";
+
+/** Params that become flags of the pi CLI (spec §4.2, built in #39): refused with kind ≠ pi. */
+const PI_FLAG_KEYS = ["skills", "extensions", "contextFiles", "appendSystemPrompt", "tier", "model", "thinking"] as const;
+
+function parseKind(value: unknown, what: string): string {
+	if (value === undefined || value === "") return DEFAULT_KIND;
+	if (typeof value !== "string") throw HerdrToolsError.validation(`${what} kind`, `debe ser un nombre de agente (recibido ${JSON.stringify(value)})`);
+	return value.trim() || DEFAULT_KIND;
+}
+
+function assertNoPiFlags(args: Partial<Record<(typeof PI_FLAG_KEYS)[number], unknown>>, kind: string, what: string): void {
+	const present = PI_FLAG_KEYS.filter((key) => args[key] !== undefined);
+	if (present.length === 0) return;
+	if (kind !== DEFAULT_KIND) {
+		throw HerdrToolsError.validation(
+			`${what} ${present.join("/")}`,
+			`solo aplican a kind "pi" (pedido: "${kind}"): son flags de la CLI de pi. Quita esos params o usa kind pi`,
+		);
+	}
 }
 
 function hasTask(args: LaunchArgs): boolean {
 	return (args.task?.trim() ?? "") !== "" || (args.taskRef?.trim() ?? "") !== "";
 }
 
-/** The live names a new agent must not take: herdr's agents, what this session launched, and what its dispatches reserved. */
+/** The live names a new agent must not take: herdr's agents and what this session launched. */
 function liveNames(agents: AgentInfo[], env: LaunchEnv): Set<string> {
 	const taken = new Set<string>();
 	for (const a of agents) if (a.name) taken.add(a.name);
 	for (const r of env.launches.live()) taken.add(r.name);
-	for (const n of env.registry.liveNames()) taken.add(n);
 	return taken;
 }
 

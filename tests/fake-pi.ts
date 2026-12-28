@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { vi } from "vitest";
 
-/** A shared structural stand-in for the pi API surface this extension uses (the index and machine tests); tests/watch.test.ts keeps its own fake on purpose. */
+/** A shared structural stand-in for the pi API surface this extension uses (the index, watch-job-tool and machine tests). */
 export interface Registered {
 	name: string;
 	label: string;
@@ -48,15 +48,11 @@ export function fakePi(branch: unknown[] = []) {
 		pi: pi as unknown as ExtensionAPI,
 		tools,
 		commands,
+		/** The handlers registered through `pi.on`, by event: a stateless extension registers none (#65). */
+		handlers,
 		sent,
 		sendMessage,
 		entries,
 		appendEntry,
-		/** Without a payload a shutdown is a `quit` (what pi emits on exit); the other reasons pass theirs. */
-		async emit(event: "session_start" | "session_shutdown", payload: Record<string, unknown> = event === "session_shutdown" ? { reason: "quit" } : {}): Promise<void> {
-			const h = handlers.get(event);
-			if (!h) throw new Error(`${event} handler not registered`);
-			await h({ type: event, ...payload }, { sessionManager: { getBranch: () => entries } });
-		},
 	};
 }

@@ -653,6 +653,10 @@ Clean rename, no aliases — a prompt using an old name gets "unknown tool".
 
 The instructions that orchestrate with these tools (a global `AGENTS.md`, project memory notes) must be updated by hand: they live outside this repo — see [`docs/migration-agents-md.md`](docs/migration-agents-md.md) for the proposed edit.
 
+### From 1.x (2.0)
+
+The v1 state layer is gone (#65): `herdr_dispatch`, `herdr_unwatch`, the dispatch registry in the session, the event feed, the lifecycle and the `/herdr` command — waiting for an agent is `herdr_watch` / `herdr_delegate` (a pi-monitor job). **`<agentDir>/extensions-config/herdr-tools.json` can be deleted**: nothing reads it any more (the tiers are the builtin three, in code). The CHANGELOG's `[2.0.0]` lists every removal; the rest of this README is brought up to date by #67.
+
 ## Tracker
 
 Specs, tickets and residuals live in [GitHub Issues](https://github.com/kcurtet/pi-herdr/issues); the spec of this extension is [#32](https://github.com/kcurtet/pi-herdr/issues/32). Changes per version: [CHANGELOG.md](CHANGELOG.md).

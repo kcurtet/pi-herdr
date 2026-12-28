@@ -8,14 +8,14 @@
  *
  * Source of truth is the snapshot (one read); each listed agent is then read
  * through `agent.read` when `lines > 0` (at most STATUS_MAX_AGENT_READS).
- * "Recent events" in this ticket = the agent's last lines; the event
- * subscription that will feed a real event log arrives with `src/state/` (#34).
+ * "Recent events" in this ticket = the agent's last lines; waiting for an agent is a job
+ * (herdr_watch, #62), never a subscription of this extension (#65).
  */
 import { readWithWorkingFallback, type HerdrReadClient } from "../client/herdr.ts";
 import { HerdrToolsError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
 import { machinesLine, type MachineLister } from "../machine.ts";
 import type { AgentInfo, PaneInfo, SessionSnapshot } from "../herdr-types.ts";
-import { agentDetailLines, agentLine, barePaneLine, parseLines, tabLine, watchedMark, workspaceLine, WORKING_MARKER } from "./format.ts";
+import { agentDetailLines, agentLine, barePaneLine, parseLines, tabLine, workspaceLine, WORKING_MARKER } from "./format.ts";
 import { lastCleanLines, rawWindowFor } from "../readclean.ts";
 
 export const STATUS_DEFAULT_LINES = 15;
@@ -29,8 +29,6 @@ export interface StatusArgs {
 export interface StatusEnv {
 	/** `$HOME`, to shorten cwd paths. */
 	home?: string;
-	/** The session's watches (#35): those agents are marked `(vigilado[, keep])`. */
-	watches?: readonly { paneId: string; keep: boolean }[];
 	/** Panes this session opened without an agent (#37): marked `(abierto por esta sesión)` / `(run de esta sesión)`. */
 	owned?: readonly { paneId: string; kind: "opening" | "run" }[];
 	/** Agents this session launched (#56): marked `(lanzado por esta sesión)`. */
@@ -165,9 +163,8 @@ function renderPane(
 		const head = `${pad}${barePaneLine(pane, env.home)}${own ? (own.kind === "run" ? " (run de esta sesión)" : " (abierto por esta sesión)") : ""}`;
 		return detail ? [head, `${pad}  ${locationLine(snapshot, pane)} · focused: ${pane.focused ? "sí" : "no"}`] : [head];
 	}
-	const watch = env.watches?.find((w) => w.paneId === pane.pane_id);
 	const launched = env.launched?.some((l) => l.paneId === pane.pane_id);
-	const mark = watch ? watchedMark(watch) : launched ? "(lanzado por esta sesión)" : undefined;
+	const mark = launched ? "(lanzado por esta sesión)" : undefined;
 	const out = [`${pad}${agentLine(agent, env.home, mark)}`, ...(detail ? agentDetailLines(agent, locationLine(snapshot, pane), env.home).map((l) => `${pad}${l}`) : [])];
 	if (lines === 0) return out;
 	const read = reads.get(pane.pane_id);

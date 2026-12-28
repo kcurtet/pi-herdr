@@ -19,7 +19,7 @@
  *
  * Además windowing: `rawWindowFor` (cuántas líneas crudas pedir para que queden N
  * limpias) y `lastCleanLines` (las últimas N líneas limpias, dedentadas) — lo que
- * consumen herdr_read, herdr_status y la salida de un settle (#34).
+ * consumen herdr_read, herdr_status, herdr_ask, herdr_run y la salida de un settle.
  *
  * Deliberadamente NO se toca el borde derecho `│` de las líneas de contenido
  * ni las tablas de caja (`├──┤`): distinguir borde de tabla real es frágil.

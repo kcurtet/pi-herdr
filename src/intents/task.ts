@@ -1,5 +1,5 @@
 /**
- * The task handed to a dispatched agent (spec §4.2): `task` (pasted text) and/or
+ * The task handed to a launched agent — `herdr_launch`, `herdr_delegate` (spec §4.2): `task` (pasted text) and/or
  * `taskRef` (path to a reusable task file — e.g. docs/TASK-TEMPLATE.md filled
  * in). The file comes first; `task`, if present, is appended as "notas de esta
  * vez". Validated BEFORE any side effect: no herdr call happens until the task
@@ -26,7 +26,7 @@ export interface TaskEnv {
 	home?: string;
 }
 
-export function effectiveTask(input: TaskInput, env: TaskEnv, what = "herdr_dispatch"): string {
+export function effectiveTask(input: TaskInput, env: TaskEnv, what = "herdr_launch"): string {
 	const cwd = env.cwd;
 	const notes = input.task?.trim();
 	const ref = input.taskRef?.trim();
@@ -48,7 +48,7 @@ export function effectiveTask(input: TaskInput, env: TaskEnv, what = "herdr_disp
 	return notes ? `${base}${NOTES_HEADER}${notes}` : base;
 }
 
-/** Longest dispatch title (spec §6.1): the first non-empty line of the task, cut here. */
+/** Longest launch title (spec §6.1): the first non-empty line of the task, cut here. */
 const TITLE_MAX_CHARS = 80;
 
 export function taskTitle(task: string): string {
@@ -56,7 +56,7 @@ export function taskTitle(task: string): string {
 }
 
 /** The agent's working directory must exist before anything is created in it. `what` labels the error (the tool that asked). */
-export function assertDirectory(cwd: string, what = "herdr_dispatch"): void {
+export function assertDirectory(cwd: string, what = "herdr_launch"): void {
 	let ok = false;
 	try {
 		ok = statSync(cwd).isDirectory();

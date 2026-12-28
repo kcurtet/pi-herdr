@@ -1,7 +1,7 @@
 /**
  * Shared rendering helpers for the intents: everything the model reads is built
  * here (tree lines, agent descriptions). The clean last-lines window lives in
- * `readclean.ts` (`lastCleanLines`), shared with the settle output of #34.
+ * `readclean.ts` (`lastCleanLines`), shared with `herdr_run`'s and the settle job's output.
  */
 import { HerdrToolsError } from "../errors.ts";
 import { isReadSource, READ_SOURCES, type AgentInfo, type PaneInfo, type ReadSource, type SessionSnapshot } from "../herdr-types.ts";
@@ -42,16 +42,11 @@ export function tilde(path: string | null | undefined, home: string | undefined)
 }
 
 /** `● name kind pane state cwd "title"` (spec §4); an unnamed agent is addressed by
- * its pane_id, so the pane is not repeated. `mark` is appended at the end (herdr_status: `(vigilado)`). */
+ * its pane_id, so the pane is not repeated. `mark` is appended at the end (herdr_status: `(lanzado por esta sesión)`). */
 export function agentLine(agent: AgentInfo, home: string | undefined, mark?: string): string {
 	const title = agent.title ? ` "${agent.title}"` : "";
 	const where = agent.name ? `${agent.name} ${agent.agent ?? "?"} ${agent.pane_id}` : `${agent.pane_id} ${agent.agent ?? "?"}`;
 	return `● ${where} ${agent.agent_status} ${tilde(agent.cwd, home)}${title}${mark ? ` ${mark}` : ""}`;
-}
-
-/** herdr_status suffix for a watched pane (#35): `(vigilado)` or `(vigilado, keep)`. */
-export function watchedMark(watch: { keep: boolean }): string {
-	return watch.keep ? "(vigilado, keep)" : "(vigilado)";
 }
 
 /** `○ pane (sin agente) cwd`. */

@@ -1,14 +1,16 @@
 /**
  * How the extension runs git (spec §5.4, #38): from THIS process, never in a
- * pane — `status --porcelain` of the checkout, `branch --merged HEAD` and
- * `branch -d` in the repository. One runner, injectable, so the cleanup is
- * testable with real temporary repositories and with a git that refuses.
- * No shell: `execFile` with an argument vector.
+ * pane — the reads of a worktree launch (`rev-parse`, `symbolic-ref`,
+ * `show-ref`; intents/worktree.ts) and `branch -d` in the undo of a failed
+ * launch. The settle job judges the checkout itself, in its own shell
+ * (`status --porcelain`; jobs/settle.ts). One runner, injectable, so the
+ * helpers are testable with real temporary repositories and with a git that
+ * refuses. No shell: `execFile` with an argument vector.
  */
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 
-import type { GitResult } from "../intents/worktree.ts";
+import type { GitResult } from "./intents/worktree.ts";
 
 /** One git call's outcome: exit code and both streams (declared once, in `intents/worktree.ts`). */
 export type { GitResult };

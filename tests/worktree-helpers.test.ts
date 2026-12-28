@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { HerdrToolsError } from "../src/errors.ts";
 import { formatDuration } from "../src/intents/format.ts";
 import { type Git, branchExists, conventionWorktreePathFor, defaultBranch, deleteBranch, findRepoRoot, isConventionWorktreePath, launchSetup, lastSetupOutcome, SENTINEL_FAIL, SENTINEL_FAIL_RE, SETUP_OUTPUT_TAIL_CHARS, setupOutputTail, worktreesHome } from "../src/intents/worktree.ts";
-import { gitRunner } from "../src/lifecycle/git.ts";
+import { gitRunner } from "../src/git.ts";
 
 /** The real git behind the interface the launch uses. */
 const realGit: Git = { run: (args, opts) => gitRunner(args, opts) };
