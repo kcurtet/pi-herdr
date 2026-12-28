@@ -51,7 +51,16 @@ export class LaunchRegistry {
 
 	/** #69: the live record named `target` whose creation answered malformed without its id — it may exist in herdr under its name. */
 	unlocated(target: string): LaunchRecord | undefined {
-		return this.live().find((r) => r.name === target && r.targetId === "" && r.note !== undefined);
+		return this.live().find((r) => r.name === target && this.isUnlocated(r));
+	}
+
+	/** #69 (m2): every unlocated live record of that topology — the candidates a close by id may end (`herdr_close` says which). */
+	unlocatedOf(topology: Topology): LaunchRecord[] {
+		return this.live().filter((r) => r.topology === topology && this.isUnlocated(r));
+	}
+
+	private isUnlocated(r: LaunchRecord): boolean {
+		return r.targetId === "" && r.note !== undefined;
 	}
 
 	/**
