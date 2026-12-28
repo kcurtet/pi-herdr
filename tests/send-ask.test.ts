@@ -1,7 +1,7 @@
 /**
- * #40 — mensajería entre dos pi con la extensión usando herdr como bus (spec §7), identidad y
- * trailer del encargo (§5.5). Contra el fake herdr, por intención (`send`, `ask`) y por ciclo de
- * vida (la cola por receptor y la gracia del interrupt viven en el lifecycle).
+ * #40 — messaging between two pi through the extension with herdr as the bus (spec §7), identity and
+ * the task's trailer (§5.5). Against the fake herdr, by intent (`send`, `ask`); the queue and the
+ * interrupt are pi-monitor jobs since #63 (their shells, in tests/mailbox-job.test.ts).
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -12,7 +12,7 @@ import { HerdrMethodError, HerdrToolsError } from "../src/errors.ts";
 import { ask, ASK_LINES, ASK_TIMEOUT_MAX_MS, ASK_TIMEOUT_MS } from "../src/intents/ask.ts";
 import { dispatch } from "../src/intents/dispatch.ts";
 import { identityAddress, identityLabel, messageFrame, orchestratorIdentity, questionFrame, taskTrailer } from "../src/intents/identity.ts";
-import { send } from "../src/intents/send.ts";
+import { send, type SendEnv } from "../src/intents/send.ts";
 import { createLifecycle, type DispatchLifecycle, type LifecycleNotification } from "../src/lifecycle/lifecycle.ts";
 import { DispatchRegistry } from "../src/lifecycle/registry.ts";
 import { gitRunner } from "../src/lifecycle/git.ts";
@@ -34,6 +34,30 @@ afterEach(async () => {
 
 /** This pi lives in `w1:p1` = `alpha` of the sample snapshot. */
 const IN_HERDR = { HERDR_ENV: "1", HERDR_SOCKET_PATH: "x", HERDR_PANE_ID: "w1:p1", HERDR_WORKSPACE_ID: "w1" };
+
+/** A receiver still launching (`launch_pending`, not `interactive_ready`): `agent.prompt` would answer `agent_not_ready`, typing nothing. */
+function launching(snapshot: SessionSnapshot, paneId: string): SessionSnapshot {
+	const patch = <T extends { pane_id: string; launch_pending?: boolean; interactive_ready?: boolean }>(a: T): T => (a.pane_id === paneId ? { ...a, launch_pending: true, interactive_ready: false } : a);
+	return { ...snapshot, agents: snapshot.agents.map(patch) };
+}
+
+/** A pi without pi-monitor: the immediate forms work, the job forms answer with the recipe. */
+const NO_MONITOR: SendEnv["seam"] = { hasMonitor: false, startJob: async () => ({ isError: true, text: "" }) };
+
+/** A pi with pi-monitor: every job starts (`mon-7`), and what it was asked to run is kept. */
+function monitorRig(): { seam: SendEnv["seam"]; jobs: { description: string; command: string }[] } {
+	const jobs: { description: string; command: string }[] = [];
+	return {
+		jobs,
+		seam: {
+			hasMonitor: true,
+			async startJob(args) {
+				jobs.push(args);
+				return { isError: false, taskId: "mon-7", text: "" };
+			},
+		},
+	};
+}
 
 interface Rig {
 	client: HerdrClient;
@@ -165,353 +189,116 @@ describe("herdr_send", () => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);
-		const out = await send(r.client, { to: "beta", text: "para cuando" }, { env: r.env, lifecycle: r.lifecycle });
+		const out = await send(r.client, { to: "beta", text: "para cuando" }, { env: r.env, seam: NO_MONITOR });
 		expect(prompts(server)).toEqual([{ target: "beta", text: "[Mensaje de alpha w1:p1] para cuando", wait: undefined }]);
-		expect(out.text).toBe(
-			"Enviado a beta (w2:p1, idle): entregado — lo procesa como turno nuevo. ⚠ beta no está vigilado por esta sesión: no recibirás eventos de él (herdr_watch para recibir su settled/blocked).",
-		);
+		expect(out.text).toBe("Enviado a beta (w2:p1, idle): entregado — lo procesa como turno nuevo.");
 		expect(out).toMatchObject({ outcome: "delivered", target: "beta", paneId: "w2:p1" });
 	});
 });
 
-describe("herdr_send: cola por receptor", () => {
-	it("receptor blocked → nada se teclea, respuesta `queued`; al pasar a working (push de pane.agent_status_changed) la cola se entrega con agent.prompt y se avisa", async () => {
+describe("herdr_send: mailbox as jobs (#63)", () => {
+	it("blocked → nothing typed, `queued` with the job id; the job is the queued send shell for that pane with the framed text", async () => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);
-		await r.lifecycle.watchAll([{ watch: { paneId: "w2:p1", agent: "beta", label: "beta", keep: true }, initial: "idle" }]);
-		await r.settled(); // the watch is subscribed (its status subscription) before the pane changes
 		server.setStatus("w2:p1", "blocked");
-		const out = await send(r.client, { to: "beta", text: "cuando puedas" }, { env: r.env, lifecycle: r.lifecycle });
-		expect(out.text).toBe("Enviado a beta (w2:p1, blocked): en cola — está blocked (espera aprobación o input de un humano); se entrega en cuanto pase a idle|working|done.");
-		expect(out.outcome).toBe("queued");
+		const m = monitorRig();
+		const out = await send(r.client, { to: "beta", text: "cuando puedas" }, { env: r.env, seam: m.seam });
 		expect(prompts(server)).toEqual([]);
-		await r.settled();
-		const before = prompts(server).length;
-		server.setStatus("w2:p1", "working");
-		await r.settled();
-		await waitUntil(() => prompts(server).length > before);
-		expect(prompts(server).at(-1)).toEqual({ target: "beta", text: "[Mensaje de alpha w1:p1] cuando puedas", wait: undefined });
-		expect(r.notices).toContain("herdr-tools: [beta] mensaje en cola entregado (esperaba: blocked)");
-	});
-
-	it("receptor que aún arranca (launch_pending) → `queued`; un receptor sin vigía: la respuesta avisa de que no llegará evento y que la cola se vacía en la próxima llamada que lo encuentre libre", async () => {
-		const server = await startFakeHerdr({ snapshot: launching("w2:p1") });
-		fake = server;
-		const r = rig(server);
-		const out = await send(r.client, { to: "beta", text: "hola" }, { env: r.env, lifecycle: r.lifecycle });
-		expect(out.outcome).toBe("queued");
+		expect(out).toMatchObject({ outcome: "queued", taskId: "mon-7", target: "beta", paneId: "w2:p1" });
 		expect(out.text).toBe(
-			"Enviado a beta (w2:p1, idle): en cola — está arrancando (aún no acepta prompts); se entrega en cuanto pase a idle|working|done. ⚠ beta no está vigilado por esta sesión: no recibirás evento; la cola se entrega en la próxima llamada a herdr_send/herdr_ask que lo encuentre libre (herdr_watch para que se entregue en el acto)",
+			"Enviado a beta (w2:p1, blocked): en cola — está blocked (espera aprobación o input de un humano); el job mon-7 lo entrega en cuanto pase a working (steering) o idle|done (turno nuevo); su aviso dirá DELIVERED, REJECTED agent_blocked (se puso blocked antes: nada tecleado, no se reencola) o GONE.",
+		);
+		expect(m.jobs).toHaveLength(1);
+		expect(m.jobs[0].description).toBe("herdr_send → beta (w2:p1)");
+		expect(m.jobs[0].command).toContain('agent wait "$pane" --until working --until idle --until done');
+		expect(m.jobs[0].command).toContain("text='[Mensaje de alpha w1:p1] cuando puedas'");
+		expect(m.jobs[0].command).toContain('agent prompt "$pane" "$text"');
+	});
+
+	it("blocked without pi-monitor → `not-queued`: nothing typed, the install line and the recipe", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		const r = rig(server);
+		server.setStatus("w2:p1", "blocked");
+		const out = await send(r.client, { to: "beta", text: "cuando puedas" }, { env: r.env, seam: NO_MONITOR });
+		expect(prompts(server)).toEqual([]);
+		expect(out).toMatchObject({ outcome: "not-queued" });
+		expect(out).not.toHaveProperty("taskId");
+		expect(out.text).toBe(
+			"Enviado a beta (w2:p1, blocked): NO en cola — está blocked (espera aprobación o input de un humano). pi-monitor no está cargado en este pi (no hay tool `monitor`). Instálalo con `pi install git:github.com/kcurtet/pi-monitor` y reinicia pi (o /reload), y vuelve a llamar a herdr_send. Receta sin pi-monitor (README, herdr_send): herdr agent wait w2:p1 --until working --until idle --until done && herdr agent prompt w2:p1 <texto>.",
 		);
 	});
 
-	it("un pane con mensajes en cola que desaparece → se descartan y se notifica", async () => {
-		const server = await startFakeHerdr();
+	it("still launching (launch_pending) → as blocked: nothing typed, `queued` with the job id and the queued send shell", async () => {
+		const server = await startFakeHerdr({ snapshot: launching(sampleSnapshot(), "w2:p1") });
 		fake = server;
 		const r = rig(server);
-		server.setStatus("w2:p1", "blocked");
-		await send(r.client, { to: "beta", text: "uno" }, { env: r.env, lifecycle: r.lifecycle });
-		await send(r.client, { to: "beta", text: "dos" }, { env: r.env, lifecycle: r.lifecycle });
-		// Still blocked: not one refused prompt (each one is an error line in herdr's server log).
+		const m = monitorRig();
+		const out = await send(r.client, { to: "beta", text: "ahora no" }, { env: r.env, seam: m.seam });
 		expect(prompts(server)).toEqual([]);
-		await r.settled();
-		server.removePane("w2:p1");
-		await r.settled();
-		expect(r.notes.map((n) => n.kind)).toEqual(["dropped"]);
-		expect(r.notes[0]?.content).toBe("[beta] gone — 2 mensajes en cola sin entregar: descartados (pane cerrado).");
+		expect(out).toMatchObject({ outcome: "queued", taskId: "mon-7", target: "beta", paneId: "w2:p1" });
+		expect(out.text).toBe(
+			"Enviado a beta (w2:p1, idle): en cola — está arrancando (aún no acepta prompts); el job mon-7 lo entrega en cuanto pase a working (steering) o idle|done (turno nuevo); su aviso dirá DELIVERED, REJECTED agent_blocked (se puso blocked antes: nada tecleado, no se reencola) o GONE.",
+		);
+		expect(m.jobs.map((j) => j.description)).toEqual(["herdr_send → beta (w2:p1)"]);
 	});
 
-	it("cola huérfana (B): un despacho con cola al que se hace herdr_close → el pane sigue seguido por su cola hasta que desaparece: `dropped`, sale de la suscripción y el feed sigue vivo", async () => {
+	it.each([
+		["with its text", { isError: true, text: "monitor: command too long" }, "monitor: command too long"],
+		["isError without text", { isError: true, text: "  " }, "pi-monitor devolvió isError sin texto"],
+		["no taskId", { isError: false, text: "started" }, "pi-monitor no devolvió taskId"],
+	])("a job that does not start (%s) → the call fails saying why, and nothing is typed", async (_case, started, reason) => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);
-		await r.lifecycle.watchAll([{ watch: { paneId: "w2:p1", agent: "beta", label: "beta", keep: true }, initial: "idle" }]);
-		const d = await dispatched(r, "t-q");
-		await r.settled();
-		server.setStatus(d.paneId, "blocked");
-		await r.settled();
-		await send(r.client, { to: "t-q", text: "uno" }, { env: r.env, lifecycle: r.lifecycle });
-		expect(r.notes.map((n) => n.kind)).toEqual(["blocked"]);
-		// The tab is closed with the queue still waiting: the pane is gone from herdr, but its queue keeps it followed.
-		expect(await r.lifecycle.close("t-q")).toMatchObject({ outcome: "closed" });
-		expect(r.lifecycle.watchedPaneIds()).toEqual(["w2:p1", d.paneId]);
-		await r.settled();
-		expect(r.notes.map((n) => n.kind)).toEqual(["blocked", "dropped"]);
-		expect(r.notes[1]?.content).toBe("[t-q] gone — 1 mensaje en cola sin entregar: descartados (pane cerrado).");
-		expect(r.lifecycle.watchedPaneIds()).toEqual(["w2:p1"]);
-		// The subscription was rebuilt WITHOUT the vanished pane and the fake accepted it (a stale pane gets the WHOLE request rejected: that killed the feed).
-		await r.settled();
-		await vi.waitFor(() => expect(server.subscriptions.length).toBeGreaterThan(0));
-		expect(server.subscriptions.flat().map((s) => s.pane_id)).not.toContain(d.paneId);
-		// The feed is ALIVE: a status change of another watched pane still reaches the lifecycle after the resubscription.
-		server.setStatus("w2:p1", "working");
-		await r.settled();
-		server.setStatus("w2:p1", "done");
-		await r.settled();
-		expect(r.notes.slice(-1)).toMatchObject([{ kind: "settled", state: "done", watch: { paneId: "w2:p1" } }]);
-	});
-
-	it("cola huérfana (C): un vigía con cola al que se hace herdr_unwatch → la cola sigue seguida; el pane cerrado a mano → `dropped` y la suscripción se rehace sin él", async () => {
-		const server = await startFakeHerdr();
-		fake = server;
-		const r = rig(server);
-		await r.lifecycle.watchAll([
-			{ watch: { paneId: "w2:p1", agent: "beta", label: "beta", keep: true }, initial: "idle" },
-			{ watch: { paneId: "w2:p2", agent: null, label: "w2:p2", keep: true }, initial: "done" },
-		]);
-		await r.settled();
 		server.setStatus("w2:p1", "blocked");
-		await r.settled();
-		await send(r.client, { to: "beta", text: "uno" }, { env: r.env, lifecycle: r.lifecycle });
-		expect(r.lifecycle.unwatch("beta")).toMatchObject({ paneId: "w2:p1" });
-		expect([...new Set(r.lifecycle.watchedPaneIds())]).toEqual(["w2:p2", "w2:p1"]);
-		server.removePane("w2:p1");
-		await r.settled();
-		expect(r.notes.map((n) => n.kind)).toEqual(["blocked", "dropped"]);
-		expect(r.lifecycle.watchedPaneIds()).toEqual(["w2:p2"]);
-		await r.settled();
-		await vi.waitFor(() => expect(server.subscriptions.length).toBeGreaterThan(0));
-		expect(server.subscriptions.flat().map((s) => s.pane_id)).not.toContain("w2:p1");
-		// The feed is ALIVE: a status change of the other watched pane still reaches the lifecycle after the resubscription.
-		server.setStatus("w2:p2", "working");
-		await r.settled();
-		server.setStatus("w2:p2", "done");
-		await r.settled();
-		expect(r.notes.slice(-1)).toMatchObject([{ kind: "settled", state: "done", watch: { paneId: "w2:p2" } }]);
-	});
-
-	it("un receptor blocked con cola que pasa directamente a done (el humano rechazó su tool y el working fue demasiado breve para verlo) → la cola se entrega igual: done acepta prompts (ruling: antes quedaba para siempre, sin evento ni aviso)", async () => {
-		const server = await startFakeHerdr();
-		fake = server;
-		const r = rig(server);
-		await r.lifecycle.watchAll([{ watch: { paneId: "w2:p1", agent: "beta", label: "beta", keep: true }, initial: "idle" }]);
-		await r.settled();
-		server.setStatus("w2:p1", "blocked");
-		await r.settled();
-		const out = await send(r.client, { to: "beta", text: "cuando puedas" }, { env: r.env, lifecycle: r.lifecycle });
-		expect(out.outcome).toBe("queued");
+		const seam: SendEnv["seam"] = { hasMonitor: true, startJob: async () => started };
+		const err = await send(r.client, { to: "beta", text: "cuando puedas" }, { env: r.env, seam }).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(HerdrToolsError);
+		expect((err as HerdrToolsError).message).toBe(`herdr-tools: herdr_send to "beta" — el job de herdr_send no arrancó: ${reason}`);
 		expect(prompts(server)).toEqual([]);
-		server.setStatus("w2:p1", "done");
-		await r.settled();
-		expect(prompts(server)).toEqual([{ target: "beta", text: "[Mensaje de alpha w1:p1] cuando puedas", wait: undefined }]);
-		expect(r.notices).toContain("herdr-tools: [beta] mensaje en cola entregado (esperaba: blocked)");
 	});
 
-	it("un receptor working con cola que asienta (working → done): primero el settle, y luego la cola se entrega en ese done", async () => {
+	it("interrupt on a verified working receiver → `interrupting`: the job types it (no prompt by the tool), the interrupt shell for that pane", async () => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);
-		await r.lifecycle.watchAll([{ watch: { paneId: "w2:p1", agent: "beta", label: "beta", keep: true }, initial: "idle" }]);
-		await r.settled();
-		server.setStatus("w2:p1", "blocked");
-		await r.settled();
-		await send(r.client, { to: "beta", text: "cuando puedas" }, { env: r.env, lifecycle: r.lifecycle });
-		// It works again, but the prompt that delivers the queue is refused once: the message stays queued.
-		server.failOnce("agent.prompt", { code: "agent_blocked", message: "agent beta is blocked; prompt not sent" });
 		server.setStatus("w2:p1", "working");
-		await r.settled();
-		await waitUntil(() => server.requests.filter((q) => q.method === "agent.prompt").length === 1);
-		await r.settled();
-		expect([...new Set(r.lifecycle.watchedPaneIds())]).toEqual(["w2:p1"]);
-		server.setStatus("w2:p1", "done");
-		await r.settled();
-		expect(r.notes.map((n) => n.kind)).toEqual(["blocked", "settled"]);
-		expect(prompts(server).at(-1)).toEqual({ target: "beta", text: "[Mensaje de alpha w1:p1] cuando puedas", wait: undefined });
-		expect(r.notices).toContain("herdr-tools: [beta] mensaje en cola entregado (esperaba: blocked)");
-		expect(r.lifecycle.watchedPaneIds()).toEqual(["w2:p1"]);
+		const m = monitorRig();
+		const out = await send(r.client, { to: "beta", text: "para ya", interrupt: true }, { env: r.env, seam: m.seam });
+		expect(prompts(server)).toEqual([]);
+		expect(out).toMatchObject({ outcome: "interrupting", taskId: "mon-7" });
+		expect(out.text).toMatch(/^Enviado a beta \(w2:p1, working\): interrupt en curso \(job mon-7\) — /);
+		expect(m.jobs[0].description).toBe("herdr_send interrupt → beta (w2:p1)");
+		expect(m.jobs[0].command).toContain('pane send-text "$pane" "$text"');
+	});
+
+	it("interrupt on working without pi-monitor → the prompt goes as steering, nothing is aborted, and the ⚠ line gives only the continuation (never send-text: the text is already in)", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		const r = rig(server);
+		server.setStatus("w2:p1", "working");
+		const out = await send(r.client, { to: "beta", text: "para ya", interrupt: true }, { env: r.env, seam: NO_MONITOR });
+		expect(prompts(server)).toHaveLength(1);
+		expect(out).toMatchObject({ outcome: "delivered" });
+		expect(out.text).toBe(
+			"Enviado a beta (w2:p1, working): entregado — entra como steering: lo procesa cuando termine la tool call en curso, dentro de ese mismo turno (ojo, verificado en vivo: sustituye la consigna que ese turno aún tenía pendiente). ⚠ interrupt sin job: el mensaje entró como steering y no se aborta nada — sin pi-monitor nadie envía el esc, así que nada queda en su editor; para interrumpir a mano el texto ya está en su turno, va solo el resto. pi-monitor no está cargado en este pi (no hay tool `monitor`). Instálalo con `pi install git:github.com/kcurtet/pi-monitor` y reinicia pi (o /reload), y vuelve a llamar a herdr_send. Receta sin pi-monitor (README, herdr_send): herdr pane send-keys w2:p1 esc && sleep 5 && herdr agent wait w2:p1 --until idle --until done && herdr pane send-keys w2:p1 enter.",
+		);
+	});
+
+	it("interrupt on an idle receiver → delivered as a new turn, no esc, no job (an esc would only clear its editor)", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		const r = rig(server);
+		const m = monitorRig();
+		const out = await send(r.client, { to: "beta", text: "para ya", interrupt: true }, { env: r.env, seam: m.seam });
+		expect(prompts(server)).toHaveLength(1);
+		expect(m.jobs).toEqual([]);
+		expect(out).toMatchObject({ outcome: "delivered" });
+		expect(out.text).toMatch(/interrupt ignorado: beta está idle, no working/);
 	});
 });
-
-describe("herdr_send: interrupt", () => {
-	it("receptor working (despacho propio SIN keepOpen): prompt y luego esc; el abort asenta sin retomar → el lifecycle envía un `enter` (ruling D-a: el mensaje pasa a ser un turno nuevo), el aviso lo dice, el tab NO se cierra y el despacho sigue vivo hasta su siguiente settle", async () => {
-		const server = await startFakeHerdr();
-		fake = server;
-		const r = rig(server);
-		const d = await dispatched(r, "t-int");
-		await working(r, d.paneId);
-		const out = await send(r.client, { to: "t-int", text: "cambio de plan", interrupt: true }, { env: r.env, lifecycle: r.lifecycle });
-		expect(out.outcome).toBe("delivered");
-		expect(out.text).toMatch(/^Enviado a t-int \([^)]+, working\): entregado — entra como steering: .*\(ojo, verificado en vivo: sustituye la consigna que ese turno aún tenía pendiente\)\. esc enviado: aborta la tool call en curso; si en 5 s no retoma la ronda encolada, el mensaje queda en su editor y se le envía un enter para que lo procese como turno nuevo \(recibirás su settled\); si está blocked, recibirás `interrupted`\.$/);
-		expect(server.requests.filter((r) => r.method === "agent.prompt").at(-1)?.params.text).toBe("[Mensaje de alpha w1:p1] cambio de plan");
-		expect(server.editorText(d.paneId)).toBe("[Mensaje de alpha w1:p1] cambio de plan"); // the esc left the steering text in the editor, unsent
-		// The abort settles the turn (verified live: ~700 ms) and leaves the message in the receiver's editor.
-		server.setStatus(d.paneId, "done");
-		await r.settled();
-		expect(keys(server)).toEqual([{ target: "t-int", keys: ["esc"] }, { target: "t-int", keys: ["enter"] }]);
-		expect(server.turnsOf(d.paneId)).toEqual(["[Mensaje de alpha w1:p1] cambio de plan"]);
-		expect(r.notes.map((n) => n.kind)).toEqual(["interrupted"]);
-		expect(r.notes[0]?.content).toBe("[t-int] interrupt: el abort asentó el turno y el mensaje encolado se envió como turno nuevo — recibirás su settled.");
-		expect(server.requests.some((r) => r.method === "tab.close")).toBe(false);
-		expect(r.registry.get("t-int")?.status).toBe("live");
-		// The turn the `enter` started settles like any other.
-		await working(r, d.paneId);
-		server.setStatus(d.paneId, "done");
-		await r.settled();
-		expect(r.notes.map((n) => n.kind)).toEqual(["interrupted", "settled"]);
-		expect(server.requests.filter((r) => r.method === "tab.close").map((r) => r.params.tab_id)).toEqual([d.tabId]);
-	});
-
-	it("si tras el abort herdr verifica al receptor blocked → jamás se envía el enter: `interrupted` honesto (el mensaje sigue en su editor) y lo dice", async () => {
-		const server = await startFakeHerdr();
-		fake = server;
-		const r = rig(server);
-		const d = await dispatched(r, "t-blq");
-		await working(r, d.paneId);
-		await send(r.client, { to: "t-blq", text: "cambio", interrupt: true }, { env: r.env, lifecycle: r.lifecycle });
-		const agent = await r.client.getAgent("t-blq");
-		server.answerOnce("agent.get", { result: { type: "agent_info", agent: { ...agent, agent_status: "blocked" } } });
-		server.setStatus(d.paneId, "done");
-		await r.settled();
-		expect(keys(server)).toEqual([{ target: "t-blq", keys: ["esc"] }]);
-		expect(server.editorText(d.paneId)).toBe("[Mensaje de alpha w1:p1] cambio");
-		expect(r.notes.map((n) => n.kind)).toEqual(["interrupted"]);
-		expect(r.notes[0]?.content).toBe(
-			"[t-blq] interrupted — el abort asentó el turno sin retomar; el despacho sigue vivo. El enter automático no se envió: el receptor está blocked (espera aprobación o input de un humano). Verificado en vivo: el mensaje encolado queda en el editor del receptor, sin enviar — un enter (herdr_keys) lo envía como turno nuevo, o edítalo en su pane.",
-		);
-		expect(r.registry.get("t-blq")?.status).toBe("live");
-		// The grace is spent with its notice: a change of that pane still inside the window is just a change (no second `interrupted`).
-		server.setStatus(d.paneId, "blocked");
-		await r.settled();
-		expect(r.notes.map((n) => n.kind)).toEqual(["interrupted", "blocked"]);
-	});
-
-	it("si el enter automático falla (herdr lo rechaza) → `interrupted` honesto con el error: nada se pierde, el mensaje sigue en el editor", async () => {
-		const server = await startFakeHerdr();
-		fake = server;
-		const r = rig(server);
-		const d = await dispatched(r, "t-ent");
-		await working(r, d.paneId);
-		await send(r.client, { to: "t-ent", text: "cambio", interrupt: true }, { env: r.env, lifecycle: r.lifecycle });
-		server.failOnce("agent.send_keys", { code: "invalid_key", message: "unsupported key enter" });
-		server.setStatus(d.paneId, "done");
-		await r.settled();
-		expect(keys(server)).toEqual([{ target: "t-ent", keys: ["esc"] }, { target: "t-ent", keys: ["enter"] }]);
-		expect(server.editorText(d.paneId)).toBe("[Mensaje de alpha w1:p1] cambio");
-		expect(r.notes.map((n) => n.kind)).toEqual(["interrupted"]);
-		expect(r.notes[0]?.content).toMatch(/^\[t-ent\] interrupted — el abort asentó el turno sin retomar; el despacho sigue vivo\. El enter automático no se envió \(herdr agent\.send_keys: invalid_key — unsupported key enter\)\. Verificado en vivo: /);
-	});
-
-	it("nunca al panel propio: una gracia armada sobre el pane de esta sesión no envía el enter", async () => {
-		const server = await startFakeHerdr();
-		fake = server;
-		const r = rig(server);
-		await r.lifecycle.watchAll([{ watch: { paneId: "w1:p1", agent: "alpha", label: "alpha", keep: true }, initial: "working" }]);
-		await r.settled();
-		expect(r.lifecycle.armInterrupt("w1:p1")).toBe(true);
-		server.setStatus("w1:p1", "done");
-		await r.settled();
-		expect(keys(server)).toEqual([]);
-		expect(r.notes.map((n) => n.kind)).toEqual(["interrupted"]);
-		expect(r.notes[0]?.content).toMatch(/^\[alpha\] interrupted — .*El enter automático no se envió: es el panel propio de esta sesión\. Verificado en vivo: /);
-	});
-
-	it("si tras el esc el receptor vuelve a working dentro de la gracia (el settle del abort se verifica como working), la gracia se anula: el settle posterior es un settle normal", async () => {
-		const server = await startFakeHerdr();
-		fake = server;
-		const r = rig(server);
-		const d = await dispatched(r, "t-resume");
-		await working(r, d.paneId);
-		await send(r.client, { to: "t-resume", text: "¿sigues?", interrupt: true }, { env: r.env, lifecycle: r.lifecycle });
-		// The abort's `done` arrives, but by then herdr sees the receiver working again (the queued round started).
-		const agent = await r.client.getAgent("t-resume");
-		server.answerOnce("agent.get", { result: { type: "agent_info", agent: { ...agent, agent_status: "working" } } });
-		server.setStatus(d.paneId, "done");
-		await r.settled();
-		expect(r.notes).toEqual([]);
-		server.setStatus(d.paneId, "idle");
-		await r.settled();
-		expect(r.notes.map((n) => n.kind)).toEqual(["settled"]);
-		expect(server.requests.filter((r) => r.method === "tab.close")).toHaveLength(1);
-	});
-
-	it("con la gracia vencida (reloj inyectado) el settle ya no es `interrupted`: se cierra normalmente", async () => {
-		const server = await startFakeHerdr();
-		fake = server;
-		let now = 1_000_000;
-		const r = rig(server, { now: () => now });
-		const d = await dispatched(r, "t-late");
-		await working(r, d.paneId);
-		await send(r.client, { to: "t-late", text: "otro", interrupt: true }, { env: r.env, lifecycle: r.lifecycle });
-		now += 6_000;
-		server.setStatus(d.paneId, "done");
-		await r.settled();
-		expect(r.notes.map((n) => n.kind)).toEqual(["settled"]);
-	});
-
-	it("receptor idle o blocked: jamás se envía esc y la respuesta lo dice (idle: entregado; blocked: en cola)", async () => {
-		const server = await startFakeHerdr();
-		fake = server;
-		const r = rig(server);
-		const idle = await send(r.client, { to: "beta", text: "a", interrupt: true }, { env: r.env, lifecycle: r.lifecycle });
-		expect(idle.outcome).toBe("delivered");
-		expect(idle.text).toMatch(
-			/ entregado — lo procesa como turno nuevo\. ⚠ beta no está vigilado por esta sesión: no recibirás eventos de él \(herdr_watch para recibir su settled\/blocked\)\. interrupt ignorado: beta está idle, no working — a un receptor idle\/done\/blocked nunca se le envía esc /,
-		);
-		server.setStatus("w2:p1", "blocked");
-		const blocked = await send(r.client, { to: "beta", text: "b", interrupt: true }, { env: r.env, lifecycle: r.lifecycle });
-		expect(blocked.outcome).toBe("queued");
-		expect(blocked.text).toMatch(/^Enviado a beta \(w2:p1, blocked\): en cola — .*se entrega en cuanto pase a idle\|working\|done\. interrupt ignorado: beta está blocked, no working/);
-		expect(keys(server)).toEqual([]);
-	});
-
-	it("si el esc falla, el prompt sí quedó dentro: la respuesta lo dice y no se arma gracia", async () => {
-		const server = await startFakeHerdr();
-		fake = server;
-		server.failOnce("agent.send_keys", { code: "invalid_key", message: "unsupported key esc" });
-		const r = rig(server);
-		const d = await dispatched(r, "t-esc");
-		await working(r, d.paneId);
-		const out = await send(r.client, { to: "t-esc", text: "x", interrupt: true }, { env: r.env, lifecycle: r.lifecycle });
-		expect(out.text).toMatch(/entregado — entra como steering: .*\. ⚠ el esc NO se envió \(herdr agent\.send_keys: invalid_key — unsupported key esc\): el mensaje sí quedó dentro, como steering — no hay gracia armada\.$/);
-		server.setStatus(d.paneId, "done");
-		await r.settled();
-		expect(r.notes.map((n) => n.kind)).toEqual(["settled"]);
-	});
-
-	it("a un receptor working sin vigía el esc se envía igual, pero la respuesta avisa de que no llegará `interrupted`", async () => {
-		const server = await startFakeHerdr();
-		fake = server;
-		const r = rig(server);
-		server.setStatus("w2:p1", "working");
-		const out = await send(r.client, { to: "beta", text: "x", interrupt: true }, { env: r.env, lifecycle: r.lifecycle });
-		expect(keys(server)).toEqual([{ target: "beta", keys: ["esc"] }]);
-		expect(out.text).toMatch(
-			/\. ⚠ esc enviado: aborta la tool call en curso, pero beta no está vigilado por esta sesión: no recibirás `interrupted` — compruébalo con herdr_read\.$/,
-		);
-	});
-});
-
-/** A dispatched agent, registered with the lifecycle like `herdr_dispatch` does: its tab in the fake's workspace w1. */
-async function dispatched(r: Rig, name: string): Promise<{ paneId: string; tabId: string }> {
-	const created = await r.client.createTab({ cwd: "/tmp", label: name, workspaceId: "w1" });
-	const initial = await r.client.startAgent({ name, kind: "pi", paneId: created.paneId, args: [], timeoutMs: 60_000 });
-	r.lifecycle.register({
-		record: { agent: name, taskId: `hd-${name}`, topology: "tab", targetId: created.tabId, paneId: created.paneId, tabId: created.tabId, workspaceId: "w1", cwd: "/tmp", keepOpen: false, createdAt: 0, kind: "pi", title: "x" },
-		initial,
-	});
-	await r.settled();
-	return { paneId: created.paneId, tabId: created.tabId };
-}
-
-/** The pane starts a turn and the lifecycle has seen it working. */
-async function working(r: Rig, paneId: string): Promise<void> {
-	if (!fake) throw new Error("fake not started");
-	fake.setStatus(paneId, "working");
-	await r.settled();
-}
-
-/** The `agent.send_keys` / `pane.send_keys` the fake received. */
-function keys(server: FakeHerdr): { target?: string; keys: string[] }[] {
-	return server.requests.filter((r) => r.method === "agent.send_keys" || r.method === "pane.send_keys").map((r) => ({ target: r.params.target === undefined ? undefined : String(r.params.target), keys: Array.isArray(r.params.keys) ? r.params.keys.map(String) : [] }));
-}
-
-/** An agent whose launch is still pending (verified live, #34): `interactive_ready` false, not promptable yet. */
-function launching(paneId: string): SessionSnapshot {
-	const patch = <T extends { pane_id: string; launch_pending?: boolean; interactive_ready?: boolean }>(a: T): T => (a.pane_id === paneId ? { ...a, launch_pending: true, interactive_ready: false } : a);
-	const snapshot = sampleSnapshot();
-	return { ...snapshot, agents: snapshot.agents.map(patch) };
-}
 
 /** What the receiver's pane shows once it answered: an earlier turn, the echo of the question (wrapped or not), its answer, TUI chrome. */
 function paneAfterQuestion(echo: string, answer: string): string {
@@ -520,7 +307,7 @@ function paneAfterQuestion(echo: string, answer: string): string {
 
 const QUESTION = "[Pregunta de alpha w1:p1 — responde brevemente ahora; tu respuesta se entrega a alpha] ¿Capital de Portugal?";
 
-/** Waits until the fake received a request of that method (the ask is in flight). */
+/** Waits until the fake received `count` requests of that method (an ask is in flight). */
 async function requested(server: FakeHerdr, method: string, count = 1): Promise<void> {
 	await waitUntil(() => server.requests.filter((r) => r.method === method).length >= count, method);
 }
@@ -536,7 +323,7 @@ describe("herdr_ask", () => {
 		fake = server;
 		server.setReads({ ...server.reads(), "w2:p1": paneAfterQuestion(QUESTION, "Lisboa") });
 		const r = rig(server);
-		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?" }, { env: r.env, lifecycle: r.lifecycle });
+		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?" }, { env: r.env });
 		await requested(server, "agent.prompt");
 		server.setStatus("w2:p1", "working");
 		server.setStatus("w2:p1", "done");
@@ -552,7 +339,7 @@ describe("herdr_ask", () => {
 		fake = server;
 		server.setReads({ ...server.reads(), "w2:p1": paneAfterQuestion(wrapped, "The user asks…\n Lisboa") });
 		const r = rig(server);
-		const pending = ask(r.client, { to: "beta", text: "¿Cuál es la capital de Portugal? Responde solo con la palabra." }, { env: r.env, lifecycle: r.lifecycle });
+		const pending = ask(r.client, { to: "beta", text: "¿Cuál es la capital de Portugal? Responde solo con la palabra." }, { env: r.env });
 		await requested(server, "agent.prompt");
 		server.setStatus("w2:p1", "done");
 		const out = await pending;
@@ -566,7 +353,7 @@ describe("herdr_ask", () => {
 		fake = server;
 		server.setReads({ ...server.reads(), "w2:p1": paneAfterQuestion(echo, answer) });
 		const r = rig(server);
-		const pending = ask(r.client, { to: "beta", text: "¿Cómo se escribe un bucle en Go?" }, { env: r.env, lifecycle: r.lifecycle });
+		const pending = ask(r.client, { to: "beta", text: "¿Cómo se escribe un bucle en Go?" }, { env: r.env });
 		await requested(server, "agent.prompt");
 		server.setStatus("w2:p1", "done");
 		const out = await pending;
@@ -581,7 +368,7 @@ describe("herdr_ask", () => {
 		server.setReads({ ...server.reads(), "w2:p1": [" turno anterior", " VIEJO", ` ${"─".repeat(80)}`, " ~/dev/nyx (main)", " ↑44k ↓19k R655k CH98.3% $0.318 4.8%/1.0M (auto)   (zai) glm-5.4 •", " high"].join("\n") });
 		const r = rig(server);
 		server.setStatus("w2:p1", "working");
-		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?", timeoutMs: 5_000 }, { env: r.env, lifecycle: r.lifecycle });
+		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?", timeoutMs: 5_000 }, { env: r.env });
 		await requested(server, "agent.wait");
 		server.setStatus("w2:p1", "done");
 		const out = await pending;
@@ -596,7 +383,7 @@ describe("herdr_ask", () => {
 		fake = server;
 		server.setReads({ ...server.reads(), "w2:p1": paneAfterQuestion("[Pregunta de alpha w1:p1 — responde brevemente ahora; tu respuesta se entrega a alpha] ¿Otra cosa?", "VIEJO") });
 		const r = rig(server);
-		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?" }, { env: r.env, lifecycle: r.lifecycle });
+		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?" }, { env: r.env });
 		await requested(server, "agent.prompt");
 		server.setStatus("w2:p1", "done");
 		const out = await pending;
@@ -609,7 +396,7 @@ describe("herdr_ask", () => {
 		fake = server;
 		server.setReads({ ...server.reads(), "w2:p1": paneAfterQuestion(QUESTION, "") });
 		const r = rig(server);
-		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?" }, { env: r.env, lifecycle: r.lifecycle });
+		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?" }, { env: r.env });
 		await requested(server, "agent.prompt");
 		server.setStatus("w2:p1", "done");
 		const out = await pending;
@@ -625,7 +412,7 @@ describe("herdr_ask", () => {
 		server.setReads({ ...server.reads(), "w2:p1": paneAfterQuestion(QUESTION, "4") });
 		const r = rig(server);
 		server.setStatus("w2:p1", "working");
-		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?", timeoutMs: 5_000 }, { env: r.env, lifecycle: r.lifecycle });
+		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?", timeoutMs: 5_000 }, { env: r.env });
 		await requested(server, "agent.wait");
 		expect(prompts(server)).toEqual([{ target: "beta", text: QUESTION, wait: undefined }]);
 		expect(server.requests.find((q) => q.method === "agent.wait")?.params).toEqual({ target: "beta", until: ["idle", "done", "blocked"], timeout_ms: 5_000 });
@@ -640,7 +427,7 @@ describe("herdr_ask", () => {
 		fake = server;
 		const r = rig(server);
 		server.setStatus("w2:p1", "blocked");
-		const err = await ask(r.client, { to: "beta", text: "¿?" }, { env: r.env, lifecycle: r.lifecycle }).catch((e: unknown) => e);
+		const err = await ask(r.client, { to: "beta", text: "¿?" }, { env: r.env }).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrToolsError);
 		expect((err as HerdrToolsError).message).toBe("herdr-tools: herdr_ask to \"beta\" — está blocked (espera aprobación o input de un humano): no se pregunta ni se encola. Sus últimas líneas:\nlisto\nsin warnings");
 		expect(prompts(server)).toEqual([]);
@@ -651,7 +438,7 @@ describe("herdr_ask", () => {
 		fake = server;
 		const r = rig(server);
 		server.setStatus("w2:p1", "working");
-		const pending = ask(r.client, { to: "beta", text: "¿?" }, { env: r.env, lifecycle: r.lifecycle });
+		const pending = ask(r.client, { to: "beta", text: "¿?" }, { env: r.env });
 		await requested(server, "agent.wait");
 		server.setStatus("w2:p1", "blocked");
 		const out = await pending;
@@ -660,32 +447,32 @@ describe("herdr_ask", () => {
 		expect(out.text).toBe("beta (w2:p1, blocked) está blocked — no respondió: espera aprobación o input de un humano en su pane. Sus últimas líneas:\n\nlisto\nsin warnings");
 	});
 
-	it("timeout: resultado `timeout` con el estado actual y las últimas líneas, sin quedar preguntas en vuelo (otra al mismo receptor entra)", async () => {
+	it("timeout: a `timeout` result with the current state and the last lines; another question to the same receiver is accepted", async () => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);
 		server.setStatus("w2:p1", "working");
-		const out = await ask(r.client, { to: "beta", text: "tarda", timeoutMs: 60 }, { env: r.env, lifecycle: r.lifecycle });
+		const out = await ask(r.client, { to: "beta", text: "tarda", timeoutMs: 60 }, { env: r.env });
 		expect(out).toMatchObject({ outcome: "timeout", state: "working" });
 		expect(out).not.toHaveProperty("echoFound"); // no echo was looked for: only `answered` carries it
-		expect(out.text).toBe("beta (w2:p1, working) no asentó en 60 ms (estado actual: working). Sus últimas líneas:\n\nlisto\nsin warnings\n\nLa pregunta sigue en su turno; no queda ninguna pregunta en vuelo.");
-		const again = ask(r.client, { to: "beta", text: "otra", timeoutMs: 60 }, { env: r.env, lifecycle: r.lifecycle });
+		expect(out.text).toBe("beta (w2:p1, working) no asentó en 60 ms (estado actual: working). Sus últimas líneas:\n\nlisto\nsin warnings\n\nLa pregunta sigue en su turno.");
+		const again = ask(r.client, { to: "beta", text: "otra", timeoutMs: 60 }, { env: r.env });
 		await expect(again).resolves.toMatchObject({ outcome: "timeout" });
 	});
 
-	it("máximo UNA pregunta en vuelo por receptor: otra al mismo (por nombre o por pane_id) mientras → error inmediato", async () => {
+	it("two questions to the same receiver (by name and by pane_id) are both accepted: the one-in-flight guard was dropped in #63", async () => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);
 		server.setStatus("w2:p1", "working");
-		const first = ask(r.client, { to: "beta", text: "uno", timeoutMs: 5_000 }, { env: r.env, lifecycle: r.lifecycle });
+		const first = ask(r.client, { to: "beta", text: "uno", timeoutMs: 5_000 }, { env: r.env });
 		await requested(server, "agent.wait");
-		const second = await ask(r.client, { to: "w2:p1", text: "dos" }, { env: r.env, lifecycle: r.lifecycle }).catch((e: unknown) => e);
-		expect(second).toBeInstanceOf(HerdrToolsError);
-		expect((second as HerdrToolsError).message).toBe('herdr-tools: herdr_ask to "w2:p1" — ya hay una pregunta en vuelo para ese receptor (beta): espera su respuesta');
-		expect(prompts(server)).toHaveLength(1);
+		const second = ask(r.client, { to: "w2:p1", text: "dos", timeoutMs: 5_000 }, { env: r.env });
+		await requested(server, "agent.wait", 2);
+		expect(prompts(server)).toHaveLength(2);
 		server.setStatus("w2:p1", "done");
 		await expect(first).resolves.toMatchObject({ outcome: "answered" });
+		await expect(second).resolves.toMatchObject({ outcome: "answered" });
 	});
 
 	it("timeoutMs en el límite (ASK_TIMEOUT_MAX_MS) se acepta y viaja tal cual: el hilo de herdr_ask vive más que esa espera, así que a quien corta es el `timeout` del servidor (el resultado `timeout`), nunca el transporte", async () => {
@@ -693,7 +480,7 @@ describe("herdr_ask", () => {
 		fake = server;
 		const r = rig(server);
 		server.setStatus("w2:p1", "working");
-		const pending = ask(r.client, { to: "beta", text: "al límite", timeoutMs: ASK_TIMEOUT_MAX_MS }, { env: r.env, lifecycle: r.lifecycle });
+		const pending = ask(r.client, { to: "beta", text: "al límite", timeoutMs: ASK_TIMEOUT_MAX_MS }, { env: r.env });
 		await requested(server, "agent.wait");
 		expect(server.requests.find((q) => q.method === "agent.wait")?.params).toEqual({ target: "beta", until: ["idle", "done", "blocked"], timeout_ms: 300_000 });
 		expect(ASK_WIRE_TIMEOUT_MS).toBeGreaterThan(ASK_TIMEOUT_MAX_MS);
@@ -705,11 +492,11 @@ describe("herdr_ask", () => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);
-		const err = await ask(r.client, { to: "beta", text: "x", timeoutMs: 300_001 }, { env: r.env, lifecycle: r.lifecycle }).catch((e: unknown) => e);
+		const err = await ask(r.client, { to: "beta", text: "x", timeoutMs: 300_001 }, { env: r.env }).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrToolsError);
 		expect((err as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_ask timeoutMs — debe ser un entero entre 1 y 300000/);
 		for (const lines of [-1, 0, 1.5]) {
-			const bad = await ask(r.client, { to: "beta", text: "x", lines }, { env: r.env, lifecycle: r.lifecycle }).catch((e: unknown) => e);
+			const bad = await ask(r.client, { to: "beta", text: "x", lines }, { env: r.env }).catch((e: unknown) => e);
 			expect(bad).toBeInstanceOf(HerdrToolsError);
 			expect((bad as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_ask lines — debe ser un entero ≥ 1 /);
 		}
@@ -722,10 +509,10 @@ describe("errores de mensajería", () => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);
-		const err = await send(r.client, { to: "nadie", text: "hola" }, { env: r.env, lifecycle: r.lifecycle }).catch((e: unknown) => e);
+		const err = await send(r.client, { to: "nadie", text: "hola" }, { env: r.env, seam: NO_MONITOR }).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrToolsError);
 		expect((err as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_send to "nadie" — no existe; agentes: alpha \(w1:p1, pi, working\), beta \(w2:p1, pi, idle\), w2:p2 \(claude, done, sin nombre\)/);
-		const err2 = await ask(r.client, { to: "nadie", text: "¿?" }, { env: r.env, lifecycle: r.lifecycle }).catch((e: unknown) => e);
+		const err2 = await ask(r.client, { to: "nadie", text: "¿?" }, { env: r.env }).catch((e: unknown) => e);
 		expect(err2).toBeInstanceOf(HerdrToolsError);
 		expect((err2 as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_ask to "nadie" — no existe; agentes: /);
 	});

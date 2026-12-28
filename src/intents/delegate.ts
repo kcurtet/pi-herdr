@@ -17,6 +17,7 @@ import { HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { MONITOR_INSTALL } from "../jobs/protocol.ts";
 import { printfArg, settleJob, type SettleJob } from "../jobs/settle.ts";
 import type { WatchJob } from "../jobs/watch.ts";
+import type { MailboxJob } from "../jobs/mailbox.ts";
 import { launchWithoutPrompt, rollbackLaunch, type LaunchArgs, type LaunchEnv } from "./launch.ts";
 import { effectiveTask } from "./task.ts";
 
@@ -37,9 +38,8 @@ export interface DelegateArgs extends JobParams, Omit<LaunchArgs, "task" | "task
 export interface MonitorSeam {
 	/** `ctx.tools` has `monitor`: pi-monitor is loaded in this pi. */
 	hasMonitor: boolean;
-	/** `ctx.executeTool("monitor", args)`: the outcome as pi reports it. */
-	/** The job args of the tools that go through the seam: a settle job (#60) or a watch job (#62). */
-	startJob(args: SettleJob["monitorArgs"] | WatchJob["monitorArgs"]): Promise<{ taskId?: string; isError: boolean; text: string; logs?: unknown }>;
+	/** `ctx.executeTool("monitor", args)` with the job args of the tools that go through the seam (a settle job #60, a watch job #62, a mailbox job #63): the outcome as pi reports it. */
+	startJob(args: SettleJob["monitorArgs"] | WatchJob["monitorArgs"] | MailboxJob["monitorArgs"]): Promise<{ taskId?: string; isError: boolean; text: string; logs?: unknown }>;
 }
 
 export interface DelegateEntry {

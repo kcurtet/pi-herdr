@@ -133,14 +133,16 @@ describe("extension glue", () => {
 		expect(send.description).toMatch(/sustituye la consigna/);
 		expect(send.description).toMatch(/jamás se le envía esc/);
 		expect(send.description).toMatch(/queda en el editor del receptor/);
-		expect(send.description).toMatch(/interrupted/);
+		// Since the interrupt is a job nothing emits the receiver's `interrupted` state: the description must not promise it.
+		expect(send.description).not.toMatch(/interrupted/);
+		expect(send.description).toMatch(/`DELIVERED <r> <estado>`/);
 		const ask = f.tools.get("herdr_ask")!;
 		expect(ask.parameters.$id).toBe("HerdrAskParams");
 		expect(ask.parameters.required).toEqual(["to", "text"]);
 		expect(ask.parameters.properties.timeoutMs).toMatchObject({ minimum: 1, maximum: 300_000 });
 		expect(ask.description).toMatch(/NO es RPC/);
 		expect(ask.description).toMatch(/último turno/);
-		expect(ask.description).toMatch(/Máximo UNA pregunta en vuelo/);
+		expect(ask.description).toMatch(/se aceptan ambas/);
 		expect(ask.description).toMatch(/corta cualquier interbloqueo/);
 	});
 
@@ -168,13 +170,13 @@ describe("extension glue", () => {
 		expect(f.sendMessage).toHaveBeenCalledTimes(1);
 	});
 
-	it("herdr_send / herdr_ask through the glue: the framed text reaches the receiver, the answer is its turn; a queued message delivered later is a notice without turn", async () => {
+	it("herdr_send / herdr_ask through the glue: the framed text reaches the receiver, the answer is its turn; a blocked receiver is a job when pi-monitor is loaded, the recipe otherwise", async () => {
 		fake = await startFakeHerdr();
 		const f = fakePi();
 		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, ...AGENT });
 		await f.emit("session_start");
 		const sent = await f.tools.get("herdr_send")!.execute("s1", { to: "beta", text: "para cuando" });
-		expect(sent.content).toEqual([{ type: "text", text: "Enviado a beta (w2:p1, idle): entregado — lo procesa como turno nuevo. ⚠ beta no está vigilado por esta sesión: no recibirás eventos de él (herdr_watch para recibir su settled/blocked)." }]);
+		expect(sent.content).toEqual([{ type: "text", text: "Enviado a beta (w2:p1, idle): entregado — lo procesa como turno nuevo." }]);
 		expect(sent.details).toMatchObject({ to: "beta", outcome: "delivered", target: "beta", paneId: "w2:p1", sent: "[Mensaje de alpha w1:p1] para cuando" });
 		fake.setReads({
 			...fake.reads(),
@@ -187,18 +189,22 @@ describe("extension glue", () => {
 		const answered = await asking;
 		expect(answered.content).toEqual([{ type: "text", text: "Respuesta de beta (w2:p1, done):\n\n4" }]);
 		expect(answered.details).toMatchObject({ to: "beta", outcome: "answered", state: "done", answer: "4" });
-		// A blocked receiver takes nothing now; the queue is delivered on its next working — a notice, never a turn.
+		// A blocked receiver takes nothing now (#63): without pi-monitor nothing is started and the answer is the recipe.
 		fake.setStatus("w2:p1", "blocked");
-		const queued = await f.tools.get("herdr_send")!.execute("s2", { to: "beta", text: "cuando puedas" });
-		expect(queued.details).toMatchObject({ outcome: "queued" });
-		const before = f.sent.length;
-		fake.setStatus("w2:p1", "working");
-		await until(() => fake!.requests.filter((r) => r.method === "agent.prompt").length >= 3);
-		await until(() => f.sent.length > before);
-		expect(f.sent.slice(before).map((s) => [s.message.content, s.options?.triggerTurn])).toEqual([["herdr-tools: [beta] mensaje en cola entregado (esperaba: blocked)", undefined]]);
+		const notQueued = await f.tools.get("herdr_send")!.execute("s2", { to: "beta", text: "cuando puedas" });
+		expect(notQueued.details).toMatchObject({ outcome: "not-queued" });
+		expect(notQueued.content[0]?.text).toMatch(/pi-monitor no está cargado en este pi.*herdr agent wait w2:p1 --until working --until idle --until done && herdr agent prompt w2:p1 <texto>/);
+		// With pi-monitor, the nested `monitor` call starts the queued send as a job and the answer carries its task id.
+		const started: { description: string; persistent: boolean }[] = [];
+		const ctx = { tools: [{ name: "monitor" }], executeTool: async (_name: string, args: { description: string; persistent: boolean }) => (started.push(args), { result: { content: [{ type: "text", text: "started" }], details: { taskId: "mon-3" } } }) };
+		const queued = await f.tools.get("herdr_send")!.execute("s3", { to: "beta", text: "cuando puedas" }, undefined, undefined, ctx);
+		expect(queued.details).toMatchObject({ outcome: "queued", taskId: "mon-3" });
+		expect(queued.content[0]?.text).toMatch(/en cola — está blocked.*el job mon-3 lo entrega/);
+		expect(started).toHaveLength(1);
+		expect(started[0]).toMatchObject({ description: "herdr_send → beta (w2:p1)", persistent: true });
 	});
 
-	it("an `interrupted` of a dispatched agent is a turn-triggering message with its details; the dispatch stays live; with pi 1.12 the abort leaves the message in the editor and the lifecycle's `enter` (ruling D-a) submits it as a new turn", async () => {
+	it("herdr_send `interrupt: true` on a dispatched working agent without pi-monitor: steering and no esc (the ⚠ says why), the dispatch stays live and settles with the ordinary note", async () => {
 		fake = await startFakeHerdr();
 		const f = fakePi();
 		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, ...AGENT });
@@ -212,19 +218,17 @@ describe("extension glue", () => {
 		await until(() => reads() > before); // the debounced snapshot read that takes `working` as the baseline
 		const sent = await f.tools.get("herdr_send")!.execute("s1", { to: "t-int", text: "cambio de plan", interrupt: true });
 		expect(sent.details).toMatchObject({ outcome: "delivered", target: "t-int", paneId });
-		expect(sent.content[0]?.text).toMatch(/esc enviado: aborta la tool call en curso/);
-		expect(fake.requests.filter((r) => r.method === "agent.send_keys").map((r) => r.params.keys)).toEqual([["esc"]]);
+		expect(sent.content[0]?.text).toMatch(/^Enviado a t-int \([^)]+, working\): entregado — entra como steering: .*⚠ interrupt sin job: el mensaje entró como steering y no se aborta nada .*herdr pane send-keys \S+ esc && sleep 5 && herdr agent wait \S+ --until idle --until done && herdr pane send-keys \S+ enter\.$/);
+		expect(sent.content[0]?.text).not.toContain("send-text"); // the text is already in: the recipe never types it again
+		expect(fake.requests.filter((r) => r.method === "agent.send_keys")).toEqual([]); // no esc without the job: nothing is aborted, so nothing waits for an `enter`
 		const beforeNote = f.sent.length;
 		fake.setStatus(paneId, "done");
 		await until(() => f.sent.length > beforeNote);
 		const { message, options } = f.sent[beforeNote]!;
 		expect(message.customType).toBe(DISPATCH_NOTE_TYPE);
-		expect(message.content).toMatch(/^\[t-int\] interrupt: el abort asentó el turno y el mensaje encolado se envió como turno nuevo — recibirás su settled\./);
+		expect(message.content).toMatch(/^\[t-int\] settled \(done\)/);
 		expect(options?.triggerTurn).toBe(true);
-		expect(message.details).toMatchObject({ agent: "t-int", kind: "interrupted" });
-		// The `enter` went after the abort's settle, and it submitted the message that stayed in the editor.
-		expect(fake.requests.filter((r) => r.method === "agent.send_keys").map((r) => r.params.keys)).toEqual([["esc"], ["enter"]]);
-		expect(fake.turnsOf(paneId).at(-1)).toBe("[Mensaje de alpha w1:p1] cambio de plan");
+		expect(fake.requests.filter((r) => r.method === "agent.send_keys")).toEqual([]);
 	});
 
 	it("protocol mismatch at startup → one warning naming both protocols, no subscription attempted", async () => {
