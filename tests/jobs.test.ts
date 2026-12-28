@@ -508,6 +508,17 @@ describe("settle job: the worktree cleanup rule at the end step (#64)", () => {
 		expect(verbs(f)).toEqual(["worktree remove", "tab create", "tab close"]);
 	});
 
+	it("the spare tab cannot be created (herdr refuses the tab create) → said after the WORKTREE_KEPT line: `workspace <ws> may have closed` — the close below takes the workspace's last tab", () => {
+		const f = fake();
+		writeFileSync(join(wt, "new.txt"), "x\n");
+		writeFileSync(f.tabCreateFail, "");
+		const r = run(f, settleJob(wtInput()));
+		expect(r.code).toBe(0);
+		expect(r.lines.slice(-3)).toEqual([`${WORKTREE_KEPT} ${wt} dirty`, "workspace w9 may have closed (its spare tab was not created)", "CLOSED w9:t2"]);
+		expect(verbs(f)).toEqual(["tab create", "tab close"]);
+		expect(existsSync(wt)).toBe(true);
+	});
+
 	it("TIMEOUT with a dirty worktree → the agent's lines, WORKTREE_KEPT <path> dirty, the tab closed (a spare tab keeps the workspace), exit 4", () => {
 		const f = fake();
 		f.setMode("timeout");

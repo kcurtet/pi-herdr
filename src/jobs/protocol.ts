@@ -14,6 +14,7 @@
  *   WORKTREE_REMOVED <path> (branch <name> deleted | kept: <git's first line>)   #64, before CLOSED: the child's worktree was clean and merged into its base,
  *                                          herdr removed it (and its workspace), then its branch with `branch -d` (a refusal is said, the code unchanged)
  *   WORKTREE_KEPT <path> <reason>      #64, before CLOSED: dirty | unmerged | git: <first stderr line> | herdr: <code> — the checkout and its workspace stay for a human
+ *                                          (+ a line `workspace <ws> may have closed (…)` when the spare tab that keeps that workspace open could not be created)
  *   KEPT <tabId | paneId>               with `keep`, after a settle: what was launched stays for the next turn (herdr_close ends it)
  *   TAB-CLOSE-FAILED <tabId | paneId> — …   herdr refused that close: herdr_close can retry
  *
