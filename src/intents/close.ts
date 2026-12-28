@@ -182,8 +182,8 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 		}
 		// 4. Anything else in herdr. An unlocated record (#69) is looked up by its label, on its own kind only (M1).
 		const unlocated = deps.launches.unlocated(target);
-		const snapshot = await snapshotOf();
-		const found = findIn(snapshot, target, deps.env?.HERDR_PANE_ID, unlocated ? { kind: unlocated.topology, workspaceId: deps.env?.HERDR_WORKSPACE_ID } : undefined);
+		const current = await snapshotOf();
+		const found = findIn(current, target, deps.env?.HERDR_PANE_ID, unlocated ? { kind: unlocated.topology, workspaceId: deps.env?.HERDR_WORKSPACE_ID } : undefined);
 		if (!found) {
 			if (unlocated && force) {
 				// m2 (#69): the model forces it — the remedy (looked up and closed by id) was followed, or nothing was ever created: the record ends, like an opening whose target is gone.
@@ -194,7 +194,7 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 			lines.push(
 				unlocated
 					? `${target} NO cerrado — su creación respondió mal formada y no dejó su id (${unlocated.note}); ${nothingNamed(unlocated)}: búscalo con herdr_status y ciérralo con force:true por su id — sigue siendo de esta sesión`
-					: `${target} no existe — ${listing(snapshot)}`,
+					: `${target} no existe — ${listing(current)}`,
 			);
 			continue;
 		}
