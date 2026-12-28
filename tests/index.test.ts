@@ -972,7 +972,8 @@ describe("herdr_delegate: registration and the monitor seam", () => {
 		const entries = (details as { entries: Array<{ index: number; name?: string; taskId?: string; error?: string }> }).entries;
 		expect(entries.map((e) => [e.index, e.name, e.taskId, e.error])).toEqual([[0, "say-ready-stop", "mon-1", undefined], [1, "say-ready-stop-2", "mon-2", undefined]]);
 		expect(m.calls.map((c) => c.name)).toEqual(["monitor", "monitor"]);
-		expect(m.calls[0]!.args).toMatchObject({ description: "herdr_delegate say-ready-stop (/tmp)", persistent: true, untilExit: true, ttl_ms: 604_800_000 });
+		expect(m.calls[0]!.args).toMatchObject({ description: "herdr_delegate say-ready-stop (/tmp)", persistent: true, ttl_ms: 604_800_000 });
+		expect(m.calls[0]!.args).not.toHaveProperty("untilExit");
 		expect(m.calls[0]!.args?.command).toMatch(/^set -u\n/);
 		expect(methods()).not.toContain("agent.prompt");
 		expect(content[0]!.text).toContain("2 de 2 encargos en marcha");

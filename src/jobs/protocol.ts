@@ -60,6 +60,13 @@ export const EXIT_FAILED = 4;
 /** pi-monitor's notice budget (its own MAX_LINE_LENGTH): what the job prints stays under it. */
 export const NOTICE_LINE_CHARS = 500;
 
+/**
+ * #86: the settle job's pause after a protocol line that more lines follow. pi-monitor flushes its pending events 2 s after the last new line,
+ * so a protocol line printed with its lines in one burst never reached the orchestrator as its own event (verified live, aa0f9d5: 20 lines
+ * and an exit → ONE notice, the final one, its last 15). Longer than that debounce: the line goes out alone, then the rest follows.
+ */
+export const PROTOCOL_PAUSE_MS = 2_500;
+
 /** Agent lines the notice carries after a settle (R-60d). */
 export const DEFAULT_LINES = 10;
 export const MAX_LINES = 12;
