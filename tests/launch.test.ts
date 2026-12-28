@@ -84,7 +84,7 @@ describe("herdr_launch: tracer bullet (workspace)", () => {
 			cwd: "/tmp",
 			blocked: false,
 			note: "/tmp no está en un repo git: lanzamiento normal sin worktree",
-			text: `Lanzado responde-solo en ${result.paneId} (workspace ${result.workspaceId} "${result.name}" · tab ${result.tabId} · cwd /tmp). /tmp no está en un repo git: lanzamiento normal sin worktree. No espera nada: consulta su estado con herdr_status, lee su salida con herdr_read, ciérralo con herdr_close.`,
+			text: `Lanzado responde-solo en ${result.paneId} (workspace ${result.workspaceId} "${result.name}" · tab ${result.tabId} · cwd /tmp). /tmp no está en un repo git: lanzamiento normal sin worktree. No espera nada aquí: el watcher te avisa en cuanto asiente (idle|done) — SETTLED <estado> responde-solo ${result.paneId}, con sus últimas líneas — y también con BLOCKED, GONE o TIMEOUT. Mientras: herdr_status, herdr_read; ciérralo con herdr_close.`,
 		});
 		expect(methods(fake).slice(0, 6)).toEqual(["ping", "session.snapshot", "workspace.create", "agent.start", "agent.get", "agent.prompt"]);
 		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "responde-solo", focus: false });
@@ -927,5 +927,43 @@ describe("herdr_launch: worktree by default (#59)", () => {
 		expect(fake.requests.filter((q) => q.method === "pane.send_text")).toHaveLength(0);
 		expect(result.setup).toBe("none");
 		expect(result.text).toContain("Sin setup: sin lockfile conocido.");
+	});
+});
+
+describe("herdr_launch: timeout, close and label (#92)", () => {
+	it("`timeout` lands on the record in ms; `0`, junk and empty are refused before anything is created", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await r.run({ task: "responde solo OK", cwd: "/tmp", timeout: "2m" });
+		expect(r.launches.live()[0]).toEqual(expect.objectContaining({ name: "responde-solo", watch: true, prompted: true, timeoutMs: 120_000 }));
+		for (const bad of ["0", "later", " ", "1.5m"]) {
+			await expect(rig(fake).run({ task: "x", cwd: "/tmp", timeout: bad })).rejects.toThrow(/^herdr-tools: herdr_launch timeout — /);
+		}
+		expect(methods(fake).filter((m) => m === "workspace.create")).toHaveLength(1);
+	});
+
+	it("`close` is the record's, off unless asked", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await r.run({ task: "responde solo OK", cwd: "/tmp" });
+		expect(r.launches.live()[0]?.close).toBeUndefined();
+		await r.run({ task: "otro", cwd: "/tmp", close: true });
+		expect(r.launches.live()[1]?.close).toBe(true);
+	});
+
+	it("a refused prompt leaves the record un-prompted: the watcher does not take it for working", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.after("agent.start", (req) => fake!.setStatus(String(req.params.pane_id), "blocked"));
+		await r.run({ task: "responde solo OK", cwd: "/tmp" });
+		expect(r.launches.live()[0]).toEqual(expect.objectContaining({ watch: true, prompted: false }));
+	});
+
+	it("`label` names the workspace; without it the agent's name does (as before)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ task: "responde solo OK", cwd: "/tmp", label: "revision 1" });
+		expect(result.name).toBe("responde-solo");
+		expect(fake.requests.find((q) => q.method === "workspace.create")?.params).toEqual({ cwd: "/tmp", label: "revision 1", focus: false });
 	});
 });

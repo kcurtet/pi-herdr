@@ -133,11 +133,13 @@ export async function createWorkspace(transport: Transport, opts: CreateWorkspac
 export async function createTopology(
 	client: Pick<HerdrClient, "splitPane" | "createTab" | "createWorkspace">,
 	plan: { cwd: string; topology: Topology },
-	opts: { name: string; env: Record<string, string | undefined> },
+	opts: { name: string; env: Record<string, string | undefined>; label?: string },
 ): Promise<CreatedTopology> {
+	// m1 / D24a: the label asked, or the agent's name.
+	const label = opts.label ?? opts.name;
 	if (plan.topology === "pane") return client.splitPane({ cwd: plan.cwd, targetPaneId: opts.env.HERDR_PANE_ID ?? "" });
-	if (plan.topology === "workspace") return client.createWorkspace({ cwd: plan.cwd, label: opts.name });
-	return client.createTab({ cwd: plan.cwd, label: opts.name, workspaceId: opts.env.HERDR_WORKSPACE_ID ?? "" });
+	if (plan.topology === "workspace") return client.createWorkspace({ cwd: plan.cwd, label });
+	return client.createTab({ cwd: plan.cwd, label, workspaceId: opts.env.HERDR_WORKSPACE_ID ?? "" });
 }
 
 /** The client's three closes behind one `TopologyTarget`. */
