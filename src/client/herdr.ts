@@ -3,13 +3,13 @@
  * the first call of a session pings (protocol check); a herdr that dies
  * mid-session makes the next call probe again instead of trusting the cache.
  *
- * Two wire shapes below it: `Transport` (one connection per request) and
- * `EventTransport` (one long-lived connection per subscription set, #34).
+ * One wire shape below it: `Transport` (one connection per request). The tools that
+ * wait (`herdr_watch`, `herdr_send`, `herdr_ask`, `herdr_delegate`) do it through
+ * pi-monitor jobs that poll the CLI; nothing here holds a connection open.
  */
 import { ping } from "../transport/ping.ts";
 import { assertHerdrEnv } from "../transport/resolve.ts";
 import { socketTransport, CONTROL_TIMEOUT_MS, type Transport } from "../transport/socket.ts";
-import { socketEventTransport, type EventConnection, type EventStreamHandlers, type EventTransport } from "../transport/events.ts";
 import {
 	explainAgent,
 	getAgent,
@@ -47,7 +47,7 @@ import {
 import { closeTarget, createTab, createWorkspace, splitPane, type CreateTabOptions, type CreateWorkspaceOptions, type CreatedTopology, type SplitPaneOptions } from "./topology.ts";
 import { createWorktree, removeWorktree, type CreateWorktreeOptions, type CreatedWorktree, type RemoveWorktreeOptions, type WorktreeRemoved } from "./worktree.ts";
 import { HerdrMethodError, HerdrScreenUnreadableError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
-import type { AgentInfo, EventEnvelope, OutputMatched, PaneReadResult, Pong, SessionSnapshot, Subscription } from "../herdr-types.ts";
+import type { AgentInfo, EventEnvelope, OutputMatched, PaneReadResult, Pong, SessionSnapshot } from "../herdr-types.ts";
 
 export interface HerdrClient {
 	/** Resolves with the pong, or throws `HerdrUnavailableError` (HERDR_ENV ausente · socket inaccesible · protocolo ≠ 22). */
@@ -99,8 +99,6 @@ export interface HerdrClient {
 	promptAgent(opts: PromptAgentOptions): Promise<AgentInfo>;
 	/** Waits (≤ `timeoutMs`) for one of `until`; resolves with the matching event. */
 	waitAgent(opts: WaitAgentOptions): Promise<EventEnvelope>;
-	/** Opens the subscription connection; see `src/transport/events.ts` for the handshake. */
-	subscribe(subscriptions: Subscription[], handlers: EventStreamHandlers): EventConnection;
 }
 
 /** The reads the status and read intents need: what the local client and a machine's client (#58) both answer. */
@@ -111,8 +109,6 @@ export interface HerdrClientDeps {
 	env: Record<string, string | undefined>;
 	/** Defaults to the unix socket at `env.HERDR_SOCKET_PATH`. */
 	transport?: Transport;
-	/** Defaults to the same unix socket, long-lived connections. */
-	events?: EventTransport;
 	/** Overrides of the wire deadlines per kind of request (`WIRE_TIMEOUTS`); tests shorten one. */
 	wireTimeouts?: Partial<WireTimeouts>;
 }
@@ -152,7 +148,6 @@ export function createClient(deps: HerdrClientDeps): HerdrClient {
 	const waitTransport = wire(timeouts.wait);
 	// Same socket, longer than any wait `herdr_ask` asks for: the server's `timeout` answers before the wire does.
 	const askTransport = wire(timeouts.ask);
-	const events = deps.events ?? socketEventTransport({ socketPath: env.HERDR_SOCKET_PATH });
 	let pong: Pong | undefined;
 
 	async function ensureAvailable(): Promise<Pong> {
@@ -203,7 +198,6 @@ export function createClient(deps: HerdrClientDeps): HerdrClient {
 		// A prompt without `wait` is a control command; with it, the request is held like `agent.wait` (#40).
 		promptAgent: (opts) => guarded(() => promptAgent(opts.wait ? askTransport : transport, opts)),
 		waitAgent: (opts) => guarded(() => waitAgent(askTransport, opts)),
-		subscribe: (subscriptions, handlers) => events.open({ subscriptions, handlers }),
 	};
 }
 
@@ -218,8 +212,8 @@ export type AgentOutput = { kind: "history" | "visible"; text: string };
 /**
  * The one place that knows what to do with a working agent: `attempt` is the
  * history read; if herdr refuses it (`agent_not_idle`) the pane's visible screen
- * is read instead and the caller learns it from `kind`. Callers only render.
- * Reused by #34 for settle output.
+ * is read instead and the caller learns it from `kind`. Callers only render
+ * (`herdr_read`, `herdr_status`, `herdr_ask`).
  */
 export async function readWithWorkingFallback(
 	client: Pick<HerdrClient, "readPane">,

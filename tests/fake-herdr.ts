@@ -4,13 +4,11 @@
  * `{id, error:{code, message}}` out, herdr v0.9.5 / protocol 22) with scripted
  * answers, and records every request it receives.
  *
- * Since #34 it also models what a dispatch touches: topology creation/closing,
- * `agent.start` / `agent.prompt`, and the subscription connection
- * (`events.subscribe` answers `subscription_started` on the SAME connection and
- * then pushes `{event, data}` lines). The fake keeps the snapshot authoritative
- * and pushes events the way the real server does: a status change is BOTH a
- * snapshot update AND a `pane_agent_status_changed` push — the extension must
- * decide on the snapshot, never on the push.
+ * It also models what a launch touches: topology creation/closing and
+ * `agent.start` / `agent.prompt`. The fake keeps the snapshot authoritative: a status
+ * change IS a snapshot update. `events.subscribe` is not implemented — nothing in the
+ * extension opens a subscription connection (#65); the request would be answered as an
+ * unknown method.
  *
  * #38 adds the native worktree: `worktree.create` opens a workspace of its own
  * (like `workspace.create` plus the `worktree` info, the pane's cwd = the
@@ -38,10 +36,12 @@ import {
 	type AgentStatus,
 	type PaneInfo,
 	type SessionSnapshot,
-	type Subscription,
 	type TabInfo,
 	type WorkspaceInfo,
 } from "../src/herdr-types.ts";
+
+/** What a subscription connection asked for (the fake's push model; unreachable since #65 — nothing opens a subscription). */
+type Subscription = { type: string; pane_id?: string };
 
 export interface FakeRequest {
 	id: string;
@@ -62,7 +62,7 @@ export interface FakeFailure {
 	message: string;
 }
 
-/** Kinds that the real server only accepts per pane (schema: `pane_id` required). */
+/** Kinds that the real server only accepts per pane (schema: `pane_id` required): what `push` matches a per-pane subscription against. */
 export const PER_PANE_EVENT_KINDS = new Set(["pane.agent_status_changed", "pane.output_matched", "pane.scroll_changed"]);
 
 export const GLOBAL_EVENT_KINDS = [
@@ -825,41 +825,6 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		for (const sub of subscribers) sub.sock.write(`${JSON.stringify({ data, event })}\n`);
 	}
 
-	function subscribe(req: FakeRequest, sock: Socket): void {
-		const list = req.params.subscriptions;
-		const reply = (payload: object) => sock.write(`${JSON.stringify({ id: req.id, ...payload })}\n`);
-		if (!Array.isArray(list)) {
-			reply({ error: { code: "invalid_request", message: "invalid request: missing field `subscriptions`" } });
-			sock.end();
-			return;
-		}
-		const subs: Subscription[] = [];
-		for (const raw of list) {
-			const type = typeof raw?.type === "string" ? raw.type : "";
-			if (!/^[a-z]+\.[a-z_]+$/.test(type) || (PER_PANE_EVENT_KINDS.has(type) && typeof raw?.pane_id !== "string")) {
-				const message = PER_PANE_EVENT_KINDS.has(type) ? "invalid request: missing field `pane_id`" : `invalid request: unknown variant \`${type}\``;
-				reply({ error: { code: "invalid_request", message } });
-				sock.end();
-				return;
-			}
-			subs.push(type === "pane.agent_status_changed" || PER_PANE_EVENT_KINDS.has(type) ? { type, pane_id: String(raw?.pane_id) } : { type });
-		}
-		// Docs (socket-api): "if any referenced pane does not exist, Herdr rejects the entire request" —
-		// the other entries are NOT subscribed; the client must refresh the pane list and retry.
-		const missing = subs.find((s) => s.pane_id !== undefined && !state.snapshot.panes.some((p) => p.pane_id === s.pane_id));
-		if (missing) {
-			reply({ error: { code: "not_found", message: "pane not found" } });
-			sock.end();
-			return;
-		}
-		reply({ result: { type: "subscription_started" } });
-		subscribers.add({ sock, subscriptions: subs });
-		subscriberIds.set(sock, req.id);
-		sock.on("close", () => {
-			for (const s of subscribers) if (s.sock === sock) subscribers.delete(s);
-		});
-	}
-
 	function readResult(paneId: string, text: string, params: Record<string, unknown>) {
 		return {
 			type: "pane_read",
@@ -940,16 +905,6 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 				return;
 			}
 			requests.push(req);
-			if (req.method === "events.subscribe") {
-				const once = state.failOnce.get(req.method);
-				if (once) {
-					state.failOnce.delete(req.method);
-					sock.end(`${JSON.stringify({ id: req.id, error: once })}\n`);
-					return;
-				}
-				subscribe(req, sock);
-				return;
-			}
 			responder(req, sock, raw);
 		});
 		sock.on("error", () => {});

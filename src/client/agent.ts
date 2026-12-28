@@ -1,7 +1,7 @@
 /**
- * `agent.*` reads and the two mutations of a dispatch. `agent.read` must always
- * carry a `source` (the schema requires it; the live server rejects the call
- * without it); it defaults to recent_unwrapped.
+ * `agent.*` reads and the calls that reach an agent: `agent.read` (always with a
+ * `source` — the schema requires it and the live server rejects the call without it; it
+ * defaults to recent_unwrapped), `agent.start`, `agent.prompt`, `agent.wait`, `agent.send_keys`.
  */
 import { HerdrToolsError } from "../errors.ts";
 import { isRecord, peek, type AgentInfo, type AgentStatus, type EventEnvelope, type PaneReadResult, type ReadSource } from "../herdr-types.ts";
@@ -92,7 +92,7 @@ export interface WaitAgentOptions {
  * `agent.wait {target, until, timeout_ms}`. The schema promises `{type:"wait_matched", event}`;
  * the live 0.9.5 server answered `{type:"agent_info", agent}` with the agent at the matched
  * state (verified). Both are accepted and normalized to the status-change event.
- * Nothing in #34 calls it: #40 (herdr_ask) does.
+ * Only `herdr_ask` (#40) calls it.
  */
 export async function waitAgent(transport: Transport, opts: WaitAgentOptions): Promise<EventEnvelope> {
 	const result: unknown = await transport.request("agent.wait", { target: opts.target, until: opts.until, timeout_ms: opts.timeoutMs });

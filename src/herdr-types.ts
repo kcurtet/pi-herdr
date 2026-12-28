@@ -147,19 +147,9 @@ export type Pong = {
 };
 
 /**
- * Subscription entry of `events.subscribe`. Verified live (herdr 0.9.5): the three
- * per-pane kinds (`pane.agent_status_changed`, `pane.output_matched`,
- * `pane.scroll_changed`) REQUIRE `pane_id`; every other kind is global. There is
- * no global "agent status changed" subscription — a watcher subscribes per pane.
- */
-export type Subscription = { type: string; pane_id?: string };
-
-/**
- * What herdr pushes on a subscription connection: one JSON line per event.
- * Verified live: `event` is the underscored `EventKind` (`tab_closed`, …) and
- * `data` carries the event's own `type` field. The extension treats every line as
- * an invalidation signal only (spec §6.2) — `data` is never acted upon.
- * `events_lost` is not in the 0.9.5 schema; accepted defensively as a signal.
+ * What `agent.wait` resolves with: the event that ended the wait, as herdr shapes it
+ * (`event` is the underscored `EventKind`, `tab_closed`, …; `data` carries the event's own
+ * `type` field). Only the kind is looked at — `data` is never acted upon.
  */
 export type EventEnvelope = { event: string; data: unknown };
 

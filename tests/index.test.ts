@@ -254,7 +254,6 @@ describe("extension glue", () => {
 		expect(fake.requests.filter((r) => r.method === "agent.read").length).toBe(4); // 3 from status + 1 from read
 		// Stateless (#65): no event feed to re-arm — nothing ever subscribes, and nothing is said.
 		expect(fake.requests.some((r) => r.method === "events.subscribe")).toBe(false);
-		expect(fake.subscriptions).toEqual([]);
 		expect(f.sendMessage).not.toHaveBeenCalled();
 	});
 
@@ -274,7 +273,6 @@ describe("extension glue", () => {
 		const closed = await f.tools.get("herdr_close")!.execute("c4", { targets: ["ghost"] });
 		expect(closed.content[0]?.text).toContain("ghost");
 		expect(fake.requests.some((r) => r.method === "events.subscribe")).toBe(false);
-		expect(fake.subscriptions).toEqual([]);
 		expect(f.sendMessage).not.toHaveBeenCalled();
 	});
 

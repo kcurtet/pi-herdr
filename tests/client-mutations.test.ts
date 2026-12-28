@@ -1,14 +1,8 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { createServer, type Server } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError } from "../src/errors.ts";
 import { MalformedCreateError } from "../src/client/topology.ts";
-import { PEEK_CHARS } from "../src/herdr-types.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
-import { socketEventTransport, type EventConnection } from "../src/transport/events.ts";
 
 let fake: FakeHerdr | undefined;
 afterEach(async () => {
@@ -29,37 +23,6 @@ async function requested(server: FakeHerdr, method: string, count = 1): Promise<
 		if (Date.now() > deadline) throw new Error(`timeout waiting for ${method}`);
 		await new Promise((r) => setTimeout(r, 10));
 	}
-}
-
-/** Opens a subscription and collects what arrives; `next()` resolves with the next item (event or "closed:<reason>"). */
-function collector() {
-	const queue: string[] = [];
-	const waiters: (() => void)[] = [];
-	const push = (item: string) => {
-		queue.push(item);
-		waiters.shift()?.();
-	};
-	return {
-		push,
-		async next(timeoutMs = 2000): Promise<string> {
-			const deadline = Date.now() + timeoutMs;
-			while (queue.length === 0) {
-				if (Date.now() > deadline) throw new Error(`timeout waiting; got so far: ${queue.join(" | ")}`);
-				await new Promise<void>((resolve) => {
-					waiters.push(resolve);
-					setTimeout(resolve, 10);
-				});
-			}
-			return queue.shift()!;
-		},
-	};
-}
-
-function subscribe(c: HerdrClient, subscriptions: { type: string; pane_id?: string }[], sink: ReturnType<typeof collector>): EventConnection {
-	return c.subscribe(subscriptions, {
-		onEvent: (event) => sink.push(`event:${event.event}`),
-		onClosed: (reason) => sink.push(`closed:${reason}`),
-	});
 }
 
 describe("topology mutations against the fake server", () => {
@@ -275,129 +238,5 @@ describe("agent.start / agent.prompt against the fake server", () => {
 		const c = client(fake);
 		const { paneId } = await c.createTab({ cwd: "/tmp", label: "x", workspaceId: "w1" });
 		await expect(c.startAgent({ name: "beta", kind: "pi", paneId, args: [], timeoutMs: 60_000 })).rejects.toThrow(/agent_name_taken/);
-	});
-});
-
-describe("subscription connection (events.subscribe on a long-lived connection)", () => {
-	it("handshake answers subscription_started on the SAME connection; events arrive as {event, data} lines", async () => {
-		fake = await startFakeHerdr();
-		const sink = collector();
-		const conn = subscribe(client(fake), [{ type: "tab.created" }, { type: "pane.created" }], sink);
-		await conn.started;
-		expect(fake.requests[0]?.method).toBe("events.subscribe");
-		expect(fake.requests[0]?.params).toEqual({ subscriptions: [{ type: "tab.created" }, { type: "pane.created" }] });
-		expect(fake.subscriptions).toEqual([[{ type: "tab.created" }, { type: "pane.created" }]]);
-		await client(fake).createTab({ cwd: "/tmp", label: "x", workspaceId: "w1" });
-		expect(await sink.next()).toBe("event:tab_created");
-		expect(await sink.next()).toBe("event:pane_created");
-		conn.close();
-		await new Promise((r) => setTimeout(r, 20));
-		expect(fake.subscriptions).toEqual([]);
-		expect(sink).toHaveProperty("push"); // no "closed" line: our own close is not reported
-	});
-
-	it("status changes are PER PANE: without pane_id herdr refuses with invalid_request and closes", async () => {
-		fake = await startFakeHerdr();
-		const sink = collector();
-		const conn = subscribe(client(fake), [{ type: "pane.agent_status_changed" }], sink);
-		await expect(conn.started).rejects.toThrow(/^herdr-tools: herdr events\.subscribe: invalid_request — invalid request: missing field `pane_id`/);
-		conn.close();
-	});
-
-	it("a per-pane status subscription only delivers its pane; the snapshot changes with it", async () => {
-		fake = await startFakeHerdr();
-		const sink = collector();
-		const conn = subscribe(client(fake), [{ type: "pane.agent_status_changed", pane_id: "w2:p1" }], sink);
-		await conn.started;
-		fake.setStatus("w1:p1", "idle"); // other pane: not delivered
-		fake.setStatus("w2:p1", "working");
-		expect(await sink.next()).toBe("event:pane_agent_status_changed");
-		const status = (await client(fake).snapshot()).agents.find((a) => a.pane_id === "w2:p1")?.agent_status;
-		expect(status).toBe("working");
-		conn.close();
-	});
-
-	it("the connection dropping after the handshake → onClosed once", async () => {
-		fake = await startFakeHerdr();
-		const sink = collector();
-		const conn = subscribe(client(fake), [{ type: "tab.closed" }], sink);
-		await conn.started;
-		fake.dropSubscriptions();
-		expect(await sink.next()).toMatch(/^closed:/);
-		await new Promise((r) => setTimeout(r, 20));
-		expect(sink).toHaveProperty("push");
-	});
-
-	it("a non-JSON line before the handshake → started rejects with a §10 error (never guesses)", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "fake-herdr-garbage-"));
-		const path = join(dir, "herdr.sock");
-		const server = createServer((sock) => {
-			sock.on("data", () => sock.end("garbage before the handshake\n")); // any request → garbage
-			sock.on("error", () => {});
-		});
-		await new Promise<void>((resolve) => server.listen(path, () => resolve()));
-		const sink = collector();
-		const conn = socketEventTransport({ socketPath: path }).open({
-			subscriptions: [{ type: "tab.closed" }],
-			handlers: { onEvent: () => sink.push("event"), onClosed: (reason) => sink.push(`closed:${reason}`) },
-		});
-		await expect(conn.started).rejects.toThrow(/^herdr-tools: herdr events\.subscribe — línea no es JSON: garbage before the handshake$/);
-		await new Promise((r) => setTimeout(r, 20));
-		// nothing was streaming: no close, no event (the collector times out)
-		expect(await sink.next(50).then(() => "something", () => "nothing")).toBe("nothing");
-		conn.close();
-		await new Promise<void>((resolve) => server.close(() => resolve()));
-		rmSync(dir, { recursive: true, force: true });
-	});
-
-	it("no herdr at the path → started rejects as 'sin herdr'", async () => {
-		const conn = socketEventTransport({ socketPath: "/tmp/fake-herdr-does-not-exist/herdr.sock" }).open({
-			subscriptions: [{ type: "tab.closed" }],
-			handlers: { onEvent: () => {}, onClosed: () => {} },
-		});
-		await expect(conn.started).rejects.toThrow(/^herdr-tools: sin herdr \(socket .* inaccesible — ENOENT\)/);
-	});
-
-	it("after the handshake: empty lines, non-JSON and unknown lines are ignored (non-JSON/unknown reported as notices) — the stream stays up", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "herdr-raw-"));
-		const socketPath = join(dir, "herdr.sock");
-		const server: Server = createServer((sock) => {
-			let buffer = "";
-			sock.on("data", (chunk) => {
-				buffer += chunk.toString("utf8");
-				const end = buffer.indexOf("\n");
-				if (end < 0) return;
-				const request = JSON.parse(buffer.slice(0, end));
-				sock.write(`${JSON.stringify({ id: request.id, result: { type: "subscription_started" } })}\n`);
-				sock.write("\n");
-				sock.write("garbage\n");
-				sock.write(`${JSON.stringify({ type: "something_else", data: { a: 1 } })}\n`);
-				sock.write(`${JSON.stringify({ event: "tab_closed", data: { tab_id: "w1:t9" } })}\n`);
-			});
-		});
-		await new Promise<void>((resolve) => server.listen(socketPath, () => resolve()));
-		const notices: string[] = [];
-		const events: string[] = [];
-		const closed: string[] = [];
-		try {
-			const conn = socketEventTransport({ socketPath }).open({
-				subscriptions: [{ type: "tab.closed" }],
-				handlers: {
-					onEvent: (event) => events.push(event.event),
-					onClosed: (reason) => closed.push(reason),
-					onNotice: (reason) => notices.push(reason),
-				},
-			});
-			await conn.started;
-			const deadline = Date.now() + 2000;
-			while (events.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
-			conn.close();
-			expect(events).toEqual(["tab_closed"]);
-			expect(notices).toEqual([`línea no es JSON: ${"garbage".slice(0, PEEK_CHARS)}`, 'línea no reconocida: {"type":"something_else","data":{"a":1}}']);
-			expect(closed).toEqual([]);
-		} finally {
-			await new Promise<void>((resolve) => server.close(() => resolve()));
-			rmSync(dir, { recursive: true, force: true });
-		}
 	});
 });
