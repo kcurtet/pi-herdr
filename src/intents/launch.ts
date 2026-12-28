@@ -130,6 +130,13 @@ interface WorktreePlan {
 	setup: LaunchSetup;
 }
 
+/** NUT-149: the agent joins the worktree of a live launch of this session — a tab in its workspace, no worktree, no setup of its own. */
+interface SharedWorktree {
+	repo: Repo;
+	/** The live worktree launch that owns the worktree (its record: workspace, branch). */
+	owner: LaunchRecord;
+}
+
 interface LaunchPlan {
 	/** The final task text ("" = none). */
 	task: string;
@@ -292,9 +299,11 @@ async function resolveWorktreeName({ plan, snapshot, env, tool, wt }: WorktreeNa
  * R-59b: `worktree: true` outside a repo is a validation error, before anything is created; without the
  * flag a `cwd` outside a repo is a normal launch (said in a note). A setup without a worktree is an error
  * too: running it in the real directory is an effect nobody asked for. A `cwd` that is itself a linked
- * worktree is refused with the fix (#94): herdr would refuse it later, after the topology was opened.
+ * worktree is refused with the fix (#94): herdr would refuse it later, after the topology was opened — unless
+ * this session launched that worktree and its record is live: then the agent joins it (NUT-149, one workspace
+ * per feature; probe: `docs/probe-149.md`).
  */
-async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): Promise<{ worktree?: WorktreePlan; note?: string }> {
+async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): Promise<{ worktree?: WorktreePlan; note?: string; shared?: SharedWorktree }> {
 	const asked = plan.worktree === true;
 	const refused = plan.worktree === false;
 	if (refused && plan.setupCommand !== undefined) {
@@ -308,6 +317,9 @@ async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): 
 	}
 	// herdr refuses to nest a worktree inside a linked one (`linked_worktree_source`, #94): said here, before anything is created.
 	if (repo.mainCheckout !== undefined && repo.mainCheckout !== repo.root) {
+		// NUT-149: a worktree this session launched and still holds is joined, not recreated — herdr itself refuses a second checkout of the same branch (probe 1).
+		const owner = env.launches.live().find((r) => r.branch !== undefined && r.targetId !== "" && r.cwd === repo.root);
+		if (owner !== undefined) return { shared: { repo, owner } };
 		throw HerdrToolsError.validation(`${tool} worktree`, `${plan.cwd} es un worktree enlazado (${repo.root}) y herdr no crea un worktree desde otro (linked_worktree_source); lanza desde el checkout principal (${repo.mainCheckout}) o pasa worktree:false`);
 	}
 	const base = await defaultBranch(env.git, repo.root);
@@ -372,16 +384,30 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 	// The repo is detected first (R-59b): a `worktree:true` outside one never reaches herdr.
 	const place = await resolveWorktree(plan, env, tool);
 	const wt = place.worktree;
+	const shared = place.shared;
 	const snapshot = await client.snapshot();
 	const name = wt ? await resolveWorktreeName({ plan, snapshot, env, tool, wt }) : resolveName({ plan, snapshot, env, tool });
-	// A worktree always lives in a workspace of its own.
-	const topology = wt ? "workspace" : plan.topology;
-	const cwd = wt ? conventionWorktreePathFor(wt.repo.name, name) : plan.cwd;
+	// A worktree always lives in a workspace of its own; an agent joining one lives in a tab of that workspace (NUT-149).
+	const topology: Topology = wt ? "workspace" : shared ? "tab" : plan.topology;
+	const cwd = wt ? conventionWorktreePathFor(wt.repo.name, name) : shared ? shared.repo.root : plan.cwd;
 	// The record is the watcher's source (#92): a prompted launch is followed, with its clock and its close — every launch is, so there is no flag.
-	const record = env.launches.add({ name, topology, cwd, ...(wt ? { branch: name, base: wt.base, mainCheckout: wt.repo.mainCheckout } : {}), createdAt: Date.now(), timeoutMs: plan.timeoutMs, close: plan.close || undefined });
+	const record = env.launches.add({
+		name,
+		topology,
+		cwd,
+		...(wt ? { branch: name, base: wt.base, mainCheckout: wt.repo.mainCheckout } : {}),
+		...(shared ? { sharedWith: shared.owner.name, note: sharedNote(shared.owner) } : {}),
+		createdAt: Date.now(),
+		timeoutMs: plan.timeoutMs,
+		close: plan.close || undefined,
+	});
 	let created: CreatedTopology;
 	try {
-		created = wt ? await client.createWorktree({ cwd: wt.repo.root, branch: name, base: wt.base, path: cwd, label: name, trustRepository: true }) : await createTopology(client, plan, { name, env: env.env, label: plan.label });
+		created = wt
+			? await client.createWorktree({ cwd: wt.repo.root, branch: name, base: wt.base, path: cwd, label: name, trustRepository: true })
+			: shared
+				? await client.createTab({ cwd, label: plan.label ?? name, workspaceId: shared.owner.workspaceId })
+				: await createTopology(client, plan, { name, env: env.env, label: plan.label });
 	} catch (cause) {
 		// #69: the creation RAN but its answer cannot be parsed — a workspace / tab / pane may exist. Undo what the answer lets us locate.
 		if (cause instanceof MalformedCreateError) await undoMalformedCreate({ client, env, record, cause }); // always throws
@@ -411,14 +437,25 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 	}
 }
 
+/** NUT-149: where a shared-worktree agent went, as its record and its result say it. */
+function sharedNote(owner: LaunchRecord): string {
+	return `en la workspace ${owner.workspaceId} de ${owner.name} (su worktree, rama ${owner.branch}): un tab de esa workspace, sin worktree ni setup propios`;
+}
+
 /** The result of a launch that came up: the record plus what the model reads. */
 function launchResult(name: string, ctx: { record: LaunchRecord; plan: LaunchPlan; wt: WorktreePlan | undefined; created: CreatedTopology; blocked: boolean; note: string | undefined }): LaunchResult {
 	const { record, plan, wt, created, blocked } = ctx;
-	const cwd = hasWorktree(created) ? created.worktree.path : plan.cwd;
-	// Said only when `topology` was passed: a worktree always lives in a workspace of its own.
+	// The agent's cwd: the worktree herdr just created, else the record's (a normal launch: the plan's; NUT-149: the shared worktree's root).
+	const cwd = hasWorktree(created) ? created.worktree.path : record.cwd;
+	// Said only when `topology` was passed: a worktree always lives in a workspace of its own, a shared one in a tab of it (NUT-149).
 	// With a worktree the launch lives in a workspace of its own, labelled with the agent's name (#59): a topology or a label asked here is said to be ignored, in one note.
-	const ignored = wt ? [plan.topologyGiven ? "topology se ignora: el worktree vive en una workspace de herdr propia" : undefined, plan.label !== undefined ? "label se ignora: en un worktree el label es el nombre del agente" : undefined].filter((n): n is string => n !== undefined) : [];
-	const note = ignored.length > 0 ? ignored.join("; ") : ctx.note;
+	const shared = record.sharedWith !== undefined;
+	const ignored = wt
+		? [plan.topologyGiven ? "topology se ignora: el worktree vive en una workspace de herdr propia" : undefined, plan.label !== undefined ? "label se ignora: en un worktree el label es el nombre del agente" : undefined].filter((n): n is string => n !== undefined)
+		: shared
+			? [plan.topologyGiven ? "topology se ignora: el agente vive en un tab de la workspace del worktree compartido" : undefined, plan.setupCommand !== undefined ? "setupCommand se ignora: el worktree compartido ya tiene su setup" : undefined].filter((n): n is string => n !== undefined)
+			: [];
+	const note = ignored.length > 0 ? [record.note ?? "", ...ignored].filter((n) => n !== "").join("; ") : (ctx.note ?? record.note);
 	const setup = wt ? ("command" in wt.setup ? wt.setup.command : "none") : undefined;
 	const state = blocked ? "blocked" : plan.task ? "prompted" : "none";
 	return { name, ...created, cwd, blocked, ...(record.branch ? { branch: record.branch } : {}), ...(setup ? { setup } : {}), ...(note ? { note } : {}), text: launchedText(name, { cwd, topology: record.topology, setup: wt?.setup, note, timeout: plan.timeout, close: plan.close }, created, state) };

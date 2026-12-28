@@ -28,11 +28,13 @@ export interface LaunchRecord {
 	cwd: string;
 	/** A worktree launch (#59): its branch — the name again, no prefix. */
 	branch?: string;
+	/** NUT-149: the agent joined the worktree of the live launch named here (a tab in its workspace): the worktree is not this record's to remove, and its owner's close spares it while this record is live. */
+	sharedWith?: string;
 	/** #94: the branch it was born from (D7's rule at close: removed only when merged into it). */
 	base?: string;
 	/** The main checkout of the repository (`--git-common-dir`'s parent) as known at launch: where the branch can be deleted once the worktree is gone. */
 	mainCheckout?: string;
-	/** #69: why a live record has no location — herdr ran the creation but answered malformed without the id of what was asked; the topology may exist. */
+	/** #69: why a live record has no location — herdr ran the creation but answered malformed without the id of what was asked; the topology may exist. NUT-149: a located record says where a shared-worktree agent went. */
 	note?: string;
 	/** #92: its task was submitted — working from the start for the watcher. */
 	prompted?: boolean;
@@ -92,6 +94,11 @@ export class LaunchRegistry {
 		const mine = live.find((r) => r.name === target || r.targetId === target || (r.topology === "pane" && r.paneId === target));
 		if (mine) return mine;
 		return live.find((r) => r.topology !== "pane" && (r.tabId === target || r.workspaceId === target || r.paneId === target));
+	}
+
+	/** NUT-149: the live records that joined `owner`'s worktree — the ones its close must not take down with it. */
+	sharingWith(owner: LaunchRecord): LaunchRecord[] {
+		return this.live().filter((r) => r !== owner && r.sharedWith === owner.name);
 	}
 
 	/** True while the live record named `target` is still being created: it has no location yet and no note (`unlocated`), so there is nothing to close. */

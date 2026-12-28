@@ -23,7 +23,7 @@ export type WatcherClient = Pick<HerdrClient, "getAgent" | "readAgent" | "readPa
 
 export interface WatcherDependencies {
 	client: WatcherClient;
-	launches: Pick<LaunchRegistry, "live" | "pending" | "markClosed">;
+	launches: Pick<LaunchRegistry, "live" | "pending" | "markClosed" | "sharingWith">;
 	/** Gets each notice: the session delivers it as a message that starts the launcher's turn. */
 	deliver: (text: string) => void;
 	/** #94: a worktree launch is judged with git when it closes (D7). */

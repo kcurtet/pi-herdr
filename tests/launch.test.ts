@@ -1081,3 +1081,77 @@ describe("herdr_launch: timeout, close and label (#92)", () => {
 		}
 	});
 });
+
+// ---- NUT-149: one workspace per feature — an agent joins the worktree of a live launch (probe: docs/probe-149.md)
+
+describe("herdr_launch: one workspace per feature (NUT-149)", () => {
+	/** A linked worktree this session launched and still holds: the owner's live record (workspace `w1`, the one the fake knows) and the git that answers for it. */
+	function sharedRig(server: FakeHerdr) {
+		const main = mkdtempSync(join(tmpdir(), "herdr-launch-main-"));
+		tmpDirs.push(main);
+		const linked = join(main, "linked");
+		mkdirSync(linked);
+		const r = worktreeRig(server, { repoRoot: main, linked, commonDir: join(main, ".git") }, {}, { lockfile: false });
+		const owner = r.launches.add({ name: "owner", topology: "workspace", cwd: linked, branch: "owner", base: "main", mainCheckout: main, createdAt: 1 });
+		r.launches.markCreated(owner, { paneId: "w1:p1", tabId: "w1:t2", workspaceId: "w1" });
+		return { ...r, linked, owner };
+	}
+	const WHERE = "en la workspace w1 de owner (su worktree, rama owner): un tab de esa workspace, sin worktree ni setup propios";
+
+	it("cwd inside the linked worktree of a live launch → tab.create in ITS workspace with the checkout as cwd → agent.start: no worktree.create, no workspace.create, no setup; the record and the result say where it went", async () => {
+		fake = await startFakeHerdr();
+		const r = sharedRig(fake);
+		const result = await r.run({ task: "x", name: "x", cwd: r.linked });
+		expect(methods(fake)).not.toContain("worktree.create");
+		expect(methods(fake)).not.toContain("workspace.create");
+		expect(methods(fake)).not.toContain("pane.send_text");
+		expect(fake.requests.find((q) => q.method === "tab.create")?.params).toEqual({ cwd: r.linked, label: "x", workspace_id: "w1", focus: false });
+		expect(fake.requests.find((q) => q.method === "agent.start")?.params).toMatchObject({ name: "x", pane_id: result.paneId });
+		expect(result).toMatchObject({ name: "x", workspaceId: "w1", tabId: result.tabId, paneId: result.paneId, cwd: r.linked, blocked: false, note: WHERE });
+		expect(result).not.toHaveProperty("branch");
+		expect(result).not.toHaveProperty("setup");
+		expect(result.text).toContain(`(tab ${result.tabId} en la workspace w1 · cwd ${r.linked}). ${WHERE}.`);
+		const rec = r.launches.live().find((x) => x.name === "x");
+		expect(rec).toMatchObject({ topology: "tab", targetId: result.tabId, workspaceId: "w1", cwd: r.linked, sharedWith: "owner", note: WHERE, status: "live" });
+		expect(rec).not.toHaveProperty("branch");
+	});
+
+	it("`topology` and `setupCommand` with a shared worktree → ignored, said after where it went; `label` names the tab", async () => {
+		fake = await startFakeHerdr();
+		const r = sharedRig(fake);
+		const result = await r.run({ task: "x", name: "x", cwd: r.linked, topology: "workspace", setupCommand: "npm ci", label: "review" });
+		expect(result.note).toBe(`${WHERE}; topology se ignora: el agente vive en un tab de la workspace del worktree compartido; setupCommand se ignora: el worktree compartido ya tiene su setup`);
+		expect(fake.requests.find((q) => q.method === "tab.create")?.params).toMatchObject({ label: "review", workspace_id: "w1" });
+		expect(methods(fake)).not.toContain("worktree.create");
+	});
+
+	it("herdr_close of the joined agent closes its tab only — the worktree, its workspace and the owner stay (no worktree.remove)", async () => {
+		fake = await startFakeHerdr();
+		const r = sharedRig(fake);
+		const result = await r.run({ task: "x", name: "x", cwd: r.linked });
+		expect(await r.close({ targets: ["x"] })).toBe(`x cerrado (tab ${result.tabId})`);
+		expect(methods(fake)).not.toContain("worktree.remove");
+		expect(methods(fake)).not.toContain("workspace.close");
+		expect(r.owner.status).toBe("live");
+	});
+
+	it("herdr_close of the owner while the joined agent is live → NO: the shared worktree is never removed (herdr would take the agent down with the workspace); the record stays live", async () => {
+		fake = await startFakeHerdr();
+		const r = sharedRig(fake);
+		await r.run({ task: "x", name: "x", cwd: r.linked });
+		expect(await r.close({ targets: ["owner"] })).toBe(
+			"owner NO cerrado — worktree compartido con x (viven en su workspace workspace w1 · owner) y herdr se los llevaría con el worktree; ciérralos primero (herdr_close x); el worktree y su workspace siguen ahí y siguen siendo de esta sesión",
+		);
+		expect(methods(fake)).not.toContain("worktree.remove");
+		expect(r.owner.status).toBe("live");
+	});
+
+	it("once the joined agent is closed, the owner's close is no longer held by the shared-worktree guard", async () => {
+		fake = await startFakeHerdr();
+		const r = sharedRig(fake);
+		await r.run({ task: "x", name: "x", cwd: r.linked });
+		await r.close({ targets: ["x"] });
+		const line = await r.close({ targets: ["owner"] });
+		expect(line).not.toContain("worktree compartido");
+	});
+});
