@@ -285,7 +285,6 @@ describe("herdr_send: mailbox as jobs (#63)", () => {
 		expect(out.text).toBe(
 			"Enviado a beta (w2:p1, working): entregado — entra como steering: lo procesa cuando termine la tool call en curso, dentro de ese mismo turno (ojo, verificado en vivo: sustituye la consigna que ese turno aún tenía pendiente). ⚠ interrupt sin job: el mensaje entró como steering y no se aborta nada — sin pi-monitor nadie envía el esc, así que nada queda en su editor; para interrumpir a mano el texto ya está en su turno, va solo el resto. pi-monitor no está cargado en este pi (no hay tool `monitor`). Instálalo con `pi install git:github.com/kcurtet/pi-monitor` y reinicia pi (o /reload), y vuelve a llamar a herdr_send. Receta sin pi-monitor (README, herdr_send): herdr pane send-keys w2:p1 esc && sleep 5 && herdr agent wait w2:p1 --until idle --until done && herdr pane send-keys w2:p1 enter.",
 		);
-		expect(out.text).not.toContain("send-text");
 	});
 
 	it("interrupt on an idle receiver → delivered as a new turn, no esc, no job (an esc would only clear its editor)", async () => {
