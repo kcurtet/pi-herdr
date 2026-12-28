@@ -15,6 +15,10 @@ import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 const PRESETS_DIR = presetsDirFor(join(import.meta.dirname, "..", "index.ts"));
 const SHIPPED = (): Map<string, Preset> => loadPresets({ dir: PRESETS_DIR, userFile: "/nonexistent/presets.json" });
 const IN_HERDR = { HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1", HERDR_WORKSPACE_ID: "w1", HOME: "/home/u" };
+/** NUT-171: the worker's process skills, in the order `presets/worker.json` lists them (the rig makes a skill dir per name). */
+const PROCESS_SKILLS = ["test-driven-development", "verification-before-completion", "systematic-debugging"];
+/** The reviewer's skills, in order. */
+const REVIEW_SKILLS = ["code-review", "verification-before-completion"];
 
 let fake: FakeHerdr | undefined;
 const tmpDirs: string[] = [];
@@ -74,6 +78,10 @@ function rig(server: FakeHerdr, names: { extensions?: string[]; skills?: string[
 const methods = (): string[] => fake!.requests.map((r) => r.method);
 /** The child's argv, as the fake recorded it at `agent.start`. */
 const childArgs = (): string[] => (fake!.requests.find((r) => r.method === "agent.start")?.params as { args: string[] }).args;
+/** The `--skill` flag and path the child's argv carries for a skill of the rig's agent dir. */
+const skill = (r: Rig, name: string): string[] => ["--skill", join(r.agentDir, "skills", name, "SKILL.md")];
+/** Every `--skill` path on an argv, in order. */
+const skillPaths = (argv: string[]): string[] => argv.flatMap((a, i) => (a === "--skill" ? [argv[i + 1]] : []));
 /** What an error says, without the prefix every error carries; fails the test when nothing is thrown. */
 async function error(run: () => Promise<unknown>): Promise<string> {
 	try {
@@ -85,9 +93,9 @@ async function error(run: () => Promise<unknown>): Promise<string> {
 }
 
 describe("herdr_agent: the preset becomes the launch's argument object (#93)", () => {
-	it("reviewer + task → the child carries exactly the preset: pi-herdr (and this extension), its one skill, its short prompt, no context files; a workspace of its own; the result is herdr_launch's", async () => {
+	it("reviewer + task → the child carries exactly the preset: pi-herdr (and this extension), its two skills, its short prompt, no context files; a workspace of its own; the result is herdr_launch's", async () => {
 		fake = await startFakeHerdr();
-		const r = rig(fake, { extensions: ["pi-herdr"], skills: ["code-review"] });
+		const r = rig(fake, { extensions: ["pi-herdr"], skills: REVIEW_SKILLS });
 		const result = await r.run({ preset: "reviewer", task: "revisa src/x.ts", name: "rev", cwd: "/tmp" });
 		expect(methods().slice(0, 6)).toEqual(["ping", "session.snapshot", "workspace.create", "agent.start", "agent.get", "agent.prompt"]);
 		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "rev", focus: false });
@@ -95,20 +103,33 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 			name: "rev",
 			kind: "pi",
 			pane_id: result.paneId,
-			args: ["--no-skills", "--skill", join(r.agentDir, "skills", "code-review", "SKILL.md"), "--no-extensions", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "--no-context-files", "--append-system-prompt", SHIPPED().get("reviewer")?.appendSystemPrompt],
+			args: ["--no-skills", ...skill(r, "code-review"), ...skill(r, "verification-before-completion"), "--no-extensions", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "--no-context-files", "--append-system-prompt", SHIPPED().get("reviewer")?.appendSystemPrompt],
 			timeout_ms: 60_000,
 		});
 		expect(result).toMatchObject({ name: "rev", paneId: result.paneId, workspaceId: result.workspaceId, cwd: "/tmp", blocked: false });
 		expect(result.text).toMatch(/^Lanzado rev en w\d+:p\d+ \(workspace w\d+ "rev" · tab w\d+:t\d+ · cwd \/tmp\)\. /);
 	});
 
-	it("worker (a worktree by default) with worktree: false → the call wins: a normal launch in cwd, no worktree, the worker's profile", async () => {
+	it("worker (a worktree by default) with worktree: false → the call wins: a normal launch in cwd, no worktree, the worker's profile — its three process skills and no other", async () => {
 		fake = await startFakeHerdr();
-		const r = rig(fake, { extensions: ["pi-herdr"] });
+		const r = rig(fake, { extensions: ["pi-herdr"], skills: PROCESS_SKILLS });
 		const result = await r.run({ preset: "worker", task: "hazlo", name: "wk", cwd: "/tmp", worktree: false });
 		expect(methods()).not.toContain("worktree.create");
 		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "wk", focus: false });
-		expect(childArgs()).toEqual(["--no-skills", "--no-extensions", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "--no-context-files", "--append-system-prompt", SHIPPED().get("worker")?.appendSystemPrompt]);
+		expect(childArgs()).toEqual([
+			"--no-skills",
+			...skill(r, "test-driven-development"),
+			...skill(r, "verification-before-completion"),
+			...skill(r, "systematic-debugging"),
+			"--no-extensions",
+			"-e",
+			join(r.agentDir, "extensions", "pi-herdr", "index.ts"),
+			"--no-context-files",
+			"--append-system-prompt",
+			SHIPPED().get("worker")?.appendSystemPrompt,
+		]);
+		// NUT-171: the process skills, each once, and nothing else.
+		expect(skillPaths(childArgs())).toEqual(PROCESS_SKILLS.map((n) => join(r.agentDir, "skills", n, "SKILL.md")));
 		// The flag was given, so the launch says nothing about repos.
 		expect(result.note).toBeUndefined();
 		expect(result.text).toMatch(/^Lanzado wk en w\d+:p\d+ \(workspace w\d+ "wk" · tab w\d+:t\d+ · cwd \/tmp\)\. /);
@@ -120,7 +141,7 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 		tmpDirs.push(repo);
 		execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
 		execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo });
-		const r = rig(fake, { extensions: ["pi-herdr"] }, realGit(repo));
+		const r = rig(fake, { extensions: ["pi-herdr"], skills: PROCESS_SKILLS }, realGit(repo));
 		await r.run({ preset: "worker", task: "hazlo", name: "wk", cwd: repo });
 		expect(methods()).toContain("worktree.create");
 		expect(fake.requests.find((q) => q.method === "agent.start")?.params).toMatchObject({ name: "wk" });
@@ -128,7 +149,7 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 
 	it("worker without the flag, cwd outside a repo → the preset's worktree reaches the launch and its validation refuses it; nothing is created", async () => {
 		fake = await startFakeHerdr();
-		const r = rig(fake, { extensions: ["pi-herdr"] });
+		const r = rig(fake, { extensions: ["pi-herdr"], skills: PROCESS_SKILLS });
 		expect(await error(() => r.run({ preset: "worker", task: "hazlo", cwd: "/tmp" }))).toMatch(/^herdr_agent worktree — .*/);
 		expect(fake.requests).toEqual([]);
 	});

@@ -1,7 +1,7 @@
 {
-	"description": "Ejecuta un ticket en un worktree propio, dentro de una workspace solo para él. Carga pi-herdr; ninguna skill por defecto.",
+	"description": "Ejecuta un ticket en un worktree propio, dentro de una workspace solo para él. Carga pi-herdr y las skills del proceso (test-driven-development, verification-before-completion, systematic-debugging).",
 	"extensions": ["pi-herdr"],
-	"skills": [],
+	"skills": ["test-driven-development", "verification-before-completion", "systematic-debugging"],
 	"contextFiles": false,
 	"worktree": true,
 	"topology": "workspace",
