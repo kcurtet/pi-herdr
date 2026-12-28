@@ -235,7 +235,7 @@ export interface CloseDeps {
  * overrides the record's own location (#69: an unlocated record resolved by its label). A worktree launch goes
  * through D7's rule first (`closeWorktree`).
  */
-export async function closeLaunch({ deps, launches, rec, target = rec }: { deps: CloseDeps; launches: Pick<LaunchRegistry, "markClosed">; rec: LaunchRecord; target?: { topology: Topology; targetId: string } }): Promise<string> {
+export async function closeLaunch({ deps, launches, rec, target = rec }: { deps: CloseDeps; launches: Pick<LaunchRegistry, "markClosed" | "sharingWith">; rec: LaunchRecord; target?: { topology: Topology; targetId: string } }): Promise<string> {
 	const client = deps.client;
 	if (rec.branch) return closeWorktree({ deps, launches, rec, target });
 	try {
@@ -255,12 +255,21 @@ export async function closeLaunch({ deps, launches, rec, target = rec }: { deps:
  * D7 at close (#94): a worktree is removed only when its checkout is clean and its branch is merged into its
  * base — otherwise it stays, with its workspace open and the reason; `branch -d` never forces. The record ends
  * with the removal (or when herdr no longer has the workspace), and stays live while the worktree stays.
+ * NUT-149: while other live records joined that worktree (agents in tabs of its workspace), the worktree is
+ * never removed — herdr takes the whole workspace down with it, unforced (probe 4, `docs/probe-149.md`).
  */
-export async function closeWorktree({ deps, launches, rec, target = rec }: { deps: CloseDeps; launches: Pick<LaunchRegistry, "markClosed">; rec: LaunchRecord; target?: { topology: Topology; targetId: string } }): Promise<string> {
+export async function closeWorktree({ deps, launches, rec, target = rec }: { deps: CloseDeps; launches: Pick<LaunchRegistry, "markClosed" | "sharingWith">; rec: LaunchRecord; target?: { topology: Topology; targetId: string } }): Promise<string> {
 	const { client, git } = deps;
 	const branch = rec.branch ?? "";
 	const where = `${target.topology} ${target.targetId} · ${rec.name}`;
 	const byHand = `a mano: herdr worktree remove --force --workspace ${rec.workspaceId} y git branch -d ${branch}`;
+	// NUT-149: the guard before any judgement — a shared worktree stays while a live record still uses it. It ignores `force` on purpose, as D7's rule does: the sharers are live agents this session launched, not this close's to kill — they are closed by name first, one by one.
+	const sharing = launches.sharingWith(rec);
+	if (sharing.length > 0) {
+		const names = sharing.map((r) => r.name).join(", ");
+		const n = sharing.length;
+		return `${rec.name} NO cerrado — worktree compartido con ${names} (${n === 1 ? "vive" : "viven"} en su ${where}) y herdr se ${n === 1 ? "lo" : "los"} llevaría con el worktree; ciérralos primero (herdr_close ${names}); el worktree y su workspace siguen ahí y siguen siendo de esta sesión`;
+	}
 	try {
 		// The checkout can be gone already (closed by hand): nothing to judge then.
 		const present = existsSync(rec.cwd);
