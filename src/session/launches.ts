@@ -28,6 +28,8 @@ export interface LaunchRecord {
 	cwd: string;
 	/** A worktree launch (#59): its branch — the name again, no prefix. */
 	branch?: string;
+	/** NUT-151 (D2): the workspace herdr opened for the REPOSITORY when `worktree.create` met a repo it did not know (label = repo name, a bare pane) — closed at cleanup only while nothing lives in it. Absent when none opened or the diff could not be read. */
+	repoWorkspaceId?: string;
 	/** NUT-149: the agent joined the worktree of the live launch named here (a tab in its workspace): the worktree is not this record's to remove, and its owner's close spares it while this record is live. */
 	sharedWith?: string;
 	/** #94: the branch it was born from (D7's rule at close: removed only when merged into it). */
