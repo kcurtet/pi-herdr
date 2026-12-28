@@ -20,8 +20,8 @@ export interface WatchJob {
 }
 
 interface JobBase {
-	/** The herdr binary (an absolute path, or a name on PATH). */
-	herdrBin: string;
+	/** The herdr binary (an absolute path, or a name on PATH); default `herdr`. */
+	herdrBin?: string;
 	/** The poll of the watchdog (and of the pane predicate): default 2 s; tests shorten it. */
 	pollMs?: number;
 	/** Clean lines printed after the protocol line (default 10, at most 12). */
@@ -48,7 +48,7 @@ const WAIT_OUTPUT_LINES = 40;
 
 function base(input: JobBase, defaultPollMs: number): { herdr: string; sleep: string; lines: number; untilExit: boolean } {
 	return {
-		herdr: shellQuote(input.herdrBin.trim() || "herdr"),
+		herdr: shellQuote(input.herdrBin?.trim() || "herdr"),
 		sleep: String(Math.max(0.01, (input.pollMs ?? defaultPollMs) / 1_000)),
 		lines: Math.max(1, Math.min(MAX_LINES, input.lines ?? DEFAULT_LINES)),
 		untilExit: input.keep !== true,

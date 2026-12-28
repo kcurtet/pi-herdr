@@ -208,6 +208,18 @@ describe("watch job builders: shape", () => {
 		expect(pane({ keep: true }).monitorArgs.untilExit).toBe(false);
 	});
 
+	it("herdrBin omitted → `herdr` on the PATH (as the settle job), not a TypeError at build: both builders run", () => {
+		const fake = fakeHerdr();
+		fake.setState("idle");
+		const a = runSync(fake, agentWatchJob({ name: "t-1", paneId: "w9:p3", pollMs: 20 }));
+		expect(a).toMatchObject({ code: 0, lines: ["IDLE t-1 idle"] });
+		expect(kinds(a.calls)).toEqual(["agent get"]);
+		fake.setFg("shell");
+		const p = runSync(fake, paneWatchJob({ paneId: "w9:p3", pollMs: 20 }));
+		expect(p).toMatchObject({ code: 0, lines: ["IDLE w9:p3"] });
+		expect(kinds(p.calls).slice(-1)).toEqual(["pane process-info"]);
+	});
+
 	it("a pane: description names the pane; the read is the pane's", () => {
 		const job = pane();
 		expect(job.description).toBe("herdr_watch pane w9:p3");
