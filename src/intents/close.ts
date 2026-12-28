@@ -226,8 +226,36 @@ async function closeOwn(client: HerdrClient, owned: OwnedRegistry, rec: OwnedRec
 
 /** What a close needs to judge and remove a worktree launch (D7): herdr and git. */
 export interface CloseDeps {
-	client: Pick<HerdrClient, "closeTab" | "closePane" | "closeWorkspace" | "removeWorktree">;
+	client: Pick<HerdrClient, "closeTab" | "closePane" | "closeWorkspace" | "removeWorktree" | "getWorkspace">;
 	git: Git;
+}
+
+/** What the cleanup rule of an empty workspace needs of herdr (D2, NUT-151). */
+export type EmptyWorkspaceClient = Pick<HerdrClient, "getWorkspace" | "closeWorkspace">;
+
+/**
+ * D2 (NUT-151): once the worktree and its tab are gone, the workspace herdr opened for it is closed only while it
+ * is still empty — one with tabs stays, and the line says how many; a `workspace.get` that is refused (other than the
+ * workspace being gone already, which is the live server's way: it closes the workspace with the worktree) keeps it
+ * too, said. A failed `workspace.close` is a note, never a failure of the cleanup. Never throws; "" when there is
+ * nothing to say.
+ */
+export async function closeEmptyWorkspace(client: EmptyWorkspaceClient, workspaceId: string): Promise<string> {
+	let tabCount: number;
+	try {
+		({ tabCount } = await client.getWorkspace(workspaceId));
+	} catch (err) {
+		if (err instanceof HerdrMethodError && err.code === "workspace_not_found") return "";
+		return `; workspace ${workspaceId} conservada — ${withoutPrefix(err)}`;
+	}
+	if (tabCount > 0) return `; workspace ${workspaceId} conservada — ${tabCount} tab${tabCount === 1 ? "" : "s"}`;
+	try {
+		await client.closeWorkspace(workspaceId);
+	} catch (err) {
+		if (err instanceof HerdrMethodError && err.code === "workspace_not_found") return "";
+		return `; workspace ${workspaceId} vacía NO cerrada — ${withoutPrefix(err)}`;
+	}
+	return `; workspace ${workspaceId} vacía cerrada`;
 }
 
 /**
@@ -290,7 +318,9 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: { dep
 		const deleted = main !== undefined ? await deleteBranch(git, main, branch) : { deleted: false, reason: "git no dijo cuál es el checkout principal" };
 		launches.markClosed(rec);
 		const branchNote = deleted.deleted ? `rama ${branch} eliminada` : `rama ${branch} conservada: ${deleted.reason}`;
-		return gone ? `workspace ${gone} ya no existía (el checkout puede seguir: git worktree remove --force ${rec.cwd}); ${branchNote}; ${rec.name} cerrado (${where})` : `worktree ${rec.name} eliminado (${branchNote}); ${rec.name} cerrado (${where})`;
+		// D2 (NUT-151): the workspace, only while it is still empty (a note either way; never fails the close).
+		const emptied = await closeEmptyWorkspace(client, rec.workspaceId);
+		return gone ? `workspace ${gone} ya no existía (el checkout puede seguir: git worktree remove --force ${rec.cwd}); ${branchNote}; ${rec.name} cerrado (${where})` : `worktree ${rec.name} eliminado (${branchNote})${emptied}; ${rec.name} cerrado (${where})`;
 	} catch (err) {
 		return `${rec.name} NO cerrado — ${withoutPrefix(err)}; sigue siendo de esta sesión; si persiste: ${byHand}`;
 	}

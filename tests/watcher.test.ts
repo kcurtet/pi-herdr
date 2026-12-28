@@ -51,6 +51,10 @@ class Stub {
 			closePane: vi.fn(async () => {}),
 			closeWorkspace: vi.fn(async () => {}),
 			removeWorktree: vi.fn(async () => ({ workspaceId: "w9", path: "/nowhere", forced: false })),
+			// Like the live server after a removal: the workspace went with the worktree (NUT-151: nothing left to close).
+			getWorkspace: vi.fn(async (workspaceId: string) => {
+				throw new HerdrMethodError("workspace.get", "workspace_not_found", `workspace ${workspaceId} not found`);
+			}),
 		};
 	}
 }

@@ -24,6 +24,7 @@ import { effectiveTiers } from "../tiers.ts";
 import { type LaunchRecord, LaunchRegistry, targetFor } from "../session/launches.ts";
 import { OwnedRegistry } from "../session/owned.ts";
 import { PANE_READY_RETRY_MS, PANE_READY_WAIT_MS, PROMPT_RETRY_MS, PROMPT_WAIT_MS, READY_POLL_MS, promptWhenReady, startWhenPaneReady, waitInteractive } from "./agent-start.ts";
+import { closeEmptyWorkspace } from "./close.ts";
 import { formatDuration } from "./format.ts";
 import { launchTrailer, orchestratorIdentity } from "./identity.ts";
 import { assertValidName, freeName, slugify, suffixCandidates, withSuffix } from "./names.ts";
@@ -550,7 +551,9 @@ async function rollbackLaunch({ client, env, record, failure, tool = "herdr_laun
 			}
 			const branch = await deleteBranch(env.git, repoRoot ?? record.cwd, record.branch);
 			const branchNote = branch.deleted ? `rama ${record.branch} eliminada` : `rama ${record.branch} conservada: ${branch.reason}`;
-			undone = gone ? `workspace ${gone} ya no existía (el checkout puede seguir: git worktree remove --force ${record.cwd}); ${branchNote}, ${where} cerrado` : `worktree ${record.name} eliminado (${branchNote}), ${where} cerrado`;
+			// D2 (NUT-151): the workspace, only while it is still empty (a note either way; never fails the undo).
+			const emptied = gone ? "" : await closeEmptyWorkspace(client, record.workspaceId);
+			undone = gone ? `workspace ${gone} ya no existía (el checkout puede seguir: git worktree remove --force ${record.cwd}); ${branchNote}, ${where} cerrado` : `worktree ${record.name} eliminado (${branchNote})${emptied}, ${where} cerrado`;
 		} else {
 			await closeTopology(client, record);
 			undone = `${where} cerrado`;

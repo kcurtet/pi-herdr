@@ -838,6 +838,45 @@ describe("herdr_launch: worktree by default (#59)", () => {
 		expect(r.launches.live()).toEqual([]);
 	});
 
+	// NUT-151 (D2): a herdr that keeps the worktree's workspace open on `worktree.remove` — the undo closes it only while it is still empty.
+	function keepingWorkspaceOnRemove(server: FakeHerdr): void {
+		server.on("worktree.remove", (req) => ({ result: { type: "worktree_removed", workspace_id: String(req.params.workspace_id), path: "/nowhere", forced: req.params.force === true } }));
+	}
+	const askedOfWorkspace = (server: FakeHerdr, method: "workspace.get" | "workspace.close"): string[] => server.requests.filter((q) => q.method === method).map((q) => String(q.params.workspace_id));
+
+	it("the workspace herdr kept is still empty → the undo closes it too, and the error says so (NUT-151)", async () => {
+		fake = await startFakeHerdr();
+		const r = worktreeRig(fake);
+		keepingWorkspaceOnRemove(fake);
+		fake.on("workspace.get", (req) => ({ result: { type: "workspace_info", workspace: { workspace_id: String(req.params.workspace_id), tab_count: 0 } } }));
+		void scriptSetupInCreatedPane(fake, "FAIL", "__HERDR_SETUP_FAIL__");
+		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo }));
+		expect(err?.message.replace(/^herdr-tools: /, "")).toMatch(/^herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_launch setup "npm ci" — falló[\s\S]*; worktree responde-solo eliminado \(rama responde-solo eliminada\); workspace \1 vacía cerrada, workspace \1 · responde-solo cerrado$/);
+		expect(askedOfWorkspace(fake, "workspace.get")).toHaveLength(1);
+		expect(askedOfWorkspace(fake, "workspace.close")).toEqual(askedOfWorkspace(fake, "workspace.get"));
+	});
+
+	it("the workspace herdr kept has a tab → it stays, the error names the count, no workspace.close (NUT-151)", async () => {
+		fake = await startFakeHerdr();
+		const r = worktreeRig(fake);
+		keepingWorkspaceOnRemove(fake);
+		void scriptSetupInCreatedPane(fake, "FAIL", "__HERDR_SETUP_FAIL__");
+		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo }));
+		expect(err?.message.replace(/^herdr-tools: /, "")).toMatch(/^herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_launch setup "npm ci" — falló[\s\S]*; workspace \1 conservada — 1 tab, workspace \1 · responde-solo cerrado$/);
+		expect(methods(fake)).not.toContain("workspace.close");
+	});
+
+	it("`workspace.get` refused → the workspace herdr kept stays, the error says why, no workspace.close (NUT-151)", async () => {
+		fake = await startFakeHerdr();
+		const r = worktreeRig(fake);
+		keepingWorkspaceOnRemove(fake);
+		fake.failOnce("workspace.get", { code: "internal_error", message: "boom" });
+		void scriptSetupInCreatedPane(fake, "FAIL", "__HERDR_SETUP_FAIL__");
+		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo }));
+		expect(err?.message.replace(/^herdr-tools: /, "")).toMatch(/^herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_launch setup "npm ci" — falló[\s\S]*; workspace \1 conservada — herdr workspace\.get: internal_error — boom, workspace \1 · responde-solo cerrado$/);
+		expect(methods(fake)).not.toContain("workspace.close");
+	});
+
 	it("the setup prints FAIL → the error carries the END of the pane's output, the undo forces, no agent.start (AC4)", async () => {
 		fake = await startFakeHerdr();
 		const r = worktreeRig(fake);
