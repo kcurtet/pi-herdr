@@ -162,7 +162,7 @@ Lanzado responde-solo en w3:p1 (tab w3:t1 en la workspace w3 · cwd ~/.local/sha
 [herdr] Orquestador: <your name, or "pane <id>"> — to ask, herdr_ask({ to: "<your name or pane>" }); to report without blocking, herdr_send({ to: "<your name or pane>" }). Answer briefly, only the answer.
 ```
 
-so it can ask you (a question that needs a decision) or report, without a human relay. Without `HERDR_PANE_ID` there is nobody to answer to and no trailer is added. Every pi child carries the extension when `extensions` is omitted (it is injected) or `true` (the child inherits the installed one); with an **explicit list the list is the whole truth** (NUT-63): nothing of ours is appended behind it — no state integration, no mailbox trailer — so the child does not report its state to this session, and the caller reads and closes it itself (`herdr_status`, `herdr_close` with `force: true` by id).
+so it can ask you (a question that needs a decision) or report, without a human relay. Without `HERDR_PANE_ID` there is nobody to answer to and no trailer is added. Every pi child carries the extension when `extensions` is omitted (it is injected) or `true` (the child inherits the installed one); with an **explicit list the list is the whole truth** (NUT-63): nothing of ours is appended behind it — no state integration, no mailbox trailer — unless the list names this very file. A child without the trailer simply has no mailbox: the watcher still tells its settle, and `herdr_close` closes it by name.
 
 #### pi flags of the child: `skills`, `extensions`, `contextFiles`, `appendSystemPrompt`, `tier`/`model`/`thinking`
 
@@ -171,7 +171,7 @@ The child pi starts **clean** by default: `--no-skills --no-extensions -e <herdr
 | Param | `false` (default) | `true` | list / value |
 |---|---|---|---|
 | `skills` | `--no-skills` | pi's native discovery | `--no-skills --skill <path>…`; names resolve like pi does (`<agentDir>/skills`, `~/.agents/skills`), a missing one is an error listing the available |
-| `extensions` | `--no-extensions` + the two injections above (never duplicated) | pi's native discovery, nothing injected (the installed package comes from the user's settings: the trailer goes all the same) | `--no-extensions -e <path>…`, **nothing injected behind it** (NUT-63: no herdr tools of ours, no trailer — you read and close the child); names resolve from `<agentDir>/extensions`, installed `owner/repo` packages, `settings.json` `extensions[]`/`packages[]`, `builtin:<name>`, or a path |
+| `extensions` | `--no-extensions` + the two injections above | pi's native discovery, nothing injected (the installed package comes from the user's settings: the trailer goes all the same) | `--no-extensions -e <path>…`, **nothing injected behind it** (NUT-63: the list is the whole truth — no trailer unless it names this very file; the watcher still tells the settle, `herdr_close` closes by name); names resolve from `<agentDir>/extensions`, installed `owner/repo` packages, `settings.json` `extensions[]`/`packages[]`, `builtin:<name>`, or a path |
 | `contextFiles` | `--no-context-files` (no AGENTS.md at all, global or repo) | pi discovers AGENTS.md/CLAUDE.md natively | — |
 | `appendSystemPrompt` | absent | — | text or path handed to `--append-system-prompt` (pi reads the file if it exists) |
 | `tier` | — | — | `frontier` = `--thinking high`, `standard` = no flags, `fast` = `--thinking low` (builtin only) |

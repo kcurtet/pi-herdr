@@ -32,7 +32,7 @@ export interface PiArgsContext {
 	home?: string;
 	/** The orchestrator's cwd: a relative path in a list is its own, not the agent's. */
 	cwd?: string;
-	/** This extension's entry file as it was loaded: injected into the child so it gets the herdr tools. */
+	/** This extension's entry file as it was loaded: injected into the child that does not name its extensions, so it gets the herdr tools; with a list, only the list decides whether it carries it. */
 	selfExtension: string;
 	/** The tool that asks: it labels every error (default `herdr_launch`, the tool these flags are for since #65). */
 	tool?: string;
@@ -322,9 +322,10 @@ export function listExtensionNames(ctx: PiArgsContext): string[] {
 export function buildPiArgs(input: PiFlagsInput, ctx: PiArgsContext): { args: string[]; carriesSelf: boolean } {
 	const skills = parseListOrBool(ctx, "skills", input.skills);
 	const extensions = parseListOrBool(ctx, "extensions", input.extensions);
-	const extensionPaths = Array.isArray(extensions) ? extensions.map((item) => resolveExtension(item, ctx)) : undefined;
+	// Resolved before the tier and the skills: with several bad values, the extensions one is the error.
+	const extensionPaths = Array.isArray(extensions) ? extensions.map((item) => resolveExtension(item, ctx)) : [];
 	// R1: the child carries this extension — injected (`false`), inherited (`true`), or named by the list itself (D1: this very file, through a symlink too).
-	const carriesSelf = !Array.isArray(extensions) || (!!ctx.selfExtension && (extensionPaths ?? []).some((p) => samePath(p, ctx.selfExtension)));
+	const carriesSelf = !Array.isArray(extensions) || (!!ctx.selfExtension && extensionPaths.some((p) => samePath(p, ctx.selfExtension)));
 	const contextFiles = parseBool(ctx, "contextFiles", input.contextFiles);
 	const appendSystemPrompt = input.appendSystemPrompt === undefined ? undefined : parseText(ctx, "appendSystemPrompt", input.appendSystemPrompt);
 	const spec = resolveTierSpec(parseTierInput(ctx, input), input.tiers);
@@ -341,7 +342,7 @@ export function buildPiArgs(input: PiFlagsInput, ctx: PiArgsContext): { args: st
 		const add = (p: string): void => {
 			if (!loaded.some((q) => samePath(q, p))) loaded.push(p);
 		};
-		for (const p of extensionPaths ?? []) add(p);
+		for (const p of extensionPaths) add(p);
 		// D1 (NUT-63): only when the caller names nothing — a list is the whole truth.
 		if (extensions === false) {
 			const stateExt = stateExtensionPath(ctx.agentDir);
