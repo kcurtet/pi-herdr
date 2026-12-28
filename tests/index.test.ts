@@ -145,7 +145,14 @@ describe("extension glue", () => {
 		const agentTool = f.tools.get("herdr_agent")!;
 		expect(agentTool.parameters.$id).toBe("HerdrAgentParams");
 		expect(agentTool.parameters.required).toEqual(["preset"]);
-		expect(Object.keys(agentTool.parameters.properties)).toEqual(["preset", "task", "taskRef", "cwd", "name", "worktree", "timeout"]);
+		expect(Object.keys(agentTool.parameters.properties)).toEqual(["preset", "task", "taskRef", "cwd", "name", "worktree", "timeout", "skills"]);
+		// NUT-171: `skills` is the exception among the explicit fields — added to the preset's, not a replacement; resolved by the launch.
+		const agentProps = agentTool.parameters.properties as Record<string, { description?: string; type?: string; items?: { type: string }; minItems?: number }>;
+		expect(agentProps.skills).toMatchObject({ type: "array", items: { type: "string" }, minItems: 1 });
+		expect(agentProps.skills?.description).toMatch(/se añaden a las skills del preset/i);
+		expect(agentProps.skills?.description).toMatch(/resuelven al lanzar/);
+		expect(agentTool.description).toMatch(/worktree, timeout\) gana; `skills` se añade a las del preset/);
+		expect(agentTool.description).not.toMatch(/ninguna skill/);
 		expect(agentTool.description).toMatch(/presets\.json/);
 		expect(agentTool.description).toMatch(/sin reload/);
 		expect(agentTool.description).toMatch(/idle/);

@@ -244,7 +244,7 @@ const LaunchParams = Type.Object(
 	{ $id: "HerdrLaunchParams" },
 );
 
-/** `herdr_agent` (#93, D26): a preset by name, plus the few fields the call may pass on top of it. The rest comes from the preset. */
+/** `herdr_agent` (#93, D26): a preset by name, plus the few fields the call may pass on top of it — `worktree` and `timeout` winning, `skills` added (NUT-171). The rest comes from the preset. */
 const AgentParams = Type.Object(
 	{
 		preset: Type.String({
@@ -257,6 +257,13 @@ const AgentParams = Type.Object(
 		name: LaunchParams.properties.name,
 		worktree: Type.Optional(Type.Boolean({ description: "Gana al del preset: true → worktree propio (como en herdr_launch), false → lanzamiento normal con la topology del preset." })),
 		timeout: Type.Optional(Type.String({ description: `Gana al del preset. Una duración: ${DURATION_FORMS} (un número entero son segundos).` })),
+		skills: Type.Optional(
+			Type.Array(Type.String(), {
+				minItems: 1,
+				description:
+					"Lista de nombres o paths que se AÑADEN a las skills del preset (nunca las sustituyen): las del preset primero, luego estas en el orden dado, sin repetir una ya presente; un preset que hereda (scratch) sigue heredando. Se resuelven al lanzar como en herdr_launch (un nombre inexistente es error y no se crea nada).",
+			}),
+		),
 	},
 	{ $id: "HerdrAgentParams" },
 );
@@ -512,7 +519,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		label: "Herdr Agent",
 		description:
 			"Lanza un agente con un preset (D26) y vuelve enseguida, como herdr_launch: `preset` obligatorio — master, orchestrator, worker, reviewer o scratch, o uno del fichero del usuario ~/.pi/agent/herdr-tools/presets.json (leído en cada llamada: sin reload; uno desconocido es error con los disponibles y no se lanza nada). " +
-			"El preset fija extensions y skills (listas cerradas; scratch hereda el perfil completo), contextFiles, model/thinking y un system prompt corto, y los defaults de worktree, topology, label y timeout; lo que pases explícito (worktree, timeout) gana. " +
+			"El preset fija extensions y skills (listas cerradas; scratch hereda el perfil completo), contextFiles, model/thinking y un system prompt corto, y los defaults de worktree, topology, label y timeout; lo que pases explícito (worktree, timeout) gana; `skills` se añade a las del preset, no las sustituye. " +
 			"Sin encargo (ni task ni taskRef) el agente arranca idle. cwd y name como en herdr_launch; el resultado es el de herdr_launch (ids, blocked, rollback) y lo lanzado queda en memoria de esta sesión: herdr_close lo cierra por nombre sin force.",
 		promptSnippet: "lanzar un agente con un preset (master, orchestrator, worker, reviewer, scratch) sin esperar",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
