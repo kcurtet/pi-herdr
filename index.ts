@@ -216,7 +216,7 @@ const LaunchParams = Type.Object(
 		worktree: Type.Optional(
 			Type.Boolean({
 				description:
-					"true por defecto cuando cwd está en un repo git: el agente trabaja en un worktree propio (rama <name> = directorio = label = nombre del agente, en ~/.local/share/herdr/worktrees/<repo>/<name>, creado desde la rama por defecto) dentro de una workspace de herdr solo para él; `topology` no aplica y se ignora. false → lanzamiento normal con topology. true fuera de un repo → error de validación; sin el flag fuera de un repo → lanzamiento normal (la respuesta lo dice). El setup corre en su panel ANTES de arrancar el agente; si falla, se deshace todo y el agente nunca arranca.",
+					"Los builders se lanzan desde el checkout principal del repo con el worktree activado: herdr crea el worktree y el agente aparece como una workspace anidada bajo la del orquestador; nunca crees worktrees a mano — un cwd que ya es un worktree enlazado se rechaza antes de crear nada (linked_worktree_source). true por defecto cuando cwd está en un repo git: el agente trabaja en un worktree propio (rama <name> = directorio = label = nombre del agente, en ~/.local/share/herdr/worktrees/<repo>/<name>, creado desde la rama por defecto) dentro de una workspace de herdr solo para él; `topology` no aplica y se ignora. false → lanzamiento normal con topology. true fuera de un repo → error de validación; sin el flag fuera de un repo → lanzamiento normal (la respuesta lo dice). El setup corre en su panel ANTES de arrancar el agente; si falla, se deshace todo y el agente nunca arranca.",
 			}),
 		),
 		setupCommand: Type.Optional(
