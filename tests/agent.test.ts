@@ -7,7 +7,7 @@ import { createClient } from "../src/client/herdr.ts";
 import { withoutPrefix } from "../src/errors.ts";
 import { agent, launchArgs, type AgentEnv } from "../src/intents/agent.ts";
 import type { Git } from "../src/intents/worktree.ts";
-import { loadPresets, presetsDirFor, type Preset, userPresetsFile } from "../src/presets.ts";
+import { loadPresets, parsePreset, presetsDirFor, type Preset, userPresetsFile } from "../src/presets.ts";
 import { LaunchRegistry } from "../src/session/launches.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 
@@ -95,7 +95,7 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 			name: "rev",
 			kind: "pi",
 			pane_id: result.paneId,
-			args: ["--no-skills", "--skill", join(r.agentDir, "skills", "code-review", "SKILL.md"), "--no-extensions", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "-e", r.selfExtension, "--no-context-files", "--append-system-prompt", SHIPPED().get("reviewer")?.appendSystemPrompt],
+			args: ["--no-skills", "--skill", join(r.agentDir, "skills", "code-review", "SKILL.md"), "--no-extensions", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "--no-context-files", "--append-system-prompt", SHIPPED().get("reviewer")?.appendSystemPrompt],
 			timeout_ms: 60_000,
 		});
 		expect(result).toMatchObject({ name: "rev", paneId: result.paneId, workspaceId: result.workspaceId, cwd: "/tmp", blocked: false });
@@ -108,7 +108,7 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 		const result = await r.run({ preset: "worker", task: "hazlo", name: "wk", cwd: "/tmp", worktree: false });
 		expect(methods()).not.toContain("worktree.create");
 		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "wk", focus: false });
-		expect(childArgs()).toEqual(["--no-skills", "--no-extensions", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "-e", r.selfExtension, "--no-context-files", "--append-system-prompt", SHIPPED().get("worker")?.appendSystemPrompt]);
+		expect(childArgs()).toEqual(["--no-skills", "--no-extensions", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "--no-context-files", "--append-system-prompt", SHIPPED().get("worker")?.appendSystemPrompt]);
 		// The flag was given, so the launch says nothing about repos.
 		expect(result.note).toBeUndefined();
 		expect(result.text).toMatch(/^Lanzado wk en w\d+:p\d+ \(workspace w\d+ "wk" · tab w\d+:t\d+ · cwd \/tmp\)\. /);
@@ -172,8 +172,17 @@ describe("herdr_agent: the user's file, read on every call", () => {
 		userFile(r, { mine: { skills: ["code-review"], topology: "pane" } });
 		const mine = await r.run({ preset: "mine", task: "t", cwd: "/tmp", name: "m" });
 		expect(methods().slice(0, 4)).toEqual(["ping", "session.snapshot", "pane.split", "agent.start"]);
+		// NUT-63: the preset says nothing about extensions → not a list: the launch's default applies, the injections are present.
 		expect(childArgs()).toEqual(["--no-skills", "--skill", join(r.agentDir, "skills", "code-review", "SKILL.md"), "--no-extensions", "-e", r.selfExtension, "--no-context-files"]);
 		expect(mine.paneId).toMatch(/^w1:p\d+$/);
+	});
+
+	it("a preset with `extensions: []` → the closed list owns the list: --no-extensions and nothing injected (D1, NUT-63)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake, { extensions: ["pi-herdr"] });
+		userFile(r, { mine: { extensions: [], topology: "pane" } });
+		await r.run({ preset: "mine", task: "t", cwd: "/tmp", name: "m" });
+		expect(childArgs()).toEqual(["--no-skills", "--no-extensions", "--no-context-files"]);
 	});
 
 	it("an entry with a shipped name replaces that preset whole", async () => {
@@ -231,6 +240,12 @@ describe("herdr_agent: scratch, and the two fields the launch is given (#93)", (
 		expect(launchArgs(worker, { task: "t", name: "n" }, "/o")).toMatchObject({ name: "n", worktree: true, topology: "workspace", timeout: "2h" });
 		expect(launchArgs(worker, { task: "t" }, "/o").label).toBeUndefined();
 		expect(launchArgs(worker, { task: "t", timeout: "45m", worktree: false }, "/o")).toMatchObject({ timeout: "45m", worktree: false });
+	});
+
+	it("launchArgs: an omitted `extensions` is not a list — the launch's default applies; `[]` and a list travel as given", () => {
+		expect(launchArgs(parsePreset({ description: "lo mío" }, "f"), { task: "t" }, "/o")).not.toHaveProperty("extensions");
+		expect(launchArgs(parsePreset({ extensions: [] }, "f"), { task: "t" }, "/o").extensions).toEqual([]);
+		expect(launchArgs(parsePreset({ extensions: ["pi-herdr"] }, "f"), { task: "t" }, "/o").extensions).toEqual(["pi-herdr"]);
 	});
 
 	it("launchArgs: scratch inherits everything and opens a tab", () => {

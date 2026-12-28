@@ -135,6 +135,10 @@ describe("extension glue", () => {
 		expect(properties.thinking?.anyOf?.map((v) => v.const)).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 		expect(properties.skills).toMatchObject({ anyOf: [{ type: "boolean" }, { type: "array" }] });
 		expect(properties.extensions?.description).toMatch(/integración de estado de herdr y esta misma extensión/);
+		// D1 (NUT-63): an explicit list owns the list — the consequence is said in the description, for the model that passes one.
+		expect(properties.extensions?.description).toMatch(/nada se inyecta detrás/);
+		expect(properties.extensions?.description).toMatch(/sin el trailer de buzones.*el watcher sigue avisando su asentamiento; ciérralo con herdr_close por su nombre/);
+		expect(properties.extensions?.description).not.toMatch(/force:true por su id|no reporta su estado/);
 		// #65: no config file and no `/herdr` command left in the model-facing text.
 		expect(JSON.stringify(launch.parameters)).not.toMatch(/herdr-tools\.json|`\/herdr`/);
 		// herdr_agent (#93): the preset is the one required field; what it may pass on top is little.

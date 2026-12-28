@@ -632,6 +632,44 @@ describe("herdr_launch: trailer", () => {
 		expect(text).toMatch(/^x\n\n---\n\[herdr\] Orquestador: alpha — to ask, herdr_ask\(\{ to: "alpha" \}\)/);
 	});
 
+	// D1 (NUT-63): an explicit `extensions` list owns the list. The installed package is never appended behind a
+	// dev build (pi refuses a tool registered twice and the child dies at start), so the child does not carry this
+	// extension and the task gets no mailbox trailer. Two tests: the argv, then the prompt.
+	it("extensions: [devPath] → the child's argv carries exactly the list: the installed package is not appended behind it", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		// The installed package IS on disk: with `extensions` omitted it would be injected.
+		withSelfExtension(r);
+		const dev = join(dirname(r.selfDir), "dev-herdr", "index.ts");
+		mkdirSync(dirname(dev), { recursive: true });
+		writeFileSync(dev, "// dev build\n");
+		await r.run({ task: "x", extensions: [dev] });
+		expect(fake.requests.find((q) => q.method === "agent.start")?.params.args).toEqual(["--no-skills", "--no-extensions", "-e", dev, "--no-context-files"]);
+	});
+
+	it("extensions: [devPath] → the task has no mailbox trailer: the child does not carry this extension", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		withSelfExtension(r);
+		const dev = join(dirname(r.selfDir), "dev-herdr", "index.ts");
+		mkdirSync(dirname(dev), { recursive: true });
+		writeFileSync(dev, "// dev build\n");
+		await r.run({ task: "x", extensions: [dev] });
+		expect(fake.requests.find((q) => q.method === "agent.prompt")?.params.text).toBe("x");
+	});
+
+	// D1 (NUT-63), the other side: a list that names this very file carries it — nothing is appended behind the list
+	// and the child has the herdr tools anyway, so the task gets the mailbox trailer.
+	it("extensions: [this very file] → the child's args carry exactly the list (nothing appended) and the task has the mailbox trailer", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		withSelfExtension(r);
+		await r.run({ task: "x", extensions: [r.selfDir] });
+		expect(fake.requests.find((q) => q.method === "agent.start")?.params.args).toEqual(["--no-skills", "--no-extensions", "-e", r.selfDir, "--no-context-files"]);
+		const text = fake.requests.find((q) => q.method === "agent.prompt")?.params.text as string;
+		expect(text).toMatch(/^x\n\n---\n\[herdr\] Orquestador: alpha — to ask, herdr_ask\(\{ to: "alpha" \}\)/);
+	});
+
 	// Ruling #40, as in v1: without HERDR_PANE_ID the orchestrator has no address to put in the trailer.
 	it("no HERDR_PANE_ID (not under herdr's pane) → no trailer", async () => {
 		fake = await startFakeHerdr();

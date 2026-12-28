@@ -52,7 +52,8 @@ export function launchArgs(preset: Preset, args: AgentArgs, defaultCwd: string):
 		taskRef: args.taskRef,
 		cwd: args.cwd,
 		name: args.name,
-		extensions: preset.extensions,
+		// An omitted `extensions` is not a list: the launch's default (the injections, the trailer) applies.
+		...(preset.extensions === undefined ? {} : { extensions: preset.extensions }),
 		skills: preset.skills,
 		contextFiles: preset.contextFiles,
 		...(preset.model !== undefined ? { model: preset.model } : {}),

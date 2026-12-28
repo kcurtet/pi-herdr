@@ -155,14 +155,14 @@ The result carries `cwd` (the worktree path), `branch`, `setup` and `note`; the 
 Lanzado responde-solo en w3:p1 (tab w3:t1 en la workspace w3 · cwd ~/.local/share/herdr/worktrees/pi-herdr/responde-solo · worktree, rama responde-solo). Setup OK (npm ci, 304 ms). No espera nada aquí: el watcher te avisa en cuanto asiente (idle|done) — SETTLED <estado> responde-solo w3:p1, con sus últimas líneas — y también con BLOCKED, GONE o TIMEOUT. Mientras: herdr_status, herdr_read; ciérralo con herdr_close.
 ```
 
-**Trailer.** A child pi that carries this extension (always, unless `extensions: true`) gets the task followed by:
+**Trailer.** A child pi that carries this extension gets the task followed by:
 
 ```
 ---
 [herdr] Orquestador: <your name, or "pane <id>"> — to ask, herdr_ask({ to: "<your name or pane>" }); to report without blocking, herdr_send({ to: "<your name or pane>" }). Answer briefly, only the answer.
 ```
 
-so it can ask you (a question that needs a decision) or report, without a human relay. Without `HERDR_PANE_ID` there is nobody to answer to and no trailer is added.
+so it can ask you (a question that needs a decision) or report, without a human relay. Without `HERDR_PANE_ID` there is nobody to answer to and no trailer is added. Every pi child carries the extension when `extensions` is omitted (it is injected) or `true` (the child inherits the installed one); with an **explicit list the list is the whole truth** (NUT-63): nothing of ours is appended behind it — no state integration, no mailbox trailer — unless the list names this very file. A child without the trailer simply has no mailbox: the watcher still tells its settle, and `herdr_close` closes it by name.
 
 #### pi flags of the child: `skills`, `extensions`, `contextFiles`, `appendSystemPrompt`, `tier`/`model`/`thinking`
 
@@ -171,7 +171,7 @@ The child pi starts **clean** by default: `--no-skills --no-extensions -e <herdr
 | Param | `false` (default) | `true` | list / value |
 |---|---|---|---|
 | `skills` | `--no-skills` | pi's native discovery | `--no-skills --skill <path>…`; names resolve like pi does (`<agentDir>/skills`, `~/.agents/skills`), a missing one is an error listing the available |
-| `extensions` | `--no-extensions` + the two injections above (never duplicated) | pi's native discovery, **nothing injected** (no herdr tools in the child, no trailer) | `--no-extensions -e <path>…`; names resolve from `<agentDir>/extensions`, installed `owner/repo` packages, `settings.json` `extensions[]`/`packages[]`, `builtin:<name>`, or a path |
+| `extensions` | `--no-extensions` + the two injections above | pi's native discovery, nothing injected (the installed package comes from the user's settings: the trailer goes all the same) | `--no-extensions -e <path>…`, **nothing injected behind it** (NUT-63: the list is the whole truth — no trailer unless it names this very file; the watcher still tells the settle, `herdr_close` closes by name); names resolve from `<agentDir>/extensions`, installed `owner/repo` packages, `settings.json` `extensions[]`/`packages[]`, `builtin:<name>`, or a path |
 | `contextFiles` | `--no-context-files` (no AGENTS.md at all, global or repo) | pi discovers AGENTS.md/CLAUDE.md natively | — |
 | `appendSystemPrompt` | absent | — | text or path handed to `--append-system-prompt` (pi reads the file if it exists) |
 | `tier` | — | — | `frontier` = `--thinking high`, `standard` = no flags, `fast` = `--thinking low` (builtin only) |
@@ -195,7 +195,7 @@ Five ship with the extension (`presets/*.json`; the defaults the ruling of #93 f
 
 The exact lists are those of `presets/<name>.json`; the two top layers load one extension of the user's own tooling besides this one, which this extension neither needs nor documents. `master` and `orchestrator` list `pi-monitor`: without it installed the launch is an error listing what is available — nothing is created. Replace the preset in `~/.pi/agent/herdr-tools/presets.json` or launch the same agent with `herdr_launch`.
 
-- **The user's file, read on every call** (no reload): `~/.pi/agent/herdr-tools/presets.json`, an object of presets by name. An entry with a shipped name replaces it whole; a new name joins the list. The same schema as the shipped files: `description`, `extensions` (`true` = inherit everything, a list = only those, `[]` = none), `skills` (likewise), `contextFiles`, `model?`, `thinking?`, `appendSystemPrompt?`, `worktree`, `topology`, `label?` (`"$project"` = the basename of the agent's `cwd`), `timeout?` (`30s`, `45m`, `2h`). A malformed file is an error naming the file and the path inside (`…/presets.json: reviewer.skills — debe ser true (heredar) o una lista de nombres (recibido "code-review")`), never a fallback to the shipped value.
+- **The user's file, read on every call** (no reload): `~/.pi/agent/herdr-tools/presets.json`, an object of presets by name. An entry with a shipped name replaces it whole; a new name joins the list. The same schema as the shipped files: `description`, `extensions` (`true` = inherit everything, a list = only those, `[]` = none; omitted = the launch's default, the herdr integrations injected), `skills` (likewise), `contextFiles`, `model?`, `thinking?`, `appendSystemPrompt?`, `worktree`, `topology`, `label?` (`"$project"` = the basename of the agent's `cwd`), `timeout?` (`30s`, `45m`, `2h`). An explicit `extensions` list owns the list — nothing is injected behind it (NUT-63) — so name `pi-herdr` in it if the role uses the herdr tools, as the shipped presets do. A malformed file is an error naming the file and the path inside (`…/presets.json: reviewer.skills — debe ser true (heredar) o una lista de nombres (recibido "code-review")`), never a fallback to the shipped value.
 - **Unknown preset**: `herdr_agent preset "boss" — desconocido; disponibles:` followed by one line per preset, `name — description` (the shipped ones first, then the user's) — nothing created, nothing asked of herdr. A user preset that omits `topology` gets a workspace of its own (D24).
 - **The result is `herdr_launch`'s**: the ids, `blocked`, `note`, the rollback on failure, and the launch record this session keeps, so `herdr_close` closes it by name without `force`.
 

@@ -128,7 +128,7 @@ describe("buildPiArgs: extensions", () => {
 		const ctx = layout({ stateExt: true, self: true });
 		expect(args(flags({ extensions: true }), ctx)).toEqual(["--no-skills", "--no-context-files"]);
 	});
-	it("list → --no-extensions + one -e per item, resolved every way pi finds them, then the integrations", () => {
+	it("list → --no-extensions + one -e per item, resolved every way pi finds them, and NOTHING else (D1: the list is the whole truth)", () => {
 		const ctx = layout({ stateExt: true, self: true });
 		expect(args(flags({ extensions: ["loc", "builtin:x", "pkg", "with-index", "kcurtet/pi-monitor", "thing", "named", ctx.ext("loc.ts")] }), ctx)).toEqual([
 			"--no-skills",
@@ -147,20 +147,40 @@ describe("buildPiArgs: extensions", () => {
 			join(ctx.agentDir, "npm", "node_modules", "@scope", "thing", "lib", "main.js"),
 			"-e",
 			join(ctx.agentDir, "..", "elsewhere", "named.ts"),
-			"-e",
-			ctx.stateExt,
-			"-e",
-			ctx.selfExtension,
 			"--no-context-files",
 		]);
 	});
-	it("the list already containing the state integration or this extension (by path or through a symlink) → injected once", () => {
+	// The installed package is never appended behind a dev build: pi refuses a tool registered twice (NUT-63).
+	it("a list that does not name this extension (even with the installed one on disk) → only the list; [] → --no-extensions alone, nothing injected", () => {
+		const ctx = layout({ stateExt: true, self: true });
+		expect(args(flags({ extensions: ["loc"] }), ctx)).toEqual(["--no-skills", "--no-extensions", "-e", ctx.ext("loc.ts"), "--no-context-files"]);
+		expect(args(flags({ extensions: [] }), ctx)).toEqual(["--no-skills", "--no-extensions", "--no-context-files"]);
+	});
+	it("carriesSelf: true when the list names this very file — by path or through a symlink —, false when it names anything else (D1: the trailer follows the list)", () => {
+		const ctx = layout({ stateExt: true, self: true });
+		symlinkSync(ctx.selfExtension, join(ctx.agentDir, "extensions", "herdr-tools.ts"));
+		expect(buildPiArgs(flags({ extensions: [ctx.selfExtension] }), ctx).carriesSelf).toBe(true);
+		expect(buildPiArgs(flags({ extensions: ["herdr-tools"] }), ctx).carriesSelf).toBe(true);
+		expect(buildPiArgs(flags({ extensions: [ctx.stateExt, "herdr-tools"] }), ctx).carriesSelf).toBe(true);
+		expect(buildPiArgs(flags({ extensions: ["loc"] }), ctx).carriesSelf).toBe(false);
+		expect(buildPiArgs(flags({ extensions: [] }), ctx).carriesSelf).toBe(false);
+		// Without a list the child carries it: injected (`false`) or inherited (`true`).
+		expect(buildPiArgs(flags(), ctx).carriesSelf).toBe(true);
+		expect(buildPiArgs(flags({ extensions: true }), ctx).carriesSelf).toBe(true);
+	});
+	it("the list naming the state integration or this extension (by path or through a symlink) → only because it asks for them, once", () => {
 		const ctx = layout({ stateExt: true, self: true });
 		symlinkSync(ctx.selfExtension, join(ctx.agentDir, "extensions", "herdr-tools.ts"));
 		const list = [ctx.stateExt, "herdr-tools"];
 		const out = args(flags({ extensions: list }), ctx);
 		expect(out).toEqual(["--no-skills", "--no-extensions", "-e", ctx.stateExt, "-e", join(ctx.agentDir, "extensions", "herdr-tools.ts"), "--no-context-files"]);
 		expect(out.filter((a) => a === ctx.stateExt)).toHaveLength(1);
+	});
+	it("validation precedence: the extensions resolve before the tier and the skills — with all three bad, the error is the extensions'; then the tier, then the skills", () => {
+		const ctx = layout();
+		expect(() => args(flags({ extensions: ["zzz"], skills: ["zzz"], tier: "turbo" }), ctx)).toThrow(/^herdr-tools: herdr_launch extensions — "zzz" no encontrada/);
+		expect(() => args(flags({ extensions: ["loc"], skills: ["zzz"], tier: "turbo" }), ctx)).toThrow(/^herdr-tools: herdr_launch tier — "turbo" desconocido/);
+		expect(() => args(flags({ extensions: ["loc"], skills: ["zzz"] }), ctx)).toThrow(/^herdr-tools: herdr_launch skills — "zzz" no encontrada/);
 	});
 	it("unknown name → error naming it and the installed ones; a directory without entry → error", () => {
 		const ctx = layout();
@@ -204,7 +224,7 @@ describe("buildPiArgs: appendSystemPrompt, tier, model, thinking", () => {
 		expect(() => args(flags({ thinking: "ultra" }), ctx)).toThrow('herdr-tools: herdr_launch thinking — "ultra" fuera de lista — válidos: off|minimal|low|medium|high|xhigh|max');
 		expect(() => args(flags({ model: "" }), ctx)).toThrow("herdr-tools: herdr_launch model — vacío — quítalo o da un valor");
 	});
-	it("full order: skills → extensions → context → append → model → thinking", () => {
+	it("full order: skills → extensions → context → append → model → thinking (a list of extensions: nothing injected behind it, D1)", () => {
 		const ctx = layout({ stateExt: true, self: true });
 		expect(args(flags({ skills: ["a"], extensions: ["loc"], appendSystemPrompt: "x", tier: "fast", model: "m" }), ctx)).toEqual([
 			"--no-skills",
@@ -213,10 +233,6 @@ describe("buildPiArgs: appendSystemPrompt, tier, model, thinking", () => {
 			"--no-extensions",
 			"-e",
 			ctx.ext("loc.ts"),
-			"-e",
-			ctx.stateExt,
-			"-e",
-			ctx.selfExtension,
 			"--no-context-files",
 			"--append-system-prompt",
 			"x",

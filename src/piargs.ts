@@ -10,10 +10,13 @@
  * as `owner/repo` packages installed under `<agentDir>/git`, or through the
  * `extensions` / `packages` lists of settings.json. A path is taken as is.
  *
- * Whatever the user asks for, with `extensions: false` or a list two
- * extensions are always injected when they exist: herdr's state integration
- * (exact states for the watcher) and THIS extension — the child must be able
- * to talk herdr (§7) —, never twice.
+ * Whatever the user asks for, with `extensions: false` two extensions are
+ * always injected when they exist: herdr's state integration (exact states
+ * for the watcher) and THIS extension — the child must be able to talk
+ * herdr (§7) —, never twice. With an explicit list the list is the whole
+ * truth (D1, NUT-63): nothing is appended behind it — the installed package
+ * behind a dev build would register the same tool names twice and pi would
+ * refuse to start the child.
  */
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -29,7 +32,7 @@ export interface PiArgsContext {
 	home?: string;
 	/** The orchestrator's cwd: a relative path in a list is its own, not the agent's. */
 	cwd?: string;
-	/** This extension's entry file as it was loaded: injected into the child so it gets the herdr tools. */
+	/** This extension's entry file as it was loaded: injected into the child that does not name its extensions, so it gets the herdr tools; with a list, only the list decides whether it carries it. */
 	selfExtension: string;
 	/** The tool that asks: it labels every error (default `herdr_launch`, the tool these flags are for since #65). */
 	tool?: string;
@@ -37,7 +40,7 @@ export interface PiArgsContext {
 
 export const STATE_EXTENSION_FILE = "herdr-agent-state.ts";
 
-/** herdr's state integration, injected into every child that does not inherit extensions (`extensions: false` or a list). */
+/** herdr's state integration, injected into every child that does not name its extensions (`extensions: false`); never behind an explicit list (D1). */
 export function stateExtensionPath(agentDir: string): string {
 	return join(agentDir, "extensions", STATE_EXTENSION_FILE);
 }
@@ -311,15 +314,22 @@ export function listExtensionNames(ctx: PiArgsContext): string[] {
  * The child's argv. Everything is validated and resolved first (a bad value
  * or an unknown name throws before the caller has created anything); with
  * `extensions: true` nothing is injected: pi's native discovery is the user's.
+ * With a list, the list is all the child loads (D1, NUT-63): the herdr
+ * integrations come only with `extensions: false`. Says too whether the child
+ * carries THIS extension (R1, the mailbox trailer): always without a list;
+ * with one, only when it names this very file — a dev build is another one.
  */
-export function buildPiArgs(input: PiFlagsInput, ctx: PiArgsContext): { args: string[] } {
+export function buildPiArgs(input: PiFlagsInput, ctx: PiArgsContext): { args: string[]; carriesSelf: boolean } {
 	const skills = parseListOrBool(ctx, "skills", input.skills);
 	const extensions = parseListOrBool(ctx, "extensions", input.extensions);
+	// Resolved before the tier and the skills: with several bad values, the extensions one is the error.
+	const extensionPaths = Array.isArray(extensions) ? extensions.map((item) => resolveExtension(item, ctx)) : [];
+	// R1: the child carries this extension — injected (`false`), inherited (`true`), or named by the list itself (D1: this very file, through a symlink too).
+	const carriesSelf = !Array.isArray(extensions) || (!!ctx.selfExtension && extensionPaths.some((p) => samePath(p, ctx.selfExtension)));
 	const contextFiles = parseBool(ctx, "contextFiles", input.contextFiles);
 	const appendSystemPrompt = input.appendSystemPrompt === undefined ? undefined : parseText(ctx, "appendSystemPrompt", input.appendSystemPrompt);
 	const spec = resolveTierSpec(parseTierInput(ctx, input), input.tiers);
 	const skillPaths = Array.isArray(skills) ? skills.map((item) => resolveSkill(item, ctx)) : undefined;
-	const extensionPaths = Array.isArray(extensions) ? extensions.map((item) => resolveExtension(item, ctx)) : undefined;
 
 	const args: string[] = [];
 	if (skills !== true) {
@@ -332,15 +342,18 @@ export function buildPiArgs(input: PiFlagsInput, ctx: PiArgsContext): { args: st
 		const add = (p: string): void => {
 			if (!loaded.some((q) => samePath(q, p))) loaded.push(p);
 		};
-		for (const p of extensionPaths ?? []) add(p);
-		const stateExt = stateExtensionPath(ctx.agentDir);
-		if (existsSync(stateExt)) add(stateExt);
-		if (ctx.selfExtension && existsSync(ctx.selfExtension)) add(ctx.selfExtension);
+		for (const p of extensionPaths) add(p);
+		// D1 (NUT-63): only when the caller names nothing — a list is the whole truth.
+		if (extensions === false) {
+			const stateExt = stateExtensionPath(ctx.agentDir);
+			if (existsSync(stateExt)) add(stateExt);
+			if (ctx.selfExtension && existsSync(ctx.selfExtension)) add(ctx.selfExtension);
+		}
 		for (const p of loaded) args.push("-e", p);
 	}
 	if (contextFiles === false) args.push("--no-context-files");
 	// pi decides whether it is a file on disk (its contents) or literal text
 	if (appendSystemPrompt !== undefined) args.push("--append-system-prompt", appendSystemPrompt);
 	args.push(...tierArgs(spec));
-	return { args };
+	return { args, carriesSelf };
 }

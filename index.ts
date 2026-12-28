@@ -110,7 +110,7 @@ const AGENT_PARAMS = {
 	extensions: Type.Optional(
 		Type.Union([Type.Boolean(), Type.Array(Type.String(), { minItems: 1 })], {
 			description:
-				"Solo kind pi. false (default): `--no-extensions`. true: pi hereda sus extensiones. Lista de nombres, `owner/repo` o paths: solo esas. Con false o lista siempre se inyectan la integración de estado de herdr y esta misma extensión: el hijo puede usar las tools herdr.",
+				"Solo kind pi. false (default): `--no-extensions` con la integración de estado de herdr y esta misma extensión inyectadas: el hijo puede usar las tools herdr. true: pi hereda sus extensiones. Lista de nombres, `owner/repo` o paths: solo esas, nada se inyecta detrás (la lista manda, NUT-63): el hijo queda sin el trailer de buzones a menos que la lista nombre esta misma extensión; el watcher sigue avisando su asentamiento; ciérralo con herdr_close por su nombre.",
 		}),
 	),
 	contextFiles: Type.Optional(
@@ -344,7 +344,7 @@ export interface HerdrToolsDeps {
 	cwd?: string;
 	/** pi's agent dir (default: pi's own `getAgentDir()`): the skills/extensions a list names, the state integration. */
 	agentDir?: string;
-	/** This extension's entry file as it was loaded (default: this very file): injected into every launched pi. */
+	/** This extension's entry file as it was loaded (default: this very file): injected into every launched pi that does not name its extensions (a list names it itself). */
 	selfExtension?: string;
 	/** The shipped presets (default: `presets/` next to this extension's entry file). */
 	presetsDir?: string;
