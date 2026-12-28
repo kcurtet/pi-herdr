@@ -40,7 +40,7 @@ function herdrWith(removeWorktree: CloseDeps["client"]["removeWorktree"], getWor
 	const never = async (): Promise<never> => {
 		throw new Error("not asked");
 	};
-	return { closeTab: never, closePane: never, closeWorkspace: never, removeWorktree, getWorkspace };
+	return { closeTab: never, closePane: never, closeWorkspace: never, removeWorktree, getWorkspace, snapshot: never };
 }
 
 const goneWorkspace: CloseDeps["client"]["getWorkspace"] = async (workspaceId) => {

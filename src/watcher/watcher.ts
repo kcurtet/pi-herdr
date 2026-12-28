@@ -19,7 +19,7 @@ export const WATCH_POLL_MS = 2000;
 /** The notice's budget of clean lines after the protocol line. */
 export const WATCHER_LINES = 12;
 
-export type WatcherClient = Pick<HerdrClient, "getAgent" | "readAgent" | "readPane" | "closeTab" | "closePane" | "closeWorkspace" | "removeWorktree" | "getWorkspace">;
+export type WatcherClient = Pick<HerdrClient, "getAgent" | "readAgent" | "readPane" | "closeTab" | "closePane" | "closeWorkspace" | "removeWorktree" | "getWorkspace" | "snapshot">;
 
 export interface WatcherDependencies {
 	client: WatcherClient;
