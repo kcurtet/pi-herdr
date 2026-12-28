@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { HerdrToolsError } from "../src/errors.ts";
 import { formatDuration } from "../src/intents/format.ts";
-import { type Git, branchExists, conventionWorktreePathFor, defaultBranch, deleteBranch, findRepoRoot, isConventionWorktreePath, launchSetup, lastSetupOutcome, SENTINEL_FAIL, SENTINEL_FAIL_RE, SETUP_OUTPUT_TAIL_CHARS, setupOutputTail, worktreesHome } from "../src/intents/worktree.ts";
+import { type Git, branchExists, conventionWorktreePathFor, defaultBranch, deleteBranch, findRepoRoot, launchSetup, lastSetupOutcome, SENTINEL_FAIL, SENTINEL_FAIL_RE, SETUP_OUTPUT_TAIL_CHARS, setupOutputTail, worktreesHome } from "../src/intents/worktree.ts";
 import { gitRunner } from "../src/git.ts";
 
 /** The real git behind the interface the launch uses. */
@@ -122,15 +122,15 @@ describe("worktree helpers against real git", () => {
 		expect(await findRepoRoot(realGit, outside)).toBeUndefined();
 		const main = repo();
 		const repoName = main.split("/").at(-1) ?? "unreachable";
-		expect(await findRepoRoot(realGit, main)).toEqual({ root: main, name: repoName });
+		expect(await findRepoRoot(realGit, main)).toEqual({ root: main, name: repoName, mainCheckout: main });
 		mkdirSync(join(main, "sub"));
-		expect(await findRepoRoot(realGit, join(main, "sub"))).toEqual({ root: main, name: repoName });
+		expect(await findRepoRoot(realGit, join(main, "sub"))).toEqual({ root: main, name: repoName, mainCheckout: main });
 		// A linked worktree: its toplevel is its own directory; its common dir is the main checkout's `.git`.
 		// `git worktree add` refuses an existing directory: the one mkdtempSync made goes first.
 		const linked = tmpDir("herdr-helpers-linked-");
 		rmSync(linked, { recursive: true, force: true });
 		git(main, "worktree", "add", "-q", "-b", "feat", linked, "main");
-		expect(await findRepoRoot(realGit, linked)).toEqual({ root: linked, name: repoName });
+		expect(await findRepoRoot(realGit, linked)).toEqual({ root: linked, name: repoName, mainCheckout: main });
 		expect(conventionWorktreePathFor((await findRepoRoot(realGit, linked))?.name ?? "?", "agent")).toBe(join(worktreesHome(), repoName, "agent"));
 		git(main, "worktree", "remove", "--force", linked);
 	});
@@ -165,18 +165,5 @@ describe("worktree helpers against real git", () => {
 		if (refused.deleted) throw new Error("unreachable");
 		expect(refused.reason).toMatch(/^error: the branch 'feat' is not fully merged/);
 		expect(await branchExists(realGit, dir, "feat")).toBe(true);
-	});
-});
-
-describe("ours by path convention (#64)", () => {
-	it("a launch's checkout is `<worktreesHome>/<repo>/<name>`: exactly two segments below the home; a checkout's subdirectory, the home, another directory or a climb out of it are not", () => {
-		expect(isConventionWorktreePath(conventionWorktreePathFor("pi-herdr", "t-1"))).toBe(true);
-		expect(isConventionWorktreePath(join(worktreesHome(), "pi-herdr", "t-1"))).toBe(true);
-		expect(isConventionWorktreePath(join(worktreesHome(), "pi-herdr", "t-1", "src"))).toBe(false);
-		expect(isConventionWorktreePath(join(worktreesHome(), "pi-herdr"))).toBe(false);
-		expect(isConventionWorktreePath(worktreesHome())).toBe(false);
-		expect(isConventionWorktreePath("/tmp")).toBe(false);
-		expect(isConventionWorktreePath("/home/u/dev/.hd-worktrees/t-1")).toBe(false);
-		expect(isConventionWorktreePath(join(worktreesHome(), "pi-herdr", "..", "elsewhere"))).toBe(false);
 	});
 });

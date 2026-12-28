@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import type { SessionSnapshot } from "../src/herdr-types.ts";
 import { HerdrToolsError } from "../src/errors.ts";
+import { gitRunner } from "../src/git.ts";
 import { closeTargets } from "../src/intents/close.ts";
 import { launch, type LaunchEnv } from "../src/intents/launch.ts";
 import { status } from "../src/intents/status.ts";
@@ -13,6 +14,7 @@ import { OwnedRegistry } from "../src/session/owned.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 import { basename } from "node:path";
 import { SETUP_OUTPUT_TAIL_CHARS, type Git } from "../src/intents/worktree.ts";
+import { createWatcher } from "../src/watcher/watcher.ts";
 
 let fake: FakeHerdr | undefined;
 const tmpDirs: string[] = [];
@@ -57,7 +59,7 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, op
 		env: herdrEnv,
 		selfDir: pi.selfExtension,
 		run: (args) => launch(client, args, launchEnv),
-		close: (args) => closeTargets({ client, owned, launches, env: herdrEnv }, args),
+		close: (args) => closeTargets({ client, owned, launches, env: herdrEnv, git: { run: gitRunner } }, args),
 		status: (args) => status(client, args ?? {}, { home: "/home/u", launched: launches.live() }),
 	};
 }
@@ -84,7 +86,7 @@ describe("herdr_launch: tracer bullet (workspace)", () => {
 			cwd: "/tmp",
 			blocked: false,
 			note: "/tmp no está en un repo git: lanzamiento normal sin worktree",
-			text: `Lanzado responde-solo en ${result.paneId} (workspace ${result.workspaceId} "${result.name}" · tab ${result.tabId} · cwd /tmp). /tmp no está en un repo git: lanzamiento normal sin worktree. No espera nada: consulta su estado con herdr_status, lee su salida con herdr_read, ciérralo con herdr_close.`,
+			text: `Lanzado responde-solo en ${result.paneId} (workspace ${result.workspaceId} "${result.name}" · tab ${result.tabId} · cwd /tmp). /tmp no está en un repo git: lanzamiento normal sin worktree. No espera nada aquí: el watcher te avisa en cuanto asiente (idle|done) — SETTLED <estado> responde-solo ${result.paneId}, con sus últimas líneas — y también con BLOCKED, GONE o TIMEOUT. Mientras: herdr_status, herdr_read; ciérralo con herdr_close.`,
 		});
 		expect(methods(fake).slice(0, 6)).toEqual(["ping", "session.snapshot", "workspace.create", "agent.start", "agent.get", "agent.prompt"]);
 		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "responde-solo", focus: false });
@@ -113,6 +115,17 @@ describe("herdr_launch: task optional", () => {
 		// Nothing was prompted: no agent.prompt in the whole run, and the text says the agent is idle.
 		expect(methods(fake)).not.toContain("agent.prompt");
 		expect(result.text).toContain("Sin encargo");
+	});
+
+	it("no task, but `timeout` or `close` given → the result says both do nothing: no prompt, nothing to time or to close", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ cwd: "/tmp", timeout: "1m", close: true });
+		expect(result.text).toContain("Sin encargo");
+		expect(result.text).toContain("timeout y close no hacen nada sin encargo");
+		// The record is un-prompted: the watcher never follows it, so the clock and the close are inert there too.
+		expect(r.launches.live()[0]).toEqual(expect.objectContaining({ prompted: false }));
+		expect(methods(fake)).not.toContain("agent.prompt");
 	});
 });
 
@@ -635,13 +648,17 @@ describe("herdr_launch: trailer", () => {
  * branch exists, and the undo's `branch -d`. Never spawns git (the on-disk proof of the helpers is in
  * tests/worktree-helpers.test.ts). `commonDir` differs from `<repoRoot>/.git` inside a linked worktree.
  */
-function fakeGit(state: { repoRoot?: string; commonDir?: string; base?: string; branches?: string[]; unmerged?: string[] }) {
+function fakeGit(state: { repoRoot?: string; linked?: string; commonDir?: string; base?: string; branches?: string[]; unmerged?: string[] }) {
 	const calls: string[][] = [];
 	const run: Git["run"] = async (args, opts) => {
 		calls.push(args);
 		const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
 		const fail = (code: number, stderr = "") => ({ code, stdout: "", stderr });
-		if (args[0] === "rev-parse" && args[1] === "--show-toplevel") return state.repoRoot && opts.cwd.startsWith(state.repoRoot) ? ok(`${state.repoRoot}\n`) : fail(128, "fatal: not a git repository");
+		if (args[0] === "rev-parse" && args[1] === "--show-toplevel") {
+			// A cwd under the linked worktree (when there is one) is answered with the worktree's own toplevel.
+			if (state.linked && opts.cwd.startsWith(state.linked)) return ok(`${state.linked}\n`);
+			return state.repoRoot && opts.cwd.startsWith(state.repoRoot) ? ok(`${state.repoRoot}\n`) : fail(128, "fatal: not a git repository");
+		}
 		if (args[0] === "rev-parse" && args[1] === "--path-format=absolute") return state.repoRoot ? ok(`${state.commonDir ?? `${state.repoRoot}/.git`}\n`) : fail(128);
 		if (args[0] === "symbolic-ref") return state.base ? ok(`refs/remotes/origin/${state.base}\n`) : fail(1, "fatal: ref refs/remotes/origin/HEAD is not a symbolic ref");
 		if (args[0] === "show-ref") return state.branches?.includes(String(args.at(-1)).replace("refs/heads/", "")) ? ok() : fail(1);
@@ -740,14 +757,38 @@ describe("herdr_launch: worktree by default (#59)", () => {
 		expect(result.text).toContain("topology se ignora: el worktree vive en una workspace de herdr propia.");
 	});
 
-	it("inside a linked worktree the convention path nests under the repository's name, not the worktree's", async () => {
+	it("`label` passed with a worktree → ignored and said in a note (there the label is the agent's name)", async () => {
 		fake = await startFakeHerdr();
-		// A linked worktree of pi-herdr: its toplevel is its own directory, its common dir is the main checkout's `.git`.
-		const linked = mkdtempSync(join(tmpdir(), "herdr-launch-linked-"));
-		tmpDirs.push(linked);
-		const r = worktreeRig(fake, { repoRoot: linked, commonDir: "/home/u/dev/pi-herdr/.git" });
-		await r.run({ task: "x", cwd: linked, setupCommand: "none" });
-		expect(fake.requests.find((q) => q.method === "worktree.create")?.params).toMatchObject({ cwd: linked, path: worktreesPath("pi-herdr", "pi") });
+		const r = worktreeRig(fake);
+		void scriptSetupInCreatedPane(fake, "OK");
+		const result = await r.run({ task: "x", cwd: r.repo, label: "review 1" });
+		expect(result.note).toBe("label se ignora: en un worktree el label es el nombre del agente");
+		expect(fake.requests.find((q) => q.method === "worktree.create")?.params).toMatchObject({ label: result.name });
+	});
+
+	it("`label` and `topology` passed with a worktree → one note says both are ignored", async () => {
+		fake = await startFakeHerdr();
+		const r = worktreeRig(fake);
+		void scriptSetupInCreatedPane(fake, "OK");
+		const result = await r.run({ task: "y", cwd: r.repo, label: "review 2", topology: "tab" });
+		expect(result.note).toBe("topology se ignora: el worktree vive en una workspace de herdr propia; label se ignora: en un worktree el label es el nombre del agente");
+	});
+
+	it("cwd inside a linked worktree → refused before anything is created, with the fix: the main checkout or worktree:false (#94)", async () => {
+		fake = await startFakeHerdr();
+		// A linked worktree: its toplevel is its own directory, its common dir is the main checkout's `.git`.
+		const main = mkdtempSync(join(tmpdir(), "herdr-launch-main-"));
+		tmpDirs.push(main);
+		const linked = join(main, "linked");
+		mkdirSync(linked);
+		const r = worktreeRig(fake, { repoRoot: main, linked, commonDir: join(main, ".git") });
+		const err = await rejection(r.run({ task: "x", cwd: linked, setupCommand: "none" }));
+		expect(err?.message).toBe(
+			`herdr-tools: herdr_launch worktree — ${linked} es un worktree enlazado (${linked}) y herdr no crea un worktree desde otro (linked_worktree_source); lanza desde el checkout principal (${main}) o pasa worktree:false`,
+		);
+		expect(fake.requests.map((q) => q.method)).not.toContain("workspace.create");
+		expect(fake.requests.map((q) => q.method)).not.toContain("worktree.create");
+		expect(r.launches.live()).toEqual([]);
 	});
 
 	it("base: origin/HEAD names another branch → worktree.create.base is it", async () => {
@@ -852,7 +893,7 @@ describe("herdr_launch: worktree by default (#59)", () => {
 		expect(r.launches.live()).toEqual([]);
 	});
 
-	it("the undo itself fails → the error names the by-hand commands (herdr_close never touches a checkout) and the record stays", async () => {
+	it("the undo itself fails → the error names the by-hand commands (herdr_close only undoes a clean worktree whose branch is at its base, D7) and the record stays", async () => {
 		fake = await startFakeHerdr();
 		const r = worktreeRig(fake);
 		void scriptSetupInCreatedPane(fake, "FAIL", "__HERDR_SETUP_FAIL__");
@@ -927,5 +968,116 @@ describe("herdr_launch: worktree by default (#59)", () => {
 		expect(fake.requests.filter((q) => q.method === "pane.send_text")).toHaveLength(0);
 		expect(result.setup).toBe("none");
 		expect(result.text).toContain("Sin setup: sin lockfile conocido.");
+	});
+});
+
+describe("herdr_launch: timeout, close and label (#92)", () => {
+	it("`timeout` lands on the record in ms, and the prompt stamps `promptedAt` — the watcher's clock starts there", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const before = Date.now();
+		await r.run({ task: "responde solo OK", cwd: "/tmp", timeout: "2m" });
+		expect(r.launches.live()[0]).toEqual(expect.objectContaining({ name: "responde-solo", prompted: true, timeoutMs: 120_000 }));
+		expect(r.launches.live()[0]?.promptedAt).toBeGreaterThanOrEqual(before);
+		expect(r.launches.live()[0]?.promptedAt).toBeLessThanOrEqual(Date.now());
+	});
+
+	it("`timeout` 0, junk or empty → refused before anything is created", async () => {
+		fake = await startFakeHerdr();
+		for (const bad of ["0", "later", " ", "1.5m"]) {
+			await expect(rig(fake).run({ task: "x", cwd: "/tmp", timeout: bad })).rejects.toThrow(
+				`herdr-tools: herdr_launch timeout — debe ser una duración: 30s, 45m o 2h (un número entero son segundos); recibido "${bad}"`,
+			);
+		}
+		expect(methods(fake).filter((m) => m === "workspace.create")).toHaveLength(0);
+	});
+
+	it("`close` is the record's, off unless asked", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await r.run({ task: "responde solo OK", cwd: "/tmp" });
+		expect(r.launches.live()[0]?.close).toBeUndefined();
+		await r.run({ task: "otro", cwd: "/tmp", close: true });
+		expect(r.launches.live()[1]?.close).toBe(true);
+	});
+
+	it("a refused prompt leaves the record un-prompted and un-stamped: the watcher does not take it for working", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.after("agent.start", (req) => fake!.setStatus(String(req.params.pane_id), "blocked"));
+		await r.run({ task: "responde solo OK", cwd: "/tmp" });
+		expect(r.launches.live()[0]).toEqual(expect.objectContaining({ prompted: false }));
+		expect(r.launches.live()[0]?.promptedAt).toBeUndefined();
+	});
+
+	it("`label` names the workspace; without it the agent's name does (as before)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ task: "responde solo OK", cwd: "/tmp", label: "revision 1" });
+		expect(result.name).toBe("responde-solo");
+		expect(fake.requests.find((q) => q.method === "workspace.create")?.params).toEqual({ cwd: "/tmp", label: "revision 1", focus: false });
+	});
+
+	/** On real timers: waits for `cond`, failing with the evidence if `ms` passes first. */
+	const waitFor = async (cond: () => boolean, evidence: () => string, ms = 3000): Promise<void> => {
+		const until = Date.now() + ms;
+		while (!cond() && Date.now() < until) await new Promise<void>((resolve) => setTimeout(resolve, 5));
+		expect(cond(), evidence()).toBe(true);
+	};
+
+	/** A watcher on the rig's launches, polling every 20 ms; its notices land in the array it returns. */
+	const watching = (r: ReturnType<typeof rig>) => {
+		const delivered: string[] = [];
+		const watcher = createWatcher({ client: r.client, launches: r.launches, deliver: (text) => delivered.push(text), git: { run: gitRunner }, pollMs: 20 });
+		watcher.start();
+		return { delivered, stop: () => watcher.stop() };
+	};
+
+	it("end to end: a real launch, then the watcher tells SETTLED with the agent's lines", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const w = watching(r);
+		try {
+			const quick = await r.run({ task: "responde solo OK", cwd: "/tmp" });
+			// The prompt went and the fake's agent is idle: a turn shorter than the poll is still a settle (v1's rule), with its lines.
+			await waitFor(() => w.delivered.length >= 1, () => JSON.stringify(w.delivered));
+			expect(w.delivered[0]).toMatch(new RegExp(`^SETTLED idle responde-solo ${quick.paneId}\\n`));
+			expect(w.delivered[0]).toContain("OK");
+		} finally {
+			w.stop();
+		}
+	});
+
+	it("end to end: TIMEOUT when the clock runs out — the launch is kept, nothing closed", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const w = watching(r);
+		try {
+			const slow = await r.run({ task: "tarda", cwd: "/tmp", name: "slow", timeout: "1s" });
+			fake.setStatus(slow.paneId, "working");
+			await waitFor(() => w.delivered.length >= 1, () => JSON.stringify(w.delivered));
+			expect(w.delivered[0]).toMatch(new RegExp(`^TIMEOUT slow ${slow.paneId}\\n`));
+			expect(r.launches.live().map((l) => l.name)).toEqual(["slow"]);
+		} finally {
+			w.stop();
+		}
+	});
+
+	it("end to end: a timed-out agent that settles later is still told, once", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const w = watching(r);
+		try {
+			const slow = await r.run({ task: "tarda", cwd: "/tmp", name: "slow", timeout: "1s" });
+			fake.setStatus(slow.paneId, "working");
+			await waitFor(() => w.delivered.length >= 1, () => JSON.stringify(w.delivered));
+			fake.setStatus(slow.paneId, "idle");
+			await waitFor(() => w.delivered.length >= 2, () => JSON.stringify(w.delivered));
+			expect(w.delivered[1]).toMatch(new RegExp(`^SETTLED idle slow ${slow.paneId}\\n`));
+			await new Promise<void>((resolve) => setTimeout(resolve, 60));
+			expect(w.delivered).toHaveLength(2);
+		} finally {
+			w.stop();
+		}
 	});
 });

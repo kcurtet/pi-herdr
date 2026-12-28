@@ -9,16 +9,16 @@
  * the worktree (when `cwd` is in a git repo, the default) or the topology → run the setup in
  * the worktree's pane, before the agent (#59, spec D7) → start the agent → wait until it is
  * interactive → prompt it (when there is a task). A failed step undoes what the previous ones
- * created (R-59a: the agent is never started when the setup failed). `herdr_delegate` (#60)
- * takes the steps up to the interactive agent through `launchWithoutPrompt` and leaves the
- * one submission to its settle job.
+ * created (R-59a: the agent is never started when the setup failed). The session's record is the
+ * watcher's source: a prompted launch is followed until it settles (#92).
  */
 
 import { AGENT_BLOCKED, AGENT_READY_WAIT_MS, type HerdrClient } from "../client/herdr.ts";
 import { type CreatedTopology, MalformedCreateError, closeTopology, createTopology } from "../client/topology.ts";
 import { hasWorktree } from "../client/worktree.ts";
+import { durationError, parseDuration } from "../duration.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
-import type { AgentInfo, SessionSnapshot, Topology } from "../herdr-types.ts";
+import { isTopology, TOPOLOGIES, type AgentInfo, type SessionSnapshot, type Topology } from "../herdr-types.ts";
 import { buildPiArgs } from "../piargs.ts";
 import { effectiveTiers } from "../tiers.ts";
 import { type LaunchRecord, LaunchRegistry, targetFor } from "../session/launches.ts";
@@ -40,10 +40,10 @@ import {
 	SETUP_OUTPUT_TAIL_CHARS,
 	SETUP_SENTINEL_RE,
 	SETUP_TIMEOUT_MS,
+	launchSetup,
 	setupCommandLine,
 	setupOutputTail,
 	worktreeDirExists,
-	launchSetup,
 	type Git,
 	type LaunchSetup,
 	type Repo,
@@ -72,6 +72,12 @@ export interface LaunchArgs {
 	worktree?: boolean;
 	/** #59: the one line run in the worktree's pane before the agent starts; absent or `"auto"` → what the lockfile says; `"none"` → nothing. */
 	setupCommand?: string;
+	/** #92: the watcher's clock while the agent works — `30s`, `45m`, `2h`; absent = no clock. */
+	timeout?: string;
+	/** #92: a clean settle (idle|done) closes what was launched; never on BLOCKED/GONE/TIMEOUT. Default off. */
+	close?: boolean;
+	/** D24a: the label of the workspace (or tab) it creates; absent or blank = the agent's name. Not with a worktree (there the label is the agent's name, #59). */
+	label?: string;
 }
 
 export interface LaunchEnv {
@@ -137,6 +143,14 @@ interface LaunchPlan {
 	/** The child has this extension (any kind pi: injected, or inherited from the user's settings with `extensions: true` — R1): the task gets the trailer. */
 	carriesSelf: boolean;
 	worktree: boolean | undefined;
+	/** #92: `timeout` in ms; `undefined` = no clock. */
+	timeoutMs: number | undefined;
+	/** #92: the `timeout` as given, for the trailer; `undefined` = none. */
+	timeout: string | undefined;
+	/** #92: `close` asked. */
+	close: boolean;
+	/** D24a: the label asked, trimmed; `undefined` = the agent's name. */
+	label: string | undefined;
 	setupCommand: string | undefined;
 }
 
@@ -175,18 +189,26 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan 
 	const carriesSelf = kind === DEFAULT_KIND;
 	const task = hasTask(args) ? effectiveTask(args, { cwd: env.cwd, home: env.env.HOME }, tool) : "";
 	const name = args.name === undefined || args.name.trim() === "" ? undefined : assertValidName(args.name.trim(), `${tool} name "${args.name.trim()}"`);
-	return { task, name, cwd, topology, topologyGiven, kind, piArgs, carriesSelf, worktree: args.worktree, setupCommand: args.setupCommand };
+	const timeoutMs = args.timeout === undefined ? undefined : parseTimeout(args.timeout, tool);
+	const label = args.label === undefined || args.label.trim() === "" ? undefined : args.label.trim();
+	return { task, name, cwd, topology, topologyGiven, kind, piArgs, carriesSelf, worktree: args.worktree, setupCommand: args.setupCommand, timeoutMs, timeout: args.timeout, close: args.close === true, label };
+}
+
+/** #92: a given `timeout` is a duration or the shared refusal (the forms, and what was received); nothing is created before it is checked. */
+function parseTimeout(raw: string, tool: string): number {
+	const ms = parseDuration(raw);
+	if (ms === undefined) throw durationError(`${tool} timeout`, raw);
+	return ms;
 }
 
 /** The three topologies, named like every other refused value. */
 function parseTopology(value: string, tool: string): Topology {
 	const t = value.trim();
-	if (!TOPOLOGIES.includes(t as Topology)) throw HerdrToolsError.validation(`${tool} topology "${t}"`, `debe ser uno de ${TOPOLOGIES.join("|")}`);
+	if (!isTopology(t)) throw HerdrToolsError.validation(`${tool} topology "${t}"`, `debe ser uno de ${TOPOLOGIES.join("|")}`);
 	return t as Topology;
 }
 
-/** Where a launch lives: a tab, a pane or a workspace. */
-const TOPOLOGIES = ["tab", "pane", "workspace"] as const;
+/** Where a launch lives: a tab, a pane or a workspace (`isTopology`, herdr-types.ts). */
 
 /** The default kind of an agent: pi, the only one whose CLI flags the shared params carry. */
 const DEFAULT_KIND = "pi";
@@ -269,7 +291,8 @@ async function resolveWorktreeName({ plan, snapshot, env, tool, wt }: WorktreeNa
 /**
  * R-59b: `worktree: true` outside a repo is a validation error, before anything is created; without the
  * flag a `cwd` outside a repo is a normal launch (said in a note). A setup without a worktree is an error
- * too: running it in the real directory is an effect nobody asked for.
+ * too: running it in the real directory is an effect nobody asked for. A `cwd` that is itself a linked
+ * worktree is refused with the fix (#94): herdr would refuse it later, after the topology was opened.
  */
 async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): Promise<{ worktree?: WorktreePlan; note?: string }> {
 	const asked = plan.worktree === true;
@@ -283,6 +306,10 @@ async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): 
 		if (asked) throw HerdrToolsError.validation(`${tool} worktree`, `${plan.cwd} no está en un repo git (worktree:true lo requiere); quita el flag para un lanzamiento normal`);
 		return { note: `${plan.cwd} no está en un repo git: lanzamiento normal sin worktree` };
 	}
+	// herdr refuses to nest a worktree inside a linked one (`linked_worktree_source`, #94): said here, before anything is created.
+	if (repo.mainCheckout !== undefined && repo.mainCheckout !== repo.root) {
+		throw HerdrToolsError.validation(`${tool} worktree`, `${plan.cwd} es un worktree enlazado (${repo.root}) y herdr no crea un worktree desde otro (linked_worktree_source); lanza desde el checkout principal (${repo.mainCheckout}) o pasa worktree:false`);
+	}
 	const base = await defaultBranch(env.git, repo.root);
 	return { worktree: { repo, base, setup: launchSetup(plan.setupCommand, repo.root) } };
 }
@@ -291,23 +318,27 @@ async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): 
  * Starts the agent, prompts it and returns at once. A failed step undoes what the previous ones
  * created; the error names the step, herdr's reason and what was undone.
  */
-export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchEnv): Promise<LaunchResult> {
-	const { name, created, plan, record, text, wt, note } = await launchWithoutPrompt({ client, args, env });
+/** `tool` signs every refusal of the launch: herdr_launch by default, herdr_agent when a preset is behind it (#93). */
+export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchEnv, tool = "herdr_launch"): Promise<LaunchResult> {
+	const { name, created, plan, record, text, wt, note } = await launchWithoutPrompt({ client, args, env, tool });
 	let blocked = false;
 	if (text) {
 		try {
 			await promptWhenReady(client, { target: name, text, retryMs: env.promptRetryMs ?? PROMPT_RETRY_MS }, env.promptWaitMs ?? PROMPT_WAIT_MS);
 		} catch (cause) {
 			// R2: blocked when the prompt is submitted — nothing was sent; the agent waits for a human, so it is kept.
-			if (!(cause instanceof HerdrMethodError && cause.code === AGENT_BLOCKED)) await rollbackLaunch({ client, env, record, failure: { kind: "start", cause } });
+			if (!(cause instanceof HerdrMethodError && cause.code === AGENT_BLOCKED)) await rollbackLaunch({ client, env, record, failure: { kind: "start", cause }, tool });
 			blocked = true;
 		}
 	}
+	// #92: what the watcher seeds from — prompted means working from the start, its clock counting from the prompt; a kept blocked launch is not taken for working.
+	record.prompted = text !== "" && !blocked;
+	if (record.prompted) record.promptedAt = Date.now();
 	return launchResult(name, { record, plan, wt, created, blocked, note });
 }
 
-/** A launch up to an interactive agent, before anything is submitted: what `herdr_delegate` (#60) hands its settle job. */
-export interface PreparedLaunch {
+/** A launch up to an interactive agent, before anything is submitted — the first half of `launchAgent`, which then prompts. */
+interface PreparedLaunch {
 	name: string;
 	created: CreatedTopology;
 	plan: LaunchPlan;
@@ -326,8 +357,8 @@ export interface PreparedLaunch {
  * The launch steps up to an interactive, un-prompted agent: validate → detect the repo → snapshot →
  * name → create the worktree or the topology → setup → start → wait. A failed step undoes what the
  * previous ones created. The session's record is taken when the name is resolved — before anything
- * is created — so a concurrent launch never takes the same name. `herdr_launch` prompts from here;
- * `herdr_delegate` (#60) leaves the one submission to its settle job (D3).
+ * is created — so a concurrent launch never takes the same name. Every launch prompts from here:
+ * `herdr_launch`, and `herdr_agent`, which signs its refusals with its own `tool` (#93).
  */
 export interface LaunchCommand {
 	client: HerdrClient;
@@ -336,7 +367,7 @@ export interface LaunchCommand {
 	tool?: string;
 }
 
-export async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }: LaunchCommand): Promise<PreparedLaunch> {
+async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }: LaunchCommand): Promise<PreparedLaunch> {
 	const plan = planLaunch(args, env, tool);
 	// The repo is detected first (R-59b): a `worktree:true` outside one never reaches herdr.
 	const place = await resolveWorktree(plan, env, tool);
@@ -346,10 +377,11 @@ export async function launchWithoutPrompt({ client, args, env, tool = "herdr_lau
 	// A worktree always lives in a workspace of its own.
 	const topology = wt ? "workspace" : plan.topology;
 	const cwd = wt ? conventionWorktreePathFor(wt.repo.name, name) : plan.cwd;
-	const record = env.launches.add({ name, topology, cwd, ...(wt ? { branch: name } : {}), createdAt: Date.now() });
+	// The record is the watcher's source (#92): a prompted launch is followed, with its clock and its close — every launch is, so there is no flag.
+	const record = env.launches.add({ name, topology, cwd, ...(wt ? { branch: name, base: wt.base, mainCheckout: wt.repo.mainCheckout } : {}), createdAt: Date.now(), timeoutMs: plan.timeoutMs, close: plan.close || undefined });
 	let created: CreatedTopology;
 	try {
-		created = wt ? await client.createWorktree({ cwd: wt.repo.root, branch: name, base: wt.base, path: cwd, label: name, trustRepository: true }) : await createTopology(client, plan, { name, env: env.env });
+		created = wt ? await client.createWorktree({ cwd: wt.repo.root, branch: name, base: wt.base, path: cwd, label: name, trustRepository: true }) : await createTopology(client, plan, { name, env: env.env, label: plan.label });
 	} catch (cause) {
 		// #69: the creation RAN but its answer cannot be parsed — a workspace / tab / pane may exist. Undo what the answer lets us locate.
 		if (cause instanceof MalformedCreateError) await undoMalformedCreate({ client, env, record, cause }); // always throws
@@ -384,10 +416,12 @@ function launchResult(name: string, ctx: { record: LaunchRecord; plan: LaunchPla
 	const { record, plan, wt, created, blocked } = ctx;
 	const cwd = hasWorktree(created) ? created.worktree.path : plan.cwd;
 	// Said only when `topology` was passed: a worktree always lives in a workspace of its own.
-	const note = wt ? (plan.topologyGiven ? "topology se ignora: el worktree vive en una workspace de herdr propia" : undefined) : ctx.note;
+	// With a worktree the launch lives in a workspace of its own, labelled with the agent's name (#59): a topology or a label asked here is said to be ignored, in one note.
+	const ignored = wt ? [plan.topologyGiven ? "topology se ignora: el worktree vive en una workspace de herdr propia" : undefined, plan.label !== undefined ? "label se ignora: en un worktree el label es el nombre del agente" : undefined].filter((n): n is string => n !== undefined) : [];
+	const note = ignored.length > 0 ? ignored.join("; ") : ctx.note;
 	const setup = wt ? ("command" in wt.setup ? wt.setup.command : "none") : undefined;
 	const state = blocked ? "blocked" : plan.task ? "prompted" : "none";
-	return { name, ...created, cwd, blocked, ...(record.branch ? { branch: record.branch } : {}), ...(setup ? { setup } : {}), ...(note ? { note } : {}), text: launchedText(name, { cwd, topology: record.topology, setup: wt?.setup, note }, created, state) };
+	return { name, ...created, cwd, blocked, ...(record.branch ? { branch: record.branch } : {}), ...(setup ? { setup } : {}), ...(note ? { note } : {}), text: launchedText(name, { cwd, topology: record.topology, setup: wt?.setup, note, timeout: plan.timeout, close: plan.close }, created, state) };
 }
 
 /**
@@ -415,10 +449,9 @@ async function runSetup(client: HerdrClient, env: LaunchEnv, ctx: { record: Laun
  * with `branch -d` (never `-D`: unmerged work stays, said). A workspace herdr no longer knows
  * (`workspace_not_found`) is already closed: the branch is deleted and the record closed all the same, with a
  * note that the checkout may remain. When herdr refuses the undo otherwise, the error names both, the
- * by-hand commands, and the record stays live — `herdr_close` still closes the workspace. Exported for
- * `herdr_delegate` (#60).
+ * by-hand commands, and the record stays live — `herdr_close` still closes the workspace.
  */
-export interface RollbackCommand {
+interface RollbackCommand {
 	client: HerdrClient;
 	env: LaunchEnv;
 	record: LaunchRecord;
@@ -449,12 +482,12 @@ async function undoMalformedCreate({ client, env, record, cause }: { client: Her
 	const where = `${record.topology} · ${record.name}`;
 	const why = withoutPrefix(cause);
 	env.launches.markUnlocated(record, why);
-	// m1: a workspace or tab carries the agent's name as its label (herdr_close resolves it); a split pane carries none — closed by hand, by its id.
+	// m1: a workspace or tab carries the agent's name as its label (herdr_close resolves it; D24a: or the label asked); a split pane carries none — closed by hand, by its id.
 	const byHand = record.topology === "pane" ? "ciérralo a mano: herdr_status + herdr_close con force:true por su id" : "ciérralo con herdr_close";
 	throw HerdrToolsError.validation(`herdr_launch rollback (${where})`, `${why}; ${where} NO cerrado: la respuesta no trajo su id y puede seguir en herdr — sigue siendo de esta sesión; ${byHand}`);
 }
 
-export async function rollbackLaunch({ client, env, record, failure, tool = "herdr_launch", repoRoot }: RollbackCommand): Promise<never> {
+async function rollbackLaunch({ client, env, record, failure, tool = "herdr_launch", repoRoot }: RollbackCommand): Promise<never> {
 	const where = `${record.topology} ${record.targetId} · ${record.name}`;
 	let undone: string;
 	try {
@@ -481,16 +514,27 @@ export async function rollbackLaunch({ client, env, record, failure, tool = "her
 	throw HerdrToolsError.validation(`${tool} rollback (${where})`, `${withoutPrefix(failure.cause)}; ${undone}`);
 }
 
-/** What became of the launch: no task (idle), prompted, or kept blocked (R2). */
-function launchedText(name: string, plan: { cwd: string; topology: Topology; setup: LaunchSetup | undefined; note: string | undefined }, created: CreatedTopology, state: "none" | "prompted" | "blocked"): string {
+/** What became of the launch: no task (idle), prompted (the watcher tells its settle, #92), or kept blocked (R2). */
+function launchedText(
+	name: string,
+	plan: { cwd: string; topology: Topology; setup: LaunchSetup | undefined; note: string | undefined; timeout: string | undefined; close: boolean },
+	created: CreatedTopology,
+	state: "none" | "prompted" | "blocked",
+): string {
 	const where = plan.topology === "workspace" ? `workspace ${created.workspaceId} "${name}" · tab ${created.tabId}` : plan.topology === "tab" ? `tab ${created.tabId} en la workspace ${created.workspaceId}` : `panel ${created.paneId} junto al tuyo`;
 	const setup = setupText(plan.setup);
 	const head = `Lanzado ${name} en ${created.paneId} (${where} · cwd ${plan.cwd}).${setup ? ` ${setup}` : ""}${plan.note ? ` ${plan.note}.` : ""}`;
 	if (state === "blocked") {
 		return `${head} ATENCIÓN: el encargo NO se envió — herdr lo rechazó con agent_blocked: ${name} espera aprobación o input de un humano en ${created.paneId}. Decide ahí; cuando pase a idle, pásale el encargo con herdr_send.`;
 	}
-	if (state === "none") return `${head} Sin encargo: queda idle, listo para que le escribas (herdr_send) o para un humano.`;
-	return `${head} No espera nada: consulta su estado con herdr_status, lee su salida con herdr_read, ciérralo con herdr_close.`;
+	if (state === "none") {
+		// The clock and the close hang off the prompt: without one, neither can ever act.
+		const inert = plan.timeout !== undefined || plan.close ? " (timeout y close no hacen nada sin encargo: no hay reloj ni cierre)" : "";
+		return `${head} Sin encargo: queda idle, listo para que le escribas (herdr_send) o para un humano.${inert}`;
+	}
+	const timeout = plan.timeout === undefined ? "" : ` Timeout ${plan.timeout}: si no asienta antes, recibirás TIMEOUT y lo lanzado sigue en herdr.`;
+	const close = plan.close ? " close: al asentar (idle|done) se cierra solo lo lanzado (CLOSED); en BLOCKED, GONE o TIMEOUT nunca." : "";
+	return `${head} No espera nada aquí: el watcher te avisa en cuanto asiente (idle|done) — SETTLED <estado> ${name} ${created.paneId}, con sus últimas líneas — y también con BLOCKED, GONE o TIMEOUT.${timeout}${close} Mientras: herdr_status, herdr_read; ciérralo con herdr_close.`;
 }
 
 /** The setup's outcome in one sentence: ran OK, asked none, or nothing known to run (the union leaves no other case). */

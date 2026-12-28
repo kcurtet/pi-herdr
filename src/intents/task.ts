@@ -1,5 +1,5 @@
 /**
- * The task handed to a launched agent — `herdr_launch`, `herdr_delegate` (spec §4.2): `task` (pasted text) and/or
+ * The task handed to a launched agent — `herdr_launch`, `herdr_agent` (spec §4.2): `task` (pasted text) and/or
  * `taskRef` (path to a reusable task file — e.g. docs/TASK-TEMPLATE.md filled
  * in). The file comes first; `task`, if present, is appended as "notas de esta
  * vez". Validated BEFORE any side effect: no herdr call happens until the task

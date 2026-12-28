@@ -1,0 +1,8 @@
+{
+	"description": "Un pi pelado con el perfil completo del usuario (todo lo instalado y sus extensiones locales), sin worktree ni encargo: «ábreme un pi aquí para hablar».",
+	"extensions": true,
+	"skills": true,
+	"contextFiles": true,
+	"worktree": false,
+	"topology": "tab"
+}

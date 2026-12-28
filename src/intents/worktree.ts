@@ -7,7 +7,7 @@
  */
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 
 import { HerdrToolsError } from "../errors.ts";
 
@@ -18,8 +18,11 @@ export interface GitResult {
 }
 
 /**
- * The local git calls a worktree launch needs (R-59c): `rev-parse`, `symbolic-ref`,
- * `show-ref` — four reads — plus `branch -d` in the undo of a failed launch (never `-D`;
+ * The local git calls a worktree launch needs (R-59c): the reads `rev-parse --show-toplevel`
+ * and `rev-parse --git-common-dir` (the repo and its main checkout), `symbolic-ref` (the base),
+ * `show-ref` (does the branch exist), and — when a launch is closed by the D7 rule —
+ * `status --porcelain` (is the checkout clean) and `merge-base --is-ancestor` (is the branch
+ * in its base); plus `branch -d` in the undo of a failed launch and in that close (never `-D`;
  * a refusal is a note, not a failure). `gitRunner` (src/git.ts) satisfies it.
  */
 export interface Git {
@@ -40,6 +43,8 @@ export interface Repo {
 	 * checkout and from any linked worktree of it, so launches from all of them nest in one directory.
 	 */
 	name: string;
+	/** The main checkout (the common dir's parent): where a worktree's branch can be deleted once the worktree is gone; undefined where git does not say. */
+	mainCheckout?: string;
 }
 
 /** `~/.local/share/herdr/worktrees/<repo>/<name>`: the checkout of a launch named `name` in a repository named `repoName`. */
@@ -47,28 +52,38 @@ export function conventionWorktreePathFor(repoName: string, name: string): strin
 	return join(worktreesHome(), repoName, name);
 }
 
-/**
- * Whether `path` is a launch's checkout by the convention alone: exactly `<worktreesHome>/<repo>/<name>`, two
- * segments below the home (never the home, a repo directory, a subdirectory of a checkout, or a path that climbs
- * out of it). #64 (spec D7): the settle job recognises «ours» by this and never by a record — a cwd that is not
- * such a path gets no cleanup step at all.
- */
-export function isConventionWorktreePath(path: string): boolean {
-	const rel = relative(worktreesHome(), path);
-	if (rel === "" || isAbsolute(rel) || rel.startsWith("..")) return false;
-	const segments = rel.split(sep);
-	return segments.length === 2 && segments.every((s) => s !== "" && s !== ".");
-}
-
 /** The repository that contains `cwd`, or undefined outside a repository. */
 export async function findRepoRoot(git: Git, cwd: string): Promise<Repo | undefined> {
 	const top = await git.run(["rev-parse", "--show-toplevel"], { cwd });
 	const root = top.code === 0 ? top.stdout.trim().split("\n")[0] : "";
 	if (root === "") return undefined;
+	const mainCheckout = await mainCheckoutOf(git, cwd);
+	// The repository is named by its main checkout; a git that does not say which one leaves the toplevel's name.
+	return { root, name: basename(mainCheckout ?? root), ...(mainCheckout !== undefined ? { mainCheckout } : {}) };
+}
+
+/** The main checkout of a linked worktree: the parent of `--git-common-dir` (absolute); undefined where git does not say (not a repository, or a git without the flag). */
+export async function mainCheckoutOf(git: Git, cwd: string): Promise<string | undefined> {
 	const common = await git.run(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd });
-	// The common dir is `<main checkout>/.git` (absolute); a git that does not know the flag leaves the toplevel's name.
-	const name = common.code === 0 ? basename(dirname(common.stdout.trim().split("\n")[0])) : basename(root);
-	return { root, name };
+	const dir = common.code === 0 ? common.stdout.trim().split("\n")[0] : "";
+	// A git that does not know the flag leaves the toplevel's name (`.git` relative): not a main checkout path.
+	return dir !== "" && isAbsolute(dir) ? dirname(dir) : undefined;
+}
+
+const firstLine = (text: string): string => text.trim().split("\n")[0] ?? "";
+
+/** Whether the checkout has uncommitted changes (`status --porcelain`), and how many entries it lists. */
+export async function checkoutState(git: Git, cwd: string): Promise<{ clean: boolean; changes: number }> {
+	const status = await git.run(["status", "--porcelain"], { cwd });
+	if (status.code !== 0) throw HerdrToolsError.validation("git status --porcelain", `falló en ${cwd}: ${firstLine(status.stderr)}`);
+	const changes = status.stdout.split("\n").filter((l) => l.trim() !== "").length;
+	return { clean: changes === 0, changes };
+}
+
+/** Whether every commit of `branch` is already in `base` (`merge-base --is-ancestor`): what `branch -d` would accept. */
+export async function isMergedInto({ git, repoRoot, branch, base }: { git: Git; repoRoot: string; branch: string; base: string }): Promise<boolean> {
+	const answer = await git.run(["merge-base", "--is-ancestor", branch, base], { cwd: repoRoot });
+	return answer.code === 0;
 }
 
 /** The branch a worktree is born from: the repository's `HEAD` on `origin/HEAD`, else `main`. */

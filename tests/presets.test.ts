@@ -1,0 +1,187 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { HerdrToolsError, withoutPrefix } from "../src/errors.ts";
+import { loadPresets, parsePreset, presetsDirFor, PROJECT_LABEL, resolveLabel, resolvePreset, userPresetsFile, type PresetsSource } from "../src/presets.ts";
+
+/** The shipped presets, as the extension finds them from its entry file. */
+const SHIPPED: PresetsSource = { dir: presetsDirFor(join(import.meta.dirname, "..", "index.ts")), userFile: "/nonexistent/presets.json" };
+
+const tmpDirs: string[] = [];
+afterEach(() => {
+	for (const d of tmpDirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+/** A source with an empty presets dir and a user file to write (or not). */
+function source(): PresetsSource & { write(text: string): void } {
+	const base = mkdtempSync(join(tmpdir(), "herdr-presets-"));
+	tmpDirs.push(base);
+	const dir = join(base, "presets");
+	mkdirSync(dir);
+	const userFile = join(base, "agent", "herdr-tools", "presets.json");
+	return { dir, userFile, write: (text) => void (mkdirSync(join(userFile, ".."), { recursive: true }), writeFileSync(userFile, text)) };
+}
+
+/** What a validation error says, without the prefix every error carries. */
+const why = (run: () => unknown): string => {
+	try {
+		run();
+	} catch (err) {
+		expect(err).toBeInstanceOf(HerdrToolsError);
+		return withoutPrefix(err);
+	}
+	throw new Error("expected a validation error");
+};
+
+describe("the shipped presets (#93)", () => {
+	it("five, named by their file, each valid under the one schema — master, orchestrator, reviewer, scratch, worker", () => {
+		expect([...loadPresets(SHIPPED).keys()]).toEqual(["master", "orchestrator", "reviewer", "scratch", "worker"]);
+	});
+
+	it("the ruling: the four roles in a workspace of their own; only the worker gets a worktree; master and orchestrator carry the project's name", () => {
+		const presets = loadPresets(SHIPPED);
+		for (const name of ["master", "orchestrator", "worker", "reviewer"]) expect(presets.get(name)?.topology, name).toBe("workspace");
+		expect(presets.get("worker")).toMatchObject({ worktree: true, extensions: ["pi-herdr"], skills: [], contextFiles: false });
+		expect(presets.get("worker")?.label).toBeUndefined();
+		expect(presets.get("reviewer")).toMatchObject({ worktree: false, topology: "workspace" });
+		expect(presets.get("reviewer")?.label).toBeUndefined();
+		for (const name of ["master", "orchestrator"]) {
+			expect(presets.get(name), name).toMatchObject({ worktree: false, topology: "workspace", label: PROJECT_LABEL, contextFiles: false });
+			expect(presets.get(name)?.extensions, name).toEqual(["pi-herdr", "pi-monitor"]);
+		}
+		// D26b: a preset cuts context, it does not restrict — no field of the schema can restrict anything, and every role keeps its own short prompt.
+		for (const name of ["master", "orchestrator", "worker", "reviewer"]) expect(presets.get(name)?.appendSystemPrompt, name).toMatch(/Eres (el master|el orquestador|un worker|el reviewer)/);
+	});
+
+	it("no shipped preset tells the model a tool that no longer exists: not herdr_delegate, herdr_watch, herdr_unwatch, herdr_dispatch, not pi-monitor", () => {
+		// The prompt and the description both reach the model (the description in the unknown-preset listing).
+		for (const [name, preset] of loadPresets(SHIPPED)) {
+			for (const field of ["description", "appendSystemPrompt"] as const) {
+				const text = preset[field] ?? "";
+				for (const gone of ["herdr_delegate", "herdr_watch", "herdr_unwatch", "herdr_dispatch", "pi-monitor"]) expect(text, `${name}.${field}`).not.toContain(gone);
+			}
+		}
+	});
+
+	it("scratch: a bare pi with the user's whole profile — inherits extensions and skills, reads its context files, no worktree, a tab here", () => {
+		expect(loadPresets(SHIPPED).get("scratch")).toMatchObject({ extensions: true, skills: true, contextFiles: true, worktree: false, topology: "tab" });
+	});
+});
+
+describe("the schema: one for the shipped files and the user's", () => {
+	it("defaults: nothing given is an empty, closed, non-worktree preset in a workspace of its own (D24)", () => {
+		expect(parsePreset({}, "f", "x")).toEqual({ description: "", extensions: [], skills: [], contextFiles: false, worktree: false, topology: "workspace" });
+	});
+
+	it("every field, with true for inherit and a duration for timeout; optional fields appear only when given", () => {
+		expect(parsePreset({ description: "d", extensions: true, skills: ["a"], contextFiles: true, model: "p/m", thinking: "low", appendSystemPrompt: "s", worktree: true, topology: "pane", label: "$project", timeout: "1h30m" }, "f", "x")).toEqual({
+			description: "d", extensions: true, skills: ["a"], contextFiles: true, model: "p/m", thinking: "low", appendSystemPrompt: "s", worktree: true, topology: "pane", label: "$project", timeout: "1h30m",
+		});
+	});
+
+	it("an unknown key is refused with the path inside the file and the valid keys", () => {
+		expect(why(() => parsePreset({ extensions: [], readOnly: true }, "presets/x.json"))).toBe("presets/x.json: readOnly — clave desconocida (válidas: description, extensions, skills, contextFiles, model, thinking, appendSystemPrompt, worktree, topology, label, timeout)");
+	});
+
+	it("a wrong value names the field (and the entry, the index) and shows what came", () => {
+		const cases: [unknown, string][] = [
+			[[], "f — debe ser un objeto (recibido [])"],
+			[{ description: "" }, "f: description — debe ser un texto no vacío (recibido \"\")"],
+			[{ extensions: false }, "f: extensions — debe ser true (heredar) o una lista de nombres (recibido false)"],
+			[{ extensions: ["a", 42] }, "f: extensions[1] — debe ser un nombre no vacío (recibido 42)"],
+			[{ skills: "a" }, "f: skills — debe ser true (heredar) o una lista de nombres (recibido \"a\")"],
+			[{ contextFiles: "yes" }, "f: contextFiles — debe ser true o false (recibido \"yes\")"],
+			[{ worktree: 1 }, "f: worktree — debe ser true o false (recibido 1)"],
+			[{ model: "" }, "f: model — debe ser un texto no vacío (recibido \"\")"],
+			[{ thinking: "high " }, "f: thinking — debe ser un nivel de thinking (recibido \"high \")"],
+			[{ topology: "split" }, "f: topology — debe ser tab, pane o workspace (recibido \"split\")"],
+			[{ timeout: 45 }, "f: timeout — debe ser una duración: 30s, 45m o 2h (un número entero son segundos); recibido 45"],
+			[{ timeout: "1h30" }, "f: timeout — debe ser una duración: 30s, 45m o 2h (un número entero son segundos); recibido \"1h30\""],
+			[{ label: "  " }, "f: label — debe ser un texto no vacío (recibido \"  \")"],
+		];
+		for (const [raw, expected] of cases) expect(why(() => parsePreset(raw, "f")), JSON.stringify(raw)).toBe(expected);
+		// Inside the user's file the entry's name prefixes the field.
+		expect(why(() => parsePreset({ worktree: 1 }, "f", "worker"))).toBe("f: worker.worktree — debe ser true o false (recibido 1)");
+	});
+
+	it("$project is the basename of cwd — with or without a trailing slash, the root has none", () => {
+		expect(resolveLabel(PROJECT_LABEL, "/home/u/dev/pi-herdr")).toBe("pi-herdr");
+		expect(resolveLabel(PROJECT_LABEL, "/home/u/dev/pi-herdr/")).toBe("pi-herdr");
+		expect(resolveLabel(PROJECT_LABEL, "/")).toBeUndefined();
+		expect(resolveLabel("literal", "/x")).toBe("literal");
+		expect(resolveLabel(undefined, "/x")).toBeUndefined();
+	});
+});
+
+describe("the user's file: read on every call, replaced by name, added by name", () => {
+	it("absent → the shipped ones only", () => {
+		const s = source();
+		writeFileSync(join(s.dir, "a.json"), JSON.stringify({ skills: ["a"] }));
+		writeFileSync(join(s.dir, "b.json"), "{}");
+		expect([...loadPresets(s).keys()]).toEqual(["a", "b"]);
+	});
+
+	it("an entry with a shipped name replaces that preset whole and keeps its place; another is added after the shipped ones", () => {
+		const s = source();
+		writeFileSync(join(s.dir, "a.json"), JSON.stringify({ skills: ["a"], worktree: true }));
+		writeFileSync(join(s.dir, "b.json"), "{}");
+		s.write(JSON.stringify({ b: { worktree: true, label: "lit" }, mine: { extensions: true } }));
+		const presets = loadPresets(s);
+		expect([...presets.keys()]).toEqual(["a", "b", "mine"]);
+		// Replaced whole: nothing of the shipped one survives.
+		expect(presets.get("b")).toEqual({ description: "", extensions: [], skills: [], contextFiles: false, worktree: true, topology: "workspace", label: "lit" });
+		expect(presets.get("mine")).toMatchObject({ extensions: true });
+		expect(presets.get("a")).toMatchObject({ skills: ["a"], worktree: true });
+	});
+
+	it("read on every call: a file written, changed or removed between two calls is seen by the next one, no reload", () => {
+		const s = source();
+		expect(loadPresets(s).has("mine")).toBe(false);
+		s.write(JSON.stringify({ mine: { topology: "pane" } }));
+		expect(loadPresets(s).get("mine")?.topology).toBe("pane");
+		s.write(JSON.stringify({ mine: { topology: "tab" } }));
+		expect(loadPresets(s).get("mine")?.topology).toBe("tab");
+		rmSync(s.userFile);
+		expect(loadPresets(s).has("mine")).toBe(false);
+	});
+
+	it("malformed: the error names the file; nothing falls back to a shipped value", () => {
+		const s = source();
+		s.write("{ not json");
+		expect(why(() => loadPresets(s))).toMatch(/^.* — no es JSON: /);
+		s.write("[]");
+		expect(why(() => loadPresets(s))).toBe(`${s.userFile} — debe ser un objeto: un preset por nombre (recibido [])`);
+	});
+
+	it("malformed: the error names the entry and the field inside the file", () => {
+		const s = source();
+		s.write(JSON.stringify({ "Bad Name": {} }));
+		expect(why(() => loadPresets(s))).toBe(`${s.userFile}: Bad Name — nombre de preset inválido (/^[a-z][a-z0-9_-]{0,31}$/)`);
+		s.write(JSON.stringify({ a: { worktree: "yes" } }));
+		expect(why(() => loadPresets(s))).toBe(`${s.userFile}: a.worktree — debe ser true o false (recibido "yes")`);
+	});
+
+	it("a shipped file that does not pass the schema is an error naming it", () => {
+		const s = source();
+		writeFileSync(join(s.dir, "a.json"), JSON.stringify({ topology: "everywhere" }));
+		expect(why(() => loadPresets(s))).toBe(`${join(s.dir, "a.json")}: topology — debe ser tab, pane o workspace (recibido "everywhere")`);
+	});
+
+	it("a presets dir that cannot be read is an error, never an empty list", () => {
+		const base = mkdtempSync(join(tmpdir(), "herdr-presets-"));
+		tmpDirs.push(base);
+		expect(why(() => loadPresets({ dir: join(base, "nowhere"), userFile: "/nonexistent/presets.json" }))).toMatch(/^presets — no se puede leer .*nowhere \(ENOENT\)$/);
+	});
+});
+
+describe("resolvePreset", () => {
+	it("unknown → an error listing every available preset, one per line with its description, shipped first then the user's", () => {
+		const presets = new Map<string, ReturnType<typeof parsePreset>>([
+			["master", parsePreset({ description: "el pi del usuario" }, "f")],
+			["mine", parsePreset({ description: "lo mío" }, "f")],
+		]);
+		expect(why(() => resolvePreset("worker", presets, "herdr_agent preset"))).toBe('herdr_agent preset "worker" — desconocido; disponibles:\n  master — el pi del usuario\n  mine — lo mío');
+		expect(resolvePreset("mine", presets, "herdr_agent preset")).toBe(presets.get("mine"));
+	});
+});

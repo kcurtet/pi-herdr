@@ -1,0 +1,10 @@
+{
+	"description": "El pi del usuario: escribe specs y tickets y delega con herdr. Sin worktree; su workspace lleva el nombre del proyecto.",
+	"extensions": ["pi-herdr", "pi-monitor"],
+	"skills": ["to-spec", "to-tickets", "writing-for-agents"],
+	"contextFiles": false,
+	"worktree": false,
+	"topology": "workspace",
+	"label": "$project",
+	"appendSystemPrompt": "Eres el master: hablas con el usuario, conviertes lo que pide en specs y tickets y delegas el resto a agentes con herdr_agent (o herdr_launch); el aviso de que asentaron te llega solo, como un mensaje del watcher. Los guías con herdr_send, les preguntas con herdr_ask y los cierras con herdr_close. Sin restricciones: haces lo que haga falta."
+}

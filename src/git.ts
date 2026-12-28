@@ -1,9 +1,9 @@
 /**
  * How the extension runs git (spec §5.4, #38): from THIS process, never in a
  * pane — the reads of a worktree launch (`rev-parse`, `symbolic-ref`,
- * `show-ref`; intents/worktree.ts) and `branch -d` in the undo of a failed
- * launch. The settle job judges the checkout itself, in its own shell
- * (`status --porcelain`; jobs/settle.ts). One runner, injectable, so the
+ * `show-ref`; intents/worktree.ts), the D7 rule at close (`status --porcelain`,
+ * `merge-base --is-ancestor`) and `branch -d` in the undo of a failed launch
+ * and in that close. One runner, injectable, so the
  * helpers are testable with real temporary repositories and with a git that
  * refuses. No shell: `execFile` with an argument vector.
  */

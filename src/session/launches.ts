@@ -6,7 +6,8 @@
  * resume the agent is still visible in herdr, but no longer "ours".
  *
  * Sibling of the owned registry (owned.ts): these records carry an agent without a
- * lifecycle — nobody follows their status. The session's two registries (#65): memory only.
+ * lifecycle of their own — the watcher (src/watcher) follows the prompted ones until they
+ * settle. The session's two registries (#65): memory only.
  */
 import type { Topology } from "../herdr-types.ts";
 
@@ -27,8 +28,20 @@ export interface LaunchRecord {
 	cwd: string;
 	/** A worktree launch (#59): its branch — the name again, no prefix. */
 	branch?: string;
+	/** #94: the branch it was born from (D7's rule at close: removed only when merged into it). */
+	base?: string;
+	/** The main checkout of the repository (`--git-common-dir`'s parent) as known at launch: where the branch can be deleted once the worktree is gone. */
+	mainCheckout?: string;
 	/** #69: why a live record has no location — herdr ran the creation but answered malformed without the id of what was asked; the topology may exist. */
 	note?: string;
+	/** #92: its task was submitted — working from the start for the watcher. */
+	prompted?: boolean;
+	/** #92: when the prompt went (ms) — the watcher's clock starts there, not at the first poll. */
+	promptedAt?: number;
+	/** #92: `timeout` on the launch — the watcher's clock while the agent works. */
+	timeoutMs?: number;
+	/** #92: `close` on the launch — a clean settle closes what was launched. */
+	close?: boolean;
 	createdAt: number;
 	status: "live" | "closed";
 }

@@ -3,9 +3,8 @@
  * the first call of a session pings (protocol check); a herdr that dies
  * mid-session makes the next call probe again instead of trusting the cache.
  *
- * One wire shape below it: `Transport` (one connection per request). The tools that
- * wait (`herdr_watch`, `herdr_send`, `herdr_ask`, `herdr_delegate`) do it through
- * pi-monitor jobs that poll the CLI; nothing here holds a connection open.
+ * One wire shape below it: `Transport` (one connection per request). `herdr_ask`
+ * waits through the CLI (`agent prompt --wait`); nothing here holds a subscription open.
  */
 import { ping } from "../transport/ping.ts";
 import { assertHerdrEnv } from "../transport/resolve.ts";

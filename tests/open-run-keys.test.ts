@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { gitRunner } from "../src/git.ts";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { openPanel, type OpenResult } from "../src/intents/open.ts";
 import { runCommand, type RunResult } from "../src/intents/run.ts";
@@ -44,7 +45,7 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}): R
 		open: (args) => openPanel(client, args, { env: herdrEnv, cwd: "/tmp", owned }),
 		run: (args) => runCommand(client, args, { env: herdrEnv, cwd: "/tmp", owned, now }),
 		keys: (args) => sendKeys(client, args, { env: herdrEnv }),
-		close: (args) => closeTargets({ client, owned, launches: new LaunchRegistry(), env: herdrEnv }, args),
+		close: (args) => closeTargets({ client, owned, launches: new LaunchRegistry(), env: herdrEnv, git: { run: gitRunner } }, args),
 		setClock: (startMs, tickMs) => {
 			clock.now = startMs;
 			clock.tick = tickMs;

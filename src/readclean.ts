@@ -34,7 +34,7 @@ export const READ_DEFAULT_LINES = 200;
 /** Línea-regla: separadores de caja repetidos, con borde derecho opcional. */
 const RULE = /^(?:[─━═]+)\s*│?$/;
 
-/** Señales del statusline de pi; una línea es MARCA con ≥2 en la misma línea. Exportadas: el job de asentamiento (#60) las espeja en awk para drops incondicionales. */
+/** Señales del statusline de pi; una línea es MARCA con ≥2 en la misma línea. */
 export const SIGNALS: RegExp[] = [
 	/\d+(?:\.\d+)?%\s*\/\s*[\d.]+[KM]?\s*\(auto\)/, // 4.8%/1.0M (auto)
 	/[\d.]+[kKM]?\s*\/\s*[\d.]+[KM]?\s*\(\d+(?:\.\d+)?%\)/, // 380k/1.0M (38.0%)

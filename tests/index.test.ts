@@ -52,11 +52,11 @@ function agentDirWithOldConfig(): string {
 	return dir;
 }
 
-// v2 (#65): the twelve stateless tools — v1's nine stateless ones + herdr_layout (#57) + herdr_launch (#56) + herdr_delegate (#60) + the v2 herdr_watch (#62), in registration order.
-const TOOL_NAMES = ["herdr_status", "herdr_read", "herdr_close", "herdr_open", "herdr_layout", "herdr_launch", "herdr_delegate", "herdr_run", "herdr_keys", "herdr_send", "herdr_ask", "herdr_watch"];
+// v3 (#65, #94): the stateless tools — v1's nine stateless ones + herdr_layout (#57) + herdr_launch (#56) + herdr_agent (#93), in registration order. No job tool (D28).
+const TOOL_NAMES = ["herdr_status", "herdr_read", "herdr_close", "herdr_open", "herdr_layout", "herdr_launch", "herdr_agent", "herdr_run", "herdr_keys", "herdr_send", "herdr_ask"];
 
 describe("the tool list (#65): stateless", () => {
-	it("loads with the twelve tools and nothing else: no herdr_dispatch / herdr_unwatch, no /herdr command, no session handler, no message, nothing read or written under the agent dir — an old config file is ignored", () => {
+	it("loads with the eleven tools and nothing else: no herdr_dispatch / herdr_unwatch / herdr_delegate / herdr_watch, no /herdr command, no session handler, no message, nothing read or written under the agent dir — an old config file is ignored", () => {
 		const agentDir = agentDirWithOldConfig();
 		try {
 			const before = tree(agentDir);
@@ -65,6 +65,8 @@ describe("the tool list (#65): stateless", () => {
 			expect([...f.tools.keys()]).toEqual(TOOL_NAMES);
 			expect(f.tools.has("herdr_dispatch")).toBe(false);
 			expect(f.tools.has("herdr_unwatch")).toBe(false);
+			expect(f.tools.has("herdr_delegate")).toBe(false);
+			expect(f.tools.has("herdr_watch")).toBe(false);
 			expect(f.commands.size).toBe(0);
 			// Nothing re-arms at session_start (#65): there is no handler for either event, so neither can be emitted.
 			expect([...f.handlers.keys()]).toEqual([]);
@@ -109,7 +111,7 @@ describe("the tool list (#65): stateless", () => {
 });
 
 describe("extension glue", () => {
-	it("registers the twelve tools with $id schemas and model-facing descriptions", () => {
+	it("registers the eleven tools with $id schemas and model-facing descriptions", () => {
 		const f = fakePi();
 		extension(f.pi, { env: {}, ...AGENT });
 		expect([...f.tools.keys()]).toEqual(TOOL_NAMES);
@@ -135,12 +137,26 @@ describe("extension glue", () => {
 		expect(properties.extensions?.description).toMatch(/integración de estado de herdr y esta misma extensión/);
 		// #65: no config file and no `/herdr` command left in the model-facing text.
 		expect(JSON.stringify(launch.parameters)).not.toMatch(/herdr-tools\.json|`\/herdr`/);
+		// herdr_agent (#93): the preset is the one required field; what it may pass on top is little.
+		const agentTool = f.tools.get("herdr_agent")!;
+		expect(agentTool.parameters.$id).toBe("HerdrAgentParams");
+		expect(agentTool.parameters.required).toEqual(["preset"]);
+		expect(Object.keys(agentTool.parameters.properties)).toEqual(["preset", "task", "taskRef", "cwd", "name", "worktree", "timeout"]);
+		expect(agentTool.description).toMatch(/presets\.json/);
+		expect(agentTool.description).toMatch(/sin reload/);
+		expect(agentTool.description).toMatch(/idle/);
 		expect(JSON.stringify([...f.tools.values()].map((t) => t.description))).not.toMatch(/herdr-tools\.json|`\/herdr`|herdr_dispatch|herdr_unwatch/);
+		// No model-facing text cites a ticket: the numbers mean nothing to the model (descriptions and every parameter's).
+		const modelFacing = [...f.tools.values()].flatMap((t) => [t.description, ...Object.values((t.parameters.properties ?? {}) as Record<string, { description?: string }>).map((p) => p.description ?? "")]);
+		expect(modelFacing.filter((text) => /#\d+[:.)]/.test(text))).toEqual([]);
 		expect(f.commands.size).toBe(0);
 		const close = f.tools.get("herdr_close")!;
 		expect(close.parameters.$id).toBe("HerdrCloseParams");
 		expect(close.parameters.required).toEqual(["targets"]);
-		expect(close.description).toMatch(/lanzados con herdr_launch/);
+		expect(close.description).toMatch(/lanzados con herdr_agent o herdr_launch/);
+		// The D7 rule is told to the model where it reads it: a dirty or unmerged worktree stays open, the record stays live.
+		expect(close.description).toMatch(/worktree solo si el checkout está limpio y la rama está en su base; si no, queda abierto con el motivo y el registro sigue vivo/);
+		expect((close.parameters.properties!.targets as { description: string }).description).toMatch(/NO cerrado — worktree conservado/);
 		expect(close.description).toMatch(/force:true/);
 		expect(Object.keys(close.parameters.properties).sort()).toEqual(["force", "targets"]);
 		const open = f.tools.get("herdr_open")!;
@@ -172,16 +188,13 @@ describe("extension glue", () => {
 		const send = f.tools.get("herdr_send")!;
 		expect(send.parameters.$id).toBe("HerdrSendParams");
 		expect(send.parameters.required).toEqual(["to", "text"]);
-		expect(Object.keys(send.parameters.properties).sort()).toEqual(["interrupt", "text", "to"]);
-		// The honest contract, in the description: not RPC, what a working receiver does, what interrupt really does (verified live).
+		expect(Object.keys(send.parameters.properties).sort()).toEqual(["text", "to"]);
+		// The honest contract, in the description: not RPC, what a working receiver does, what a blocked one gets (D27: an error, no queue).
 		expect(send.description).toMatch(/SIN esperar respuesta/);
 		expect(send.description).toMatch(/\[Mensaje de /);
 		expect(send.description).toMatch(/sustituye la consigna/);
-		expect(send.description).toMatch(/jamás se le envía esc/);
-		expect(send.description).toMatch(/queda en el editor del receptor/);
-		// Since the interrupt is a job nothing emits the receiver's `interrupted` state: the description must not promise it.
-		expect(send.description).not.toMatch(/interrupted/);
-		expect(send.description).toMatch(/`DELIVERED <r> <estado>`/);
+		expect(send.description).toMatch(/blocked o arrancando → error \(D27: no hay cola/);
+		expect(send.description).not.toMatch(/cola \(taskId|en cola|interrupt|pi-monitor/);
 		const ask = f.tools.get("herdr_ask")!;
 		expect(ask.parameters.$id).toBe("HerdrAskParams");
 		expect(ask.parameters.required).toEqual(["to", "text"]);
@@ -207,13 +220,13 @@ describe("extension glue", () => {
 		expect(f.sendMessage).not.toHaveBeenCalled();
 	});
 
-	it("herdr_send / herdr_ask through the glue: the framed text reaches the receiver, the answer is its turn; a blocked receiver is a job when pi-monitor is loaded, the recipe otherwise", async () => {
+	it("herdr_send / herdr_ask through the glue: the framed text reaches the receiver, the answer is its turn; a blocked receiver is an error, nothing is typed (D27)", async () => {
 		fake = await startFakeHerdr();
 		const f = fakePi();
 		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, ...AGENT });
 		const sent = await f.tools.get("herdr_send")!.execute("s1", { to: "beta", text: "para cuando" });
 		expect(sent.content).toEqual([{ type: "text", text: "Enviado a beta (w2:p1, idle): entregado — lo procesa como turno nuevo." }]);
-		expect(sent.details).toMatchObject({ to: "beta", outcome: "delivered", target: "beta", paneId: "w2:p1", sent: "[Mensaje de alpha w1:p1] para cuando" });
+		expect(sent.details).toMatchObject({ to: "beta", target: "beta", paneId: "w2:p1", sent: "[Mensaje de alpha w1:p1] para cuando" });
 		fake.setReads({
 			...fake.reads(),
 			"w2:p1": " [Pregunta de alpha w1:p1 — responde brevemente ahora; tu respuesta se entrega a alpha] ¿2+2?\n 4\n ~/dev/nyx (main)\n ↑44k ↓19k R655k CH98.3% $0.318 4.8%/1.0M (auto)   (zai) glm-5.4 •",
@@ -225,19 +238,11 @@ describe("extension glue", () => {
 		const answered = await asking;
 		expect(answered.content).toEqual([{ type: "text", text: "Respuesta de beta (w2:p1, done):\n\n4" }]);
 		expect(answered.details).toMatchObject({ to: "beta", outcome: "answered", state: "done", answer: "4" });
-		// A blocked receiver takes nothing now (#63): without pi-monitor nothing is started and the answer is the recipe.
+		// D27: a blocked receiver is an error of the call — nothing typed, no job, no recipe.
 		fake.setStatus("w2:p1", "blocked");
-		const notQueued = await f.tools.get("herdr_send")!.execute("s2", { to: "beta", text: "cuando puedas" });
-		expect(notQueued.details).toMatchObject({ outcome: "not-queued" });
-		expect(notQueued.content[0]?.text).toMatch(/pi-monitor no está cargado en este pi.*herdr agent wait w2:p1 --until working --until idle --until done && herdr agent prompt w2:p1 <texto>/);
-		// With pi-monitor, the nested `monitor` call starts the queued send as a job and the answer carries its task id.
-		const started: { description: string; persistent: boolean }[] = [];
-		const ctx = { tools: [{ name: "monitor" }], executeTool: async (_name: string, args: { description: string; persistent: boolean }) => (started.push(args), { result: { content: [{ type: "text", text: "started" }], details: { taskId: "mon-3" } } }) };
-		const queued = await f.tools.get("herdr_send")!.execute("s3", { to: "beta", text: "cuando puedas" }, undefined, undefined, ctx);
-		expect(queued.details).toMatchObject({ outcome: "queued", taskId: "mon-3" });
-		expect(queued.content[0]?.text).toMatch(/en cola — está blocked.*el job mon-3 lo entrega/);
-		expect(started).toHaveLength(1);
-		expect(started[0]).toMatchObject({ description: "herdr_send → beta (w2:p1)", persistent: true });
+		const promptsBefore = fake.requests.filter((r) => r.method === "agent.prompt").length;
+		await expect(f.tools.get("herdr_send")!.execute("s2", { to: "beta", text: "cuando puedas" })).rejects.toThrow(/^herdr-tools: herdr_send to "beta" — beta \(w2:p1, blocked\) — está blocked .*nada tecleado \(D27/);
+		expect(fake.requests.filter((r) => r.method === "agent.prompt").length).toBe(promptsBefore);
 	});
 
 	it("inside herdr: nothing at start, no subscription ever; the read tools return the tree / the clean lines", async () => {
@@ -306,87 +311,21 @@ describe("extension glue: herdr_launch through the tool", () => {
 		expect(text(closed)).toBe(`responde-solo cerrado (workspace ${(result.details as { workspaceId: string }).workspaceId})`);
 		expect(fake!.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: (result.details as { workspaceId: string }).workspaceId }]);
 	});
-});
 
-describe("herdr_delegate: registration and the monitor seam", () => {
-	/** pi calls a tool's execute with the context as 5th argument. */
-	const run = async (tool: Registered, id: string, params: unknown, ctx: unknown) => await tool.execute(id, params, undefined, undefined, ctx);
-	/** pi-monitor loaded in this pi (or not): `ctx.tools` names it, `ctx.executeTool` starts the job. */
-	function monitorCtx({ loaded = true }: { loaded?: boolean } = {}) {
-		const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
-		return {
-			calls,
-			ctx: {
-				tools: loaded ? [{ name: "monitor" }, { name: "bash" }] : [{ name: "bash" }],
-				executeTool: async (name: string, args: unknown) => {
-					calls.push({ name, args: args as Record<string, unknown> });
-					return { isError: false, toolCall: { type: "toolCall", id: "call-1/1", name, arguments: args }, result: { content: [{ type: "text", text: `Started mon-${calls.length}` }], details: { taskId: `mon-${calls.length}` } }, durationMs: 1 };
-				},
-			},
-		};
-	}
-
-	it("schema: $id HerdrDelegateParams, tasks required (minItems 1); keep and timeoutMinutes at the top level AND per item (#61)", async () => {
+	it("#92: a prompted launch arms the watcher — one handler, session_shutdown, which stops it", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
-		const tool = f.tools.get("herdr_delegate")!;
-		expect(tool.parameters.$id).toBe("HerdrDelegateParams");
-		expect(tool.parameters.required).toEqual(["tasks"]);
-		// The job's params: a default of the batch and a per-item override; neither is required.
-		const top = tool.parameters.properties ?? {};
-		expect(top.keep).toMatchObject({ type: "boolean" });
-		expect(top.timeoutMinutes).toMatchObject({ type: "number", exclusiveMinimum: 0 });
-		const item = (tool.parameters.properties?.tasks as { items: { properties: Record<string, unknown> } }).items.properties;
-		expect(item.keep).toMatchObject({ type: "boolean" });
-		expect(item.timeoutMinutes).toMatchObject({ type: "number", exclusiveMinimum: 0 });
-		// `name` is per item only: not a default of the batch, present on each item.
-		expect(Object.keys(top)).not.toContain("name");
-		expect(Object.keys(item)).toContain("name");
-		expect(tool.parameters.properties?.tasks).toMatchObject({ minItems: 1 });
-		expect(tool.description).toMatch(/pi-monitor/);
-		expect(tool.description).toMatch(/KEPT/);
-		expect(tool.description).toMatch(/TIMEOUT/);
+		const result = await f.tools.get("herdr_launch")!.execute("call-2", { task: "responde solo OK", cwd: "/tmp" });
+		expect(text(result)).toMatch(/el watcher te avisa en cuanto asiente/);
+		expect([...f.handlers.keys()]).toEqual(["session_shutdown"]);
+		// pi has no unregister: the handler stays and its stop is idempotent (watcher.test.ts).
+		await f.handlers.get("session_shutdown")!({ reason: "quit" }, undefined);
 	});
 
-	it("tracer bullet: two items → two nested monitor calls with the settle jobs, two entries with taskIds in details; the tool never prompts", async () => {
+	it("#92: a launch without a task arms nothing", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
-		const m = monitorCtx();
-		const { content, details } = await run(f.tools.get("herdr_delegate")!, "call-1", { tasks: [{ task: "say READY-1 and stop" }, { task: "say READY-2 and stop" }] }, m.ctx);
-		const entries = (details as { entries: Array<{ index: number; name?: string; taskId?: string; error?: string }> }).entries;
-		expect(entries.map((e) => [e.index, e.name, e.taskId, e.error])).toEqual([[0, "say-ready-stop", "mon-1", undefined], [1, "say-ready-stop-2", "mon-2", undefined]]);
-		expect(m.calls.map((c) => c.name)).toEqual(["monitor", "monitor"]);
-		expect(m.calls[0]!.args).toMatchObject({ description: "herdr_delegate say-ready-stop (/tmp)", persistent: true, ttl_ms: 604_800_000 });
-		expect(m.calls[0]!.args).not.toHaveProperty("untilExit");
-		expect(m.calls[0]!.args?.command).toMatch(/^set -u\n/);
-		expect(methods()).not.toContain("agent.prompt");
-		expect(content[0]!.text).toContain("2 de 2 encargos en marcha");
-		// herdr_status marks them as launched by this session until the jobs close their tabs.
-		const status = await f.tools.get("herdr_status")!.execute("call-2", { lines: 0 });
-		expect((status.content as { text: string }[])[0]!.text).toContain("(lanzado por esta sesión)");
-	});
-
-	it("without pi-monitor: no nested call, nothing launched, nothing asked of herdr, every entry carries the install line", async () => {
-		fake = await startFakeHerdr();
-		const f = inHerdr(fake);
-		const m = monitorCtx({ loaded: false });
-		const { details } = await run(f.tools.get("herdr_delegate")!, "call-1", { tasks: [{ task: "one" }] }, m.ctx);
-		const entries = (details as { entries: Array<{ index: number; error: string }> }).entries;
-		expect(entries).toHaveLength(1);
-		expect(entries[0]!.error).toContain("pi install git:github.com/kcurtet/pi-monitor");
-		expect(m.calls).toEqual([]);
-		// Stateless (#65): no start handshake, no subscription — herdr is not even asked anything.
-		expect(methods()).toEqual([]);
-	});
-
-	it("an empty tasks array is refused by the schema before the handler runs", async () => {
-		fake = await startFakeHerdr();
-		const f = inHerdr(fake);
-		const tool = f.tools.get("herdr_delegate")!;
-		// The typebox schema itself: tasks must have at least one item.
-		const { Value } = await import("typebox/value");
-		expect(Value.Check(tool.parameters, { tasks: [] })).toBe(false);
-		expect(Value.Check(tool.parameters, { tasks: [{ task: "x" }] })).toBe(true);
-		expect(methods()).toEqual([]);
+		await f.tools.get("herdr_launch")!.execute("call-1", { cwd: "/tmp" });
+		expect([...f.handlers.keys()]).toEqual([]);
 	});
 });

@@ -1,7 +1,7 @@
 /**
- * #40 — messaging between two pi through the extension with herdr as the bus (spec §7), identity and
- * the task's trailer (§5.5). Against the fake herdr, by intent (`send`, `ask`); the queue and the
- * interrupt are pi-monitor jobs since #63 (their shells, in tests/mailbox-job.test.ts).
+ * Messaging between two pi through the extension with herdr as the bus (#40, D27): identity, the
+ * frame and the task's trailer, against the fake herdr, by intent (`send`, `ask`). The mailbox is
+ * direct (#94): a receiver that cannot take the message is an error, never a queue.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { join } from "node:path";
@@ -36,31 +36,9 @@ function launching(snapshot: SessionSnapshot, paneId: string): SessionSnapshot {
 	return { ...snapshot, agents: snapshot.agents.map(patch) };
 }
 
-/** A pi without pi-monitor: the immediate forms work, the job forms answer with the recipe. */
-const NO_MONITOR: SendEnv["seam"] = { hasMonitor: false, startJob: async () => ({ isError: true, text: "" }) };
-
-/** A pi with pi-monitor: every job starts (`mon-7`), and what it was asked to run is kept. */
-function monitorRig(): { seam: SendEnv["seam"]; jobs: { description: string; command: string }[] } {
-	const jobs: { description: string; command: string }[] = [];
-	return {
-		jobs,
-		seam: {
-			hasMonitor: true,
-			async startJob(args) {
-				jobs.push(args);
-				return { isError: false, taskId: "mon-7", text: "" };
-			},
-		},
-	};
-}
-
 interface Rig {
 	client: HerdrClient;
-	/** Turn-less notices (queue delivered…): what index.ts shows without starting a turn. */
 	env: Record<string, string | undefined>;
-	/** The subscription is up: pushes reach the lifecycle from now on. */
-	/** `herdr_dispatch` with this rig's registry/lifecycle; `selfExtension` is a real file (the child gets the tools → the trailer). */
-	/** Lets the debounced signal become a snapshot read, then awaits that read: no fixed sleep. */
 }
 
 function rig(server: FakeHerdr, opts: { env?: Record<string, string | undefined> } = {}): Rig {
@@ -112,123 +90,77 @@ describe("identidad y trama (puras)", () => {
 	});
 });
 
-describe("herdr_send", () => {
-	it("receptor idle → agent.prompt inmediato con la trama; respuesta `delivered`", async () => {
+describe("herdr_send: the direct mailbox (D27)", () => {
+	it("receptor idle → agent.prompt inmediato con la trama; respuesta `entregado — turno nuevo`", async () => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);
-		const out = await send(r.client, { to: "beta", text: "para cuando" }, { env: r.env, seam: NO_MONITOR });
+		const out = await send(r.client, { to: "beta", text: "para cuando" }, { env: r.env });
 		expect(prompts(server)).toEqual([{ target: "beta", text: "[Mensaje de alpha w1:p1] para cuando", wait: undefined }]);
-		expect(out.text).toBe("Enviado a beta (w2:p1, idle): entregado — lo procesa como turno nuevo.");
-		expect(out).toMatchObject({ outcome: "delivered", target: "beta", paneId: "w2:p1" });
+		expect(out).toEqual({ target: "beta", paneId: "w2:p1", sent: "[Mensaje de alpha w1:p1] para cuando", text: "Enviado a beta (w2:p1, idle): entregado — lo procesa como turno nuevo." });
+	});
+
+	it("receptor working → agent.prompt ahora, como steering (sin espera, sin job)", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		server.setStatus("w2:p1", "working");
+		const r = rig(server);
+		const out = await send(r.client, { to: "beta", text: "sí, sigue" }, { env: r.env });
+		expect(prompts(server)).toEqual([{ target: "beta", text: "[Mensaje de alpha w1:p1] sí, sigue", wait: undefined }]);
+		expect(out.text).toBe("Enviado a beta (w2:p1, working): entregado — entra como steering: lo procesa cuando termine la tool call en curso, dentro de ese mismo turno (ojo, verificado en vivo: sustituye la consigna que ese turno aún tenía pendiente).");
+	});
+
+	it("receptor blocked → error de la llamada que dice su estado; nada tecleado, nada en cola", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		server.setStatus("w2:p1", "blocked");
+		const r = rig(server);
+		const err = await send(r.client, { to: "beta", text: "apúrate" }, { env: r.env }).catch((e: unknown) => e);
+		expect((err as HerdrToolsError).message).toBe(
+			'herdr-tools: herdr_send to "beta" — beta (w2:p1, blocked) — está blocked (espera aprobación o input de un humano); nada tecleado (D27: no hay cola): reinténtalo más tarde o avisa a un humano',
+		);
+		expect(prompts(server)).toEqual([]);
+	});
+
+	it("receptor aún arrancando (launch_pending) → error que lo dice; nada tecleado", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		server.setSnapshot(launching(sampleSnapshot(), "w2:p1"));
+		const r = rig(server);
+		const err = await send(r.client, { to: "beta", text: "hola" }, { env: r.env }).catch((e: unknown) => e);
+		expect((err as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_send to "beta" — beta \(w2:p1, idle\) — está arrancando \(aún no acepta prompts\); nada tecleado \(D27/);
+		expect(prompts(server)).toEqual([]);
+	});
+
+	it("el estado cambia bajo la llamada (herdr responde agent_blocked al prompt) → error con el código, nada tecleado", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		server.failOnce("agent.prompt", { code: "agent_blocked", message: "blocked now" });
+		const r = rig(server);
+		const err = await send(r.client, { to: "beta", text: "va?" }, { env: r.env }).catch((e: unknown) => e);
+		expect((err as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_send to "beta" — beta \(w2:p1, idle\) — herdr no tecleó nada \(agent_blocked\); nada tecleado \(D27/);
+		expect(prompts(server).length).toBe(1);
+	});
+
+	it("un error de otra clase al prompt se propaga tal cual (no se disfraza de cola)", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		server.failOnce("agent.prompt", { code: "socket_error", message: "boom" });
+		const r = rig(server);
+		const err = await send(r.client, { to: "beta", text: "va?" }, { env: r.env }).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(HerdrMethodError);
+	});
+
+	it("to o text vacíos → error de validación antes de preguntar a herdr", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		const r = rig(server);
+		expect(((await send(r.client, { text: "x" }, { env: r.env }).catch((e: unknown) => e)) as Error).message).toMatch(/^herdr-tools: herdr_send to — vacío/);
+		expect(((await send(r.client, { to: "beta", text: "  " }, { env: r.env }).catch((e: unknown) => e)) as Error).message).toMatch(/^herdr-tools: herdr_send text — vacío/);
+		expect(server.requests.filter((q) => q.method === "agent.prompt")).toEqual([]);
 	});
 });
 
-describe("herdr_send: mailbox as jobs (#63)", () => {
-	it("blocked → nothing typed, `queued` with the job id; the job is the queued send shell for that pane with the framed text", async () => {
-		const server = await startFakeHerdr();
-		fake = server;
-		const r = rig(server);
-		server.setStatus("w2:p1", "blocked");
-		const m = monitorRig();
-		const out = await send(r.client, { to: "beta", text: "cuando puedas" }, { env: r.env, seam: m.seam });
-		expect(prompts(server)).toEqual([]);
-		expect(out).toMatchObject({ outcome: "queued", taskId: "mon-7", target: "beta", paneId: "w2:p1" });
-		expect(out.text).toBe(
-			"Enviado a beta (w2:p1, blocked): en cola — está blocked (espera aprobación o input de un humano); el job mon-7 lo entrega en cuanto pase a working (steering) o idle|done (turno nuevo); su aviso dirá DELIVERED, REJECTED agent_blocked (se puso blocked antes: nada tecleado, no se reencola) o GONE.",
-		);
-		expect(m.jobs).toHaveLength(1);
-		expect(m.jobs[0].description).toBe("herdr_send → beta (w2:p1)");
-		expect(m.jobs[0].command).toContain('agent wait "$pane" --until working --until idle --until done');
-		expect(m.jobs[0].command).toContain("text='[Mensaje de alpha w1:p1] cuando puedas'");
-		expect(m.jobs[0].command).toContain('agent prompt "$pane" "$text"');
-	});
-
-	it("blocked without pi-monitor → `not-queued`: nothing typed, the install line and the recipe", async () => {
-		const server = await startFakeHerdr();
-		fake = server;
-		const r = rig(server);
-		server.setStatus("w2:p1", "blocked");
-		const out = await send(r.client, { to: "beta", text: "cuando puedas" }, { env: r.env, seam: NO_MONITOR });
-		expect(prompts(server)).toEqual([]);
-		expect(out).toMatchObject({ outcome: "not-queued" });
-		expect(out).not.toHaveProperty("taskId");
-		expect(out.text).toBe(
-			"Enviado a beta (w2:p1, blocked): NO en cola — está blocked (espera aprobación o input de un humano). pi-monitor no está cargado en este pi (no hay tool `monitor`). Instálalo con `pi install git:github.com/kcurtet/pi-monitor` y reinicia pi (o /reload), y vuelve a llamar a herdr_send. Receta sin pi-monitor (README, herdr_send): herdr agent wait w2:p1 --until working --until idle --until done && herdr agent prompt w2:p1 <texto>.",
-		);
-	});
-
-	it("still launching (launch_pending) → as blocked: nothing typed, `queued` with the job id and the queued send shell", async () => {
-		const server = await startFakeHerdr({ snapshot: launching(sampleSnapshot(), "w2:p1") });
-		fake = server;
-		const r = rig(server);
-		const m = monitorRig();
-		const out = await send(r.client, { to: "beta", text: "ahora no" }, { env: r.env, seam: m.seam });
-		expect(prompts(server)).toEqual([]);
-		expect(out).toMatchObject({ outcome: "queued", taskId: "mon-7", target: "beta", paneId: "w2:p1" });
-		expect(out.text).toBe(
-			"Enviado a beta (w2:p1, idle): en cola — está arrancando (aún no acepta prompts); el job mon-7 lo entrega en cuanto pase a working (steering) o idle|done (turno nuevo); su aviso dirá DELIVERED, REJECTED agent_blocked (se puso blocked antes: nada tecleado, no se reencola) o GONE.",
-		);
-		expect(m.jobs.map((j) => j.description)).toEqual(["herdr_send → beta (w2:p1)"]);
-	});
-
-	it.each([
-		["with its text", { isError: true, text: "monitor: command too long" }, "monitor: command too long"],
-		["isError without text", { isError: true, text: "  " }, "pi-monitor devolvió isError sin texto"],
-		["no taskId", { isError: false, text: "started" }, "pi-monitor no devolvió taskId"],
-	])("a job that does not start (%s) → the call fails saying why, and nothing is typed", async (_case, started, reason) => {
-		const server = await startFakeHerdr();
-		fake = server;
-		const r = rig(server);
-		server.setStatus("w2:p1", "blocked");
-		const seam: SendEnv["seam"] = { hasMonitor: true, startJob: async () => started };
-		const err = await send(r.client, { to: "beta", text: "cuando puedas" }, { env: r.env, seam }).catch((e: unknown) => e);
-		expect(err).toBeInstanceOf(HerdrToolsError);
-		expect((err as HerdrToolsError).message).toBe(`herdr-tools: herdr_send to "beta" — el job de herdr_send no arrancó: ${reason}`);
-		expect(prompts(server)).toEqual([]);
-	});
-
-	it("interrupt on a verified working receiver → `interrupting`: the job types it (no prompt by the tool), the interrupt shell for that pane", async () => {
-		const server = await startFakeHerdr();
-		fake = server;
-		const r = rig(server);
-		server.setStatus("w2:p1", "working");
-		const m = monitorRig();
-		const out = await send(r.client, { to: "beta", text: "para ya", interrupt: true }, { env: r.env, seam: m.seam });
-		expect(prompts(server)).toEqual([]);
-		expect(out).toMatchObject({ outcome: "interrupting", taskId: "mon-7" });
-		expect(out.text).toMatch(/^Enviado a beta \(w2:p1, working\): interrupt en curso \(job mon-7\) — /);
-		expect(m.jobs[0].description).toBe("herdr_send interrupt → beta (w2:p1)");
-		expect(m.jobs[0].command).toContain('pane send-text "$pane" "$text"');
-	});
-
-	it("interrupt on working without pi-monitor → the prompt goes as steering, nothing is aborted, and the ⚠ line gives only the continuation (never send-text: the text is already in)", async () => {
-		const server = await startFakeHerdr();
-		fake = server;
-		const r = rig(server);
-		server.setStatus("w2:p1", "working");
-		const out = await send(r.client, { to: "beta", text: "para ya", interrupt: true }, { env: r.env, seam: NO_MONITOR });
-		expect(prompts(server)).toHaveLength(1);
-		expect(out).toMatchObject({ outcome: "delivered" });
-		expect(out.text).toBe(
-			"Enviado a beta (w2:p1, working): entregado — entra como steering: lo procesa cuando termine la tool call en curso, dentro de ese mismo turno (ojo, verificado en vivo: sustituye la consigna que ese turno aún tenía pendiente). ⚠ interrupt sin job: el mensaje entró como steering y no se aborta nada — sin pi-monitor nadie envía el esc, así que nada queda en su editor; para interrumpir a mano el texto ya está en su turno, va solo el resto. pi-monitor no está cargado en este pi (no hay tool `monitor`). Instálalo con `pi install git:github.com/kcurtet/pi-monitor` y reinicia pi (o /reload), y vuelve a llamar a herdr_send. Receta sin pi-monitor (README, herdr_send): herdr pane send-keys w2:p1 esc && sleep 5 && herdr agent wait w2:p1 --until idle --until done && herdr pane send-keys w2:p1 enter.",
-		);
-	});
-
-	it("interrupt on an idle receiver → delivered as a new turn, no esc, no job (an esc would only clear its editor)", async () => {
-		const server = await startFakeHerdr();
-		fake = server;
-		const r = rig(server);
-		const m = monitorRig();
-		const out = await send(r.client, { to: "beta", text: "para ya", interrupt: true }, { env: r.env, seam: m.seam });
-		expect(prompts(server)).toHaveLength(1);
-		expect(m.jobs).toEqual([]);
-		expect(out).toMatchObject({ outcome: "delivered" });
-		expect(out.text).toMatch(/interrupt ignorado: beta está idle, no working/);
-	});
-});
-
-/** What the receiver's pane shows once it answered: an earlier turn, the echo of the question (wrapped or not), its answer, TUI chrome. */
 function paneAfterQuestion(echo: string, answer: string): string {
 	return [" turno anterior", ` ${echo}`, ...answer.split("\n").map((l) => ` ${l}`), ` ${"─".repeat(80)}`, " ~/dev/nyx (main)", " ↑44k ↓19k R655k CH98.3% $0.318 4.8%/1.0M (auto)   (zai) glm-5.4 •", " high"].join("\n");
 }
@@ -437,7 +369,7 @@ describe("errores de mensajería", () => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);
-		const err = await send(r.client, { to: "nadie", text: "hola" }, { env: r.env, seam: NO_MONITOR }).catch((e: unknown) => e);
+		const err = await send(r.client, { to: "nadie", text: "hola" }, { env: r.env }).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrToolsError);
 		expect((err as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_send to "nadie" — no existe; agentes: alpha \(w1:p1, pi, working\), beta \(w2:p1, pi, idle\), w2:p2 \(claude, done, sin nombre\)/);
 		const err2 = await ask(r.client, { to: "nadie", text: "¿?" }, { env: r.env }).catch((e: unknown) => e);

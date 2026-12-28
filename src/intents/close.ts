@@ -8,6 +8,8 @@
  * bare shell). Idempotent, one line per target, never throws for one target's
  * failure (the line says what happened).
  */
+import { existsSync } from "node:fs";
+
 import type { HerdrClient } from "../client/herdr.ts";
 import { closeTopology, TARGET_NOT_FOUND } from "../client/topology.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
@@ -15,6 +17,7 @@ import { describeAgents, describeAvailable } from "./format.ts";
 import type { AgentInfo, SessionSnapshot, Topology } from "../herdr-types.ts";
 import type { LaunchRecord, LaunchRegistry } from "../session/launches.ts";
 import type { OwnedRecord, OwnedRegistry } from "../session/owned.ts";
+import { checkoutState, deleteBranch, isMergedInto, mainCheckoutOf, type Git } from "./worktree.ts";
 
 export interface CloseArgs {
 	targets?: string[];
@@ -29,6 +32,8 @@ export interface CloseAllDeps {
 	launches: LaunchRegistry;
 	/** This pi's environment: `HERDR_PANE_ID` is never closed (the model would kill itself). */
 	env?: Record<string, string | undefined>;
+	/** #94: a worktree launch is judged with git before it goes (D7). */
+	git: Git;
 }
 
 const NOT_FOUND = new Set([...TARGET_NOT_FOUND, "agent_not_found"]);
@@ -124,7 +129,7 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 		// 2. An agent this session launched (#56): closed by name, whatever `force` says.
 		const launched = deps.launches.find(target);
 		if (launched) {
-			lines.push(await closeLaunched(client, deps.launches, launched));
+			lines.push(await closeLaunch({ deps: { client, git: deps.git }, launches: deps.launches, rec: launched }));
 			continue;
 		}
 		// One whose creation is still in flight has no location yet (`find` skips it): nothing to close — not even with `force`.
@@ -164,7 +169,7 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 		}
 		if (unlocated) {
 			// #69: this session did create it — herdr just never said where; the label says, and the record ends with it.
-			lines.push(await closeLaunched(client, deps.launches, unlocated, { topology: found.kind, targetId: found.id }));
+			lines.push(await closeLaunch({ deps: { client, git: deps.git }, launches: deps.launches, rec: unlocated, target: { topology: found.kind, targetId: found.id } }));
 			continue;
 		}
 		try {
@@ -219,8 +224,20 @@ async function closeOwn(client: HerdrClient, owned: OwnedRegistry, rec: OwnedRec
 	return `${rec.targetId} cerrado (${rec.topology} ${rec.targetId})`;
 }
 
-/** A launched agent (#56): its topology is closed without `force` — closing it is what the record is for. `target` overrides the record's own location (#69: an unlocated record resolved by its label). */
-async function closeLaunched(client: HerdrClient, launches: LaunchRegistry, rec: LaunchRecord, target: { topology: Topology; targetId: string } = rec): Promise<string> {
+/** What a close needs to judge and remove a worktree launch (D7): herdr and git. */
+export interface CloseDeps {
+	client: Pick<HerdrClient, "closeTab" | "closePane" | "closeWorkspace" | "removeWorktree">;
+	git: Git;
+}
+
+/**
+ * A launched agent (#56): its topology is closed without `force` — closing it is what the record is for. `target`
+ * overrides the record's own location (#69: an unlocated record resolved by its label). A worktree launch goes
+ * through D7's rule first (`closeWorktree`).
+ */
+export async function closeLaunch({ deps, launches, rec, target = rec }: { deps: CloseDeps; launches: Pick<LaunchRegistry, "markClosed">; rec: LaunchRecord; target?: { topology: Topology; targetId: string } }): Promise<string> {
+	const client = deps.client;
+	if (rec.branch) return closeWorktree({ deps, launches, rec, target });
 	try {
 		await closeTopology(client, target);
 	} catch (err) {
@@ -232,6 +249,42 @@ async function closeLaunched(client: HerdrClient, launches: LaunchRegistry, rec:
 	}
 	launches.markClosed(rec);
 	return `${rec.name} cerrado (${target.topology} ${target.targetId})`;
+}
+
+/**
+ * D7 at close (#94): a worktree is removed only when its checkout is clean and its branch is merged into its
+ * base — otherwise it stays, with its workspace open and the reason; `branch -d` never forces. The record ends
+ * with the removal (or when herdr no longer has the workspace), and stays live while the worktree stays.
+ */
+export async function closeWorktree({ deps, launches, rec, target = rec }: { deps: CloseDeps; launches: Pick<LaunchRegistry, "markClosed">; rec: LaunchRecord; target?: { topology: Topology; targetId: string } }): Promise<string> {
+	const { client, git } = deps;
+	const branch = rec.branch ?? "";
+	const where = `${target.topology} ${target.targetId} · ${rec.name}`;
+	const byHand = `a mano: herdr worktree remove --force --workspace ${rec.workspaceId} y git branch -d ${branch}`;
+	try {
+		// The checkout can be gone already (closed by hand): nothing to judge then.
+		const present = existsSync(rec.cwd);
+		const main = rec.mainCheckout ?? (await mainCheckoutOf(git, rec.cwd));
+		const state = present ? await checkoutState(git, rec.cwd) : { clean: true, changes: 0 };
+		const merged = !present || (rec.base !== undefined && main !== undefined && (await isMergedInto({ git, repoRoot: main, branch, base: rec.base })));
+		if (!state.clean || !merged) {
+			const why = !state.clean ? `el checkout tiene cambios sin commitear (${state.changes} entradas en ${rec.cwd})` : `la rama ${branch} tiene commits sin fusionar en ${rec.base}`;
+			return `${rec.name} NO cerrado — worktree conservado: ${why}; su workspace sigue abierta (${where}) y sigue siendo de esta sesión; cuando lo revises: ${byHand}`;
+		}
+		let gone: string | undefined;
+		try {
+			await client.removeWorktree(rec.workspaceId);
+		} catch (err) {
+			if (!(err instanceof HerdrMethodError && err.code === "workspace_not_found")) throw err;
+			gone = rec.workspaceId;
+		}
+		const deleted = main !== undefined ? await deleteBranch(git, main, branch) : { deleted: false, reason: "git no dijo cuál es el checkout principal" };
+		launches.markClosed(rec);
+		const branchNote = deleted.deleted ? `rama ${branch} eliminada` : `rama ${branch} conservada: ${deleted.reason}`;
+		return gone ? `workspace ${gone} ya no existía (el checkout puede seguir: git worktree remove --force ${rec.cwd}); ${branchNote}; ${rec.name} cerrado (${where})` : `worktree ${rec.name} eliminado (${branchNote}); ${rec.name} cerrado (${where})`;
+	} catch (err) {
+		return `${rec.name} NO cerrado — ${withoutPrefix(err)}; sigue siendo de esta sesión; si persiste: ${byHand}`;
+	}
 }
 
 function listing(snapshot: SessionSnapshot): string {
