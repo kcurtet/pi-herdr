@@ -29,7 +29,7 @@ interface Rig {
 	launches: LaunchRegistry;
 	selfDir: string;
 	/** The fake pi-monitor: every `ctx.executeTool("monitor", …)` lands here, in order. */
-	jobs: Array<{ description: string; command: string; persistent: boolean; ttl_ms: number; untilExit: boolean }>;
+	jobs: Array<{ description: string; command: string; persistent: boolean; ttl_ms: number }>;
 	refuseNext(reason: string): void;
 	run(args: Record<string, unknown> & { tasks: Record<string, unknown>[] }, seam?: Partial<MonitorSeam>): ReturnType<typeof delegate>;
 }
@@ -107,7 +107,7 @@ describe("herdr_delegate: one item", () => {
 		// The tool never prompts: the job is the single submission (D3).
 		expect(methods(fake)).toEqual(["ping", "session.snapshot", "workspace.create", "agent.start", "agent.get"]);
 		expect(r.jobs).toHaveLength(1);
-		expect(r.jobs[0]).toEqual({ description: `herdr_delegate ${e.name} (/tmp)`, command: expect.any(String), persistent: true, ttl_ms: MONITOR_MAX_TTL_MS, untilExit: true });
+		expect(r.jobs[0]).toEqual({ description: `herdr_delegate ${e.name} (/tmp)`, command: expect.any(String), persistent: true, ttl_ms: MONITOR_MAX_TTL_MS });
 		// The command carries the task and the mailbox trailer (the fake names this session's agent `alpha`), quoted for the shell.
 		expect(r.jobs[0]!.command).toContain(`text=$(printf '%b' 'say READY-1 and stop\\n\\n---\\n[herdr] Orquestador: alpha — to ask, herdr_ask({ to: "alpha" }); to report without blocking, herdr_send({ to: "alpha" }). Answer briefly, only the answer.')`);
 		expect(r.jobs[0]!.command).toContain(`agent prompt "$name" "$text" --wait --until idle --until done --until blocked >"$out" 2>&1 &`);
@@ -376,19 +376,20 @@ describe("herdr_delegate: worktree per item (#64)", () => {
 });
 
 describe("herdr_delegate: the job params — keep, timeoutMinutes (#61)", () => {
-	it("`keep: true` at the top level is every item's default: the job keeps what was launched (untilExit false, the keep rounds in the command); an item opts out; the launch never sees the param", async () => {
+	it("`keep: true` at the top level is every item's default: the job keeps what was launched (the keep rounds in the command); an item opts out; the launch never sees the param", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		const result = await r.run({ keep: true, tasks: [{ task: "one" }, { task: "two", keep: false }] });
 		expect(result.entries.map((e) => e.error)).toEqual([undefined, undefined]);
 		expect(r.jobs).toHaveLength(2);
-		expect(r.jobs[0]).toMatchObject({ untilExit: false, persistent: true, ttl_ms: MONITOR_MAX_TTL_MS });
+		expect(r.jobs[0]).toMatchObject({ persistent: true, ttl_ms: MONITOR_MAX_TTL_MS });
+		expect(r.jobs[0]).not.toHaveProperty("untilExit"); // every line is an event (#86), in both modes
 		expect(r.jobs[0]!.command).toContain("while :;"); // the keep rounds
 		expect(r.jobs[0]!.command).toContain(`echo 'KEPT ${result.entries[0]!.tabId}'`);
 		expect(r.jobs[0]!.command).toContain(`agent wait "$name" --until working --until blocked`);
 		expect(result.entries[0]).toMatchObject({ keep: true });
 		expect(result.text).toContain("herdr_close");
-		expect(r.jobs[1]).toMatchObject({ untilExit: true });
+		expect(r.jobs[1]).not.toHaveProperty("untilExit");
 		expect(r.jobs[1]!.command).not.toContain("while :;");
 		expect(result.entries[1]).not.toHaveProperty("keep");
 		// The param belongs to the job, not to the launch: nothing of it reaches herdr's agent.start.
@@ -401,7 +402,7 @@ describe("herdr_delegate: the job params — keep, timeoutMinutes (#61)", () => 
 		const result = await r.run({ tasks: [{ task: "one", keep: "yes" }] } as never);
 		expect(result.entries.map((e) => e.error)).toEqual([undefined]);
 		expect(result.entries[0]).not.toHaveProperty("keep");
-		expect(r.jobs[0]).toMatchObject({ untilExit: true });
+		expect(r.jobs[0]).not.toHaveProperty("untilExit");
 		expect(r.jobs[0]!.command).not.toContain("while :;");
 	});
 

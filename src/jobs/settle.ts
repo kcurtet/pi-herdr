@@ -2,8 +2,9 @@
  * The settle job (spec #54 D3/D4; #60, #61): a shell script pi-monitor runs for one child. It is the
  * single submission — `herdr agent prompt … --wait` — and nothing else ever prompts the child, so
  * the turn that settles is the one the job started (D3). What it prints is the protocol
- * (protocol.ts), one line per fact, under pi-monitor's notice budget; everything else goes to the
- * job's logs. Pure: this module builds strings and never talks to herdr or pi.
+ * (protocol.ts), one line per fact, every line a pi-monitor event (2 s batches; no `untilExit`, #86) and
+ * pi-monitor's final notice carrying the last 15 lines it saw; everything else goes to the job's logs.
+ * Pure: this module builds strings and never talks to herdr or pi.
  *
  *   submit → wait (idle|done) → SETTLED + the agent's last clean lines → what was launched closed → CLOSED
  *   refused (agent_blocked / agent_prompt_stalled) or blocked mid-turn → BLOCKED / STALLED, the tab is kept (a human decides)
@@ -56,8 +57,8 @@ export interface SettleJobInput {
 export interface SettleJob {
 	description: string;
 	command: string;
-	/** What `ctx.executeTool("monitor", …)` takes. One-shot watches the exit only; keep mode takes every round (`untilExit: false`). */
-	monitorArgs: { description: string; command: string; persistent: true; ttl_ms: number; untilExit: boolean };
+	/** What `ctx.executeTool("monitor", …)` takes: no `untilExit` (#86) — every line is an event (2 s batches), and pi-monitor ≥ aa0f9d5 ends with the last 15 lines it saw, delivered or not, so a long settle keeps SETTLED's reply tail and CLOSED in the final notice. */
+	monitorArgs: { description: string; command: string; persistent: true; ttl_ms: number };
 }
 
 const SAFE_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
@@ -300,5 +301,5 @@ export function settleJob(input: SettleJobInput): SettleJob {
 				]
 			: []),
 	].join("\n");
-	return { description, command, monitorArgs: { description, command, persistent: true, ttl_ms: MONITOR_MAX_TTL_MS, untilExit: !keep } };
+	return { description, command, monitorArgs: { description, command, persistent: true, ttl_ms: MONITOR_MAX_TTL_MS } };
 }
