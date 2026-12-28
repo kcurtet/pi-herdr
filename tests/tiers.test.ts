@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BUILTIN_TIERS, THINKING_LEVELS, TIERS, effectiveTiers, isThinkingLevel, isTier, mergeTiers, resolveTierSpec, tierArgs, type TierMap } from "../src/tiers.ts";
+import { BUILTIN_TIERS, THINKING_LEVELS, TIERS, effectiveTiers, isThinkingLevel, isTier, resolveTierSpec, tierArgs, type TierMap } from "../src/tiers.ts";
 
 describe("tiers — builtin map", () => {
 	it("standard = no flags; frontier/fast only fix thinking, NO model", () => {
@@ -24,32 +24,22 @@ describe("tiers — builtin map", () => {
 	});
 });
 
-describe("mergeTiers — the user's config over the builtin, field by field", () => {
-	it("no config → builtin", () => {
-		expect(mergeTiers(BUILTIN_TIERS, undefined)).toEqual(BUILTIN_TIERS);
-		expect(effectiveTiers(undefined)).toEqual(BUILTIN_TIERS);
-	});
-	it("the user's model + the tier's builtin thinking kept; the other tiers untouched", () => {
-		const r = mergeTiers(BUILTIN_TIERS, { fast: { model: "zai/glm-5.3-flash" } });
-		expect(r.fast).toEqual({ model: "zai/glm-5.3-flash", thinking: "low" });
-		expect(r.frontier).toEqual({ thinking: "high" });
-		expect(r.standard).toEqual({});
-	});
-	it("the user's thinking overrides the tier's builtin; an explicit undefined model does not count", () => {
-		const r = mergeTiers(BUILTIN_TIERS, { fast: { thinking: "off" }, frontier: { model: undefined } });
-		expect(r.fast).toEqual({ thinking: "off" });
-		expect(r.frontier).toEqual({ thinking: "high" });
+describe("effectiveTiers — the builtin, nothing else (#65: no config file)", () => {
+	it("is the builtin map, field by field, and a fresh copy each call", () => {
+		expect(effectiveTiers()).toEqual(BUILTIN_TIERS);
+		expect(effectiveTiers()).not.toBe(BUILTIN_TIERS);
+		expect(effectiveTiers().fast).toEqual({ thinking: "low" });
 	});
 });
 
 describe("resolveTierSpec — explicit > tier > nothing", () => {
-	const tiers: TierMap = mergeTiers(BUILTIN_TIERS, { fast: { model: "zai/glm-5.3-flash" }, frontier: { model: "zai/glm-5.4" } });
+	const tiers: TierMap = { ...BUILTIN_TIERS, fast: { model: "zai/glm-5.3-flash", thinking: "low" }, frontier: { model: "zai/glm-5.4", thinking: "high" } };
 
 	it("no tier nor explicit values → empty spec (same args as without tier)", () => {
 		expect(resolveTierSpec({}, tiers)).toEqual({});
 		expect(tierArgs(resolveTierSpec({}, tiers))).toEqual([]);
 	});
-	it("tier → its spec from the resolved map", () => {
+	it("tier → its spec from the map it is given", () => {
 		expect(resolveTierSpec({ tier: "fast" }, tiers)).toEqual({ model: "zai/glm-5.3-flash", thinking: "low" });
 		expect(resolveTierSpec({ tier: "frontier" }, tiers)).toEqual({ model: "zai/glm-5.4", thinking: "high" });
 		expect(resolveTierSpec({ tier: "standard" }, tiers)).toEqual({});

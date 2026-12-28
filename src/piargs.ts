@@ -1,5 +1,5 @@
 /**
- * pi CLI flags for a dispatched child (spec #32 §4.2): skills, extensions,
+ * pi CLI flags for a launched child (spec #32 §4.2): skills, extensions,
  * context files, appended system prompt and the tier's model/thinking —
  * validated and resolved to paths BEFORE anything is created, then laid out
  * in the order the spec fixes: skills → extensions → context → append → model.
@@ -37,12 +37,12 @@ export interface PiArgsContext {
 
 export const STATE_EXTENSION_FILE = "herdr-agent-state.ts";
 
-/** herdr's state integration, where the old dispatch already found it. */
+/** herdr's state integration, injected into every child that does not inherit extensions (`extensions: false` or a list). */
 export function stateExtensionPath(agentDir: string): string {
 	return join(agentDir, "extensions", STATE_EXTENSION_FILE);
 }
 
-/** The flags before validation: the merged defaults (untyped until checked here) plus the tier choice. */
+/** The flags before validation (untyped until checked here): the switches, the tier choice and the tiers it resolves against. */
 export interface PiFlagsInput {
 	skills: unknown;
 	extensions: unknown;
@@ -51,7 +51,7 @@ export interface PiFlagsInput {
 	tier?: unknown;
 	model?: unknown;
 	thinking?: unknown;
-	/** The tiers as resolved from the config (see tiers.ts `effectiveTiers`). */
+	/** The tiers the tier choice resolves against: the builtin constants (`effectiveTiers()`; there is no config file, #65). */
 	tiers: TierMap;
 }
 

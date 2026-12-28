@@ -1,6 +1,6 @@
 /**
  * Agent tiers (spec #32 §4.2): frontier / standard / fast → the model and
- * thinking flags of the dispatched pi. Explicit `model` / `thinking` params win
+ * thinking flags of the launched pi. Explicit `model` / `thinking` params win
  * field by field over the tier.
  *
  * The three tiers are plain constants (#65: no config file): the builtin that fixes
@@ -21,8 +21,6 @@ export interface TierSpec {
 }
 
 export type TierMap = Record<Tier, TierSpec>;
-/** What the user writes in the config: any tier, any field. */
-export type TierOverrides = Partial<Record<Tier, Partial<TierSpec>>>;
 
 export const BUILTIN_TIERS: TierMap = {
 	// high (not xhigh/max): pi only offers the higher levels when the model declares them
@@ -40,21 +38,9 @@ export function isTier(v: unknown): v is Tier {
 	return (TIERS as readonly string[]).includes(v as string);
 }
 
-/** The user's config over the builtin, field by field (setting `fast.model` keeps its builtin thinking). */
-export function mergeTiers(builtin: TierMap, overrides?: TierOverrides): TierMap {
-	const out = {} as TierMap;
-	for (const tier of TIERS) {
-		out[tier] = {
-			model: overrides?.[tier]?.model ?? builtin[tier].model,
-			thinking: overrides?.[tier]?.thinking ?? builtin[tier].thinking,
-		};
-	}
-	return out;
-}
-
-/** The tiers as the dispatch uses them: the builtin under whatever valid overrides the config holds. */
-export function effectiveTiers(overrides?: TierOverrides): TierMap {
-	return mergeTiers(BUILTIN_TIERS, overrides);
+/** The tiers as the launch uses them: a fresh copy of the builtin (nothing is read from a config file, #65). */
+export function effectiveTiers(): TierMap {
+	return { ...BUILTIN_TIERS };
 }
 
 export interface TierInput {

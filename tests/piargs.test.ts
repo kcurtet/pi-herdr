@@ -192,12 +192,11 @@ describe("buildPiArgs: appendSystemPrompt, tier, model, thinking", () => {
 		expect(args(flags({ tier: "frontier", model: "openai/gpt-6-sol", thinking: "off" }), ctx).slice(-4)).toEqual(["--model", "openai/gpt-6-sol", "--thinking", "off"]);
 		expect(args(flags({ tier: "standard" }), ctx)).toEqual(["--no-skills", "--no-extensions", "--no-context-files"]);
 	});
-	it("model/thinking without tier → alone; the config's tiers map is what the tier resolves against", () => {
+	it("model/thinking without tier → alone; the tiers a tier resolves against are the builtin constants (no config file, #65)", () => {
 		const ctx = layout();
 		expect(args(flags({ thinking: "medium" }), ctx).slice(-2)).toEqual(["--thinking", "medium"]);
-		const tiers = effectiveTiers({ fast: { model: "zai/glm-5.3-flash", thinking: "minimal" } });
-		expect(args(flags({ tier: "fast", tiers }), ctx).slice(-4)).toEqual(["--model", "zai/glm-5.3-flash", "--thinking", "minimal"]);
-		expect(tiers.frontier).toEqual(BUILTIN_TIERS.frontier);
+		expect(effectiveTiers()).toEqual(BUILTIN_TIERS);
+		expect(args(flags({ tier: "fast" }), ctx).slice(-2)).toEqual(["--thinking", "low"]);
 	});
 	it("tier/thinking outside the lists, model empty → error naming the valid values", () => {
 		const ctx = layout();
