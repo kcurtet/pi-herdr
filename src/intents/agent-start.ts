@@ -1,6 +1,6 @@
 /**
- * The steps between a created pane and a prompted agent, shared by `herdr_dispatch`
- * (v1) and `herdr_launch` (#56): each one waits for herdr to be ready for the next —
+ * The steps between a created pane and a prompted agent, the ones of `herdr_launch`
+ * (#56; shared with the v1 dispatch until #65 deleted it): each one waits for herdr to be ready for the next —
  * the pane's shell (`agent_pane_busy`), the agent's interactive readiness (`agent.get`),
  * the prompt's acceptance (`agent_not_ready`). Nothing is ever sent early: every
  * refused attempt is an error line in herdr's server log (verified live).

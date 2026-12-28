@@ -21,7 +21,7 @@ import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import type { AgentInfo, SessionSnapshot, Topology } from "../herdr-types.ts";
 import { buildPiArgs } from "../piargs.ts";
 import { effectiveTiers } from "../tiers.ts";
-import type { LaunchRecord, LaunchRegistry } from "../session/launches.ts";
+import { type LaunchRecord, LaunchRegistry, targetFor } from "../session/launches.ts";
 import { OwnedRegistry } from "../session/owned.ts";
 import { PANE_READY_RETRY_MS, PANE_READY_WAIT_MS, PROMPT_RETRY_MS, PROMPT_WAIT_MS, READY_POLL_MS, promptWhenReady, startWhenPaneReady, waitInteractive } from "./agent-start.ts";
 import { formatDuration } from "./format.ts";
@@ -209,11 +209,6 @@ function assertNoPiFlags(args: Partial<Record<(typeof PI_FLAG_KEYS)[number], unk
 			`solo aplican a kind "pi" (pedido: "${kind}"): son flags de la CLI de pi. Quita esos params o usa kind pi`,
 		);
 	}
-}
-
-/** What gets closed by topology: the tab, the pane or the workspace. */
-function targetFor(topology: Topology, ids: { paneId: string; tabId: string; workspaceId: string }): string {
-	return topology === "tab" ? ids.tabId : topology === "pane" ? ids.paneId : ids.workspaceId;
 }
 
 function hasTask(args: LaunchArgs): boolean {

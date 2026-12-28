@@ -128,7 +128,7 @@ export async function createWorkspace(transport: Transport, opts: CreateWorkspac
 
 /**
  * tab → in THIS session's workspace; pane → split of THIS session's pane; workspace → a new one
- * labelled with the agent's name. What `herdr_dispatch` and `herdr_launch` (#56) create without a worktree.
+ * labelled with the agent's name. What `herdr_launch` (#56) creates without a worktree.
  */
 export async function createTopology(
 	client: Pick<HerdrClient, "splitPane" | "createTab" | "createWorkspace">,

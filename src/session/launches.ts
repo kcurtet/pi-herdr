@@ -10,8 +10,8 @@
  */
 import type { Topology } from "../herdr-types.ts";
 
-/** What gets closed by topology: the tab, the pane or the workspace. */
-function targetFor(topology: Topology, ids: { paneId: string; tabId: string; workspaceId: string }): string {
+/** What gets closed by topology: the tab, the pane or the workspace — the one place (launch and its registry, #65). */
+export function targetFor(topology: Topology, ids: { paneId: string; tabId: string; workspaceId: string }): string {
 	return topology === "tab" ? ids.tabId : topology === "pane" ? ids.paneId : ids.workspaceId;
 }
 

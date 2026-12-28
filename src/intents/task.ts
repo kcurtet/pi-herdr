@@ -26,7 +26,7 @@ export interface TaskEnv {
 	home?: string;
 }
 
-export function effectiveTask(input: TaskInput, env: TaskEnv, what = "herdr_dispatch"): string {
+export function effectiveTask(input: TaskInput, env: TaskEnv, what = "herdr_launch"): string {
 	const cwd = env.cwd;
 	const notes = input.task?.trim();
 	const ref = input.taskRef?.trim();
@@ -56,7 +56,7 @@ export function taskTitle(task: string): string {
 }
 
 /** The agent's working directory must exist before anything is created in it. `what` labels the error (the tool that asked). */
-export function assertDirectory(cwd: string, what = "herdr_dispatch"): void {
+export function assertDirectory(cwd: string, what = "herdr_launch"): void {
 	let ok = false;
 	try {
 		ok = statSync(cwd).isDirectory();

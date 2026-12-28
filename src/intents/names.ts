@@ -68,7 +68,7 @@ export interface NameInput {
 }
 
 /** herdr's rule, checked before anything is created. Returns the name for chaining. */
-export function assertValidName(name: string, what = `herdr_dispatch name "${name}"`): string {
+export function assertValidName(name: string, what = `herdr_launch name "${name}"`): string {
 	if (!AGENT_NAME_RE.test(name)) {
 		throw HerdrToolsError.validation(
 			what,
@@ -87,12 +87,12 @@ export function resolveAgentName(input: NameInput): string {
 	if (input.explicit !== undefined) {
 		const name = assertValidName(input.explicit);
 		if (input.taken.has(name)) {
-			throw HerdrToolsError.validation(`herdr_dispatch name "${name}"`, `ya existe un agente vivo con ese nombre; prueba "${withSuffix(name, "-2")}"`);
+			throw HerdrToolsError.validation(`herdr_launch name "${name}"`, `ya existe un agente vivo con ese nombre; prueba "${withSuffix(name, "-2")}"`);
 		}
 		return name;
 	}
 	const base = slugify(input.task) || `task-${input.taskId}`;
-	return freeName(base, input.taken, `herdr_dispatch name "${base}"`);
+	return freeName(base, input.taken, `herdr_launch name "${base}"`);
 }
 
 /**

@@ -31,7 +31,7 @@ export interface PiArgsContext {
 	cwd?: string;
 	/** This extension's entry file as it was loaded: injected into the child so it gets the herdr tools. */
 	selfExtension: string;
-	/** The tool that asks: it labels every error (default `herdr_dispatch`; `herdr_launch` for #56). */
+	/** The tool that asks: it labels every error (default `herdr_launch`, the tool these flags are for since #65). */
 	tool?: string;
 }
 
@@ -55,7 +55,7 @@ export interface PiFlagsInput {
 	tiers: TierMap;
 }
 
-const invalid = (ctx: PiArgsContext, key: string, why: string): HerdrToolsError => HerdrToolsError.validation(`${ctx.tool ?? "herdr_dispatch"} ${key}`, why);
+const invalid = (ctx: PiArgsContext, key: string, why: string): HerdrToolsError => HerdrToolsError.validation(`${ctx.tool ?? "herdr_launch"} ${key}`, why);
 
 function describe(v: unknown): string {
 	return JSON.stringify(v) ?? String(v);
