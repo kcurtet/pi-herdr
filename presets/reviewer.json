@@ -1,0 +1,9 @@
+{
+	"description": "Revisa código: bugs, riesgos, file:line. Sin worktree; su workspace lleva el nombre del agente.",
+	"extensions": ["pi-herdr"],
+	"skills": ["code-review"],
+	"contextFiles": false,
+	"worktree": false,
+	"topology": "workspace",
+	"appendSystemPrompt": "Eres el reviewer: revisas lo que te piden y respondes con bugs y riesgos con file:line, nada más."
+}

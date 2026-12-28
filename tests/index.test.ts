@@ -52,11 +52,11 @@ function agentDirWithOldConfig(): string {
 	return dir;
 }
 
-// v2 (#65): the twelve stateless tools — v1's nine stateless ones + herdr_layout (#57) + herdr_launch (#56) + herdr_delegate (#60) + the v2 herdr_watch (#62), in registration order.
-const TOOL_NAMES = ["herdr_status", "herdr_read", "herdr_close", "herdr_open", "herdr_layout", "herdr_launch", "herdr_delegate", "herdr_run", "herdr_keys", "herdr_send", "herdr_ask", "herdr_watch"];
+// v2 (#65): the stateless tools — v1's nine stateless ones + herdr_layout (#57) + herdr_launch (#56) + herdr_agent (#93) + herdr_delegate (#60) + the v2 herdr_watch (#62), in registration order.
+const TOOL_NAMES = ["herdr_status", "herdr_read", "herdr_close", "herdr_open", "herdr_layout", "herdr_launch", "herdr_agent", "herdr_delegate", "herdr_run", "herdr_keys", "herdr_send", "herdr_ask", "herdr_watch"];
 
 describe("the tool list (#65): stateless", () => {
-	it("loads with the twelve tools and nothing else: no herdr_dispatch / herdr_unwatch, no /herdr command, no session handler, no message, nothing read or written under the agent dir — an old config file is ignored", () => {
+	it("loads with the thirteen tools and nothing else: no herdr_dispatch / herdr_unwatch, no /herdr command, no session handler, no message, nothing read or written under the agent dir — an old config file is ignored", () => {
 		const agentDir = agentDirWithOldConfig();
 		try {
 			const before = tree(agentDir);
@@ -109,7 +109,7 @@ describe("the tool list (#65): stateless", () => {
 });
 
 describe("extension glue", () => {
-	it("registers the twelve tools with $id schemas and model-facing descriptions", () => {
+	it("registers the thirteen tools with $id schemas and model-facing descriptions", () => {
 		const f = fakePi();
 		extension(f.pi, { env: {}, ...AGENT });
 		expect([...f.tools.keys()]).toEqual(TOOL_NAMES);
@@ -135,6 +135,14 @@ describe("extension glue", () => {
 		expect(properties.extensions?.description).toMatch(/integración de estado de herdr y esta misma extensión/);
 		// #65: no config file and no `/herdr` command left in the model-facing text.
 		expect(JSON.stringify(launch.parameters)).not.toMatch(/herdr-tools\.json|`\/herdr`/);
+		// herdr_agent (#93): the preset is the one required field; what it may pass on top is little.
+		const agentTool = f.tools.get("herdr_agent")!;
+		expect(agentTool.parameters.$id).toBe("HerdrAgentParams");
+		expect(agentTool.parameters.required).toEqual(["preset"]);
+		expect(Object.keys(agentTool.parameters.properties)).toEqual(["preset", "task", "taskRef", "cwd", "name", "worktree", "timeout"]);
+		expect(agentTool.description).toMatch(/presets\.json/);
+		expect(agentTool.description).toMatch(/sin reload/);
+		expect(agentTool.description).toMatch(/idle/);
 		expect(JSON.stringify([...f.tools.values()].map((t) => t.description))).not.toMatch(/herdr-tools\.json|`\/herdr`|herdr_dispatch|herdr_unwatch/);
 		expect(f.commands.size).toBe(0);
 		const close = f.tools.get("herdr_close")!;

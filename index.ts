@@ -27,7 +27,10 @@ import { sendKeys } from "./src/intents/keys.ts";
 import { ASK_LINES, ASK_TIMEOUT_MAX_MS, ASK_TIMEOUT_MS, ask } from "./src/intents/ask.ts";
 import { send } from "./src/intents/send.ts";
 import { openPanel } from "./src/intents/open.ts";
-import { launch } from "./src/intents/launch.ts";
+import { launch, type LaunchResult } from "./src/intents/launch.ts";
+import { agent } from "./src/intents/agent.ts";
+import { DURATION_FORMS } from "./src/duration.ts";
+import { presetsDirFor } from "./src/presets.ts";
 import { runCommand } from "./src/intents/run.ts";
 import { layout } from "./src/intents/layout.ts";
 import { readAgentOutput } from "./src/intents/read.ts";
@@ -172,6 +175,21 @@ const LayoutParams = Type.Object(
 	{ $id: "HerdrLayoutParams" },
 );
 
+/** What both launch tools return as `details`: the ids and the outcome of a launch. */
+function launchDetails(result: LaunchResult) {
+	return {
+		name: result.name,
+		paneId: result.paneId,
+		tabId: result.tabId,
+		workspaceId: result.workspaceId,
+		cwd: result.cwd,
+		...(result.branch ? { branch: result.branch } : {}),
+		...(result.setup ? { setup: result.setup } : {}),
+		...(result.note ? { note: result.note } : {}),
+		blocked: result.blocked,
+	};
+}
+
 /** `herdr_launch` (#56): the shared params, with its own task (optional), name, topology (default: workspace) and tier text (R3: builtin tiers only). */
 const LaunchParams = Type.Object(
 	{
@@ -208,6 +226,23 @@ const LaunchParams = Type.Object(
 		),
 	},
 	{ $id: "HerdrLaunchParams" },
+);
+
+/** `herdr_agent` (#93, D26): a preset by name, plus the few fields the call may pass on top of it. The rest comes from the preset. */
+const AgentParams = Type.Object(
+	{
+		preset: Type.String({
+			description:
+				"Nombre del preset: master | orchestrator | worker | reviewer | scratch, o uno del fichero del usuario (~/.pi/agent/herdr-tools/presets.json, leído en cada llamada: sin reload). Desconocido → error con los disponibles y no se lanza nada.",
+		}),
+		task: AGENT_PARAMS.task,
+		taskRef: AGENT_PARAMS.taskRef,
+		cwd: AGENT_PARAMS.cwd,
+		name: LaunchParams.properties.name,
+		worktree: Type.Optional(Type.Boolean({ description: "Gana al del preset: true → worktree propio (como en herdr_launch), false → lanzamiento normal con la topology del preset." })),
+		timeout: Type.Optional(Type.String({ description: `Gana al del preset. Una duración: ${DURATION_FORMS} (un número entero son segundos).` })),
+	},
+	{ $id: "HerdrAgentParams" },
 );
 
 /** The launch params an item may carry, or the whole batch as defaults: `AGENT_PARAMS` without its own task fields — and without `name`, which is per item only (it could only collide as a default). */
@@ -425,6 +460,8 @@ export interface HerdrToolsDeps {
 	agentDir?: string;
 	/** This extension's entry file as it was loaded (default: this very file): injected into every launched pi. */
 	selfExtension?: string;
+	/** The shipped presets (default: `presets/` next to this extension's entry file). */
+	presetsDir?: string;
 	/** Wire seam (live demos, tests): default to the unix socket at `env.HERDR_SOCKET_PATH`. */
 	transport?: Transport;
 }
@@ -444,6 +481,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	// Where this extension was loaded from (verified under pi's jiti loader and under node): the path handed
 	// to the child with `-e`, so it gets the herdr tools too.
 	const selfExtension = inject.selfExtension ?? import.meta.filename;
+	const presetsDir = inject.presetsDir ?? presetsDirFor(selfExtension);
 	const client: HerdrClient = createClient({ env, transport: inject.transport });
 	// Panes without an agent that this session opened (#37): herdr_open's and herdr_run's own. Memory only.
 	const owned = new OwnedRegistry();
@@ -561,7 +599,23 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		parameters: LaunchParams,
 		async execute(_id, params) {
 			const result = await launch(client, params, { env, cwd, agentDir, selfExtension, launches, git: { run: git } });
-			return { content: [{ type: "text", text: result.text }], details: { name: result.name, paneId: result.paneId, tabId: result.tabId, workspaceId: result.workspaceId, cwd: result.cwd, ...(result.branch ? { branch: result.branch } : {}), ...(result.setup ? { setup: result.setup } : {}), ...(result.note ? { note: result.note } : {}), blocked: result.blocked } };
+			return { content: [{ type: "text", text: result.text }], details: launchDetails(result) };
+		},
+	});
+
+	pi.registerTool({
+		name: "herdr_agent",
+		label: "Herdr Agent",
+		description:
+			"Lanza un agente con un preset (D26) y vuelve enseguida, como herdr_launch: `preset` obligatorio — master, orchestrator, worker, reviewer o scratch, o uno del fichero del usuario ~/.pi/agent/herdr-tools/presets.json (leído en cada llamada: sin reload; uno desconocido es error con los disponibles y no se lanza nada). " +
+			"El preset fija extensions y skills (listas cerradas; scratch hereda el perfil completo), contextFiles, model/thinking y un system prompt corto, y los defaults de worktree, topology, label y timeout; lo que pases explícito (worktree, timeout) gana. " +
+			"Sin encargo (ni task ni taskRef) el agente arranca idle. cwd y name como en herdr_launch; el resultado es el de herdr_launch (ids, blocked, rollback) y lo lanzado queda en memoria de esta sesión: herdr_close lo cierra por nombre sin force.",
+		promptSnippet: "lanzar un agente con un preset (master, orchestrator, worker, reviewer, scratch) sin esperar",
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+		parameters: AgentParams,
+		async execute(_id, params) {
+			const result = await agent(client, params, { env, cwd, agentDir, selfExtension, launches, git: { run: git }, presetsDir });
+			return { content: [{ type: "text", text: result.text }], details: launchDetails(result) };
 		},
 	});
 

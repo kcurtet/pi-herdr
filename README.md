@@ -208,6 +208,24 @@ A failed setup (FAIL, the 10-min cap, the pane gone) undoes everything — `work
 The result carries `cwd` (the worktree path), `branch`, `setup` and `note`; the agent's `cwd` is the worktree.
 
 Verified live on herdr 0.9.5 (Lynx, #59): `worktree.create {cwd, branch, base, path, label, focus:false, trust_repository:true}` answered `worktree_created`; the worktree at the convention path on branch `<name>` from `main`; `npm ci` ran in the worktree's pane before the agent started; the agent's cwd was the worktree. Not verified live: the rollback path (setup failure, cap) and the `-2` suffix on an existing branch — covered by the fake only.
+### `herdr_agent({ preset, task?, taskRef?, cwd?, name?, worktree?, timeout? })` — launch by preset (D26, #93)
+
+The same launch as `herdr_launch`, with the argument object built from a **preset** instead of spelled out field by field. A preset exists to cut context, not to restrict (D26b): no preset is read-only and none restricts tools — each lists only what its layer needs (fewer extensions, fewer skills, a short system prompt), so the child's context starts smaller than the orchestrator's. `preset` is the only required field; what the call passes on top (`worktree`, `timeout`) wins over the preset's default, and `task` / `taskRef` / `cwd` / `name` mean what they mean in `herdr_launch`. Without a task the agent starts idle.
+
+Five ship with the extension (`presets/*.json`; the defaults the ruling of #93 fixed):
+
+| preset | extensions | skills | worktree | topology · label | prompt |
+|---|---|---|---|---|---|
+| `master` | `pi-herdr`, `pi-monitor` | `to-spec`, `to-tickets`, `writing-for-agents` | false | workspace · `$project` | talks to the user, turns requests into specs and tickets, delegates the rest |
+| `orchestrator` | `pi-herdr`, `pi-monitor` | `writing-for-agents`, `code-review`, `finishing-a-development-branch` | false | workspace · `$project` | investigates, writes the errands, delegates, reviews, merges — the workers write the code |
+| `worker` | `pi-herdr` | — | **true** | workspace · — | executes the errand as written, in its worktree; answers `herdr_ask`, informs with `herdr_send` |
+| `reviewer` | `pi-herdr` | `code-review` | false | workspace · — | bugs and risks with file:line, nothing else |
+| `scratch` | **true** (everything installed) | **true** | false | tab (this session's workspace) · — | none: «ábreme un pi aquí para hablar» |
+
+- **The user's file, read on every call** (no reload): `~/.pi/agent/herdr-tools/presets.json`, an object of presets by name. An entry with a shipped name replaces it whole; a new name joins the list. The same schema as the shipped files: `description`, `extensions` (`true` = inherit everything, a list = only those, `[]` = none), `skills` (likewise), `contextFiles`, `model?`, `thinking?`, `appendSystemPrompt?`, `worktree`, `topology`, `label?` (`"$project"` = the basename of the agent's `cwd`), `timeout?` (`30s`, `45m`, `2h`). A malformed file is an error naming the file and the path inside (`…/presets.json: reviewer.skills — debe ser true (heredar) o una lista de nombres (recibido "code-review")`), never a fallback to the shipped value.
+- **Unknown preset**: `herdr_agent preset "boss" — desconocido; disponibles: master, orchestrator, reviewer, scratch, worker` — nothing created, nothing asked of herdr.
+- **The result is `herdr_launch`'s**: the ids, `blocked`, `note`, the rollback on failure, and the launch record this session keeps, so `herdr_close` closes it by name without `force`.
+
 ### `herdr_delegate` — one-shot delegation, in a batch (spec D3/D4, #60; keep rounds and clock, #61)
 
 ```
@@ -577,7 +595,8 @@ index.ts                     the ONLY file that imports pi: TypeBox schemas + re
    │  calls
    ▼
 src/intents/                 one module per tool — validate, then act, then render the text the model reads
-   status · read · dispatch · open · run · keys · send · ask · close · watch · launch · agent-start (start, readiness, prompt)
+   status · read · dispatch · open · run · keys · send · ask · close · watch · launch · agent (a preset → the launch's argument object)
+   agent-start (start, readiness, prompt) · presets (the shipped and the user's presets, the schema)
    worktree (pure worktree helpers behind the `Git` interface: repo, branch, setup, sentinel)
    identity (who I am, frames, trailer) · receiver · names (slug) · task (task/taskRef) · format
    │  use
@@ -589,7 +608,7 @@ src/lifecycle/               what happens over time
    registry.ts    this session's dispatches (task ids hd-<n>, names)   persist.ts  …as session entries, and back
    start.ts       session_start: restore → ping → reconcile → subscribe
    watch.ts       watches (memory only)                 owned.ts     panes opened without an agent (memory only)
-   launches.ts    this session's `herdr_launch` records (memory only)
+   launches.ts    this session's `herdr_launch` / `herdr_agent` records (memory only)
    queue.ts       messages waiting for a blocked/launching receiver
    setup.ts       the setup command and its sentinel, one queue per process
    worktree.ts    where the worktree lives, the conservative decision   git.ts  the only git runner

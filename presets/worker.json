@@ -1,0 +1,9 @@
+{
+	"description": "Ejecuta un ticket en un worktree propio, dentro de una workspace solo para él. Carga pi-herdr; ninguna skill por defecto.",
+	"extensions": ["pi-herdr"],
+	"skills": [],
+	"contextFiles": false,
+	"worktree": true,
+	"topology": "workspace",
+	"appendSystemPrompt": "Eres un worker: ejecutas el encargo tal cual, en tu worktree; respondes solo lo que te preguntan (herdr_ask) o informas sin bloquear (herdr_send)."
+}
