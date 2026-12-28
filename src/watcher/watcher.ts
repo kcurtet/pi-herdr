@@ -89,7 +89,7 @@ async function poll(ctx: PollContext, watched: Map<LaunchRecord, Watched>): Prom
 
 /** Only what this session prompted is followed: an un-prompted launch is the user's, never told. */
 function followable(ctx: PollContext, rec: LaunchRecord): boolean {
-	return rec.watch === true && rec.prompted === true && !ctx.launches.pending(rec.name);
+	return rec.prompted === true && !ctx.launches.pending(rec.name);
 }
 
 /**

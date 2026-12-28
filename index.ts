@@ -503,7 +503,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		async execute(_id, params) {
 			const result = await launch(client, params, { env, cwd, agentDir, selfExtension, launches, git: { run: git } });
 			// #92: the timer runs only while there is something to watch (started here, never at session_start).
-			if (launches.live().some((rec) => rec.watch && rec.prompted)) armWatcher();
+			if (launches.live().some((rec) => rec.prompted)) armWatcher();
 			return { content: [{ type: "text", text: result.text }], details: launchDetails(result) };
 		},
 	});
@@ -521,7 +521,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		async execute(_id, params) {
 			const result = await agent(client, params, { env, cwd, agentDir, selfExtension, launches, git: { run: git }, presetsDir });
 			// #92: the timer runs only while there is something to watch (started here, never at session_start).
-			if (launches.live().some((rec) => rec.watch && rec.prompted)) armWatcher();
+			if (launches.live().some((rec) => rec.prompted)) armWatcher();
 			return { content: [{ type: "text", text: result.text }], details: launchDetails(result) };
 		},
 	});

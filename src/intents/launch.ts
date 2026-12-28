@@ -337,7 +337,7 @@ export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchE
 }
 
 /** A launch up to an interactive agent, before anything is submitted — the first half of `launchAgent`, which then prompts. */
-export interface PreparedLaunch {
+interface PreparedLaunch {
 	name: string;
 	created: CreatedTopology;
 	plan: LaunchPlan;
@@ -366,7 +366,7 @@ export interface LaunchCommand {
 	tool?: string;
 }
 
-export async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }: LaunchCommand): Promise<PreparedLaunch> {
+async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }: LaunchCommand): Promise<PreparedLaunch> {
 	const plan = planLaunch(args, env, tool);
 	// The repo is detected first (R-59b): a `worktree:true` outside one never reaches herdr.
 	const place = await resolveWorktree(plan, env, tool);
@@ -376,8 +376,8 @@ export async function launchWithoutPrompt({ client, args, env, tool = "herdr_lau
 	// A worktree always lives in a workspace of its own.
 	const topology = wt ? "workspace" : plan.topology;
 	const cwd = wt ? conventionWorktreePathFor(wt.repo.name, name) : plan.cwd;
-	// The record is the watcher's source (#92): a prompted launch is followed, with its clock and its close.
-	const record = env.launches.add({ name, topology, cwd, ...(wt ? { branch: name, base: wt.base, mainCheckout: wt.repo.mainCheckout } : {}), createdAt: Date.now(), watch: tool === "herdr_launch", timeoutMs: plan.timeoutMs, close: plan.close || undefined });
+	// The record is the watcher's source (#92): a prompted launch is followed, with its clock and its close — every launch is, so there is no flag.
+	const record = env.launches.add({ name, topology, cwd, ...(wt ? { branch: name, base: wt.base, mainCheckout: wt.repo.mainCheckout } : {}), createdAt: Date.now(), timeoutMs: plan.timeoutMs, close: plan.close || undefined });
 	let created: CreatedTopology;
 	try {
 		created = wt ? await client.createWorktree({ cwd: wt.repo.root, branch: name, base: wt.base, path: cwd, label: name, trustRepository: true }) : await createTopology(client, plan, { name, env: env.env, label: plan.label });
@@ -450,7 +450,7 @@ async function runSetup(client: HerdrClient, env: LaunchEnv, ctx: { record: Laun
  * note that the checkout may remain. When herdr refuses the undo otherwise, the error names both, the
  * by-hand commands, and the record stays live — `herdr_close` still closes the workspace.
  */
-export interface RollbackCommand {
+interface RollbackCommand {
 	client: HerdrClient;
 	env: LaunchEnv;
 	record: LaunchRecord;
@@ -486,7 +486,7 @@ async function undoMalformedCreate({ client, env, record, cause }: { client: Her
 	throw HerdrToolsError.validation(`herdr_launch rollback (${where})`, `${why}; ${where} NO cerrado: la respuesta no trajo su id y puede seguir en herdr — sigue siendo de esta sesión; ${byHand}`);
 }
 
-export async function rollbackLaunch({ client, env, record, failure, tool = "herdr_launch", repoRoot }: RollbackCommand): Promise<never> {
+async function rollbackLaunch({ client, env, record, failure, tool = "herdr_launch", repoRoot }: RollbackCommand): Promise<never> {
 	const where = `${record.topology} ${record.targetId} · ${record.name}`;
 	let undone: string;
 	try {

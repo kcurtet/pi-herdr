@@ -73,8 +73,8 @@ function notFree(what: string, receiver: Receiver, state: AgentStatus, detail: s
 function whyDetail(state: AgentInfo, code?: string): string {
 	if (code) return `herdr no tecleó nada (${code})`;
 	if (state.agent_status === "blocked") return "está blocked (espera aprobación o input de un humano)";
-	if (state.launch_pending === true || state.interactive_ready === false) return "está arrancando (aún no acepta prompts)";
-	return "no acepta prompts";
+	// The third of `promptable`'s three causes: still launching.
+	return "está arrancando (aún no acepta prompts)";
 }
 
 /** The sender: this pi's identity; without a pane there is nobody to answer to. */

@@ -70,7 +70,7 @@ interface WatchOptions {
 /** A launched agent this session owns: `worker`, a workspace of its own. */
 function record(launches: LaunchRegistry, opts: WatchOptions = {}): LaunchRecord {
 	const { prompted, ...rest } = opts;
-	const rec = launches.add({ name: "worker", topology: "workspace", cwd: "/tmp", createdAt: 1, watch: true, ...(prompted ? { prompted: true, promptedAt: Date.now() } : {}), ...rest });
+	const rec = launches.add({ name: "worker", topology: "workspace", cwd: "/tmp", createdAt: 1, ...(prompted ? { prompted: true, promptedAt: Date.now() } : {}), ...rest });
 	launches.markCreated(rec, { paneId: PANE, tabId: "w2:t1", workspaceId: "w2" });
 	return rec;
 }

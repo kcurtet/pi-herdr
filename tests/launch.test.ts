@@ -966,7 +966,7 @@ describe("herdr_launch: timeout, close and label (#92)", () => {
 		const r = rig(fake);
 		const before = Date.now();
 		await r.run({ task: "responde solo OK", cwd: "/tmp", timeout: "2m" });
-		expect(r.launches.live()[0]).toEqual(expect.objectContaining({ name: "responde-solo", watch: true, prompted: true, timeoutMs: 120_000 }));
+		expect(r.launches.live()[0]).toEqual(expect.objectContaining({ name: "responde-solo", prompted: true, timeoutMs: 120_000 }));
 		expect(r.launches.live()[0]?.promptedAt).toBeGreaterThanOrEqual(before);
 		expect(r.launches.live()[0]?.promptedAt).toBeLessThanOrEqual(Date.now());
 	});
@@ -993,7 +993,7 @@ describe("herdr_launch: timeout, close and label (#92)", () => {
 		const r = rig(fake);
 		fake.after("agent.start", (req) => fake!.setStatus(String(req.params.pane_id), "blocked"));
 		await r.run({ task: "responde solo OK", cwd: "/tmp" });
-		expect(r.launches.live()[0]).toEqual(expect.objectContaining({ watch: true, prompted: false }));
+		expect(r.launches.live()[0]).toEqual(expect.objectContaining({ prompted: false }));
 		expect(r.launches.live()[0]?.promptedAt).toBeUndefined();
 	});
 

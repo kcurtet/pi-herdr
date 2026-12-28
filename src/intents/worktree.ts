@@ -7,7 +7,7 @@
  */
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 
 import { HerdrToolsError } from "../errors.ts";
 
@@ -50,19 +50,6 @@ export interface Repo {
 /** `~/.local/share/herdr/worktrees/<repo>/<name>`: the checkout of a launch named `name` in a repository named `repoName`. */
 export function conventionWorktreePathFor(repoName: string, name: string): string {
 	return join(worktreesHome(), repoName, name);
-}
-
-/**
- * Whether `path` is a launch's checkout by the convention alone: exactly `<worktreesHome>/<repo>/<name>`, two
- * segments below the home (never the home, a repo directory, a subdirectory of a checkout, or a path that climbs
- * out of it). #64 (spec D7): the settle job recognises «ours» by this and never by a record — a cwd that is not
- * such a path gets no cleanup step at all.
- */
-export function isConventionWorktreePath(path: string): boolean {
-	const rel = relative(worktreesHome(), path);
-	if (rel === "" || isAbsolute(rel) || rel.startsWith("..")) return false;
-	const segments = rel.split(sep);
-	return segments.length === 2 && segments.every((s) => s !== "" && s !== ".");
 }
 
 /** The repository that contains `cwd`, or undefined outside a repository. */

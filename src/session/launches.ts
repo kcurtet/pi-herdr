@@ -34,8 +34,6 @@ export interface LaunchRecord {
 	mainCheckout?: string;
 	/** #69: why a live record has no location — herdr ran the creation but answered malformed without the id of what was asked; the topology may exist. */
 	note?: string;
-	/** #92: the watcher follows this launch — its settle is told once, by the watcher. */
-	watch?: boolean;
 	/** #92: its task was submitted — working from the start for the watcher. */
 	prompted?: boolean;
 	/** #92: when the prompt went (ms) — the watcher's clock starts there, not at the first poll. */
