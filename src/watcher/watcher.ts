@@ -1,0 +1,158 @@
+/**
+ * The extension's own watcher (#92; spec D25): ONE in-process timer asks `herdr agent get`
+ * for every live launch of this session and a state transition (v1's rules, transitions.ts)
+ * delivers a message that starts the launcher's turn — the protocol line (`SETTLED <idle|done>
+ * <name> <pane>` · `BLOCKED` · `GONE` · `TIMEOUT`) and at most `WATCHER_LINES` clean lines.
+ * Nothing waits inside a tool, nothing is persisted: a resumed session has nothing to watch.
+ * §6.3 anti-blip stays: a settle candidate is confirmed with a second read before it is told.
+ */
+import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
+import { closeTopology, TARGET_NOT_FOUND } from "../client/topology.ts";
+import { HerdrMethodError, withoutPrefix } from "../errors.ts";
+import type { AgentStatus } from "../herdr-types.ts";
+import { lastCleanLines, rawWindowFor } from "../readclean.ts";
+import type { LaunchRecord, LaunchRegistry } from "../session/launches.ts";
+import { advance, type Watched } from "./transitions.ts";
+
+export const WATCH_POLL_MS = 2000;
+/** The notice's budget of clean lines after the protocol line — the same the job layer's settle notice carries. */
+export const WATCHER_LINES = 12;
+
+export type WatcherClient = Pick<HerdrClient, "getAgent" | "readAgent" | "readPane" | "closeTab" | "closePane" | "closeWorkspace">;
+
+export interface WatcherDependencies {
+	client: WatcherClient;
+	launches: Pick<LaunchRegistry, "live" | "pending" | "markClosed">;
+	/** Gets each notice: the session delivers it as a message that starts the launcher's turn. */
+	deliver: (text: string) => void;
+	/** The poll's period; the tests' seam (the production default is 2 s). */
+	pollMs?: number;
+}
+/** What a poll works with: the dependencies plus whether the watcher is still running. */
+interface PollContext extends WatcherDependencies {
+	/** False once `stop()` ran: a poll in flight ends quietly, delivering nothing (the session may be gone). */
+	active(): boolean;
+}
+
+export interface Watcher {
+	/** Starts the timer if it is not running (idempotent); it never keeps the process alive. */
+	start(): void;
+	stop(): void;
+}
+
+export function createWatcher(deps: WatcherDependencies): Watcher {
+	const watched = new Map<LaunchRecord, Watched>();
+	const ctx: PollContext = { ...deps, active: () => running };
+	let timer: NodeJS.Timeout | undefined;
+	let ticking = false;
+	let running = false;
+
+	function tick(): void {
+		if (ticking) return;
+		ticking = true;
+		void poll(ctx, watched).finally(() => {
+			ticking = false;
+		});
+	}
+
+	return {
+		start() {
+			if (timer !== undefined) return;
+			running = true;
+			timer = setInterval(tick, deps.pollMs ?? WATCH_POLL_MS);
+			timer.unref();
+		},
+		stop() {
+			running = false;
+			if (timer === undefined) return;
+			clearInterval(timer);
+			timer = undefined;
+		},
+	};
+}
+
+/** One poll of every live launch: sequentially, one herdr question at a time; a failed question decides nothing. */
+async function poll(ctx: PollContext, watched: Map<LaunchRecord, Watched>): Promise<void> {
+	for (const rec of ctx.launches.live()) {
+		// Checked per record: after stop() the loop ends here, and a poll in flight never reaches the next one.
+		if (!ctx.active()) return;
+		if (!followable(ctx, rec)) continue;
+		const state = watched.get(rec) ?? seed(rec);
+		if (state.gone) continue;
+		watched.set(rec, state);
+		await watchOne(ctx, state, rec);
+	}
+}
+
+/** Only what this session prompted is followed: an un-prompted launch is the user's, never told. */
+function followable(ctx: PollContext, rec: LaunchRecord): boolean {
+	return rec.watch === true && rec.prompted === true && !ctx.launches.pending(rec.name);
+}
+
+/**
+ * A prompted launch is working from its start: its clock runs from the prompt (`promptedAt`,
+ * stamped when the prompt went) and a turn shorter than the poll is still seen as a settle.
+ */
+function seed(rec: LaunchRecord): Watched {
+	const deadline = rec.promptedAt !== undefined && rec.timeoutMs !== undefined ? rec.promptedAt + rec.timeoutMs : undefined;
+	return { last: "working", deadline };
+}
+
+function isGone(err: unknown): boolean {
+	return err instanceof HerdrMethodError && err.code === "agent_not_found";
+}
+
+async function watchOne(ctx: PollContext, state: Watched, rec: LaunchRecord): Promise<void> {
+	const read = async (): Promise<AgentStatus | undefined> => {
+		try {
+			return (await ctx.client.getAgent(rec.name)).agent_status;
+		} catch (err) {
+			if (!isGone(err)) return undefined;
+			state.gone = true;
+			if (ctx.active()) ctx.deliver(`GONE ${rec.name} ${rec.paneId}`);
+			return undefined;
+		}
+	};
+	let status = await read();
+	if (status === undefined || !ctx.active()) return;
+	// §6.3 anti-blip: the settle candidate is re-read before it is told; the re-read is the reading.
+	if (state.last === "working" && (status === "idle" || status === "done")) {
+		status = await read();
+		if (status === undefined || !ctx.active()) return;
+	}
+	const transition = advance(state, status, Date.now());
+	if (transition.kind === "none") return;
+	const head =
+		transition.kind === "settled" ? `SETTLED ${transition.state} ${rec.name} ${rec.paneId}` : transition.kind === "blocked" ? `BLOCKED ${rec.name} ${rec.paneId}` : `TIMEOUT ${rec.name} ${rec.paneId}`;
+	const lines = await outputLines(ctx, rec);
+	if (!ctx.active()) return;
+	const tail = transition.kind === "settled" && rec.close === true ? await closeLaunched(ctx, rec) : undefined;
+	ctx.deliver([head, ...lines, ...(tail === undefined ? [] : [tail])].join("\n"));
+}
+
+/** The agent's last clean lines; a working agent's visible screen when herdr refuses its history; unreadable → one line says so. */
+async function outputLines(ctx: PollContext, rec: LaunchRecord): Promise<string[]> {
+	const rawLines = rawWindowFor(WATCHER_LINES);
+	try {
+		const output = await readWithWorkingFallback(ctx.client, { rawLines, paneId: rec.paneId }, () => ctx.client.readAgent(rec.name, { rawLines }));
+		return lastCleanLines(output.text, WATCHER_LINES);
+	} catch (err) {
+		return [`(sin captura de salida — ${withoutPrefix(err)})`];
+	}
+}
+
+/** `close: true` — a clean settle closes what was launched; a failed close keeps the record live for `herdr_close`. */
+async function closeLaunched(ctx: PollContext, rec: LaunchRecord): Promise<string> {
+	const where = `${rec.topology} ${rec.targetId}`;
+	try {
+		await closeTopology(ctx.client, rec);
+	} catch (err) {
+		if (err instanceof HerdrMethodError && TARGET_NOT_FOUND.has(err.code)) {
+			ctx.launches.markClosed(rec);
+			return `CLOSED ${where} (ya no existía en herdr)`;
+		}
+		return `⚠ ${rec.name} NO cerrado — ${withoutPrefix(err)}; sigue siendo de esta sesión: ciérralo con herdr_close`;
+	}
+	ctx.launches.markClosed(rec);
+	return `CLOSED ${where}`;
+}

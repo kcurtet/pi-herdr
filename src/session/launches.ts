@@ -29,6 +29,16 @@ export interface LaunchRecord {
 	branch?: string;
 	/** #69: why a live record has no location — herdr ran the creation but answered malformed without the id of what was asked; the topology may exist. */
 	note?: string;
+	/** #92: the watcher follows this launch (herdr_launch); a delegate item's settle is its job's business, not told twice. */
+	watch?: boolean;
+	/** #92: its task was submitted — working from the start for the watcher. */
+	prompted?: boolean;
+	/** #92: when the prompt went (ms) — the watcher's clock starts there, not at the first poll. */
+	promptedAt?: number;
+	/** #92: `timeout` on the launch — the watcher's clock while the agent works. */
+	timeoutMs?: number;
+	/** #92: `close` on the launch — a clean settle closes what was launched. */
+	close?: boolean;
 	createdAt: number;
 	status: "live" | "closed";
 }
