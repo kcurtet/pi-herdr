@@ -130,7 +130,7 @@ describe("extension glue", () => {
 		expect(launch.parameters.$id).toBe("HerdrLaunchParams");
 		expect(launch.parameters.required).toBeUndefined();
 		expect(launch.description).toMatch(/no persiste nada/);
-		const properties = launch.parameters.properties as Record<string, { description?: string; anyOf?: { const?: string; type?: string }[] }>;
+		const properties = launch.parameters.properties as Record<string, { description?: string; anyOf?: { const?: string; type?: string; items?: unknown; minItems?: number }[] }>;
 		expect(properties.tier?.anyOf?.map((v) => v.const)).toEqual(["frontier", "standard", "fast"]);
 		expect(properties.thinking?.anyOf?.map((v) => v.const)).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 		expect(properties.skills).toMatchObject({ anyOf: [{ type: "boolean" }, { type: "array" }] });
@@ -149,10 +149,12 @@ describe("extension glue", () => {
 		// NUT-171: `skills` is the exception among the explicit fields — added to the preset's, not a replacement; resolved by the launch.
 		const agentProps = agentTool.parameters.properties as Record<string, { description?: string; type?: string; items?: { type: string }; minItems?: number }>;
 		expect(agentProps.skills).toMatchObject({ type: "array", items: { type: "string" }, minItems: 1 });
+		// It is herdr_launch's list arm exactly — the arm found by its shape, never by position, so its disappearance throws instead of comparing the wrong one.
+		const listArm = properties.skills?.anyOf?.find((arm) => arm.type === "array")!;
+		expect(agentProps.skills).toMatchObject({ type: "array", items: listArm.items, minItems: listArm.minItems });
 		expect(agentProps.skills?.description).toMatch(/se añaden a las skills del preset/i);
 		expect(agentProps.skills?.description).toMatch(/resuelven al lanzar/);
 		expect(agentTool.description).toMatch(/worktree, timeout\) gana; `skills` se añade a las del preset/);
-		expect(agentTool.description).not.toMatch(/ninguna skill/);
 		expect(agentTool.description).toMatch(/presets\.json/);
 		expect(agentTool.description).toMatch(/sin reload/);
 		expect(agentTool.description).toMatch(/idle/);

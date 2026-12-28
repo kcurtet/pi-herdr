@@ -3,8 +3,6 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Value } from "typebox/value";
-import extension from "../index.ts";
 import { createClient } from "../src/client/herdr.ts";
 import { withoutPrefix } from "../src/errors.ts";
 import { agent, launchArgs, type AgentEnv } from "../src/intents/agent.ts";
@@ -12,7 +10,6 @@ import type { Git } from "../src/intents/worktree.ts";
 import { loadPresets, parsePreset, presetsDirFor, type Preset, userPresetsFile } from "../src/presets.ts";
 import { LaunchRegistry } from "../src/session/launches.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
-import { fakePi } from "./fake-pi.ts";
 
 /** The shipped presets, as the extension finds them from its entry file. */
 const PRESETS_DIR = presetsDirFor(join(import.meta.dirname, "..", "index.ts"));
@@ -83,6 +80,8 @@ const methods = (): string[] => fake!.requests.map((r) => r.method);
 const childArgs = (): string[] => (fake!.requests.find((r) => r.method === "agent.start")?.params as { args: string[] }).args;
 /** The `--skill` flag and path the child's argv carries for a skill of the rig's agent dir. */
 const skill = (r: Rig, name: string): string[] => ["--skill", join(r.agentDir, "skills", name, "SKILL.md")];
+/** The same for a list of skills, in order. */
+const skills = (r: Rig, names: string[]): string[] => names.flatMap((name) => skill(r, name));
 /** Every `--skill` path on an argv, in order. */
 const skillPaths = (argv: string[]): string[] => argv.flatMap((a, i) => (a === "--skill" ? [argv[i + 1]] : []));
 /** What an error says, without the prefix every error carries; fails the test when nothing is thrown. */
@@ -106,7 +105,7 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 			name: "rev",
 			kind: "pi",
 			pane_id: result.paneId,
-			args: ["--no-skills", ...skill(r, "code-review"), ...skill(r, "verification-before-completion"), "--no-extensions", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "--no-context-files", "--append-system-prompt", SHIPPED().get("reviewer")?.appendSystemPrompt],
+			args: ["--no-skills", ...skills(r, REVIEW_SKILLS), "--no-extensions", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "--no-context-files", "--append-system-prompt", SHIPPED().get("reviewer")?.appendSystemPrompt],
 			timeout_ms: 60_000,
 		});
 		expect(result).toMatchObject({ name: "rev", paneId: result.paneId, workspaceId: result.workspaceId, cwd: "/tmp", blocked: false });
@@ -121,9 +120,7 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "wk", focus: false });
 		expect(childArgs()).toEqual([
 			"--no-skills",
-			...skill(r, "test-driven-development"),
-			...skill(r, "verification-before-completion"),
-			...skill(r, "systematic-debugging"),
+			...skills(r, PROCESS_SKILLS),
 			"--no-extensions",
 			"-e",
 			join(r.agentDir, "extensions", "pi-herdr", "index.ts"),
@@ -212,28 +209,6 @@ describe("herdr_agent: skills — the call's list is added to the preset's, neve
 			'herdr_agent skills — debe ser true, false o una lista de nombres (recibido ["test-driven-development","verification-before-completion","systematic-debugging",42])',
 		);
 		expect(fake.requests).toEqual([]);
-	});
-});
-
-describe("herdr_agent: the tool's `skills` param — the list arm of herdr_launch's, refused the same way before anything is created (NUT-171)", () => {
-	/** The schema pi validates the call against: the one the tool registered. */
-	const schema = (): Record<string, unknown> => {
-		const f = fakePi();
-		extension(f.pi, { env: {}, agentDir: "/nonexistent/agent", selfExtension: "/nonexistent/self/index.ts" });
-		return f.tools.get("herdr_agent")!.parameters as Record<string, unknown>;
-	};
-
-	it("a list of names is accepted; `[]` and a non-string entry are refused by the schema — as herdr_launch's `skills` is", () => {
-		const s = schema();
-		expect(Value.Check(s, { preset: "worker", skills: ["typescript-clean-code"] })).toBe(true);
-		expect(Value.Check(s, { preset: "worker", skills: [] })).toBe(false);
-		expect(Value.Check(s, { preset: "worker", skills: ["ok", 42] })).toBe(false);
-		// The same arm as herdr_launch's: the array refuses an empty list (descriptions aside, the two are one schema).
-		const launch = fakePi();
-		extension(launch.pi, { env: {}, agentDir: "/nonexistent/agent", selfExtension: "/nonexistent/self/index.ts" });
-		const launchSkills = (launch.tools.get("herdr_launch")!.parameters.properties as Record<string, Record<string, unknown>>).skills!;
-		const arm = (p: unknown): unknown => JSON.stringify(p, (k, v) => (k === "description" ? undefined : v));
-		expect(arm((s.properties as Record<string, Record<string, unknown>>).skills)).toBe(arm((launchSkills.anyOf as unknown[])[1]));
 	});
 });
 
@@ -340,7 +315,7 @@ describe("herdr_agent: scratch, and the two fields the launch is given (#93)", (
 
 	it("launchArgs: a preset with a list plus the call's list → the preset's first, the call's after, none twice; without the call's, the preset's as given", () => {
 		const worker = SHIPPED().get("worker")!;
-		expect(launchArgs(worker, { skills: ["verification-before-completion", "typescript-clean-code"] }, "/o").skills).toEqual(["test-driven-development", "verification-before-completion", "systematic-debugging", "typescript-clean-code"]);
-		expect(launchArgs(worker, {}, "/o").skills).toEqual(["test-driven-development", "verification-before-completion", "systematic-debugging"]);
+		expect(launchArgs(worker, { skills: ["verification-before-completion", "typescript-clean-code"] }, "/o").skills).toEqual([...PROCESS_SKILLS, "typescript-clean-code"]);
+		expect(launchArgs(worker, {}, "/o").skills).toEqual(PROCESS_SKILLS);
 	});
 });

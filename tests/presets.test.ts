@@ -54,7 +54,7 @@ describe("the shipped presets (#93)", () => {
 		for (const name of ["master", "orchestrator", "worker", "reviewer"]) expect(presets.get(name)?.appendSystemPrompt, name).toMatch(/Eres (el master|el orquestador|un worker|el reviewer)/);
 	});
 
-	// NUT-171: the process skills travel with the preset — the worker tests first, verifies before claiming, debuggs systematically; the reviewer verifies too. Exactly these.
+	// NUT-171: the process skills travel with the preset — the worker tests first, verifies before claiming, debugs systematically; the reviewer verifies too. Exactly these.
 	it("worker carries the three process skills and the reviewer code-review plus verification — exactly, in this order; master, orchestrator and scratch untouched", () => {
 		const presets = loadPresets(SHIPPED);
 		expect(presets.get("worker")?.skills).toEqual(["test-driven-development", "verification-before-completion", "systematic-debugging"]);
