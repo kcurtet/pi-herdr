@@ -226,6 +226,11 @@ describe("watch job builders: shape", () => {
 		expect(job.command).toContain("pane read w9:p3 --source recent-unwrapped");
 		expect(job.command).not.toContain("agent ");
 	});
+
+	it("keep with match: the builder refuses it itself (not only the intent) — no job that would exit after its MATCH", () => {
+		expect(() => pane({ keep: true, match: { type: "substring", value: "FIN" } })).toThrow(/keep with match/);
+		expect(() => pane({ keep: true, match: { type: "regex", value: "^FIN$" } })).toThrow(/keep with match/);
+	});
 });
 
 describe("agent watch, one-shot", () => {

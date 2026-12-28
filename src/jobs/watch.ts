@@ -169,9 +169,10 @@ const MATCHED_LINE = String.raw`line=$(sed -n 's/.*"result":{"matched_line":"\(\
  * foreground process at all), polled every 2 s. Already at its prompt at start is `IDLE <pane>`;
  * otherwise `DONE <pane>` when the shell is back. keep: after a DONE, waits until the foreground leaves
  * the shell again, then for its return, loops. With `match`: `pane wait-output` (herdr_run's waitOutput
- * semantics) under the watchdog → `MATCH <pane> <line>`; one-shot only (the intent refuses keep + match).
+ * semantics) under the watchdog → `MATCH <pane> <line>`; one-shot only (keep + match is refused here, and by the intent with the orchestrator's text).
  */
 export function paneWatchJob(input: PaneWatchInput): WatchJob {
+	if (input.keep && input.match) throw new Error("paneWatchJob: keep with match — wait-output has no cursor, a second wait would re-match the same line (ruling 1)");
 	const { herdr, sleep, lines, untilExit } = base(input, PANE_POLL_MS);
 	const pane = shellQuote(input.paneId);
 	const read = readLinesStep(herdr, "pane", pane, lines);
