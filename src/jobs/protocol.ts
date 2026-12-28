@@ -9,6 +9,8 @@
  *   TIMEOUT <name> <paneId> <tabId>     the prompt's --timeout expired, or the job's own clock (timeoutMinutes) ran out
  *   REJECTED <name> <paneId> <tabId> — <code>   any other herdr refusal: herdr's error code, or `herdr exit N` when its stderr carried none
  *   CLOSED <tabId | paneId>             after a settle (or a timeout), what the launch created was closed (a pane launch: its pane)
+ *   WORKTREE_REMOVED <path>            #64, before CLOSED: the child's worktree was clean and merged into its base, herdr removed it (and its workspace)
+ *   WORKTREE_KEPT <path> <reason>      #64, before CLOSED: dirty | unmerged | git: <first stderr line> | herdr's first stderr line — the checkout and its workspace stay for a human
  *   KEPT <tabId | paneId>               with `keep`, after a settle: what was launched stays for the next turn (herdr_close ends it)
  *   TAB-CLOSE-FAILED <tabId | paneId> — …   herdr refused that close: herdr_close can retry
  */
@@ -27,6 +29,9 @@ export const REJECTED = "REJECTED";
 export const CLOSED = "CLOSED";
 export const KEPT = "KEPT";
 export const TAB_CLOSE_FAILED = "TAB-CLOSE-FAILED";
+/** #64 (spec D7): the worktree cleanup rule at the end step — one of them, before CLOSED, only for a worktree launch. */
+export const WORKTREE_REMOVED = "WORKTREE_REMOVED";
+export const WORKTREE_KEPT = "WORKTREE_KEPT";
 
 /**
  * Exit codes: 0 = the job ended on an expected outcome and its line says which (SETTLED, BLOCKED or STALLED — pi-monitor

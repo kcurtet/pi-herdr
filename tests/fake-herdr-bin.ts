@@ -12,6 +12,7 @@ import { BLOCKED_MARKER } from "../src/jobs/protocol.ts";
  *   `noWaits`      exists → `agent get` answers gone once a wait HANGS with `waits` exhausted (the keep rounds, after the scripted ones)
  *   `waits`        one JSON answer per line: each `agent wait` consumes the next; `hang`, or none left → it never matches
  *   `closeFail`    exists → the next close exits 1
+ *   `wtRemoveFail` exists → the next `worktree remove` is refused like herdr refuses a dirty checkout (the envelope on stderr, exit 1; #64)
  *   `child`        written by `hang` and `blocked-hang`: the pid of the `sleep` that stands in for a waiting herdr (must die with the job)
  *   `blocked`      written by `blocked-hang` (a child that waits for a human, like a tool approval): once it exists the fake `date` jumps 1000 s
  * The directory also holds a fake `date`: `now` is the time, and once `agent wait` has been called `clockPast`
@@ -30,6 +31,7 @@ export interface FakeHerdrBin {
 	blocked: string;
 	waits: string;
 	closeFail: string;
+	wtRemoveFail: string;
 	done: string;
 	child: string;
 	hanging: string;
@@ -63,7 +65,7 @@ export function fakeHerdrBin(opts: { spaced?: boolean } = {}): FakeHerdrBin {
 	// The binaries (`herdr`, `date`) live in `binDir`: under a directory with a space when `spaced`, like a HERDR_BIN_PATH that has one.
 	const binDir = opts.spaced ? join(dir, "with space") : dir;
 	if (binDir !== dir) mkdirSync(binDir);
-	const paths = { log: file("calls.log"), blocked: file("blocked"), mode: file("mode"), gone: file("gone"), noWaits: file("no-waits"), waits: file("waits"), closeFail: file("close-fail"), done: file("done"), child: file("child"), hanging: file("hanging"), now: file("now"), clockPast: file("clock-past"), waitsSeen: file("waits-seen") };
+	const paths = { log: file("calls.log"), blocked: file("blocked"), mode: file("mode"), gone: file("gone"), noWaits: file("no-waits"), waits: file("waits"), closeFail: file("close-fail"), wtRemoveFail: file("wt-remove-fail"), done: file("done"), child: file("child"), hanging: file("hanging"), now: file("now"), clockPast: file("clock-past"), waitsSeen: file("waits-seen") };
 	writeFileSync(paths.now, String(1_800_000_000));
 	const bin = join(binDir, "herdr");
 	writeFileSync(
@@ -107,6 +109,12 @@ export function fakeHerdrBin(opts: { spaced?: boolean } = {}): FakeHerdrBin {
 			'  "tab close" | "pane close")',
 			'    if [ -f "$FAKE_CLOSE_FAIL" ]; then rm -f "$FAKE_CLOSE_FAIL"; exit 1; fi',
 			'    exit 0;;',
+			// #64: the worktree's removal at the end step — herdr's refusal for a dirty checkout, exactly on stderr with exit 1
+			'  "worktree remove")',
+			'    if [ -f "$FAKE_WT_REMOVE_FAIL" ]; then rm -f "$FAKE_WT_REMOVE_FAIL"; echo \'{"error":{"code":"dirty_worktree_requires_force","message":"the checkout has uncommitted changes"},"id":"cli:worktree:remove"}\' >&2; exit 1; fi',
+			'    exit 0;;',
+			'  "tab create")',
+			'    exit 0;;',
 			'esac',
 			'echo "unexpected $*" >&2; exit 9',
 		].join("\n"),
@@ -119,7 +127,7 @@ export function fakeHerdrBin(opts: { spaced?: boolean } = {}): FakeHerdrBin {
 		bin,
 		dir,
 		...paths,
-		env: (extra) => ({ PATH: `${binDir}:${process.env.PATH ?? ""}`, FAKE_LOG: paths.log, FAKE_MODE: paths.mode, FAKE_BLOCKED: paths.blocked, FAKE_GONE: paths.gone, FAKE_NO_WAITS: paths.noWaits, FAKE_WAITS: paths.waits, FAKE_CLOSE_FAIL: paths.closeFail, FAKE_DONE: paths.done, FAKE_CHILD: paths.child, FAKE_HANGING: paths.hanging, FAKE_NOW: paths.now, FAKE_CLOCK_PAST: paths.clockPast, FAKE_WAITS_SEEN: paths.waitsSeen, HOME: process.env.HOME ?? "", ...extra }),
+		env: (extra) => ({ PATH: `${binDir}:${process.env.PATH ?? ""}`, FAKE_LOG: paths.log, FAKE_MODE: paths.mode, FAKE_BLOCKED: paths.blocked, FAKE_GONE: paths.gone, FAKE_NO_WAITS: paths.noWaits, FAKE_WAITS: paths.waits, FAKE_CLOSE_FAIL: paths.closeFail, FAKE_WT_REMOVE_FAIL: paths.wtRemoveFail, FAKE_DONE: paths.done, FAKE_CHILD: paths.child, FAKE_HANGING: paths.hanging, FAKE_NOW: paths.now, FAKE_CLOCK_PAST: paths.clockPast, FAKE_WAITS_SEEN: paths.waitsSeen, HOME: process.env.HOME ?? "", ...extra }),
 		setMode: (mode) => writeFileSync(paths.mode, mode),
 	};
 	return fake;
