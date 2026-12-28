@@ -1,7 +1,7 @@
 /**
  * Shared rendering helpers for the intents: everything the model reads is built
  * here (tree lines, agent descriptions). The clean last-lines window lives in
- * `readclean.ts` (`lastCleanLines`), shared with `herdr_run`'s and the settle job's output.
+ * `readclean.ts` (`lastCleanLines`), shared with `herdr_run`'s output and the watcher's notices.
  */
 import { HerdrToolsError } from "../errors.ts";
 import { isReadSource, READ_SOURCES, type AgentInfo, type PaneInfo, type ReadSource, type SessionSnapshot } from "../herdr-types.ts";

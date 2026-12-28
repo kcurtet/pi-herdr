@@ -18,8 +18,11 @@ export interface GitResult {
 }
 
 /**
- * The local git calls a worktree launch needs (R-59c): `rev-parse`, `symbolic-ref`,
- * `show-ref` — four reads — plus `branch -d` in the undo of a failed launch (never `-D`;
+ * The local git calls a worktree launch needs (R-59c): the reads `rev-parse --show-toplevel`
+ * and `rev-parse --git-common-dir` (the repo and its main checkout), `symbolic-ref` (the base),
+ * `show-ref` (does the branch exist), and — when a launch is closed by the D7 rule —
+ * `status --porcelain` (is the checkout clean) and `merge-base --is-ancestor` (is the branch
+ * in its base); plus `branch -d` in the undo of a failed launch and in that close (never `-D`;
  * a refusal is a note, not a failure). `gitRunner` (src/git.ts) satisfies it.
  */
 export interface Git {

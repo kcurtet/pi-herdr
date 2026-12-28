@@ -6,7 +6,8 @@
  * resume the agent is still visible in herdr, but no longer "ours".
  *
  * Sibling of the owned registry (owned.ts): these records carry an agent without a
- * lifecycle — nobody follows their status. The session's two registries (#65): memory only.
+ * lifecycle of their own — the watcher (src/watcher) follows the prompted ones until they
+ * settle. The session's two registries (#65): memory only.
  */
 import type { Topology } from "../herdr-types.ts";
 
@@ -33,7 +34,7 @@ export interface LaunchRecord {
 	mainCheckout?: string;
 	/** #69: why a live record has no location — herdr ran the creation but answered malformed without the id of what was asked; the topology may exist. */
 	note?: string;
-	/** #92: the watcher follows this launch (herdr_launch); a delegate item's settle is its job's business, not told twice. */
+	/** #92: the watcher follows this launch — its settle is told once, by the watcher. */
 	watch?: boolean;
 	/** #92: its task was submitted — working from the start for the watcher. */
 	prompted?: boolean;

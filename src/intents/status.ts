@@ -8,8 +8,8 @@
  *
  * Source of truth is the snapshot (one read); each listed agent is then read
  * through `agent.read` when `lines > 0` (at most STATUS_MAX_AGENT_READS).
- * "Recent events" in this ticket = the agent's last lines; waiting for an agent is a job
- * (herdr_watch, #62), never a subscription of this extension (#65).
+ * "Recent events" in this ticket = the agent's last lines; waiting for an agent is the
+ * watcher's business (src/watcher, #92), never a subscription of this extension (#65).
  */
 import { readWithWorkingFallback, type HerdrReadClient } from "../client/herdr.ts";
 import { HerdrToolsError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";

@@ -9,9 +9,8 @@
  * the worktree (when `cwd` is in a git repo, the default) or the topology → run the setup in
  * the worktree's pane, before the agent (#59, spec D7) → start the agent → wait until it is
  * interactive → prompt it (when there is a task). A failed step undoes what the previous ones
- * created (R-59a: the agent is never started when the setup failed). `herdr_delegate` (#60)
- * takes the steps up to the interactive agent through `launchWithoutPrompt` and leaves the
- * one submission to its settle job.
+ * created (R-59a: the agent is never started when the setup failed). The session's record is the
+ * watcher's source: a prompted launch is followed until it settles (#92).
  */
 
 import { AGENT_BLOCKED, AGENT_READY_WAIT_MS, type HerdrClient } from "../client/herdr.ts";
@@ -337,7 +336,7 @@ export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchE
 	return launchResult(name, { record, plan, wt, created, blocked, note });
 }
 
-/** A launch up to an interactive agent, before anything is submitted: what `herdr_delegate` (#60) hands its settle job. */
+/** A launch up to an interactive agent, before anything is submitted — the first half of `launchAgent`, which then prompts. */
 export interface PreparedLaunch {
 	name: string;
 	created: CreatedTopology;
@@ -357,8 +356,8 @@ export interface PreparedLaunch {
  * The launch steps up to an interactive, un-prompted agent: validate → detect the repo → snapshot →
  * name → create the worktree or the topology → setup → start → wait. A failed step undoes what the
  * previous ones created. The session's record is taken when the name is resolved — before anything
- * is created — so a concurrent launch never takes the same name. `herdr_launch` prompts from here;
- * `herdr_delegate` (#60) leaves the one submission to its settle job (D3).
+ * is created — so a concurrent launch never takes the same name. Every launch prompts from here:
+ * `herdr_launch`, and `herdr_agent`, which signs its refusals with its own `tool` (#93).
  */
 export interface LaunchCommand {
 	client: HerdrClient;
@@ -377,7 +376,7 @@ export async function launchWithoutPrompt({ client, args, env, tool = "herdr_lau
 	// A worktree always lives in a workspace of its own.
 	const topology = wt ? "workspace" : plan.topology;
 	const cwd = wt ? conventionWorktreePathFor(wt.repo.name, name) : plan.cwd;
-	// #92: the record is the watcher's source — a herdr_launch is followed (a delegate item's settle is its job's business), with its clock and its close.
+	// The record is the watcher's source (#92): a prompted launch is followed, with its clock and its close.
 	const record = env.launches.add({ name, topology, cwd, ...(wt ? { branch: name, base: wt.base, mainCheckout: wt.repo.mainCheckout } : {}), createdAt: Date.now(), watch: tool === "herdr_launch", timeoutMs: plan.timeoutMs, close: plan.close || undefined });
 	let created: CreatedTopology;
 	try {
@@ -449,8 +448,7 @@ async function runSetup(client: HerdrClient, env: LaunchEnv, ctx: { record: Laun
  * with `branch -d` (never `-D`: unmerged work stays, said). A workspace herdr no longer knows
  * (`workspace_not_found`) is already closed: the branch is deleted and the record closed all the same, with a
  * note that the checkout may remain. When herdr refuses the undo otherwise, the error names both, the
- * by-hand commands, and the record stays live — `herdr_close` still closes the workspace. Exported for
- * `herdr_delegate` (#60).
+ * by-hand commands, and the record stays live — `herdr_close` still closes the workspace.
  */
 export interface RollbackCommand {
 	client: HerdrClient;

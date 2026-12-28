@@ -85,7 +85,7 @@ const ReadParams = Type.Object(
 );
 
 /**
- * What `herdr_launch` (#56) and every item of `herdr_delegate` take with the same meaning: the task and its
+ * What `herdr_launch` (#56) and `herdr_agent` (#93) take with the same meaning: the task and its
  * file, where the agent works, and the pi CLI flags (#39) with their tiers. The tiers are the builtin three
  * (R3): nothing is read from a config file (#65).
  */
@@ -337,7 +337,7 @@ const CloseParams = Type.Object(
 	{ $id: "HerdrCloseParams" },
 );
 
-// #62: one target per call — an agent (its settle) or a pane (a predicate on its shell). No `required`: exactly one of agent/pane is checked in the handler.
+/** The injection seam: what the default export may take instead of the process — env, cwd, agent dir, the entry file, the presets dir, the transport. */
 export interface HerdrToolsDeps {
 	env: Record<string, string | undefined>;
 	/** The orchestrator's cwd (default cwd of launched agents, base of relative taskRef paths). */

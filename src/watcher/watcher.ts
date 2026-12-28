@@ -16,7 +16,7 @@ import type { LaunchRecord, LaunchRegistry } from "../session/launches.ts";
 import { advance, type Watched } from "./transitions.ts";
 
 export const WATCH_POLL_MS = 2000;
-/** The notice's budget of clean lines after the protocol line — the same the job layer's settle notice carries. */
+/** The notice's budget of clean lines after the protocol line. */
 export const WATCHER_LINES = 12;
 
 export type WatcherClient = Pick<HerdrClient, "getAgent" | "readAgent" | "readPane" | "closeTab" | "closePane" | "closeWorkspace" | "removeWorktree">;
