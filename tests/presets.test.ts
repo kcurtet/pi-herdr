@@ -54,6 +54,18 @@ describe("the shipped presets (#93)", () => {
 		for (const name of ["master", "orchestrator", "worker", "reviewer"]) expect(presets.get(name)?.appendSystemPrompt, name).toMatch(/Eres (el master|el orquestador|un worker|el reviewer)/);
 	});
 
+	// NUT-63: a list owns the list — nothing of ours is injected behind it — so a role whose prompt relies on the herdr tools must name `pi-herdr` itself.
+	it("every shipped preset whose prompt names a herdr tool lists `pi-herdr` in its own extensions (D1: a list owns the list); scratch inherits everything", () => {
+		const presets = loadPresets(SHIPPED);
+		for (const [name, preset] of presets) {
+			if (preset.appendSystemPrompt === undefined || !/herdr_[a-z]+/.test(preset.appendSystemPrompt)) continue;
+			expect(preset.extensions === true || preset.extensions?.includes("pi-herdr"), `${name}: its prompt uses the herdr tools`).toBe(true);
+		}
+		// The worker answers with herdr_ask and reports with herdr_send; the reviewer and the orchestrator are talked to the same way.
+		for (const name of ["master", "orchestrator", "worker", "reviewer"]) expect(loadPresets(SHIPPED).get(name)?.extensions, name).toContain("pi-herdr");
+		expect(loadPresets(SHIPPED).get("scratch")?.extensions).toBe(true);
+	});
+
 	it("no shipped preset tells the model a tool that no longer exists: not herdr_delegate, herdr_watch, herdr_unwatch, herdr_dispatch, not pi-monitor", () => {
 		// The prompt and the description both reach the model (the description in the unknown-preset listing).
 		for (const [name, preset] of loadPresets(SHIPPED)) {
@@ -70,8 +82,10 @@ describe("the shipped presets (#93)", () => {
 });
 
 describe("the schema: one for the shipped files and the user's", () => {
-	it("defaults: nothing given is an empty, closed, non-worktree preset in a workspace of its own (D24)", () => {
-		expect(parsePreset({}, "f", "x")).toEqual({ description: "", extensions: [], skills: [], contextFiles: false, worktree: false, topology: "workspace" });
+	it("defaults: nothing given is an empty, closed (but for extensions: absent, not a list), non-worktree preset in a workspace of its own (D24)", () => {
+		expect(parsePreset({}, "f", "x")).toEqual({ description: "", skills: [], contextFiles: false, worktree: false, topology: "workspace" });
+		// An omitted `extensions` is not `[]`: the launch's default applies (NUT-63).
+		expect(parsePreset({ extensions: [] }, "f", "x")).toEqual({ description: "", extensions: [], skills: [], contextFiles: false, worktree: false, topology: "workspace" });
 	});
 
 	it("every field, with true for inherit and a duration for timeout; optional fields appear only when given", () => {
@@ -130,7 +144,7 @@ describe("the user's file: read on every call, replaced by name, added by name",
 		const presets = loadPresets(s);
 		expect([...presets.keys()]).toEqual(["a", "b", "mine"]);
 		// Replaced whole: nothing of the shipped one survives.
-		expect(presets.get("b")).toEqual({ description: "", extensions: [], skills: [], contextFiles: false, worktree: true, topology: "workspace", label: "lit" });
+		expect(presets.get("b")).toEqual({ description: "", skills: [], contextFiles: false, worktree: true, topology: "workspace", label: "lit" });
 		expect(presets.get("mine")).toMatchObject({ extensions: true });
 		expect(presets.get("a")).toMatchObject({ skills: ["a"], worktree: true });
 	});

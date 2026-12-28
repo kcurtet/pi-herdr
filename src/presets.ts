@@ -18,8 +18,8 @@ import { isThinkingLevel } from "./tiers.ts";
 /** A preset, after the schema: every optional field is present only when it was given. */
 export interface Preset {
 	description: string;
-	/** `true`: pi's own inheritance (every installed package and the local extensions of its settings). A list: closed — `[]` loads none; since D1 (NUT-63) nothing is injected behind a list either: it names `pi-herdr` for the herdr tools, as the shipped presets do. */
-	extensions: true | string[];
+	/** `true`: pi's own inheritance (every installed package and the local extensions of its settings). A list: closed — `[]` loads none — and it owns the list (D1, NUT-63): nothing is injected behind it, so it names `pi-herdr` itself when the role uses the herdr tools, as the shipped presets do. Absent: not a list — the launch's default applies (`extensions: false`: the herdr integrations injected, the mailbox trailer). */
+	extensions?: true | string[];
 	/** `true`: pi's own skills. A list: closed — `[]` loads none. */
 	skills: true | string[];
 	contextFiles: boolean;
@@ -177,7 +177,8 @@ export function parsePreset(raw: unknown, what: string, where?: string): Preset 
 	const timeout = fields.timeout();
 	return {
 		description: description ?? "",
-		extensions: extensions ?? [],
+		// Not `?? []`: an omitted key is not a closed list — the launch's default (the injections, the trailer) applies, as before NUT-63.
+		...(extensions !== undefined ? { extensions } : {}),
 		skills: skills ?? [],
 		contextFiles: contextFiles ?? false,
 		worktree: worktree ?? false,
