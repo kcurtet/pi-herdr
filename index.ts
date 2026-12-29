@@ -90,11 +90,12 @@ const ReadParams = Type.Object(
 );
 
 /**
- * NUT-148: how a builder is launched — the rule, said once wherever the model reads about the worktree (herdr_launch's
- * parameter and description, herdr_agent's parameter and description).
+ * NUT-148, NUT-179: how a builder is launched — the rule, said once wherever the model reads about the worktree (herdr_launch's
+ * parameter and description, herdr_agent's parameter and description). The presets are the rule (D7 of the decision log); a raw
+ * `herdr_launch` is the exception and creates a worktree only when the call says so.
  */
 export const BUILDER_RECIPE =
-	"Los builders se lanzan desde el checkout principal del repo con el worktree activado: herdr crea el worktree y el agente aparece como una workspace anidada bajo la del orquestador; nunca crees worktrees a mano";
+	"Los builders se cargan con el preset `worker` de `herdr_agent` desde el checkout principal (worktree propio, workspace anidada); nunca se crean worktrees a mano";
 
 /**
  * What `herdr_launch` (#56) and `herdr_agent` (#93) take with the same meaning: the task and its
@@ -231,8 +232,11 @@ const LaunchParams = Type.Object(
 		worktree: Type.Optional(
 			Type.Boolean({
 				description:
+					"`false` por defecto — una tab de la workspace de esta sesión; los builders se cargan con el preset `worker` de `herdr_agent`, que lo enciende. " +
+					"`true` da al agente un worktree propio (rama <name> = directorio = label = nombre del agente, en ~/.local/share/herdr/worktrees/<repo>/<name>, creado desde la rama por defecto) dentro de una workspace de herdr solo para él; `topology` no aplica y se ignora. " +
 					BUILDER_RECIPE +
-					" — un cwd que ya es un worktree enlazado se rechaza antes de crear nada (linked_worktree_source) — salvo que esa workspace la lanzara esta sesión y su registro siga vivo: entonces el agente se une a ese worktree (un tab de su workspace, con ese cwd, sin worktree ni setup propios; un workspace por feature, NUT-149) — y lo mismo desde cualquier checkout, el principal incluido, cuando `name` (o el slug del encargo) es la rama de un lanzamiento vivo de esta sesión: se une a su worktree y el agente toma el primer nombre libre sobre él (name-2 si el dueño vive, dicho en la nota), nunca un segundo worktree y herdr_close del dueño nunca elimina un worktree que otro registro vivo sigue usando. true por defecto cuando cwd está en un repo git: el agente trabaja en un worktree propio (rama <name> = directorio = label = nombre del agente, en ~/.local/share/herdr/worktrees/<repo>/<name>, creado desde la rama por defecto) dentro de una workspace de herdr solo para él; `topology` no aplica y se ignora. false → lanzamiento normal con topology: la excepción, para un checkout existente que deba compartirse — herdr no crea el worktree, así que la workspace no sale anidada bajo la tuya y al cerrar no hay worktree que limpiar. true fuera de un repo → error de validación; sin el flag fuera de un repo → lanzamiento normal (la respuesta lo dice). El setup corre en su panel ANTES de arrancar el agente; si falla, se deshace todo y el agente nunca arranca.",
+					" — con `true`, un cwd que ya es un worktree enlazado se rechaza antes de crear nada (linked_worktree_source) — salvo que esa workspace la lanzara esta sesión y su registro siga vivo: entonces el agente se une a ese worktree (un tab de su workspace, con ese cwd, sin worktree ni setup propios; un workspace por feature, NUT-149) — y lo mismo desde cualquier checkout, el principal incluido, cuando `name` (o el slug del encargo) es la rama de un lanzamiento vivo de esta sesión: se une a su worktree y el agente toma el primer nombre libre sobre él (name-2 si el dueño vive, dicho en la nota), nunca un segundo worktree y herdr_close del dueño nunca elimina un worktree que otro registro vivo sigue usando. " +
+					"`true` fuera de un repo → error de validación. El setup corre en su panel ANTES de arrancar el agente; si falla, se deshace todo y el agente nunca arranca.",
 			}),
 		),
 		setupCommand: Type.Optional(
@@ -532,8 +536,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Sin encargo (ni task ni taskRef) el agente arranca idle. Default: tab nueva en la workspace de esta sesión (D28), con label = nombre del agente (slug de la task; sin task, pi); una workspace nueva solo si pides topology workspace; también pane (split a la derecha del tuyo). " +
 			"Devuelve sus ids (name, paneId, tabId, workspaceId, cwd) y `blocked`: true cuando herdr rechazó el encargo con agent_blocked — nada se envió y el agente se queda, esperando a un humano en su panel. Si un paso falla, se deshace lo creado y el error nombra el paso y el motivo de herdr. " +
 			"Cómo arranca el pi hijo se controla con skills, extensions, contextFiles, appendSystemPrompt y tier/model/thinking (con kind ≠ pi son error; tiers builtin solamente) y con worktree/setupCommand. " +
-			BUILDER_RECIPE + " — `worktree: false` es la excepción (un checkout existente que deba compartirse), no la regla. " +
-			"Con worktree (por defecto si cwd está en un repo git): worktree:true crea el worktree, corre el setup (setupCommand, lockfile o \"none\") ANTES de arrancar y su cwd es el worktree; la topology se ignora. " +
+			BUILDER_RECIPE + " — `herdr_launch` es la excepción, para un rol sin preset: una tab de la workspace de esta sesión, y un worktree solo cuando la llamada dice `worktree: true`. " +
+			"Con worktree: lo crea, corre el setup (setupCommand, lockfile o \"none\") ANTES de arrancar y su cwd es el worktree; la topology se ignora. " +
 			"Lo lanzado queda registrado por esta sesión (en su memoria y en ~/.cache/herdr-tools/launches/<tu panel>.json: sobrevive un /reload): herdr_close lo cierra por nombre sin force y herdr_status lo marca (lanzado por esta sesión). " +
 			"Con encargo, el watcher de la extensión te avisa en cuanto asienta (SETTLED <estado> <nombre> <panel> + sus últimas líneas), y también con BLOCKED, GONE o TIMEOUT — no hace falta que esperes con un job; `timeout` pone reloj, `close` cierra al asentar limpio.",
 		promptSnippet: "lanzar un agente en herdr sin esperar (en un tab de esta workspace, sin encargo si quieres)",
