@@ -54,8 +54,8 @@ import { readopt, readoptOpenings } from "./src/session/readopt.ts";
 import { createWatcher } from "./src/watcher/watcher.ts";
 
 const MACHINE_DESCRIPTION =
-	"Máquina guardada en herdr (etiqueta o id de `herdr machine list`): el resultado es el de esa máquina, leído por `herdr --machine` sin tocar la local. " +
-	"Desconocida o deshabilitada → error con las guardadas; inalcanzable → error explícito con el motivo, nunca el árbol local.";
+	"Saved herdr machine (label or id from `herdr machine list`): the result is that machine's, read through `herdr --machine` without touching the local one. " +
+	"Unknown or disabled → an error with the saved ones; unreachable → an explicit error with the reason, never the local tree.";
 const machineParam = () => Type.Optional(Type.String({ description: MACHINE_DESCRIPTION }));
 
 const StatusParams = Type.Object(
@@ -63,13 +63,13 @@ const StatusParams = Type.Object(
 		scope: Type.Optional(
 			Type.String({
 				description:
-					"Recorta a una rama: workspace_id (w1), tab_id (w1:t2), pane_id (w1:p2) o nombre de agente. Omitido = todo. Con scope verás el detalle del elemento y sus últimas líneas.",
+					"Narrows to one branch: workspace_id (w1), tab_id (w1:t2), pane_id (w1:p2) or an agent name. Omitted = everything. With scope you see the element's detail and its last lines.",
 			}),
 		),
 		lines: Type.Optional(
 			Type.Integer({
 				minimum: 0,
-				description: `Últimas N líneas limpias por agente (default ${STATUS_DEFAULT_LINES}; 0 = solo el árbol, sin leer salidas).`,
+				description: `Last N clean lines per agent (default ${STATUS_DEFAULT_LINES}; 0 = the tree only, no output read).`,
 			}),
 		),
 		machine: machineParam(),
@@ -79,13 +79,13 @@ const StatusParams = Type.Object(
 
 const ReadParams = Type.Object(
 	{
-		target: Type.String({ description: "Nombre de agente o pane_id (w1:p2), tal como salen en herdr_status." }),
+		target: Type.String({ description: "Agent name or pane_id (w1:p2), as herdr_status prints them." }),
 		lines: Type.Optional(
-			Type.Integer({ minimum: 0, description: `Últimas N líneas limpias (default ${READ_DEFAULT_LINES}; 0 = nada, sin petición).` }),
+			Type.Integer({ minimum: 0, description: `Last N clean lines (default ${READ_DEFAULT_LINES}; 0 = nothing, no request).` }),
 		),
 		source: Type.Optional(
 			Type.String({
-				description: "Válido para nombres de agente y pane_ids (default recent_unwrapped; visible = pantalla visible). Valores: visible|recent|recent_unwrapped|detection.",
+				description: "Valid for agent names and pane_ids (default recent_unwrapped; visible = the visible screen). Values: visible|recent|recent_unwrapped|detection.",
 			}),
 		),
 		machine: machineParam(),
@@ -99,69 +99,69 @@ const ReadParams = Type.Object(
  * `herdr_launch` is the exception and creates a worktree only when the call says so.
  */
 export const BUILDER_RECIPE =
-	"Los builders se cargan con el preset `worker` de `herdr_agent` desde el checkout principal (worktree propio, workspace anidada); nunca se crean worktrees a mano";
+	"Builders are launched with the `worker` preset of `herdr_agent` from the main checkout (own worktree, nested workspace); worktrees are never created by hand";
 
 /**
  * What `herdr_launch` (#56) and `herdr_agent` (#93) take with the same meaning: the task and its
  * file, where the agent works, and the pi CLI flags (#39) with their tiers. The tiers are the builtin three
  * (R3): nothing is read from a config file (#65).
  */
-const CWD_TEXT = "Directorio de trabajo del agente (default: tu cwd).";
+const CWD_TEXT = "The agent's working directory (default: your cwd).";
 const AGENT_PARAMS = {
 	task: Type.Optional(
 		Type.String({
 			description:
-				"Texto del encargo. Excluyente con taskRef salvo que quieras ambas: entonces taskRef es el encargo y task son las «notas de esta vez» que se añaden al final.",
+				"Text of the task. Mutually exclusive with taskRef unless you want both: then taskRef is the task and task is the «notes of this run» appended at the end.",
 		}),
 	),
 	taskRef: Type.Optional(
-		Type.String({ description: "Path a un fichero de encargo reutilizable (~/… se expande; relativo a TU cwd). Su contenido ES el encargo; opcionalmente task añade notas." }),
+		Type.String({ description: "Path to a reusable task file (~ expanded; relative to YOUR cwd). Its content IS the task; task may add notes." }),
 	),
 	cwd: Type.Optional(Type.String({ description: CWD_TEXT })),
-	kind: Type.Optional(Type.String({ description: "Tipo de agente (default pi). Con kind ≠ pi, los flags de la CLI de pi son error." })),
+	kind: Type.Optional(Type.String({ description: "Agent kind (default pi). With kind ≠ pi, the pi CLI flags are an error." })),
 	skills: Type.Optional(
 		Type.Union([Type.Boolean(), Type.Array(Type.String(), { minItems: 1 })], {
 			description:
-				"Solo kind pi. false (default): `--no-skills`. true: pi hereda sus skills nativamente. Lista de nombres o paths: solo esas (`--no-skills --skill …`), resueltas a paths ANTES de crear nada (un nombre inexistente es error).",
+				"Solo kind pi. false (default): `--no-skills`. true: pi inherits its skills natively. A list of names or paths: only those (`--no-skills --skill …`), resolved to paths BEFORE anything is created (an unknown name is an error).",
 		}),
 	),
 	extensions: Type.Optional(
 		Type.Union([Type.Boolean(), Type.Array(Type.String(), { minItems: 1 })], {
 			description:
-				"Solo kind pi. false (default): `--no-extensions` con la integración de estado de herdr y esta misma extensión inyectadas: el hijo puede usar las tools herdr. true: pi hereda sus extensiones. Lista de nombres, `owner/repo` o paths: solo esas, nada se inyecta detrás (la lista manda, NUT-63): el hijo queda sin el trailer de buzones a menos que la lista nombre esta misma extensión; el watcher sigue avisando su asentamiento; ciérralo con herdr_close por su nombre.",
+				"Solo kind pi. false (default): `--no-extensions` with herdr's state integration and this very extension injected: the child can use the herdr tools. true: pi inherits its extensions. A list of names, `owner/repo` or paths: only those, nothing is injected behind (the list rules, NUT-63): the child is left without the mailbox trailer unless the list names this very extension; the watcher still reports its settling; close it with herdr_close by its name.",
 		}),
 	),
 	contextFiles: Type.Optional(
-		Type.Boolean({ description: "Solo kind pi. false (default): `--no-context-files` (el encargo lleva el contexto). true: pi descubre AGENTS.md/CLAUDE.md nativamente." }),
+		Type.Boolean({ description: "Only for kind pi. false (default): `--no-context-files` (the task carries the context). true: pi discovers AGENTS.md/CLAUDE.md natively." }),
 	),
 	appendSystemPrompt: Type.Optional(
-		Type.String({ description: "Solo kind pi. Texto o path que pi añade al system prompt del agente (`--append-system-prompt`; si el path existe, su contenido). Un texto se escribe en un fichero bajo la cache y el hijo recibe su path (NUT-187: herdr rechaza un argumento multilínea en un panel de worktree); un path existente — absoluto, o existente desde el cwd del hijo, como pi lo juzga — pasa tal cual y no se toca." }),
+		Type.String({ description: "Only for kind pi. Text or path pi appends to the agent's system prompt (`--append-system-prompt`; when the path exists, its content). A text is written to a file under the cache and the child receives its path (NUT-187: herdr refuses a multi-line argument in a worktree pane); an existing path — absolute, or existing from the child's cwd, as pi judges it — passes as it came and is never touched." }),
 	),
 	tier: Type.Optional(
 		Type.Union([Type.Literal("frontier"), Type.Literal("standard"), Type.Literal("fast")], {
 			description:
-				"Solo kind pi. Nivel del agente: frontier = thinking high (arquitectura, research), standard = sin flags (ejecución), fast = thinking low (tareas mecánicas). Tiers builtin solamente — nada se lee de un fichero de config; `model`/`thinking` explícitos ganan campo a campo.",
+				"Only for kind pi. The agent's tier: frontier = thinking high (architecture, research), standard = no flags (execution), fast = thinking low (mechanical tasks). Builtin tiers only — nothing is read from a config file; explicit `model`/`thinking` win field by field.",
 		}),
 	),
-	model: Type.Optional(Type.String({ description: "Solo kind pi. `provider/id` explícito (gana al model del tier)." })),
+	model: Type.Optional(Type.String({ description: "Only for kind pi. Explicit `provider/id` (wins over the tier's model)." })),
 	thinking: Type.Optional(
 		Type.Union(
 			[Type.Literal("off"), Type.Literal("minimal"), Type.Literal("low"), Type.Literal("medium"), Type.Literal("high"), Type.Literal("xhigh"), Type.Literal("max")],
-			{ description: "Solo kind pi. Nivel de thinking explícito (gana al thinking del tier)." },
+			{ description: "Only for kind pi. Explicit thinking level (wins over the tier's thinking)." },
 		),
 	),
 };
 
 const OpenParams = Type.Object(
 	{
-		cwd: Type.Optional(Type.String({ description: "Directorio del panel (default: tu cwd). Debe existir." })),
-		label: Type.Optional(Type.String({ description: "Label del tab o workspace (default: basename del cwd). Un pane no lleva label." })),
+		cwd: Type.Optional(Type.String({ description: "Directory of the pane (default: your cwd). Must exist." })),
+		label: Type.Optional(Type.String({ description: "Label of the tab or workspace (default: basename of the cwd). A pane carries no label." })),
 		topology: Type.Optional(
 			Type.Union([Type.Literal("tab"), Type.Literal("pane"), Type.Literal("workspace")], {
-				description: "tab (default; tab nueva en la workspace de esta sesión) | pane (split a la derecha del panel de esta sesión) | workspace (nueva).",
+				description: "tab (default; a new tab in this session's workspace) | pane (split to the right of this session's pane) | workspace (new).",
 			}),
 		),
-		direction: Type.Optional(Type.Union([Type.Literal("right"), Type.Literal("down")], { description: "Solo con topology pane (default right)." })),
+		direction: Type.Optional(Type.Union([Type.Literal("right"), Type.Literal("down")], { description: "Only with topology pane (default right)." })),
 	},
 	{ $id: "HerdrOpenParams" },
 );
@@ -170,26 +170,26 @@ const LayoutParams = Type.Object(
 	{
 		action: Type.Union(
 			[Type.Literal("move"), Type.Literal("swap"), Type.Literal("resize"), Type.Literal("zoom"), Type.Literal("split"), Type.Literal("rename"), Type.Literal("focus")],
-			{ description: "Qué hacer con el objetivo (un comando herdr por acción)." },
+			{ description: "What to do with the target (one herdr command per action)." },
 		),
-		pane: Type.Optional(Type.String({ description: "Objetivo: pane_id (w1:p2) o nombre de agente (su pane) donde se espera un pane." })),
-		tab: Type.Optional(Type.String({ description: "Tab de destino del move (el pane entra como split en ese tab; sin newTab/workspace/label), o el tab de rename/focus (w1:t2)." })),
-		workspace: Type.Optional(Type.String({ description: "Workspace (w3) donde va el newTab del move, o el workspace de rename/focus." })),
-		newTab: Type.Optional(Type.Boolean({ description: "move: a un tab nuevo (en `workspace`, si no en la workspace del pane; sin tab/targetPane/direction/ratio). Con `label` como su label." })),
+		pane: Type.Optional(Type.String({ description: "Target: pane_id (w1:p2) or agent name (its pane) where a pane is expected." })),
+		tab: Type.Optional(Type.String({ description: "Destination tab of move (the pane enters as a split in that tab; without newTab/workspace/label), or the tab of rename/focus (w1:t2)." })),
+		workspace: Type.Optional(Type.String({ description: "Workspace (w3) where move's newTab goes, or the workspace of rename/focus." })),
+		newTab: Type.Optional(Type.Boolean({ description: "move: into a new tab (in `workspace`, else in the pane's workspace; without tab/targetPane/direction/ratio). With `label` as its label." })),
 		targetPane: Type.Optional(
-			Type.String({ description: "move: junto a qué pane del tab de destino (requiere tab). swap: el otro pane de la pareja explícita (en vez de direction). En ambos: id de pane o nombre de agente." }),
+			Type.String({ description: "move: beside which pane of the destination tab (requires tab). swap: the other pane of an explicit pair (instead of direction). In both: pane id or agent name." }),
 		),
 		direction: Type.Optional(
 			Type.Union(
 				[Type.Literal("left"), Type.Literal("right"), Type.Literal("up"), Type.Literal("down")],
-				{ description: "move/split: right|down (default right). swap/resize: left|right|up|down (obligatorio)." },
+				{ description: "move/split: right|down (default right). swap/resize: left|right|up|down (required)." },
 			),
 		),
-		ratio: Type.Optional(Type.Number({ description: "move/split: tamaño del pane nuevo, entre 0 y 1 (default de herdr)." })),
-		amount: Type.Optional(Type.Number({ description: "resize: cuánto (default de herdr)." })),
+		ratio: Type.Optional(Type.Number({ description: "move/split: size of the new pane, between 0 and 1 (herdr's default)." })),
+		amount: Type.Optional(Type.Number({ description: "resize: how much (herdr's default)." })),
 		mode: Type.Optional(Type.Union([Type.Literal("on"), Type.Literal("off"), Type.Literal("toggle")], { description: "zoom (default toggle)." })),
-		label: Type.Optional(Type.String({ description: "rename: el label nuevo (obligatorio). move + newTab: el label del tab nuevo." })),
-		cwd: Type.Optional(Type.String({ description: "split: cwd del pane nuevo (default: el del pane partido)." })),
+		label: Type.Optional(Type.String({ description: "rename: the new label (required). move + newTab: the new tab's label." })),
+		cwd: Type.Optional(Type.String({ description: "split: cwd of the new pane (default: the split pane's)." })),
 	},
 	{ $id: "HerdrLayoutParams" },
 );
@@ -214,54 +214,54 @@ const LaunchParams = Type.Object(
 	{
 		...AGENT_PARAMS,
 		// NUT-178: the shared `cwd` text plus the one clause of this tool — without a `topology`, the cwd of another live agent lands beside it.
-		cwd: Type.Optional(Type.String({ description: `${CWD_TEXT} Sin topology y sin worktree, si otro agente vivo ya trabaja en ese cwd, el nuevo cae a su lado (split de su panel, en su tab).` })),
+		cwd: Type.Optional(Type.String({ description: `${CWD_TEXT} Without topology and without a worktree, if another live agent already works in that cwd, the new one lands beside it (a split of its pane, in its tab).` })),
 		task: Type.Optional(
 			Type.String({
 				description:
-					"Texto del encargo. Excluyente con taskRef salvo que quieras ambas: entonces taskRef es el encargo y task son las «notas de esta vez» que se añaden al final. Sin encargo el agente arranca idle.",
+					"Text of the task. Mutually exclusive with taskRef unless you want both: then taskRef is the task and task is the «notes of this run» appended at the end. Without a task the agent starts idle.",
 			}),
 		),
 		name: Type.Optional(
 			Type.String({
 				description:
-					"Nombre del agente (^[a-z][a-z0-9_-]{0,31}$). Por defecto un slug de la task; sin task, `pi`. Un nombre explícito que colisiona con un agente vivo da error y te sugiere -2.",
+					"Agent name (^[a-z][a-z0-9_-]{0,31}$). By default a slug of the task; without a task, `pi`. An explicit name that collides with a live agent is an error and suggests -2.",
 			}),
 		),
 		topology: Type.Optional(
 			Type.Union([Type.Literal("workspace"), Type.Literal("tab"), Type.Literal("pane")], {
 				description:
-					"tab (default; tab nueva en la workspace de esta sesión — una workspace nueva solo si la pides; sin topology, si otro agente vivo trabaja en ese cwd el nuevo cae a su lado, split de su panel en su tab — si ese tab ya tiene tres paneles, tab nueva en la workspace de ese agente) | workspace (workspace nueva con label = nombre del agente) | pane (split a la derecha del panel de esta sesión). Un topology explícito gana siempre.",
+					"tab (default; a new tab in this session's workspace — a new workspace only if you ask for it; without topology, if another live agent works in that cwd the new one lands beside it, a split of its pane in its tab — if that tab already has three panes, a new tab in that agent's workspace) | workspace (a new workspace with label = agent name) | pane (split to the right of this session's pane). An explicit topology always wins.",
 			}),
 		),
 		worktree: Type.Optional(
 			Type.Boolean({
 				description:
-					"`false` por defecto — una tab de la workspace de esta sesión; los builders se cargan con el preset `worker` de `herdr_agent`, que lo enciende. " +
-					"`true` da al agente un worktree propio (rama <name> = directorio = label = nombre del agente, en ~/.local/share/herdr/worktrees/<repo>/<name>, creado desde la rama por defecto) dentro de una workspace de herdr solo para él; `topology` no aplica y se ignora. " +
+					"`false` by default — a tab of this session's workspace; builders are launched with the `worker` preset of `herdr_agent`, which turns it on. " +
+					"`true` gives the agent its own worktree (branch <name> = directory = label = agent name, under ~/.local/share/herdr/worktrees/<repo>/<name>, created from the default branch) inside a herdr workspace of its own; `topology` does not apply and is ignored. " +
 					BUILDER_RECIPE +
-					" — con `true`, un cwd que ya es un worktree enlazado se rechaza antes de crear nada (linked_worktree_source) — salvo que esa workspace la lanzara esta sesión y su registro siga vivo: entonces el agente se une a ese worktree (un tab de su workspace, con ese cwd, sin worktree ni setup propios; un workspace por feature, NUT-149) — y lo mismo desde cualquier checkout, el principal incluido, cuando `name` (o el slug del encargo) es la rama de un lanzamiento vivo de esta sesión: se une a su worktree y el agente toma el primer nombre libre sobre él (name-2 si el dueño vive, dicho en la nota), nunca un segundo worktree y herdr_close del dueño nunca elimina un worktree que otro registro vivo sigue usando. " +
-					"`true` fuera de un repo → error de validación. El setup corre en su panel ANTES de arrancar el agente; si falla, se deshace todo y el agente nunca arranca.",
+					" — with `true`, a cwd that is already a linked worktree is refused before anything is created (linked_worktree_source) — unless this session launched that workspace and its record is still live: then the agent joins that worktree (a tab of its workspace, with that cwd, without its own worktree or setup; one workspace per feature, NUT-149) — and the same from any checkout, the main one included, when `name` (or the task's slug) is the branch of a live launch of this session: it joins its worktree and the agent takes the first free name over it (name-2 if the owner lives, said in the note), never a second worktree, and herdr_close of the owner never removes a worktree another live record still uses. " +
+					"`true` outside a repo → validation error. The setup runs in its pane BEFORE the agent starts; if it fails, everything is undone and the agent never starts.",
 			}),
 		),
 		setupCommand: Type.Optional(
 			Type.String({
 				description:
-					"Solo con worktree. Comando de preparación de UNA línea que corre en el panel del worktree antes de arrancar el agente (el shell interactivo del usuario lo teclea tal cual). Ausente o \"auto\": se detecta por el lockfile (pnpm-lock.yaml → pnpm install --frozen-lockfile, bun.lock/bun.lockb → bun install, yarn.lock → yarn install --immutable, uv.lock → uv sync --locked, package-lock.json → npm ci; sin lockfile conocido, nada — el resultado lo dice). \"none\": sin setup. Sin `;` (un comando anterior podría fallar y dar OK igual), sin empezar por `#` (comentario), y sin `&` en segundo plano: un comando en segundo plano no se puede certificar (`&&`, `>&` y `&>` sí valen). Máximo 10 min y sin comillas sin cerrar; si falla o no termina, todo se deshace y el agente no arranca.",
+					"Only with worktree. A ONE-line preparation command that runs in the worktree's pane before the agent starts (the user's interactive shell types it as is). Absent or \"auto\": detected by the lockfile (pnpm-lock.yaml → pnpm install --frozen-lockfile, bun.lock/bun.lockb → bun install, yarn.lock → yarn install --immutable, uv.lock → uv sync --locked, package-lock.json → npm ci; without a known lockfile, nothing — the result says so). \"none\": no setup. No `;` (an earlier command could fail and still say OK), no leading `#` (a comment), and no background `&`: a background command cannot be certified (`&&`, `>&` and `&>` are fine). At most 10 min and no unclosed quotes; if it fails or does not finish, everything is undone and the agent does not start.",
 			}),
 		),
 		timeout: Type.Optional(
 			Type.String({
-				description: "Reloj del watcher mientras el agente trabaja: una duración — 30s, 45m, 2h, 1h30m, o un entero solo (son segundos). Al agotarse recibirás TIMEOUT <nombre> <panel> con sus últimas líneas; lo lanzado SIGUE en herdr (no se cierra). Sin él, no hay reloj; sin encargo (ni task ni taskRef) no hace nada.",
+				description: "The watcher's clock while the agent works: a duration — 30s, 45m, 2h, 1h30m, or a lone integer (seconds). When it runs out you get TIMEOUT <name> <pane> with its last lines; what was launched STAYS in herdr (not closed). Without it, no clock; without a task (neither task nor taskRef) it does nothing.",
 			}),
 		),
 		close: Type.Optional(
 			Type.Boolean({
-				description: "True → al asentar limpio (idle|done) el watcher cierra lo lanzado (CLOSED en el aviso). Nunca en BLOCKED, GONE o TIMEOUT: ahí lo cierras tú con herdr_close. Default false; sin encargo (ni task ni taskRef) no hace nada.",
+				description: "True → on a clean settle (idle|done) the watcher closes what was launched (CLOSED in the notice). Never on BLOCKED, GONE or TIMEOUT: there you close it yourself with herdr_close. Default false; without a task (neither task nor taskRef) it does nothing.",
 			}),
 		),
 		label: Type.Optional(
 			Type.String({
-				description: "El label de la workspace (o tab) que se crea; default = nombre del agente. Sin efecto con worktree (ahí el label es el nombre del agente).",
+				description: "The label of the workspace (or tab) being created; default = agent name. No effect with a worktree (there the label is the agent name).",
 			}),
 		),
 	},
@@ -273,19 +273,19 @@ const AgentParams = Type.Object(
 	{
 		preset: Type.String({
 			description:
-				"Nombre del preset: master | orchestrator | worker | reviewer | scratch, o uno del fichero del usuario (~/.pi/agent/herdr-tools/presets.json, leído en cada llamada: sin reload). Desconocido → error con los disponibles y no se lanza nada.",
+				"Preset name: master | orchestrator | worker | reviewer | scratch, or one from the user's file ~/.pi/agent/herdr-tools/presets.json (read on every call: no reload). Unknown → an error with the available ones, and nothing is launched.",
 		}),
 		task: AGENT_PARAMS.task,
 		taskRef: AGENT_PARAMS.taskRef,
 		cwd: AGENT_PARAMS.cwd,
 		name: LaunchParams.properties.name,
-		worktree: Type.Optional(Type.Boolean({ description: "Gana al del preset: true → worktree propio (como en herdr_launch), false → lanzamiento normal (la topology la decide el lanzamiento: tab o junto al agente de ese cwd). " + BUILDER_RECIPE + " (el preset worker lo trae activado)." })),
-		timeout: Type.Optional(Type.String({ description: `Gana al del preset. Una duración: ${DURATION_FORMS} (un número entero son segundos).` })),
+		worktree: Type.Optional(Type.Boolean({ description: "Wins over the preset's: true → own worktree (as in herdr_launch), false → a normal launch (the launch decides the topology: a tab, or beside the agent of that cwd). " + BUILDER_RECIPE + " (the worker preset carries it on)." })),
+		timeout: Type.Optional(Type.String({ description: `Wins over the preset's. A duration: ${DURATION_FORMS} (a lone integer is seconds).` })),
 		skills: Type.Optional(
 			Type.Array(Type.String(), {
 				minItems: 1,
 				description:
-					"Lista de nombres o paths que se AÑADEN a las skills del preset (nunca las sustituyen): las del preset primero, luego estas en el orden dado, sin repetir una ya presente; un preset que hereda (scratch) sigue heredando. Se resuelven al lanzar como en herdr_launch (un nombre inexistente es error y no se crea nada).",
+					"List of names or paths ADDED to the preset's skills (never replacing them): the preset's first, then these in the order given, without repeating one already present; a preset that inherits (scratch) keeps inheriting. They are resolved at launch as in herdr_launch (an unknown name is an error and nothing is created).",
 			}),
 		),
 	},
@@ -294,36 +294,36 @@ const AgentParams = Type.Object(
 
 const RunParams = Type.Object(
 	{
-		command: Type.String({ description: "Comando que se teclea en el panel (tal cual, con enter al final)." }),
+		command: Type.String({ description: "Command typed into the pane (as is, with enter at the end)." }),
 		pane: Type.Optional(
 			Type.String({
-				description: "pane_id (w1:p2) de un panel existente donde ejecutarlo (no se crea ni se cierra nada). Omitido: se abre un pane propio (split a la derecha del panel de esta sesión).",
+				description: "pane_id (w1:p2) of an existing pane to run it in (nothing is created or closed). Omitted: an own pane opens (a split to the right of this session's pane).",
 			}),
 		),
-		cwd: Type.Optional(Type.String({ description: "Solo sin pane: directorio del pane propio (default: tu cwd)." })),
+		cwd: Type.Optional(Type.String({ description: "Only without pane: directory of the own pane (default: your cwd)." })),
 		waitOutput: Type.Optional(
 			Type.Object(
 				{
-					match: Type.Optional(Type.String({ description: "Substring que debe aparecer en una línea de salida (excluyente con regex)." })),
-					regex: Type.Optional(Type.String({ description: "Expresión regular (sintaxis Rust regex) que debe casar una línea entera por anywhere-match (excluyente con match)." })),
-					timeoutMs: Type.Optional(Type.Integer({ minimum: 0, description: "Cuánto esperar como máximo (default 600000 = 10 min; máximo 600000)." })),
-					lines: Type.Optional(Type.Integer({ minimum: 1, description: "Líneas de salida limpia que devuelve y ventana de búsqueda (default 40; mínimo 1)." })),
+					match: Type.Optional(Type.String({ description: "Substring that must appear in an output line (exclusive with regex)." })),
+					regex: Type.Optional(Type.String({ description: "Regular expression (Rust regex syntax) that must match a whole line by anywhere-match (exclusive with match)." })),
+					timeoutMs: Type.Optional(Type.Integer({ minimum: 0, description: "How long to wait at most (default 600000 = 10 min; max 600000)." })),
+					lines: Type.Optional(Type.Integer({ minimum: 1, description: "Clean output lines returned and search window (default 40; min 1)." })),
 				},
-				{ description: "Esperar una línea de la salida: exactamente uno de match o regex. Sin waitOutput la llamada es fire-and-forget." },
+				{ description: "Wait for an output line: exactly one of match or regex. Without waitOutput the call is fire-and-forget." },
 			),
 		),
-		keep: Type.Optional(Type.Boolean({ description: "Solo sin pane: true conserva el pane propio al terminar (default: se cierra solo tras la espera o el timeout)." })),
+		keep: Type.Optional(Type.Boolean({ description: "Only without pane: true keeps the own pane when done (default: closed by itself after the wait or the timeout)." })),
 	},
 	{ $id: "HerdrRunParams" },
 );
 
 const KeysParams = Type.Object(
 	{
-		target: Type.String({ description: "Nombre de agente o pane_id (w1:p2), tal como salen en herdr_status." }),
+		target: Type.String({ description: "Agent name or pane_id (w1:p2), as herdr_status prints them." }),
 		keys: Type.Array(Type.String(), {
 			minItems: 1,
 			description:
-				"Teclas en la sintaxis de herdr (verificado): nombres enter, return, esc, escape, tab, backspace, space, up, down, left, right, minus, plus…, f1..f99; un carácter (h, 7, +); mod+…+base con ctrl|control|shift|alt|super|meta|cmd (ctrl+c, shift+tab, alt+x); C-c = ctrl+c. SIN guiones: ctrl-c no vale, es ctrl+c. home/end/insert/delete/pageup no existen. Para texto usa herdr_run.",
+				"Keys in herdr's syntax (verified): names enter, return, esc, escape, tab, backspace, space, up, down, left, right, minus, plus…, f1..f99; a character (h, 7, +); mod+…+base with ctrl|control|shift|alt|super|meta|cmd (ctrl+c, shift+tab, alt+x); C-c = ctrl+c. NO hyphens: ctrl-c is not valid, it is ctrl+c. home/end/insert/delete/pageup do not exist. For text use herdr_run.",
 		}),
 	},
 	{ $id: "HerdrKeysParams" },
@@ -331,24 +331,24 @@ const KeysParams = Type.Object(
 
 const SendParams = Type.Object(
 	{
-		to: Type.String({ description: "Nombre de agente o pane_id (w1:p2) del receptor, tal como salen en herdr_status." }),
-		text: Type.String({ description: "El mensaje. Llega con la trama `[Mensaje de <tú> <tu pane>]` delante: el receptor sabe quién habla." }),
+		to: Type.String({ description: "Agent name or pane_id (w1:p2) of the receiver, as herdr_status prints them." }),
+		text: Type.String({ description: "The message. It arrives with the frame `[Mensaje de <tú> <tu pane>]` in front: the receiver knows who is talking." }),
 	},
 	{ $id: "HerdrSendParams" },
 );
 
 const AskParams = Type.Object(
 	{
-		to: Type.String({ description: "Nombre de agente o pane_id (w1:p2) a quien preguntas, tal como salen en herdr_status." }),
-		text: Type.String({ description: "La pregunta, breve. Llega con la trama `[Pregunta de <tú> <tu pane> — responde brevemente ahora; tu respuesta se entrega a <tú>]` delante." }),
+		to: Type.String({ description: "Agent name or pane_id (w1:p2) you ask, as herdr_status prints them." }),
+		text: Type.String({ description: "The question, brief. It arrives with the frame `[Pregunta de <tú> <tu pane> — responde brevemente ahora; tu respuesta se entrega a <tú>]` in front." }),
 		timeoutMs: Type.Optional(
 			Type.Integer({
 				minimum: 1,
 				maximum: ASK_TIMEOUT_MAX_MS,
-				description: `Cuánto esperar como máximo a que el receptor asiente (default ${ASK_TIMEOUT_MS}; máximo ${ASK_TIMEOUT_MAX_MS}). Al agotarse NO es un error: resultado timeout con su estado y últimas líneas.`,
+				description: `How long to wait at most for the receiver to settle (default ${ASK_TIMEOUT_MS}; max ${ASK_TIMEOUT_MAX_MS}). Running out is NOT an error: a timeout result with its state and last lines.`,
 			}),
 		),
-		lines: Type.Optional(Type.Integer({ minimum: 1, description: `Últimas N líneas limpias de su respuesta (default ${ASK_LINES}; mínimo 1).` })),
+		lines: Type.Optional(Type.Integer({ minimum: 1, description: `The last N clean lines of its answer (default ${ASK_LINES}; min 1).` })),
 	},
 	{ $id: "HerdrAskParams" },
 );
@@ -357,11 +357,11 @@ const CloseParams = Type.Object(
 	{
 		targets: Type.Array(Type.String(), {
 			description:
-				"Agentes lanzados por esta sesión (nombre o pane_id) o paneles/tabs/workspaces por id o label: los creados por esta sesión (herdr_agent, herdr_launch, herdr_open, herdr_run) se cierran sin más; cualquier otro requiere force. Un lanzamiento con branch pierde su worktree solo si el checkout está limpio y la rama está en su base; si no, queda abierto con el motivo y el registro sigue vivo (… NO cerrado — worktree conservado: …).",
+				"Agents launched by this session (name or pane_id) or panes/tabs/workspaces by id or label: those this session created (herdr_agent, herdr_launch, herdr_open, herdr_run) close without more; anything else requires force. A launch with a branch loses its worktree only if the checkout is clean and the branch is at its base; otherwise it stays open with the reason and the record stays live (… NO cerrado — worktree conservado: …).",
 		}),
 		force: Type.Optional(
 			Type.Boolean({
-				description: "Cierra también lo que esta sesión NO creó y lo que tiene un agente vivo dentro. Sin force, la respuesta dice qué hay vivo ahí y no cierra nada ajeno.",
+				description: "Closes also what this session did NOT create and what has a live agent inside. Without force, the reply says what lives there and closes nothing alien.",
 			}),
 		),
 	},
@@ -452,14 +452,14 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		name: "herdr_status",
 		label: "Herdr Status",
 		description:
-			"Cómo van las cosas en herdr: árbol workspaces → tabs → paneles con sus agentes. " +
-			"Por agente: `● nombre kind pane_id estado cwd \"título\"` y sus últimas líneas limpias (sin chrome del TUI); paneles sin agente como `○`. " +
-			"Estados: idle | working | blocked (espera aprobación/input de un humano — nunca se resuelve solo) | done (terminado y aún no visto) | unknown. " +
-			"Sin scope = todo; con scope (workspace_id / tab_id / pane_id / nombre) = solo esa rama con el detalle del agente. " +
-			`lines = líneas por agente (default ${STATUS_DEFAULT_LINES}, 0 = ninguna). Lee como máximo ${STATUS_MAX_AGENT_READS} agentes por llamada: usa scope si hay más. ` +
-			"Un agente working se lee por su pantalla visible, marcado con '(agente working — pantalla visible)'. " +
-			`machine: el árbol de esa máquina guardada, con el mismo renderer, los mismos límites y paths absolutos. Sin machine, el árbol local termina con una línea \`máquinas guardadas: label (target, enabled|disabled)\` (de \`herdr machine list\`, sin sondearlas).`,
-		promptSnippet: "ver cómo van los agentes y paneles de herdr (árbol completo o una rama)",
+			"How things are going in herdr: the workspaces → tabs → panes tree with its agents. " +
+			"Per agent: `● name kind pane_id state cwd \"title\"` and its last clean lines (no TUI chrome); panes without an agent as `○`. " +
+			"States: idle | working | blocked (waiting for a human's approval/input — never resolves by itself) | done (finished and not yet seen) | unknown. " +
+			"Without scope = everything; with scope (workspace_id / tab_id / pane_id / name) = that branch alone with the agent's detail. " +
+			`lines = lines per agent (default ${STATUS_DEFAULT_LINES}, 0 = none). It reads at most ${STATUS_MAX_AGENT_READS} agents per call: use scope if there are more. ` +
+			"A working agent is read through its visible screen, marked with '(agente working — pantalla visible)'. " +
+			`machine: the tree of that saved machine, with the same renderer, the same limits and absolute paths. Without machine, the local tree ends with a line \`máquinas guardadas: label (target, enabled|disabled)\` (from \`herdr machine list\`, never probing them).`,
+		promptSnippet: "see how herdr's agents and panes are going (the whole tree or one branch)",
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
 		parameters: StatusParams,
 		async execute(_id, params) {
@@ -476,12 +476,12 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		name: "herdr_read",
 		label: "Herdr Read",
 		description:
-			"Salida limpia (recent-unwrapped) de un agente por nombre, o de un panel por pane_id (w1:p2). " +
-			`Devuelve exactamente las últimas \`lines\` líneas limpias (default ${READ_DEFAULT_LINES}) — sin reglas, statusline ni spinners del TUI. ` +
-			"Si el objetivo no existe, el error lista los agentes disponibles. " +
-			"Fuera de herdr falla con `herdr-tools: sin herdr (…)`. " +
-			"machine: lee el agente o panel de esa máquina guardada, con la misma semántica que en local.",
-		promptSnippet: "leer la salida limpia de un agente o panel de herdr",
+			"Clean (recent-unwrapped) output of an agent by name, or of a pane by pane_id (w1:p2). " +
+			`Returns exactly the last \`lines\` clean lines (default ${READ_DEFAULT_LINES}) — no rules, statusline or TUI spinners. ` +
+			"If the target does not exist, the error lists the available agents. " +
+			"Outside herdr it fails with `herdr-tools: sin herdr (…)`. " +
+			"machine: reads the agent or pane of that saved machine, with the same semantics as locally.",
+		promptSnippet: "read the clean output of a herdr agent or pane",
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
 		parameters: ReadParams,
 		async execute(_id, params) {
@@ -495,12 +495,12 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		name: "herdr_close",
 		label: "Herdr Close",
 		description:
-			"Cierra lo que esta sesión creó — agentes lanzados con herdr_agent o herdr_launch (nombre o pane_id), paneles/tabs/workspaces de herdr_open y los panes propios conservados de herdr_run — por id o label, sin más. " +
-			"Un pane de una workspace abierta o un tab abierto por esta sesión (el que dejó herdr_open, o uno creado con herdr_layout split dentro) se cierra solo por su pane_id, sin force; la workspace se cierra entera por su id o label. " +
-			"Un lanzamiento con branch pierde su worktree solo si el checkout está limpio y la rama está en su base; si no, queda abierto con el motivo y el registro sigue vivo (… NO cerrado — worktree conservado: …). " +
-			"Cualquier otra cosa (abierta a mano, por otro pi, lanzamiento de otra sesión) solo con force:true: sin force la respuesta NO la cierra y te dice qué hay vivo ahí (agentes o un shell sin agente). " +
-			"Un agente blocked se puede cerrar así. Tu propio panel nunca se cierra. Idempotente, una línea por objetivo (cerrado / NO cerrado con el motivo / no existe con lo disponible).",
-		promptSnippet: "cerrar agentes lanzados, paneles o tabs de esta sesión (o ajenos con force)",
+			"Closes what this session created — agents launched with herdr_agent or herdr_launch (name or pane_id), panes/tabs/workspaces of herdr_open and the own kept panes of herdr_run — by id or label, without more. " +
+			"A pane of an opened workspace or a tab this session opened (the one herdr_open left, or one created with herdr_layout split inside) closes alone by its pane_id, without force; the workspace closes whole by its id or label. " +
+			"A launch with a branch loses its worktree only if the checkout is clean and the branch is at its base; otherwise it stays open with the reason and the record stays live (… NO cerrado — worktree conservado: …). " +
+			"Anything else (opened by hand, by another pi, another session's launch) only with force:true: without force the reply does NOT close it and tells you what lives there (agents or a shell without an agent). " +
+			"A blocked agent can be closed like this. Your own pane is never closed. Idempotent, one line per target (closed / NOT closed with the reason / does not exist with what is available).",
+		promptSnippet: "close launched agents, panes or tabs of this session (or alien ones with force)",
 		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
 		parameters: CloseParams,
 		async execute(_id, params) {
@@ -513,10 +513,10 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		name: "herdr_open",
 		label: "Herdr Open",
 		description:
-			"Abre un workspace, tab o panel VACÍO (sin agente) en herdr sin robar el foco: tab (default; en la workspace de esta sesión), pane (split a la derecha o abajo del panel de esta sesión) o workspace nueva. " +
-			"`cwd` default tu cwd (debe existir); `label` default basename del cwd. Devuelve sus ids (workspaceId, tabId, paneId): úsalos con herdr_run({pane}) o herdr_keys. " +
-			"Lo abierto queda registrado como de esta sesión: ciérralo con herdr_close (sin force).",
-		promptSnippet: "abrir un tab, panel o workspace vacío en herdr sin quitar el foco",
+			"Opens an EMPTY workspace, tab or pane (no agent) in herdr without stealing the focus: tab (default; in this session's workspace), pane (split to the right or below this session's pane) or a new workspace. " +
+			"`cwd` defaults to your cwd (must exist); `label` defaults to the basename of the cwd. Returns its ids (workspaceId, tabId, paneId): use them with herdr_run({pane}) or herdr_keys. " +
+			"What is opened is registered as this session's: close it with herdr_close (without force).",
+		promptSnippet: "open an empty tab, pane or workspace in herdr without taking the focus",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: OpenParams,
 		async execute(_id, params) {
@@ -529,13 +529,13 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		name: "herdr_layout",
 		label: "Herdr Layout",
 		description:
-			"Organiza herdr con UNA acción por llamada sobre los ids tal como los imprime herdr_status (pane w1:p2, tab w1:t2, workspace w1; un nombre de agente donde se espera un pane): " +
-			"move (a un `tab` como split — en esa forma, `targetPane` + `direction` + `ratio` dicen junto a qué pane y cómo —, o a un `newTab` de una `workspace`; las dos formas a la vez: error), swap (con el vecino en `direction`, o con `targetPane`), " +
-			"resize (`direction`, `amount`), zoom (`mode` on|off|toggle), split (pane nuevo a la `direction` de `pane`), rename y focus (de un pane, un tab o una workspace). " +
-			"Un comando herdr por acción, respuesta de una línea con los ids resultantes (un move entre workspaces renumera el pane: la línea dice el nuevo y el anterior; " +
-			"si el move vacía un tab, herdr lo cierra y la línea lo dice). Un id de otro tipo o inexistente → el motivo del servidor más los ids válidos del tipo esperado. " +
-			"Nunca cierra, reinicia ni interrumpe nada (para cerrar, herdr_close); el zoom sí pone el foco en el pane (así funciona en herdr). Fuera de herdr: sin herdr.",
-		promptSnippet: "mover, intercambiar, redimensionar, zoom, partir, renombrar o enfocar paneles, tabs y workspaces de herdr",
+			"Organizes herdr with ONE action per call over the ids as herdr_status prints them (pane w1:p2, tab w1:t2, workspace w1; an agent name where a pane is expected): " +
+			"move (to a `tab` as a split — in that form, `targetPane` + `direction` + `ratio` say next to which pane and how —, or to a `newTab` of a `workspace`; both forms at once: error), swap (with the neighbour in `direction`, or with `targetPane`), " +
+			"resize (`direction`, `amount`), zoom (`mode` on|off|toggle), split (new pane in the `direction` of `pane`), rename and focus (of a pane, a tab or a workspace). " +
+			"One herdr command per action, a one-line reply with the resulting ids (a move between workspaces renumbers the pane: the line says the new and the former one; " +
+			"if the move empties a tab, herdr closes it and the line says so). An id of another kind or nonexistent → the server's reason plus the valid ids of the expected kind. " +
+			"Never closes, restarts or interrupts anything (to close, herdr_close); the zoom does put the focus on the pane (that is how herdr works). Outside herdr: sin herdr.",
+		promptSnippet: "move, swap, resize, zoom, split, rename or focus herdr panes, tabs and workspaces",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: LayoutParams,
 		async execute(_id, params) {
@@ -548,15 +548,15 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		name: "herdr_launch",
 		label: "Herdr Launch",
 		description:
-			"Lanza un agente en herdr en UNA llamada y vuelve enseguida: no espera nada, no lo cierra luego (salvo `close: true`), no persiste nada en la sesión. " +
-			"Sin encargo (ni task ni taskRef) el agente arranca idle. Default: tab nueva en la workspace de esta sesión (D28), con label = nombre del agente (slug de la task; sin task, pi); una workspace nueva solo si pides topology workspace; también pane (split a la derecha del tuyo). " +
-			"Devuelve sus ids (name, paneId, tabId, workspaceId, cwd) y `blocked`: true cuando herdr rechazó el encargo con agent_blocked — nada se envió y el agente se queda, esperando a un humano en su panel. Si un paso falla, se deshace lo creado y el error nombra el paso y el motivo de herdr. " +
-			"Cómo arranca el pi hijo se controla con skills, extensions, contextFiles, appendSystemPrompt y tier/model/thinking (con kind ≠ pi son error; tiers builtin solamente) y con worktree/setupCommand. " +
-			BUILDER_RECIPE + " — `herdr_launch` es la excepción, para un rol sin preset: una tab de la workspace de esta sesión, y un worktree solo cuando la llamada dice `worktree: true`. " +
-			"Con worktree: lo crea, corre el setup (setupCommand, lockfile o \"none\") ANTES de arrancar y su cwd es el worktree; la topology se ignora. " +
-			"Lo lanzado queda registrado por esta sesión (en su memoria y en ~/.cache/herdr-tools/launches/<tu panel>.json: sobrevive un /reload): herdr_close lo cierra por nombre sin force y herdr_status lo marca (lanzado por esta sesión). " +
-			"Con encargo, el watcher de la extensión te avisa en cuanto asienta (SETTLED <estado> <nombre> <panel> + sus últimas líneas), y también con BLOCKED, GONE o TIMEOUT — no hace falta que esperes con un job; `timeout` pone reloj, `close` cierra al asentar limpio.",
-		promptSnippet: "lanzar un agente en herdr sin esperar (en un tab de esta workspace, sin encargo si quieres)",
+			"Launches an agent in herdr in ONE call and returns at once: it waits for nothing, closes nothing later (except with `close: true`), persists nothing in the session. " +
+			"Without a task (neither task nor taskRef) the agent starts idle. Default: a new tab in this session's workspace (D28), with label = agent name (a slug of the task; without a task, pi); a new workspace only if you ask for topology workspace; also pane (split to the right of yours). " +
+			"Returns its ids (name, paneId, tabId, workspaceId, cwd) and `blocked`: true when herdr refused the task with agent_blocked — nothing was sent and the agent stays, waiting for a human in its pane. If a step fails, what was created is undone and the error names the step and herdr's reason. " +
+			"How the child pi starts is controlled with skills, extensions, contextFiles, appendSystemPrompt and tier/model/thinking (with kind ≠ pi they are errors; builtin tiers only) and with worktree/setupCommand. " +
+			BUILDER_RECIPE + " — `herdr_launch` is the exception, for a role without a preset: a tab of this session's workspace, and a worktree only when the call says `worktree: true`. " +
+			"With worktree: it is created, the setup runs (setupCommand, lockfile or \"none\") BEFORE the start and its cwd is the worktree; the topology is ignored. " +
+			"What was launched is registered by this session (in its memory and in ~/.cache/herdr-tools/launches/<your pane>.json: it survives a /reload): herdr_close closes it by name without force and herdr_status marks it (lanzado por esta sesión). " +
+			"With a task, the extension's watcher tells you as soon as it settles (SETTLED <state> <name> <pane> + its last lines), and also with BLOCKED, GONE or TIMEOUT — no need to wait with a job; `timeout` sets a clock, `close` closes on a clean settle.",
+		promptSnippet: "launch an agent in herdr without waiting (in a tab of this workspace, without a task if you want)",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: LaunchParams,
 		async execute(_id, params) {
@@ -570,11 +570,11 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		name: "herdr_agent",
 		label: "Herdr Agent",
 		description:
-			"Lanza un agente con un preset (D26) y vuelve enseguida, como herdr_launch: `preset` obligatorio — master, orchestrator, worker, reviewer o scratch, o uno del fichero del usuario ~/.pi/agent/herdr-tools/presets.json (leído en cada llamada: sin reload; uno desconocido es error con los disponibles y no se lanza nada). " +
-			"El preset fija extensions y skills (listas cerradas; scratch hereda el perfil completo), contextFiles, model/thinking y un system prompt corto, y los defaults de worktree, label y timeout, y topology si lo trae; lo que pases explícito (worktree, timeout) gana; `skills` se añade a las del preset, no las sustituye. " +
-			BUILDER_RECIPE + " (el preset worker lo trae activado). " +
-			"Sin encargo (ni task ni taskRef) el agente arranca idle. cwd y name como en herdr_launch; el resultado es el de herdr_launch (ids, blocked, rollback) y lo lanzado queda en memoria de esta sesión: herdr_close lo cierra por nombre sin force.",
-		promptSnippet: "lanzar un agente con un preset (master, orchestrator, worker, reviewer, scratch) sin esperar",
+			"Launches an agent with a preset (D26) and returns at once, like herdr_launch: `preset` required — master, orchestrator, worker, reviewer or scratch, or one from the user's file ~/.pi/agent/herdr-tools/presets.json (read on every call: no reload; an unknown one is an error with the available ones and nothing is launched). " +
+			"The preset fixes extensions and skills (closed lists; scratch inherits the whole profile), contextFiles, model/thinking and a short system prompt, and the defaults of worktree, label and timeout, and the topology if it carries one; what you pass explicitly (worktree, timeout) wins; `skills` is added to the preset's, it does not replace them. " +
+			BUILDER_RECIPE + " (the worker preset carries it on). " +
+			"Without a task (neither task nor taskRef) the agent starts idle. cwd and name as in herdr_launch; the result is herdr_launch's (ids, blocked, rollback) and what was launched stays in this session's memory: herdr_close closes it by name without force.",
+		promptSnippet: "launch an agent with a preset (master, orchestrator, worker, reviewer, scratch) without waiting",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: AgentParams,
 		async execute(_id, params) {
@@ -588,14 +588,14 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		name: "herdr_run",
 		label: "Herdr Run",
 		description:
-			"Ejecuta un comando en un panel de herdr (uno dado con `pane`, que debe existir y no se cierra; u otro nuevo, un split a la derecha del panel de esta sesión, que se cierra solo al terminar salvo `keep:true`). " +
-			"Sin `waitOutput`: lo teclea con enter y vuelve enseguida (fire-and-forget; el pane propio queda abierto, ciérralo con herdr_close). " +
-			"Con `waitOutput` (exactamente uno de `match` = substring o `regex`): espera hasta `timeoutMs` (default 600000) a que una línea de su salida coincida y devuelve la línea y las últimas `lines` limpias (default 40). " +
-			"La espera casa contra las líneas limpias del panel (la misma limpieza que herdr_read: una regex anclada `^…$` casa con lo que el agente imprimió); si el panel tiene agente y, tras trabajar desde el comando, queda idle|done|blocked sin coincidir nada, la espera acaba ahí (no coincidió; el agente quedó <estado>). " +
-			"Si se agota el tiempo NO es un error: la respuesta dice TIMEOUT, cuánto esperó y la salida hasta ese momento (el comando puede seguir corriendo); para una espera más larga, `monitor` sobre un agente lanzado, no una espera síncrona. " +
-			"Ojo (verificado en real): la línea del comando tecleado (`❯ echo FIN`) también es salida reciente — un `match` que aparezca en el propio comando coincide al instante; usa una regex anclada (`^FIN$`) o un texto que no esté en el comando. " +
-			"Valida todo antes de teclear nada (comando vacío, match+regex a la vez, regex inválida, pane inexistente con los paneles disponibles).",
-		promptSnippet: "ejecutar un comando en un panel de herdr y (opcionalmente) esperar una línea de su salida",
+			"Runs a command in a herdr pane (a given one with `pane`, which must exist and is not closed; or a new one, a split to the right of this session's pane, which closes by itself when done except with `keep:true`). " +
+			"Without `waitOutput`: types it with enter and returns at once (fire-and-forget; the own pane stays open, close it with herdr_close). " +
+			"With `waitOutput` (exactly one of `match` = substring or `regex`): waits up to `timeoutMs` (default 600000) for one of its output lines to match and returns the line and the last `lines` clean lines (default 40). " +
+			"The wait matches against the pane's clean lines (the same cleaning as herdr_read: an anchored regex `^…$` matches what the agent printed); if the pane has an agent and, after working since the command, it is idle|done|blocked with nothing matched, the wait ends there (no coincidió; el agente quedó <estado>). " +
+			"If the time runs out it is NOT an error: the reply says TIMEOUT, how long it waited and the output until then (the command may still be running); for a longer wait, `monitor` over a launched agent, not a synchronous wait. " +
+			"Watch out (verified live): the typed command's line (`❯ echo FIN`) is recent output too — a `match` that appears in the command itself matches at once; use an anchored regex (`^FIN$`) or a text that is not in the command. " +
+			"Everything is validated before anything is typed (empty command, match+regex at once, invalid regex, nonexistent pane with the available panes).",
+		promptSnippet: "run a command in a herdr pane and (optionally) wait for one of its output lines",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: RunParams,
 		async execute(_id, params) {
@@ -611,10 +611,10 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		name: "herdr_keys",
 		label: "Herdr Keys",
 		description:
-			"Envía pulsaciones de tecla a un panel (por pane_id w1:p2) o a un agente (por nombre): `keys` en la sintaxis de herdr — nombres (enter, esc, up, down, tab, backspace, space, f1…), un carácter (h, 7, +) o mod+…+base (ctrl+c, shift+tab, alt+x, C-c). " +
-			"SIN guiones: `ctrl-c` no vale, es `ctrl+c`; home/end/insert/delete/pageup no existen. Para texto o comandos usa herdr_run. " +
-			"Una tecla inválida o un objetivo inexistente es error con la lista de teclas o paneles válidos; tu propio panel es error.",
-		promptSnippet: "enviar teclas (enter, esc, ctrl+c, flechas…) a un panel o agente de herdr",
+			"Sends key presses to a pane (by pane_id w1:p2) or an agent (by name): `keys` in herdr's syntax — names (enter, esc, up, down, tab, backspace, space, f1…), a character (h, 7, +) or mod+…+base (ctrl+c, shift+tab, alt+x, C-c). " +
+			"NO hyphens: `ctrl-c` is not valid, it is `ctrl+c`; home/end/insert/delete/pageup do not exist. For text or commands use herdr_run. " +
+			"An invalid key or a nonexistent target is an error with the list of keys or valid panes; your own pane is an error.",
+		promptSnippet: "send keys (enter, esc, ctrl+c, arrows…) to a herdr pane or agent",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: KeysParams,
 		async execute(_id, params) {
@@ -627,12 +627,12 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		name: "herdr_send",
 		label: "Herdr Send",
 		description:
-			"Deja un mensaje a otro agente de herdr, SIN esperar respuesta: el texto se teclea en su panel con la trama `[Mensaje de <tú> <tu pane>]` delante. " +
-			"`to` = nombre de agente o pane_id (w1:p2), tal como salen en herdr_status; si no existe, el error lista los agentes. " +
-			"El estado del receptor se verifica antes de teclear: idle|done → turno nuevo; working → steering (lo procesa al terminar la tool call en curso, dentro de ese mismo turno — verificado en vivo: sustituye la consigna que ese turno aún tenía pendiente). " +
-			"blocked o arrancando → error (D27: no hay cola — el remitente decide si reintentar o avisar a un humano); el error dice el estado del receptor. " +
-			"No es RPC: el otro decide qué hace con el mensaje.",
-		promptSnippet: "dejar un mensaje a otro agente de herdr sin esperar respuesta",
+			"Leaves a message to another herdr agent, WITHOUT waiting for an answer: the text is typed into its pane with the frame `[Mensaje de <tú> <tu pane>]` in front. " +
+			"`to` = agent name or pane_id (w1:p2), as herdr_status prints them; if it does not exist, the error lists the agents. " +
+			"The receiver's state is verified before typing: idle|done → a new turn; working → steering (it processes it when the tool call in course ends, within that same turn — verified live: it replaces the instruction that turn was still holding). " +
+			"blocked or starting → error (D27: no queue — the sender decides whether to retry or tell a human); the error says the receiver's state. " +
+			"It is not RPC: the other one decides what to do with the message.",
+		promptSnippet: "leave a message to another herdr agent without waiting for an answer",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: SendParams,
 		async execute(_id, params) {
@@ -645,13 +645,13 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		name: "herdr_ask",
 		label: "Herdr Ask",
 		description:
-			"Pregunta a otro agente de herdr y devuelve su respuesta: la pregunta se teclea en su panel con la trama `[Pregunta de <tú> <tu pane> — responde brevemente ahora; tu respuesta se entrega a <tú>]` delante. " +
-			"`to` = nombre de agente o pane_id (w1:p2), tal como salen en herdr_status; si no existe, el error lista los agentes. " +
-			"NO es RPC: la respuesta es el último turno del otro, aproximado por sus últimas `lines` líneas limpias tras el eco de la pregunta (puede incluir su razonamiento); si el eco no aparece en la lectura o no hay nada tras él, la salida lo avisa con ⚠ (puede ser el turno anterior, o una respuesta aún sin pintar). " +
-			"Receptor idle|done → prompt con espera server-side; working → la pregunta entra como steering y se responde en su próximo asentamiento (verificado: sustituye la consigna pendiente de ese turno). " +
-			"Resultados: la respuesta; `blocked` (se bloqueó esperando a un humano: sus últimas líneas); `timeout` (`timeoutMs`, corta cualquier interbloqueo: estado actual y últimas líneas; la pregunta sigue en su turno). " +
-			"Si YA está blocked → error inmediato, sin cola. Dos preguntas al mismo receptor se aceptan ambas (la segunda entra como steering detrás de la primera).",
-		promptSnippet: "preguntar a otro agente de herdr y recibir su respuesta",
+			"Asks another herdr agent and returns its answer: the question is typed into its pane with the frame `[Pregunta de <tú> <tu pane> — responde brevemente ahora; tu respuesta se entrega a <tú>]` in front. " +
+			"`to` = agent name or pane_id (w1:p2), as herdr_status prints them; if it does not exist, the error lists the agents. " +
+			"It is NOT RPC: the answer is the other one's last turn, approximated by its last `lines` clean lines after the echo of the question (it may include its reasoning); if the echo does not appear in the read or there is nothing after it, the output says so with ⚠ (it may be the previous turn, or an answer not yet painted). " +
+			"Receiver idle|done → prompt with a server-side wait; working → the question enters as steering and is answered at its next settle (verified: it replaces the instruction pending in that turn). " +
+			"Outcomes: the answer; `blocked` (it got blocked waiting for a human: its last lines); `timeout` (`timeoutMs` cuts any deadlock: current state and last lines; the question stays in its turn). " +
+			"If it is ALREADY blocked → immediate error, no queue. Two questions to the same receiver are both accepted (the second enters as steering behind the first).",
+		promptSnippet: "ask another herdr agent and get its answer",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: AskParams,
 		async execute(_id, params) {

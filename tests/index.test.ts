@@ -308,7 +308,7 @@ describe("extension glue: NUT-150, one pane of an opened workspace", () => {
 		expect(existsSync(launchFile(cacheRoot))).toBe(false);
 		expect(fake!.snapshot().workspaces.map((w) => w.workspace_id)).not.toContain(workspaceId);
 		// The rule is said once, where the model reads it.
-		expect(first.tools.get("herdr_close")!.description).toMatch(/se cierra solo por su pane_id, sin force/);
+		expect(first.tools.get("herdr_close")!.description).toMatch(/closes alone by its pane_id, without force/);
 	});
 
 	it("NUT-150: after a /reload an opened workspace is closable by its id without force, and a pane herdr no longer has is dropped at load", async () => {
@@ -353,20 +353,20 @@ describe("extension glue", () => {
 		const launch = f.tools.get("herdr_launch")!;
 		expect(launch.parameters.$id).toBe("HerdrLaunchParams");
 		expect(launch.parameters.required).toBeUndefined();
-		expect(launch.description).toMatch(/no persiste nada/);
+		expect(launch.description).toMatch(/persists nothing/);
 		const properties = launch.parameters.properties as Record<string, { description?: string; anyOf?: { const?: string; type?: string; items?: unknown; minItems?: number }[] }>;
 		expect(properties.tier?.anyOf?.map((v) => v.const)).toEqual(["frontier", "standard", "fast"]);
 		expect(properties.thinking?.anyOf?.map((v) => v.const)).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 		expect(properties.skills).toMatchObject({ anyOf: [{ type: "boolean" }, { type: "array" }] });
-		expect(properties.extensions?.description).toMatch(/integración de estado de herdr y esta misma extensión/);
+		expect(properties.extensions?.description).toMatch(/herdr's state integration and this very extension/);
 		// D1 (NUT-63): an explicit list owns the list — the consequence is said in the description, for the model that passes one.
-		expect(properties.extensions?.description).toMatch(/nada se inyecta detrás/);
-		expect(properties.extensions?.description).toMatch(/sin el trailer de buzones.*el watcher sigue avisando su asentamiento; ciérralo con herdr_close por su nombre/);
-		expect(properties.extensions?.description).not.toMatch(/force:true por su id|no reporta su estado/);
+		expect(properties.extensions?.description).toMatch(/nothing is injected behind/);
+		expect(properties.extensions?.description).toMatch(/without the mailbox trailer.*the watcher still reports its settling; close it with herdr_close by its name/);
+		expect(properties.extensions?.description).not.toMatch(/force:true by its id|does not report its state/);
 		// #65: no config file and no `/herdr` command left in the model-facing text.
 		expect(JSON.stringify(launch.parameters)).not.toMatch(/herdr-tools\.json|`\/herdr`/);
 		// NUT-183: the setup line refuses a background `&` — said by meaning (the `&`, a background command, no certification), never by wording. herdr_agent has no setupCommand parameter: its setup is the lockfile's.
-		expect(properties.setupCommand?.description).toMatch(/`&`[^.]*segundo plano[^.]*certifica/);
+		expect(properties.setupCommand?.description).toMatch(/`&`[^.]*background[^.]*certif/);
 		// herdr_agent (#93): the preset is the one required field; what it may pass on top is little.
 		const agentTool = f.tools.get("herdr_agent")!;
 		expect(agentTool.parameters.$id).toBe("HerdrAgentParams");
@@ -378,17 +378,17 @@ describe("extension glue", () => {
 		// It is herdr_launch's list arm exactly — the arm found by its shape, never by position, so its disappearance throws instead of comparing the wrong one.
 		const listArm = properties.skills?.anyOf?.find((arm) => arm.type === "array")!;
 		expect(agentProps.skills).toMatchObject({ type: "array", items: listArm.items, minItems: listArm.minItems });
-		expect(agentProps.skills?.description).toMatch(/se añaden a las skills del preset/i);
-		expect(agentProps.skills?.description).toMatch(/resuelven al lanzar/);
-		expect(agentTool.description).toMatch(/worktree, timeout\) gana; `skills` se añade a las del preset/);
+		expect(agentProps.skills?.description).toMatch(/added to the preset's skills/i);
+		expect(agentProps.skills?.description).toMatch(/resolved at launch/);
+		expect(agentTool.description).toMatch(/worktree, timeout\) wins; `skills` is added to the preset's/);
 		expect(agentTool.description).toMatch(/presets\.json/);
-		expect(agentTool.description).toMatch(/sin reload/);
+		expect(agentTool.description).toMatch(/no reload/);
 		expect(agentTool.description).toMatch(/idle/);
 		// NUT-148, NUT-179: the builder recipe is the rule, said once (BUILDER_RECIPE) wherever the model reads about the worktree — herdr_launch's parameter and description, herdr_agent's parameter and description. Its clauses are pinned here by meaning, never its wording copied.
 		const claims: [string, RegExp][] = [
-			["with the worker preset, from the main checkout", /preset `worker`[\s\S]*checkout principal/],
-			["its own worktree, nested workspace", /worktree propio[\s\S]*anidada/],
-			["never by hand", /nunca (\S+ )+worktrees a mano/],
+			["with the worker preset, from the main checkout", /`worker` preset[\s\S]*main checkout/],
+			["its own worktree, nested workspace", /own worktree[\s\S]*nested/],
+			["never by hand", /worktrees are never created by hand/],
 		];
 		for (const [claim, re] of claims) expect(BUILDER_RECIPE, claim).toMatch(re);
 		const said: [string, string | undefined][] = [
@@ -399,11 +399,11 @@ describe("extension glue", () => {
 		];
 		for (const [where, text] of said) expect(text, where).toContain(BUILDER_RECIPE);
 		// NUT-179: a raw launch creates no worktree unless asked — said where the model reads the flag, never as on by default.
-		expect(properties.worktree?.description).toMatch(/`false` por defecto — una tab de la workspace de esta sesión/);
-		expect(properties.worktree?.description).toMatch(/solo cuando la llamada dice `worktree: true`|`true` da al agente un worktree propio/);
-		expect(launch.description).toMatch(/la excepción, para un rol sin preset/);
-		expect(launch.description).toMatch(/solo cuando la llamada dice `worktree: true`/);
-		for (const [where, text] of said.filter(([where]) => where.startsWith("herdr_launch"))) expect(text, where).not.toMatch(/worktree[^.]*\(por defecto|por defecto cuando cwd|por defecto si cwd/);
+		expect(properties.worktree?.description).toMatch(/`false` by default — a tab of this session's workspace/);
+		expect(properties.worktree?.description).toMatch(/only when the call says `worktree: true`|`true` gives the agent its own worktree/);
+		expect(launch.description).toMatch(/the exception, for a role without a preset/);
+		expect(launch.description).toMatch(/only when the call says `worktree: true`/);
+		for (const [where, text] of said.filter(([where]) => where.startsWith("herdr_launch"))) expect(text, where).not.toMatch(/worktree[^.]*\(by default|by default when cwd|by default if cwd/);
 		expect(JSON.stringify([...f.tools.values()].map((t) => t.description))).not.toMatch(/herdr-tools\.json|`\/herdr`|herdr_dispatch|herdr_unwatch/);
 		// No model-facing text cites a ticket: the numbers mean nothing to the model (descriptions and every parameter's).
 		const modelFacing = [...f.tools.values()].flatMap((t) => [t.description, ...Object.values((t.parameters.properties ?? {}) as Record<string, { description?: string }>).map((p) => p.description ?? "")]);
@@ -412,16 +412,16 @@ describe("extension glue", () => {
 		const close = f.tools.get("herdr_close")!;
 		expect(close.parameters.$id).toBe("HerdrCloseParams");
 		expect(close.parameters.required).toEqual(["targets"]);
-		expect(close.description).toMatch(/lanzados con herdr_agent o herdr_launch/);
+		expect(close.description).toMatch(/launched with herdr_agent or herdr_launch/);
 		// The D7 rule is told to the model where it reads it: a dirty or unmerged worktree stays open, the record stays live.
-		expect(close.description).toMatch(/worktree solo si el checkout está limpio y la rama está en su base; si no, queda abierto con el motivo y el registro sigue vivo/);
+		expect(close.description).toMatch(/worktree only if the checkout is clean and the branch is at its base; otherwise it stays open with the reason and the record stays live/);
 		expect((close.parameters.properties!.targets as { description: string }).description).toMatch(/NO cerrado — worktree conservado/);
 		expect(close.description).toMatch(/force:true/);
 		expect(Object.keys(close.parameters.properties).sort()).toEqual(["force", "targets"]);
 		const open = f.tools.get("herdr_open")!;
 		expect(open.parameters.$id).toBe("HerdrOpenParams");
 		expect(open.parameters.required).toBeUndefined();
-		expect(open.description).toMatch(/sin robar el foco/);
+		expect(open.description).toMatch(/without stealing the focus/);
 		const layout = f.tools.get("herdr_layout")!;
 		expect(layout.parameters.$id).toBe("HerdrLayoutParams");
 		expect(layout.parameters.required).toEqual(["action"]);
@@ -434,16 +434,16 @@ describe("extension glue", () => {
 			"rename",
 			"focus",
 		]);
-		expect(layout.description).toMatch(/tal como los imprime herdr_status/);
-		expect(layout.description).toMatch(/Nunca cierra, reinicia ni interrumpe nada/);
+		expect(layout.description).toMatch(/as herdr_status prints them/);
+		expect(layout.description).toMatch(/Never closes, restarts or interrupts anything/);
 		const run = f.tools.get("herdr_run")!;
 		expect(run.parameters.$id).toBe("HerdrRunParams");
 		expect(run.parameters.required).toEqual(["command"]);
 		expect(run.description).toMatch(/TIMEOUT/);
 		// NUT-57: the wait matches the clean lines (herdr_read's cleaning), ends at the agent's settle, and points a longer wait at `monitor`.
-		expect(run.description).toMatch(/misma limpieza que herdr_read/);
-		expect(run.description).toMatch(/tras trabajar desde el comando, queda idle\|done\|blocked sin coincidir nada, la espera acaba ahí \(no coincidió; el agente quedó <estado>\)/);
-		expect(run.description).toMatch(/`monitor` sobre un agente lanzado/);
+		expect(run.description).toMatch(/the same cleaning as herdr_read/);
+		expect(run.description).toMatch(/after working since the command, it is idle\|done\|blocked with nothing matched, the wait ends there \(no coincidió; el agente quedó <estado>\)/);
+		expect(run.description).toMatch(/`monitor` over a launched agent/);
 		const keys = f.tools.get("herdr_keys")!;
 		expect(keys.parameters.$id).toBe("HerdrKeysParams");
 		expect(keys.parameters.required).toEqual(["target", "keys"]);
@@ -453,19 +453,19 @@ describe("extension glue", () => {
 		expect(send.parameters.required).toEqual(["to", "text"]);
 		expect(Object.keys(send.parameters.properties).sort()).toEqual(["text", "to"]);
 		// The honest contract, in the description: not RPC, what a working receiver does, what a blocked one gets (D27: an error, no queue).
-		expect(send.description).toMatch(/SIN esperar respuesta/);
+		expect(send.description).toMatch(/WITHOUT waiting for an answer/);
 		expect(send.description).toMatch(/\[Mensaje de /);
-		expect(send.description).toMatch(/sustituye la consigna/);
-		expect(send.description).toMatch(/blocked o arrancando → error \(D27: no hay cola/);
-		expect(send.description).not.toMatch(/cola \(taskId|en cola|interrupt|pi-monitor/);
+		expect(send.description).toMatch(/replaces the instruction/);
+		expect(send.description).toMatch(/blocked or starting → error \(D27: no queue/);
+		expect(send.description).not.toMatch(/queue \(taskId|queued|interrupt|pi-monitor/);
 		const ask = f.tools.get("herdr_ask")!;
 		expect(ask.parameters.$id).toBe("HerdrAskParams");
 		expect(ask.parameters.required).toEqual(["to", "text"]);
 		expect(ask.parameters.properties.timeoutMs).toMatchObject({ minimum: 1, maximum: 300_000 });
-		expect(ask.description).toMatch(/NO es RPC/);
-		expect(ask.description).toMatch(/último turno/);
-		expect(ask.description).toMatch(/se aceptan ambas/);
-		expect(ask.description).toMatch(/corta cualquier interbloqueo/);
+		expect(ask.description).toMatch(/NOT RPC/);
+		expect(ask.description).toMatch(/last turn/);
+		expect(ask.description).toMatch(/both accepted/);
+		expect(ask.description).toMatch(/cuts any deadlock/);
 	});
 
 	it("herdr_run's details carry the settle (NUT-57): `settled` names the state the pane's agent ended in; `null` when a line matched", async () => {
@@ -589,7 +589,7 @@ describe("extension glue: herdr_launch through the tool", () => {
 		expect(tool.parameters.$id).toBe("HerdrLaunchParams");
 		expect(tool.parameters.required).toBeUndefined();
 		// The texts say the default: the description, and the schema's topology.
-		expect(tool.description).toMatch(/Default: tab nueva en la workspace de esta sesión/);
+		expect(tool.description).toMatch(/Default: a new tab in this session's workspace/);
 		expect(JSON.stringify(tool.parameters.properties?.topology)).toMatch(/tab \(default/);
 		const result = await tool.execute("call-1", { task: "responde solo OK", cwd: "/tmp" });
 		expect(text(result)).toMatch(/^Lanzado responde-solo en w1:p\d+ \(tab w1:t\d+ en la workspace w1 · cwd \/tmp\)/);
