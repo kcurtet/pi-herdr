@@ -50,7 +50,8 @@ export async function agent(client: HerdrClient, args: AgentArgs, env: AgentEnv)
 	if (typeof args.preset !== "string" || args.preset.trim() === "") throw HerdrToolsError.validation(what, `the preset name is required (received ${peek(args.preset)})`);
 	if (args.timeout !== undefined && parseDuration(args.timeout) === undefined) throw durationError("herdr_agent timeout", args.timeout);
 	const preset = resolvePreset(args.preset, loadPresets({ dir: env.presetsDir, userFile: userPresetsFile(env.agentDir) }), what);
-	const profile = typeof args.profile === "string" && args.profile.trim() !== "" ? args.profile.trim() : undefined;
+	// A blank name is not "no profile": it travels trimmed and the launch refuses it, as herdr_launch does — never a silent launch without one.
+	const profile = args.profile === undefined ? undefined : args.profile.trim();
 	return launch(client, launchArgs(preset, args, env.cwd, profile), env, "herdr_agent");
 }
 

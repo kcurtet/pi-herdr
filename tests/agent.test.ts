@@ -295,6 +295,13 @@ describe("herdr_agent: a role by name — the preset keeps the launch shape and 
 		expect(await error(() => r.run({ preset: "worker", profile: "boss", task: "t", cwd: "/tmp", worktree: false }))).toMatch(/^herdr_agent profile "boss" — unknown; available:\n  builder — /);
 	});
 
+	it("a blank profile → refused by the launch naming the empty name, as herdr_launch refuses it — never a silent launch without a role; nothing is created", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		expect(await error(() => r.run({ preset: "worker", profile: "  ", task: "t", cwd: "/tmp", worktree: false }))).toBe('herdr_agent profile — a role name is expected (received "")');
+		expect(fake.requests).toEqual([]);
+	});
+
 	it("launchArgs: with a profile the preset keeps the launch shape (worktree, topology, label, timeout, contextFiles) and yields skills, extensions, thinking, model and prompt; the call's `skills` travels as given", () => {
 		const worker = { ...SHIPPED().get("worker")!, model: "preset/model", timeout: "1h" };
 		const withProfile = launchArgs(worker, { task: "t", skills: ["code-review"] }, "/o", "builder");
