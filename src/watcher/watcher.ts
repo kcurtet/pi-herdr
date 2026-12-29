@@ -93,7 +93,6 @@ async function poll(ctx: PollContext, watched: Map<LaunchRecord, Watched>): Prom
 		if (!ctx.active()) return;
 		if (!followable(ctx, rec)) continue;
 		const state = watched.get(rec) ?? seed(rec);
-		if (state.gone) continue;
 		watched.set(rec, state);
 		await watchOne(ctx, state, rec);
 	}
@@ -123,8 +122,7 @@ async function watchOne(ctx: PollContext, state: Watched, rec: LaunchRecord): Pr
 			return (await ctx.client.getAgent(rec.name)).agent_status;
 		} catch (err) {
 			if (!isGone(err)) return undefined;
-			state.gone = true;
-			// NUT-169: the record says so too — written, so the next instance never polls it either and still closes it by name.
+			// NUT-169: the record says gone — written, so it is never polled again (followable says no), by this instance or the next, and still closable by name.
 			ctx.launches.markGone(rec);
 			if (ctx.active()) ctx.deliver(`GONE ${rec.name} ${rec.paneId}`);
 			return undefined;

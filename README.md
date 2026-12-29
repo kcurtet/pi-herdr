@@ -466,7 +466,7 @@ src/watcher/                 the extension's own watcher
    │  use
 src/session/                 what the session remembers
    launches.ts     this session's `herdr_launch` / `herdr_agent` records (name, ids, branch, promptedAt, deadline), written through the store on every change
-   launch-store.ts the launch file: <cacheRoot>/herdr-tools/launches/<pane>.json, atomic (NUT-169)   readopt.ts  re-adopted at load: found by name, else dropped
+   launch-store.ts the launch file: <cacheRoot>/herdr-tools/launches/<pane>.json, atomic (NUT-169)   readopt.ts  re-adopted at load: found by name stays live, else `gone` (kept for herdr_close); pending → unlocated
    owned.ts        panes opened by `herdr_open` / kept by `herdr_run` (memory only)
    src/presets.ts  the shipped and the user's presets, the schema     src/machine.ts  the saved machines
    src/duration.ts the one parser of `timeout`                         src/piargs.ts   the child's argv (flags, names → paths)

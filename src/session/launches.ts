@@ -156,8 +156,9 @@ export class LaunchRegistry {
 		return this.records.filter((r) => r.status !== "closed");
 	}
 
-	/** NUT-169: herdr no longer has the agent (the watcher's GONE, or the load finding nobody by that name) — never polled again, still closable, and written so the next instance knows both. */
+	/** NUT-169: herdr no longer has the agent (the watcher's GONE, or the load finding nobody by that name) — never polled again, still closable, and written so the next instance knows both. A record a close ended meanwhile stays closed (readopt guards the same way). */
 	markGone(rec: LaunchRecord): void {
+		if (rec.status === "closed") return;
 		rec.status = "gone";
 		this.persist();
 	}

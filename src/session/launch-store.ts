@@ -8,7 +8,8 @@
  *
  * The format: `{ "version": 1, "records": [LaunchRecord, …] }` — the records whole (name, location,
  * the prompt's stamp, the timeout, the close flag, the worktree's fields…, status), `live` unless the file
- * says `gone` (NUT-169: herdr no longer had the agent — kept, never polled, still closable). A file that is
+ * says `gone` (NUT-169: herdr no longer had the agent — kept, never polled, still closable) or `closed`
+ * (skipped: it ended). A file that is
  * missing, unreadable, of another version or half-shaped loads as what can be trusted of it, never as a
  * throw: the store is a convenience, the tools work without it.
  */
@@ -92,6 +93,8 @@ function parseFile(value: unknown): LaunchRecord[] {
 	const records: LaunchRecord[] = [];
 	for (const raw of value.records) {
 		if (!isRecord(raw) || typeof raw.name !== "string" || !isTopology(raw.topology)) continue;
+		// The store never writes a closed record, but a file that says so is believed: it ended, it is nobody's.
+		if (raw.status === "closed") continue;
 		const text = (v: unknown): string => (typeof v === "string" ? v : "");
 		const optional = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 		const number = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
@@ -105,8 +108,7 @@ function parseFile(value: unknown): LaunchRecord[] {
 			workspaceId: text(raw.workspaceId),
 			cwd: text(raw.cwd),
 			createdAt: number(raw.createdAt) ?? 0,
-			status: raw.status === "gone" ? "gone" : "live",
-			...defined({
+			status: raw.status === "gone" ? "gone" : "live",			...defined({
 				branch: optional(raw.branch),
 				repoWorkspaceId: optional(raw.repoWorkspaceId),
 				sharedWith: optional(raw.sharedWith),

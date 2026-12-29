@@ -73,6 +73,12 @@ function freshCache(): string {
 }
 const launchFile = (cacheRoot: string): string => join(cacheRoot, "herdr-tools", "launches", "w1:p1.json");
 const launchFileNames = (cacheRoot: string): string[] => JSON.parse(readFileSync(launchFile(cacheRoot), "utf8")).records.map((r: { name: string }) => r.name);
+/** NUT-169: one record as the file has it now — the re-adoption's effect is waited on here, never its request (the snapshot is answered before the file is rewritten). */
+const fileRecord = (cacheRoot: string, name: string): { name: string; status: string; note?: string } | undefined => {
+	const file = launchFile(cacheRoot);
+	if (!existsSync(file)) return undefined;
+	return (JSON.parse(readFileSync(file, "utf8")).records as { name: string; status: string; note?: string }[]).find((r) => r.name === name);
+};
 
 // v3 (#65, #94): the stateless tools — v1's nine stateless ones + herdr_layout (#57) + herdr_launch (#56) + herdr_agent (#93), in registration order. No job tool (D28).
 const TOOL_NAMES = ["herdr_status", "herdr_read", "herdr_close", "herdr_open", "herdr_layout", "herdr_launch", "herdr_agent", "herdr_run", "herdr_keys", "herdr_send", "herdr_ask"];
@@ -163,14 +169,14 @@ describe("the tool list (#65): stateless", () => {
 		await first.handlers.get("session_shutdown")!({ reason: "reload" }, undefined);
 		// The agent left herdr while nobody watched (pi exited: the pane stays, the agent is gone).
 		fake.removeAgent(paneId);
-		const snapshots = fake.requests.filter((r) => r.method === "session.snapshot").length;
 		const again = fakePi();
 		extension(again.pi, { env, ...agent });
-		await until(() => fake!.requests.filter((r) => r.method === "session.snapshot").length > snapshots);
+		// The effect, not the request: the re-adoption found nobody by that name and said so in the file.
+		await until(() => fileRecord(cacheRoot, name)?.status === "gone");
 		// Kept, gone: no timer armed, nothing told — and still ours.
 		expect([...again.handlers.keys()]).toEqual([]);
 		expect(again.sendMessage).not.toHaveBeenCalled();
-		expect(JSON.parse(readFileSync(launchFile(cacheRoot), "utf8")).records[0]).toMatchObject({ name, status: "gone" });
+		expect(fileRecord(cacheRoot, name)).toMatchObject({ name, status: "gone" });
 		const closed = await again.tools.get("herdr_close")!.execute("c1", { targets: [name] });
 		expect(text(closed)).toBe(`${name} cerrado (workspace ${workspaceId})`);
 		expect(fake.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: workspaceId }]);
@@ -195,10 +201,9 @@ describe("the tool list (#65): stateless", () => {
 			expect(launched.details).toMatchObject({ branch: name });
 			await first.handlers.get("session_shutdown")!({ reason: "reload" }, undefined);
 			fake.removeAgent(paneId);
-			const snapshots = fake.requests.filter((r) => r.method === "session.snapshot").length;
 			const again = fakePi();
 			extension(again.pi, { env, ...agent });
-			await until(() => fake!.requests.filter((r) => r.method === "session.snapshot").length > snapshots);
+			await until(() => fileRecord(cacheRoot, name)?.status === "gone");
 			expect([...again.handlers.keys()]).toEqual([]);
 			const closed = await again.tools.get("herdr_close")!.execute("c1", { targets: [name] });
 			expect(text(closed)).toMatch(new RegExp(`^worktree ${name} eliminado \\(rama ${name} [^)]*\\); ${name} cerrado \\(workspace ${workspaceId} · ${name}\\)$`));
@@ -259,10 +264,11 @@ describe("the tool list (#65): stateless", () => {
 		const doc = JSON.parse(readFileSync(file, "utf8")) as { records: Record<string, unknown>[] };
 		for (const key of ["targetId", "paneId", "tabId", "workspaceId", "prompted", "promptedAt", "note"]) delete doc.records[0]![key];
 		writeFileSync(file, JSON.stringify(doc));
-		const snapshots = fake.requests.filter((r) => r.method === "session.snapshot").length;
 		const again = fakePi();
 		extension(again.pi, { env, ...agent });
-		await until(() => fake!.requests.filter((r) => r.method === "session.snapshot").length > snapshots);
+		// The effect, not the request: the re-adoption marked it unlocated, in the file.
+		await until(() => fileRecord(cacheRoot, name)?.note !== undefined);
+		expect(fileRecord(cacheRoot, name)?.note).toBe("the instance died before its creation answered");
 		expect([...again.handlers.keys()]).toEqual([]);
 		// Nothing by id, everything by the label: the workspace carries the agent's name.
 		const closed = await again.tools.get("herdr_close")!.execute("c1", { targets: [name] });

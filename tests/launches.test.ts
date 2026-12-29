@@ -1,7 +1,8 @@
 /**
  * NUT-169: the launch registry and the watcher survive a `/reload`. The live records of one session are written
  * to a file under the cache root (a dependency here: a temp dir, never the real `~`), re-adopted at load — the
- * agent found by name, else dropped — and the watcher is re-armed on the remainder of the original clock.
+ * agent found by name stays live, else the record is `gone` (kept for herdr_close); pending → unlocated — and the
+ * watcher is re-armed on the remainder of the original clock.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -124,7 +125,8 @@ describe("the launch store (NUT-169): the file", () => {
 			JSON.stringify({
 				version: 1,
 				records: [
-					{ name: "kept", topology: "workspace", targetId: "w9", paneId: "w9:p1", tabId: "w9:t1", workspaceId: "w9", cwd: "/tmp", createdAt: 5, status: "closed", prompted: true, promptedAt: 50, timeoutMs: 5, close: true, branch: "kept" },
+					{ name: "kept", topology: "workspace", targetId: "w9", paneId: "w9:p1", tabId: "w9:t1", workspaceId: "w9", cwd: "/tmp", createdAt: 5, status: "live", prompted: true, promptedAt: 50, timeoutMs: 5, close: true, branch: "kept" },
+					{ name: "ended", topology: "tab", cwd: "/tmp", status: "closed" },
 					{ name: 7, topology: "workspace" },
 					{ name: "no-topology" },
 					{ name: "lost", topology: "tab", cwd: "/tmp", status: "gone" },
@@ -163,6 +165,21 @@ describe("the launch store (NUT-169): the file", () => {
 		expect(existsSync(file())).toBe(true);
 		// The registry itself goes on in memory.
 		expect(launches.live().map((r) => r.name)).toEqual(["late"]);
+	});
+
+	it("markGone never reopens a closed record: a close racing a poll's agent.get leaves it closed, and the file as the close wrote it", () => {
+		const launches = new LaunchRegistry(store());
+		const rec = launch(launches, { name: "worker", promptedAt: 100 });
+		launches.markClosed(rec);
+		expect(existsSync(file())).toBe(false);
+		launches.markGone(rec);
+		expect(launches.find("worker")).toBeUndefined();
+		expect(launches.live()).toEqual([]);
+		expect(existsSync(file())).toBe(false);
+		// A live one still takes the mark.
+		const other = launch(launches, { name: "other", promptedAt: 100 });
+		launches.markGone(other);
+		expect(written().records.map((r) => [r.name, r.status])).toEqual([["other", "gone"]]);
 	});
 });
 
