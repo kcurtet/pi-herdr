@@ -131,7 +131,14 @@ describe("the schema: one for the shipped files and the user's", () => {
 	});
 
 	it("an unknown key is refused with the path inside the file and the valid keys", () => {
-		expect(why(() => parsePreset({ extensions: [], readOnly: true }, "presets/x.json"))).toBe("presets/x.json: readOnly — unknown key (valid: description, extensions, skills, contextFiles, model, thinking, appendSystemPrompt, worktree, topology, label, timeout)");
+		expect(why(() => parsePreset({ extensions: [], readOnly: true }, "presets/x.json"))).toBe("presets/x.json: readOnly — unknown key (valid: description, extensions, skills, contextFiles, model, thinking, appendSystemPrompt, profile, worktree, topology, label, timeout)");
+	});
+
+	// NUT-205: a preset names its role; the name is checked where the roles are (the launch's `readProfile`, which lists the known ones) — here it is a non-empty string or nothing.
+	it("NUT-205: `profile` is the role the preset launches with — a non-empty role name, absent by default", () => {
+		expect(parsePreset({ profile: "builder" }, "f", "x")).toEqual({ description: "", profile: "builder", skills: [], contextFiles: false, worktree: false });
+		expect(why(() => parsePreset({ profile: "" }, "f", "x"))).toBe('f: x.profile — must be a non-empty string (received "")');
+		expect(why(() => parsePreset({ profile: 42 }, "f", "x"))).toBe("f: x.profile — must be a non-empty string (received 42)");
 	});
 
 	it("a wrong value names the field (and the entry, the index) and shows what came", () => {

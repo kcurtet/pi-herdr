@@ -26,6 +26,8 @@ export interface Preset {
 	model?: string;
 	thinking?: string;
 	appendSystemPrompt?: string;
+	/** NUT-205: the role the preset launches with (`profiles/<role>.md`), when it has one — the call's `profile` wins over it (`launchArgs`). With a role, what the role declares is the role file's, the preset's prompt included. Absent: the preset as it stands. */
+	profile?: string;
 	worktree: boolean;
 	/** Absent → the launch decides (D28 / NUT-178: a tab, or beside the agent whose cwd it takes) — the preset is the role, not the placement. */
 	topology?: Topology;
@@ -43,7 +45,7 @@ export interface PresetsSource {
 
 /** The value of `label` that means «the basename of cwd». */
 export const PROJECT_LABEL = "$project";
-const KEYS = ["description", "extensions", "skills", "contextFiles", "model", "thinking", "appendSystemPrompt", "worktree", "topology", "label", "timeout"];
+const KEYS = ["description", "extensions", "skills", "contextFiles", "model", "thinking", "appendSystemPrompt", "profile", "worktree", "topology", "label", "timeout"];
 
 /** The shipped presets: `presets/` next to the extension's entry file. */
 export function presetsDirFor(entryFile: string): string {
@@ -174,6 +176,7 @@ export function parsePreset(raw: unknown, what: string, where?: string): Preset 
 	const model = fields.string("model");
 	const thinking = fields.thinking();
 	const appendSystemPrompt = fields.string("appendSystemPrompt");
+	const profile = fields.string("profile");
 	const topology = fields.topology();
 	const label = fields.string("label");
 	const timeout = fields.timeout();
@@ -188,6 +191,7 @@ export function parsePreset(raw: unknown, what: string, where?: string): Preset 
 		...(model !== undefined ? { model } : {}),
 		...(thinking !== undefined ? { thinking } : {}),
 		...(appendSystemPrompt !== undefined ? { appendSystemPrompt } : {}),
+		...(profile !== undefined ? { profile } : {}),
 		...(label !== undefined ? { label } : {}),
 		...(timeout !== undefined ? { timeout } : {}),
 	};
