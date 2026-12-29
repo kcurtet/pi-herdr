@@ -43,10 +43,10 @@ export function tilde(path: string | null | undefined, home: string | undefined)
 
 /** `● name kind pane state cwd "title"` (spec §4); an unnamed agent is addressed by
  * its pane_id, so the pane is not repeated. `mark` is appended at the end (herdr_status: `(launched by this session)`). */
-export function agentLine(agent: AgentInfo, home: string | undefined, mark?: string): string {
+export function agentLine(agent: AgentInfo, home: string | undefined, mark?: string, state?: string): string {
 	const title = agent.title ? ` "${agent.title}"` : "";
 	const where = agent.name ? `${agent.name} ${agent.agent ?? "?"} ${agent.pane_id}` : `${agent.pane_id} ${agent.agent ?? "?"}`;
-	return `● ${where} ${agent.agent_status} ${tilde(agent.cwd, home)}${title}${mark ? ` ${mark}` : ""}`;
+	return `● ${where} ${state ?? agent.agent_status} ${tilde(agent.cwd, home)}${title}${mark ? ` ${mark}` : ""}`;
 }
 
 /** `○ pane (no agent) cwd`. */

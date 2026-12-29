@@ -493,7 +493,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		description:
 			"How things are going in herdr: the workspaces → tabs → panes tree with its agents. " +
 			"Per agent: `● name kind pane_id state cwd \"title\"` and its last clean lines (no TUI chrome); panes without an agent as `○`. " +
-			"States: idle | working | blocked (waiting for a human's approval/input — never resolves by itself) | done (finished and not yet seen) | unknown. " +
+			"States: idle | working | blocked (waiting for a human's approval/input — never resolves by itself) | done (finished and not yet seen) | unknown; closing = a record herdr_close is removing right now. " +
 			"Without scope = everything; with scope (workspace_id / tab_id / pane_id / name) = that branch alone with the agent's detail. " +
 			`lines = lines per agent (default ${STATUS_DEFAULT_LINES}, 0 = none). It reads at most ${STATUS_MAX_AGENT_READS} agents per call: use scope if there are more. ` +
 			"A working agent is read through its visible screen, marked with '(agent working — visible screen)'. " +
