@@ -29,7 +29,7 @@ import { closeEmptyWorkspace } from "./close.ts";
 import { formatDuration } from "./format.ts";
 import { launchTrailer, orchestratorIdentity } from "./identity.ts";
 import { assertValidName, freeName, slugify, suffixCandidates, withSuffix } from "./names.ts";
-import { runCommand } from "./run.ts";
+import { runCommand, type RunDeps } from "./run.ts";
 import { assertDirectory, effectiveTask } from "./task.ts";
 import {
 	branchExists,
@@ -109,6 +109,8 @@ export interface LaunchEnv {
 	git: Git;
 	/** How long the setup may take before everything is undone (R-59d; tests shorten it). */
 	setupTimeoutMs?: number;
+	/** The clock the setup's output wait runs on (NUT-57: it polls); tests inject one so nothing really sleeps. */
+	setupClock?: Pick<RunDeps, "now" | "sleep" | "pollMs">;
 }
 
 export interface LaunchResult {
@@ -499,7 +501,11 @@ async function runSetup(client: HerdrClient, env: LaunchEnv, ctx: { record: Laun
 	const timeoutMs = env.setupTimeoutMs ?? SETUP_TIMEOUT_MS;
 	// A throwaway registry: `runCommand` writes to it only when it splits a pane of its own (run.ts), and the
 	// setup always names the worktree's pane — so nothing is ever recorded, nothing needs closing by it.
-	const result = await runCommand(client, { command: setupCommandLine(command), pane: record.paneId, waitOutput: { regex: SETUP_SENTINEL_RE, timeoutMs, lines: SETUP_LINES } }, { env: env.env, cwd: record.cwd, owned: new OwnedRegistry() });
+	const result = await runCommand(
+		client,
+		{ command: setupCommandLine(command), pane: record.paneId, waitOutput: { regex: SETUP_SENTINEL_RE, timeoutMs, lines: SETUP_LINES } },
+		{ env: env.env, cwd: record.cwd, owned: new OwnedRegistry(), ...env.setupClock },
+	);
 	const outcome = lastSetupOutcome(result.output);
 	const output = `salida del panel:\n${setupOutputTail(result.output.join("\n"))}`;
 	const why = result.timedOut || outcome === undefined ? `no terminó en ${formatDuration(timeoutMs)} (panel ${record.paneId})` : outcome === "FAIL" ? `falló (FAIL en el panel ${record.paneId})` : undefined;

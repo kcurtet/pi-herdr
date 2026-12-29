@@ -13,7 +13,8 @@ import { LaunchRegistry } from "../src/session/launches.ts";
 import { OwnedRegistry } from "../src/session/owned.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 import { basename } from "node:path";
-import { SETUP_OUTPUT_TAIL_CHARS, type Git } from "../src/intents/worktree.ts";
+import { SETUP_LINES, SETUP_OUTPUT_TAIL_CHARS, type Git } from "../src/intents/worktree.ts";
+import { rawWindowFor } from "../src/readclean.ts";
 import { createWatcher } from "../src/watcher/watcher.ts";
 import { slugify } from "../src/intents/names.ts";
 
@@ -46,7 +47,7 @@ function tmpAgentDir(): { agentDir: string; selfExtension: string } {
 	return { agentDir: join(base, "agent"), selfExtension: join(base, "self", "index.ts") };
 }
 
-function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: Partial<Pick<LaunchEnv, "paneReadyWaitMs" | "readyWaitMs" | "promptWaitMs" | "paneReadyRetryMs" | "readyPollMs" | "promptRetryMs" | "git" | "setupTimeoutMs">> = {}): Rig {
+function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: Partial<Pick<LaunchEnv, "paneReadyWaitMs" | "readyWaitMs" | "promptWaitMs" | "paneReadyRetryMs" | "readyPollMs" | "promptRetryMs" | "git" | "setupTimeoutMs" | "setupClock">> = {}): Rig {
 	const herdrEnv = { ...IN_HERDR, ...env, HERDR_SOCKET_PATH: server.socketPath };
 	const pi = tmpAgentDir();
 	const client = createClient({ env: herdrEnv });
@@ -763,13 +764,15 @@ function worktreeRig(server: FakeHerdr, gitState: Parameters<typeof fakeGit>[0] 
 	tmpDirs.push(repo);
 	if (opts.lockfile !== false) writeFileSync(join(repo, "package-lock.json"), "{}\n");
 	const git = fakeGit({ repoRoot: repo, base: "main", ...gitState });
-	const r = rig(server, env, { git, setupTimeoutMs: 5_000 });
+	// The setup's wait polls on a clock that only `sleep` advances: the 5 s cap costs the test nothing.
+	const clock = { t: 0 };
+	const r = rig(server, env, { git, setupTimeoutMs: 5_000, setupClock: { now: () => clock.t, sleep: async (ms) => void (clock.t += ms), pollMs: 250 } });
 	return { ...r, git, repo };
 }
 
-/** The setup typed into the worktree's pane and its wait: send_text → enter → wait_for_output, in that pane. */
+/** The setup typed into the worktree's pane and the first poll of its wait (NUT-57: the clean lines are read, the server is not asked to match): send_text → enter → pane.read, in that pane. */
 function setupRequests(server: FakeHerdr, paneId: string) {
-	return server.requests.filter((q) => (q.method === "pane.send_text" || q.method === "pane.wait_for_output") && q.params.pane_id === paneId);
+	return server.requests.filter((q) => (q.method === "pane.send_text" || q.method === "pane.read") && q.params.pane_id === paneId);
 }
 
 /** The error a launch rejected with (undefined when it did not), to read its message. */
@@ -805,8 +808,8 @@ describe("herdr_launch: worktree by default (#59)", () => {
 		expect(result).not.toHaveProperty("note");
 		expect(result.text).toContain('Setup "npm ci" terminó OK antes de arrancar.');
 		expect(result.text).not.toContain("topology se ignora");
-		const order = methods(fake).filter((m) => ["worktree.create", "pane.send_text", "pane.wait_for_output", "agent.start"].includes(m));
-		expect(order).toEqual(["worktree.create", "pane.send_text", "pane.wait_for_output", "agent.start"]);
+		const order = methods(fake).filter((m) => ["worktree.create", "pane.send_text", "pane.read", "agent.start"].includes(m));
+		expect(order).toEqual(["worktree.create", "pane.send_text", "pane.read", "agent.start"]);
 		expect(fake.requests.find((q) => q.method === "worktree.create")?.params).toEqual({
 			cwd: r.repo,
 			branch: "responde-solo",
@@ -819,7 +822,7 @@ describe("herdr_launch: worktree by default (#59)", () => {
 		expect(await pane).toBe(result.paneId);
 		const setup = setupRequests(fake, result.paneId);
 		expect(setup[0]?.params).toEqual({ pane_id: result.paneId, text: "npm ci && printf '__HERDR_SETUP_%s__\\n' OK || printf '__HERDR_SETUP_%s__\\n' FAIL" });
-		expect(setup[1]?.params).toMatchObject({ pane_id: result.paneId, match: { type: "regex", value: "^__HERDR_SETUP_(OK|FAIL)__\\s*$" }, timeout_ms: 5_000 });
+		expect(setup[1]?.params).toEqual({ pane_id: result.paneId, source: "recent_unwrapped", lines: rawWindowFor(SETUP_LINES), strip_ansi: true, format: "text" });
 		expect(methods(fake)).not.toContain("workspace.create");
 		expect(r.git.calls.map((c) => c.join(" "))).toEqual(["rev-parse --show-toplevel", "rev-parse --path-format=absolute --git-common-dir", "symbolic-ref refs/remotes/origin/HEAD", "show-ref --verify --quiet refs/heads/responde-solo"]);
 		expect(r.launches.live()[0]).toMatchObject({ name: "responde-solo", topology: "workspace", targetId: result.workspaceId, cwd: path, branch: "responde-solo" });
@@ -942,9 +945,9 @@ describe("herdr_launch: worktree by default (#59)", () => {
 	it("the snapshot is refused at the undo → the repository's workspace stays, the error says why, no workspace.close (NUT-151)", async () => {
 		fake = await startFakeHerdr(REPO_WS_OPENED);
 		const r = worktreeRig(fake);
-		// The fourth snapshot is the undo's: the launch's, the one after the creation, the setup's (herdr_run), then this one.
+		// The fifth snapshot is the undo's: the launch's, the one after the creation, the setup's (herdr_run: the pane, then its first poll), then this one.
 		let snapshots = 0;
-		fake.after("session.snapshot", () => (++snapshots === 4 ? { error: { code: "internal_error", message: "boom" } } : undefined));
+		fake.after("session.snapshot", () => (++snapshots === 5 ? { error: { code: "internal_error", message: "boom" } } : undefined));
 		void scriptSetupInCreatedPane(fake, "FAIL", "__HERDR_SETUP_FAIL__");
 		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo }));
 		expect(err?.message.replace(/^herdr-tools: /, "")).toMatch(/^herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_launch setup "npm ci" — falló[\s\S]*; worktree responde-solo eliminado \(rama responde-solo eliminada\); workspace (\S+) \(la del repo\) conservada — herdr session\.snapshot: internal_error — boom, workspace \1 · responde-solo cerrado$/);

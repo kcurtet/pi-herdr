@@ -18,8 +18,9 @@
  * temporary repositories: a dirty checkout refuses the removal with
  * `dirty_worktree_requires_force`, exactly like the live server (verified).
  * `scriptSetup` models a setup command typed into a pane: once its line is sent,
- * the pane "prints" the given sentinel line and `pane.wait_for_output` finds it
- * through the normal matching (regex on the pane's recent output).
+ * the pane "prints" the given sentinel line and `pane.read` serves it with the
+ * pane's recent output (the extension matches the clean lines itself, NUT-57;
+ * `pane.wait_for_output` has no route here: nothing calls it).
  *
  * Tests NEVER talk to a real herdr.
  */
@@ -88,6 +89,8 @@ export interface FakeHerdr {
 	setResponder(responder: FakeResponder): void;
 	/** Swap the snapshot served by `session.snapshot`. */
 	setSnapshot(snapshot: SessionSnapshot): void;
+	/** The snapshot served right now (the live object: a test may change an agent's state in place). */
+	snapshot(): SessionSnapshot;
 	/** Swap the texts served by `agent.read` / `pane.read` (keyed by target / pane_id). */
 	setReads(reads: Record<string, string>): void;
 	/** The texts served right now by `agent.read` / `pane.read` (to extend them without losing the defaults). */
@@ -129,9 +132,6 @@ export interface FakeHerdr {
 	 * (the wait runs into its timeout). The output before the sentinel is `output` (default: nothing).
 	 */
 	scriptSetup(paneId: string, result: "OK" | "FAIL" | "never", output?: string): void;
-	/** Holds the `pane.wait_for_output` of that pane until `releaseSetup(paneId)`: a setup that is still running (a mutex test). */
-	holdSetup(paneId: string): void;
-	releaseSetup(paneId: string): void;
 	/** The worktree the fake created for a workspace: its checkout path, branch and repo root (on-disk mode or not). */
 	worktreeOf(workspaceId: string): { path: string; branch: string; repoRoot: string } | undefined;
 	/** NUT-151 (D2): the next `worktree.create` opens the repository's workspace (as the live server does for a repo it did not know, `repoWorkspace: true`) and then answers this error — the worktree's own is never opened. */
@@ -274,8 +274,6 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 	};
 	const requests: FakeRequest[] = [];
 	const scriptedSetups = new Map<string, { sentinel: string | undefined; output: string }>();
-	/** Panes whose output wait is parked, with what answers it when released. */
-	const heldWaits = new Map<string, () => void>();
 	const subscribers = new Set<Subscriber>();
 	const subscriberIds = new Map<Socket, string>();
 	const handlers = new Map<string, FakeHandler>(defaultHandlers());
@@ -356,7 +354,6 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			["pane.send_keys", (req) => sendKeys("pane", req)],
 			["pane.send_input", (req) => sendKeys("pane", { ...req, params: { ...req.params, keys: req.params.keys ?? [] } })],
 			["agent.send_keys", (req) => sendKeys("agent", req)],
-			["pane.wait_for_output", (req) => waitForOutput(req)],
 		];
 	}
 
@@ -776,46 +773,6 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		return bad === undefined ? ok({}) : invalidKey(bad);
 	}
 
-	function waitForOutput(req: FakeRequest): FakeReply | Promise<FakeReply> {
-		const paneId = String(req.params.pane_id);
-		if (!paneExists(paneId)) return paneNotFound(paneId);
-		if (heldWaits.has(paneId)) {
-			// Parked: matched when released (no longer held by then), against the output the pane shows THEN
-			return new Promise<FakeReply>((resolve) => heldWaits.set(paneId, () => resolve(matchOutput(req))));
-		}
-		return matchOutput(req);
-	}
-
-	/** The synchronous answer to `pane.wait_for_output`: the pane's window against the asked substring or regex. */
-	function matchOutput(req: FakeRequest): FakeReply {
-		const paneId = String(req.params.pane_id);
-		const match = req.params.match;
-		if (!isRecord(match) || typeof match.value !== "string") {
-			return { error: { code: "invalid_request", message: "invalid request: missing field `match`" } };
-		}
-		const { type, value } = match;
-		const lines = typeof req.params.lines === "number" ? req.params.lines : undefined;
-		const text = state.reads[paneId] ?? "";
-		const window = lines === undefined ? text.split("\n") : text.split("\n").slice(-lines);
-		let test: (line: string) => boolean;
-		if (type === "substring") test = (line) => line.includes(value);
-		else if (type === "regex") {
-			let re: RegExp;
-			try {
-				re = new RegExp(value);
-			} catch (err) {
-				return { error: { code: "invalid_regex", message: `regex parse error: ${err instanceof Error ? err.message : String(err)}` } };
-			}
-			test = (line) => re.test(line);
-		} else {
-			return { error: { code: "invalid_request", message: `invalid request: unknown variant \`${String(type)}\`, expected \`substring\` or \`regex\`` } };
-		}
-		const found = window.find(test);
-		// Verified live: no match before the deadline is the ERROR `timeout`, never a result without `matched_line`.
-		if (found === undefined) return { error: { code: "timeout", message: "timed out waiting for output match" } };
-		return { result: { type: "output_matched", pane_id: paneId, revision: 0, matched_line: found, read: readResult(paneId, text, req.params).read } };
-	}
-
 	// ---- subscriptions ----
 
 	/** `tab_closed` → `tab.closed`: the subscription names are dotted, the pushed kinds underscored. */
@@ -933,6 +890,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		on: (method, handler) => void handlers.set(method, handler),
 		setResponder: (r) => void (responder = r),
 		setSnapshot: (snapshot) => void (state.snapshot = snapshot),
+		snapshot: () => state.snapshot,
 		setReads: (reads) => void (state.reads = reads),
 		reads: () => state.reads,
 		after: (method, hook) => void afters.set(method, hook),
@@ -971,12 +929,6 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		},
 		scriptSetup: (paneId, result, output = "") => {
 			scriptedSetups.set(paneId, { sentinel: result === "never" ? undefined : `__HERDR_SETUP_${result}__`, output });
-		},
-		holdSetup: (paneId) => void heldWaits.set(paneId, () => {}),
-		releaseSetup: (paneId) => {
-			const release = heldWaits.get(paneId);
-			heldWaits.delete(paneId);
-			release?.();
 		},
 		worktreeOf: (workspaceId) => state.worktrees.get(workspaceId),
 		failWorktreeCreate: (code, message) => void state.createFailures.push({ code, message }),
