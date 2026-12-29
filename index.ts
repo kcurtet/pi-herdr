@@ -134,7 +134,7 @@ const AGENT_PARAMS = {
 		Type.Boolean({ description: "Solo kind pi. false (default): `--no-context-files` (el encargo lleva el contexto). true: pi descubre AGENTS.md/CLAUDE.md nativamente." }),
 	),
 	appendSystemPrompt: Type.Optional(
-		Type.String({ description: "Solo kind pi. Texto o path que pi añade al system prompt del agente (`--append-system-prompt`; si el path existe, su contenido). Un texto se escribe en un fichero bajo la cache y el hijo recibe su path (NUT-187: herdr rechaza un argumento multilínea en un panel de worktree); un path existente pasa tal cual y no se toca." }),
+		Type.String({ description: "Solo kind pi. Texto o path que pi añade al system prompt del agente (`--append-system-prompt`; si el path existe, su contenido). Un texto se escribe en un fichero bajo la cache y el hijo recibe su path (NUT-187: herdr rechaza un argumento multilínea en un panel de worktree); un path existente — absoluto, o existente desde el cwd del hijo, como pi lo juzga — pasa tal cual y no se toca." }),
 	),
 	tier: Type.Optional(
 		Type.Union([Type.Literal("frontier"), Type.Literal("standard"), Type.Literal("fast")], {

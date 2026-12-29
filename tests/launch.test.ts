@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
@@ -328,6 +328,33 @@ describe("herdr_launch: appendSystemPrompt goes through a file (NUT-187)", () =>
 		await r.close({ targets: ["p"] });
 		expect(readFileSync(mine, "utf8")).toBe("mi prompt");
 		expect(existsSync(join(r.promptsDir, `${result.paneId}.txt`))).toBe(false);
+	});
+
+	it("a relative path is judged as pi judges it — from the child's cwd: one that exists there is the user's file and travels as it came", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const dir = mkdtempSync(join(tmpdir(), "herdr-prompt-cwd-"));
+		tmpDirs.push(dir);
+		writeFileSync(join(dir, "mine.txt"), "mi prompt");
+		await r.run({ task: "x", appendSystemPrompt: "mine.txt", name: "p", cwd: dir });
+		expect((fake.requests.find((q) => q.method === "agent.start")?.params.args as string[]).slice(-2)).toEqual(["--append-system-prompt", "mine.txt"]);
+		expect(existsSync(join(r.promptsDir, `${fake.requests.find((q) => q.method === "agent.start")?.params.pane_id}.txt`))).toBe(false);
+	});
+
+	it("a write that fails undoes the launch and leaves no file: the tab closed, the record closed, no agent started", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		mkdirSync(r.promptsDir, { recursive: true });
+		chmodSync(r.promptsDir, 0o500);
+		try {
+			await expect(r.run({ task: "x", appendSystemPrompt: "a\nb", name: "p" })).rejects.toThrow(/rollback/);
+		} finally {
+			chmodSync(r.promptsDir, 0o700);
+		}
+		expect(fake.requests.map((q) => q.method)).not.toContain("agent.start");
+		expect(fake.requests.map((q) => q.method)).toContain("tab.close");
+		expect(r.launches.live()).toEqual([]);
+		expect(readdirSync(r.promptsDir)).toEqual([]);
 	});
 
 	it("a prompts dir that cannot be created fails the launch before anything is created — nothing asked of herdr, nothing left", async () => {

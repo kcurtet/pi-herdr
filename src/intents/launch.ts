@@ -19,12 +19,11 @@ import { hasWorktree } from "../client/worktree.ts";
 import { durationError, parseDuration } from "../duration.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { isTopology, TOPOLOGIES, type AgentInfo, type SessionSnapshot, type Topology } from "../herdr-types.ts";
-import { mkdirSync, existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
 import { buildPiArgs, withPromptFile } from "../piargs.ts";
 import { effectiveTiers } from "../tiers.ts";
 import { type LaunchRecord, LaunchRegistry, targetFor } from "../session/launches.ts";
-import { defaultCacheRoot, PROMPTS_DIR } from "../session/launch-store.ts";
 import { OwnedRegistry } from "../session/owned.ts";
 import { assertHerdrEnv } from "../transport/resolve.ts";
 import { PANE_READY_RETRY_MS, PANE_READY_WAIT_MS, PROMPT_RETRY_MS, PROMPT_WAIT_MS, READY_POLL_MS, promptWhenReady, startWhenPaneReady, waitInteractive } from "./agent-start.ts";
@@ -114,7 +113,7 @@ export interface LaunchEnv {
 	promptRetryMs?: number;
 	/** #59: the local git (detection, default branch, existing branches, the undo's `branch -d`). */
 	git: Git;
-	/** NUT-187: where a prompt text is written for the child (default: `<cache root>/herdr-tools/prompts`); every test passes a temporary one — the real `~` is never written. */
+	/** NUT-187: where a prompt text is written for the child — the extension derives it once (`<cacheRoot>/herdr-tools/prompts`, index.ts); absent without a cache root. Every test passes a temporary one — the real `~` is never written. */
 	promptsDir?: string;
 	/** How long the setup may take before everything is undone (R-59d; tests shorten it). */
 	setupTimeoutMs?: number;
@@ -235,7 +234,7 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan 
 			: { args: [], carriesSelf: false };
 	const piArgs = piFlags.args;
 	// NUT-187: every prompt text goes through a file — herdr refuses a multi-line `--append-system-prompt` argument in a worktree pane ("cannot be encoded safely for the target shell"), and pi reads a path as the file's content. A path that exists is the user's own file: it travels as it came and is never touched.
-	const promptText = kind === DEFAULT_KIND && args.appendSystemPrompt !== undefined && !existsSync(args.appendSystemPrompt) ? args.appendSystemPrompt : undefined;
+	const promptText = kind === DEFAULT_KIND && args.appendSystemPrompt !== undefined && !promptIsFile(args.appendSystemPrompt, cwd) ? args.appendSystemPrompt : undefined;
 	// R1: with `extensions: true` nothing is injected, but the child inherits this package from the user's settings: it has the tools all the same.
 	// D1 (NUT-63): with an explicit list the list is the whole truth — nothing of ours is appended behind it; the child carries this extension
 	// only when the list names this very file, and only then does the task get the mailbox trailer (otherwise the child has no trailer to answer through).
@@ -247,12 +246,9 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan 
 	return { task, name, cwd, topology, topologyGiven, kind, piArgs, carriesSelf, worktree: args.worktree, setupCommand: args.setupCommand, timeoutMs, timeout: args.timeout, close: args.close === true, label, promptText };
 }
 
-/** NUT-187: the prompts dir — the one given (tests), else `<cache root>/herdr-tools/prompts`; without a cache root there is nowhere to write the file, and the launch says so. */
-function promptsDirFor(env: LaunchEnv, tool: string): string {
-	const root = defaultCacheRoot(env.env);
-	const dir = env.promptsDir ?? (root === undefined ? undefined : join(root, PROMPTS_DIR));
-	if (dir === undefined) throw HerdrToolsError.validation(`${tool} appendSystemPrompt`, "sin cache root (XDG_CACHE_HOME, si no HOME/.cache) — no hay dónde escribir el fichero del prompt");
-	return dir;
+/** NUT-187: pi's own rule for `--append-system-prompt` (its resource loader) — a path that exists is read as a file, judged from the CHILD's cwd: absolute, or relative to it. Anything else is text. */
+function promptIsFile(value: string, cwd: string): boolean {
+	return existsSync(isAbsolute(value) ? value : resolve(cwd, value));
 }
 
 /** NUT-187: the dir before anything is created — one that cannot be created fails the launch here, with nothing to undo. */
@@ -482,8 +478,10 @@ export interface LaunchCommand {
 
 async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }: LaunchCommand): Promise<PreparedLaunch> {
 	const plan = planLaunch(args, env, tool);
-	// NUT-187: a prompt text needs its dir — created before anything else, so a cache that cannot hold it fails the launch with nothing to undo.
-	const promptsDir = plan.promptText === undefined ? undefined : promptsDirFor(env, tool);
+	// NUT-187: a prompt text needs its dir — the extension's, derived once in index.ts (`<cacheRoot>/herdr-tools/prompts`); without a cache root there is none, and the launch says so.
+	// Created before anything else, so a cache that cannot hold it fails the launch with nothing to undo.
+	const promptsDir = plan.promptText === undefined ? undefined : env.promptsDir;
+	if (plan.promptText !== undefined && promptsDir === undefined) throw HerdrToolsError.validation(`${tool} appendSystemPrompt`, "sin cache root (XDG_CACHE_HOME, si no HOME/.cache) — no hay dónde escribir el fichero del prompt");
 	if (promptsDir !== undefined) ensurePromptsDir(promptsDir, tool);
 	// The repo is detected first (R-59b): a `worktree:true` outside one never reaches herdr.
 	const place = await resolveWorktree(plan, env, tool);
@@ -542,6 +540,8 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 		try {
 			writeFileSync(file, plan.promptText);
 		} catch (cause) {
+			// A write that fails mid-way (ENOSPC, EIO) leaves a partial file that no record knows: it goes before the undo.
+			rmSync(file, { force: true });
 			return rollbackLaunch({ client, env, record, failure: { kind: "setup", cause }, repoRoot: wt?.repo.root, tool });
 		}
 		env.launches.markPromptFile(record, file);
