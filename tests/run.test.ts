@@ -74,9 +74,9 @@ function detectedAgent(paneId: string, status: AgentStatus): AgentInfo {
 	return { ...record, pane_id: paneId, workspace_id: paneId.split(":")[0], agent_status: status };
 }
 
-/** The pane of a snapshot with that agent in it (what herdr reports once it detects one there). */
-function withAgent(snapshot: SessionSnapshot, paneId: string, status: AgentStatus): SessionSnapshot {
-	const agent = detectedAgent(paneId, status);
+/** The pane of a snapshot with that agent in it (what herdr reports once it detects one there), with the change counter herdr gives it. */
+function withAgent(snapshot: SessionSnapshot, paneId: string, status: AgentStatus, seq = 7): SessionSnapshot {
+	const agent = { ...detectedAgent(paneId, status), state_change_seq: seq };
 	const agents = snapshot.agents.filter((a) => a.pane_id !== paneId);
 	return { ...snapshot, panes: snapshot.panes.map((p) => (p.pane_id === paneId ? { ...p, agent: "pi", agent_status: status } : p)), agents: [...agents, agent] };
 }
@@ -124,7 +124,8 @@ describe("herdr_run", () => {
 		// One poll: the read herdr_read makes (recent_unwrapped, a window wide enough for the clean lines), then the match on the cleaned line.
 		expect(calls(fake, "pane.read")).toEqual([{ pane_id: "w1:p3", source: "recent_unwrapped", lines: rawWindowFor(40), strip_ansi: true, format: "text" }]);
 		expect(calls(fake, "pane.wait_for_output")).toEqual([]);
-		expect(result).toMatchObject({ timedOut: false, matchedLine: "RESULT ok-1 detalles", waitedMs: 0 });
+		// The matched line is the clean line exactly as `output` shows it (gutter included), not a second rendering of it.
+		expect(result).toMatchObject({ timedOut: false, matchedLine: " RESULT ok-1 detalles", waitedMs: 0 });
 		expect(result.output).toEqual(["❯ echo FIN", " RESULT ok-1 detalles"]);
 		// The typed command line counts as output: a match that is in the command itself coincides at once (the tool text warns about it).
 		fake = await startFakeHerdr();
@@ -203,6 +204,62 @@ describe("herdr_run", () => {
 		r2.setClock(0);
 		const still = await r2.run({ command: "make", pane: "w2:p1", waitOutput: { match: "never appears", timeoutMs: 1000 } });
 		expect(still).toMatchObject({ timedOut: true, matchedLine: null, settled: null, waitedMs: 1000 });
+	});
+
+	it("review 1: an agent the command started is no settle while it was never seen working — idle at the first poll, or idle with its counter moving (no agent at the baseline: nothing to compare it against) → the wait runs to the deadline (pi may still be booting)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		r.setClock(0);
+		scriptSplitOutput(fake, "❯ pi\n (arrancando)");
+		let reads = 0;
+		fake.after("pane.read", (req) => {
+			if (++reads === 1) fake!.setSnapshot(withAgent(fake!.snapshot(), String(req.params.pane_id), "idle"));
+		});
+		const booting = await r.run({ command: "pi", waitOutput: { match: "never appears", timeoutMs: 1000 } });
+		expect(booting).toMatchObject({ timedOut: true, matchedLine: null, settled: null, waitedMs: 1000 });
+
+		fake = await startFakeHerdr();
+		const r2 = rig(fake);
+		r2.setClock(0);
+		scriptSplitOutput(fake, "❯ pi\n (arrancando)");
+		reads = 0;
+		fake.after("pane.read", (req) => {
+			const paneId = String(req.params.pane_id);
+			if (++reads === 1) fake!.setSnapshot(withAgent(fake!.snapshot(), paneId, "idle", 7));
+			if (reads === 2) fake!.setSnapshot(withAgent(fake!.snapshot(), paneId, "idle", 8));
+		});
+		const moved = await r2.run({ command: "pi", waitOutput: { match: "never appears", timeoutMs: 1000 } });
+		expect(moved).toMatchObject({ timedOut: true, matchedLine: null, settled: null, waitedMs: 1000 });
+	});
+
+	it("review 1: a KNOWN baseline whose counter moves while idle (it worked and finished between two polls) counts as having worked → settled idle", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		r.setClock(0);
+		let reads = 0;
+		fake.after("pane.read", (req) => {
+			if (req.params.pane_id !== "w2:p1" || ++reads !== 1) return;
+			const snapshot = fake!.snapshot();
+			fake!.setSnapshot(withAgent(snapshot, "w2:p1", "idle", (snapshot.agents.find((a) => a.pane_id === "w2:p1")?.state_change_seq ?? 0) + 1));
+		});
+		const result = await r.run({ command: "hazlo", pane: "w2:p1", waitOutput: { match: "never appears", timeoutMs: 600_000 } });
+		expect(result).toMatchObject({ timedOut: false, matchedLine: null, settled: "idle", waitedMs: 2 * POLL_MS });
+	});
+
+	it("review 3(ii): blocked ends the wait too — an agent seen working that then blocks settles as `blocked`, and the answer says so", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		r.setClock(0);
+		fake.setReads({ ...fake.reads(), "w2:p1": "(compilando)\n¿Apruebas el paso?" });
+		let reads = 0;
+		fake.after("pane.read", (req) => {
+			if (req.params.pane_id !== "w2:p1") return;
+			if (++reads === 1) fake!.setStatus("w2:p1", "working");
+			if (reads === 2) fake!.setStatus("w2:p1", "blocked");
+		});
+		const result = await r.run({ command: "make", pane: "w2:p1", waitOutput: { match: "never appears", timeoutMs: 600_000 } });
+		expect(result).toMatchObject({ paneId: "w2:p1", own: false, closed: false, timedOut: false, matchedLine: null, settled: "blocked", waitedMs: 2 * POLL_MS });
+		expect(result.text).toMatch(/no coincidió; el agente quedó blocked — salida hasta ese momento:\n\n\(compilando\)\n¿Apruebas el paso\?$/);
 	});
 
 	it("keep:true → el pane propio se conserva y sigue siendo de esta sesión (herdr_close lo cierra)", async () => {

@@ -8,12 +8,6 @@ import { isReadSource, isRecord, peek, type AgentStatus, type OutputMatch, type 
 import type { Transport } from "../transport/socket.ts";
 import { lastCleanLines, rawWindowFor } from "../readclean.ts";
 
-export interface WaitOutputOptions {
-	match: OutputMatch;
-	timeoutMs: number;
-	lines: number;
-}
-
 export interface PaneReadOptions {
 	/** Raw terminal lines to ask herdr for (before cleaning). */
 	rawLines: number;
@@ -62,26 +56,30 @@ export function paneAgentOf(snapshot: SessionSnapshot, paneId: string): PaneAgen
 	return { status: agent.agent_status, seq: agent.state_change_seq };
 }
 
-function isSettled(agent: PaneAgent): agent is { status: "idle" | "done"; seq: number | undefined } {
-	return agent !== "none" && agent !== "gone" && (agent.status === "idle" || agent.status === "done");
+/** The states in which an agent that was working is through: nothing more will print until a human or a prompt moves it. */
+export type SettledStatus = Extract<AgentStatus, "idle" | "done" | "blocked">;
+const SETTLED: readonly AgentStatus[] = ["idle", "done", "blocked"];
+
+function isSettled(agent: PaneAgent): agent is { status: SettledStatus; seq: number | undefined } {
+	return agent !== "none" && agent !== "gone" && SETTLED.includes(agent.status);
 }
 
 export interface WaitOutputOptions {
 	match: OutputMatch;
 	timeoutMs: number;
 	lines: number;
-	/** The pane's agent when the command was typed: a settle observed afterwards, with nothing matched, ends the wait. */
+	/** The pane's agent when the command was typed: the settle is judged against it (see `waitForOutput`). */
 	baseline: PaneAgent;
 	pollMs: number;
 	now: () => number;
 	sleep: (ms: number) => Promise<void>;
 }
 
-/** How the wait ended. `text` is the pane's raw read that ended it (cleaned by the caller, once). */
+/** How the wait ended. `lines` are the pane's last clean lines (cleaned here, once); `matchedLine` is one of them, as it stands. */
 export type WaitOutcome =
-	| { kind: "matched"; matchedLine: string; text: string }
-	| { kind: "settled"; status: "idle" | "done"; text: string }
-	| { kind: "timeout"; text: string };
+	| { kind: "matched"; matchedLine: string; lines: string[] }
+	| { kind: "settled"; status: SettledStatus; lines: string[] }
+	| { kind: "timeout"; lines: string[] };
 
 export interface WaitDeps {
 	/** The pane's output as herdr serves it (the history; the visible screen while its agent works). */
@@ -96,34 +94,38 @@ export interface WaitDeps {
  * where herdr's own `pane.wait_for_output` matches raw screen rows (gutter, padding, wrapping) and never
  * matched one. The typed command line is output like any other.
  *
- * While the pane has an agent its state is polled too: once it has been seen unsettled since the command
- * was typed (or there was no agent then) and it is `idle` or `done` with nothing matched, the wait ends
- * there (`settled`) instead of running to the deadline. A pane without agent keeps waiting to the deadline.
- * A pane that vanishes makes the read fail with herdr's own `pane_not_found`.
+ * While the pane has an agent its state is polled too: once it has WORKED since the command was typed —
+ * seen `working`, or its change counter moved from a baseline that had one — and it is `idle`, `done` or
+ * `blocked` with nothing matched, the wait ends there (`settled`) instead of running to the deadline. An
+ * agent never seen working never settles the wait: one the command itself started may still be booting
+ * when herdr first reports it `idle`. A pane without agent keeps waiting to the deadline. A pane that
+ * vanishes makes the read fail with herdr's own `pane_not_found`.
  */
 export async function waitForOutput(deps: WaitDeps, paneId: string, opts: WaitOutputOptions): Promise<WaitOutcome> {
 	const deadline = opts.now() + opts.timeoutMs;
 	const baselineSeq = opts.baseline !== "none" && opts.baseline !== "gone" ? opts.baseline.seq : undefined;
-	let sawUnsettled = opts.baseline === "none";
+	let sawWorking = false;
 	for (;;) {
 		const agent = await deps.agentOf(paneId);
 		// State first, read second: a settle seen here is followed by a history read (the agent no longer works).
 		const text = await deps.read(paneId, { rawLines: rawWindowFor(opts.lines), source: "recent_unwrapped" });
-		const matchedLine = matchCleanLine(text, opts.match, opts.lines);
-		if (matchedLine !== null) return { kind: "matched", matchedLine, text };
-		if (isSettled(agent) && sawUnsettled) return { kind: "settled", status: agent.status, text };
-		if (agent !== "none" && agent !== "gone") sawUnsettled ||= !isSettled(agent) || (agent.seq !== undefined && agent.seq !== baselineSeq);
+		const lines = lastCleanLines(text, opts.lines);
+		const matchedLine = findCleanMatch(lines, opts.match);
+		if (matchedLine !== null) return { kind: "matched", matchedLine, lines };
+		if (isSettled(agent) && sawWorking) return { kind: "settled", status: agent.status, lines };
+		if (agent !== "none" && agent !== "gone") {
+			sawWorking ||= agent.status === "working" || (baselineSeq !== undefined && agent.seq !== undefined && agent.seq !== baselineSeq);
+		}
 		const remaining = deadline - opts.now();
-		if (remaining <= 0) return { kind: "timeout", text };
+		if (remaining <= 0) return { kind: "timeout", lines };
 		await opts.sleep(Math.min(opts.pollMs, remaining));
 	}
 }
 
-/** The first of the last `lines` clean lines that matches, without its edge whitespace (the box gutter, the padding); null when none does. */
-export function matchCleanLine(raw: string, match: OutputMatch, lines: number): string | null {
-	const window = lastCleanLines(raw, lines).map((line) => line.trim());
-	const found = window.find((line) => (match.type === "substring" ? line.includes(match.value) : new RegExp(match.value).test(line)));
-	return found ?? null;
+/** The first clean line that matches once its edge whitespace (the box gutter, the padding) is ignored; null when none does. */
+export function findCleanMatch(lines: string[], match: OutputMatch): string | null {
+	const re = match.type === "regex" ? new RegExp(match.value) : undefined;
+	return lines.find((line) => (re !== undefined ? re.test(line.trim()) : line.trim().includes(match.value))) ?? null;
 }
 
 async function expectOk(transport: Transport, method: string, params: Record<string, unknown>): Promise<void> {

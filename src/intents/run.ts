@@ -8,9 +8,9 @@
  *                      clean lines are polled for a match, and so is its agent's state
  *
  * How the wait can end, none of them a throw: a line matched; the pane's agent settled
- * (`idle`|`done`) with nothing matched — «no coincidió; el agente quedó <estado>»; the
- * deadline — `timedOut:true`, the command WAS sent, so the answer says timeout, how long
- * it waited and what the pane shows. Any other failure of the wait (the pane gone, herdr
+ * (`idle`|`done`|`blocked`, after working since the command) with nothing matched —
+ * «no coincidió; el agente quedó <estado>»; the deadline — `timedOut:true`, the command
+ * WAS sent, so the answer says timeout, how long it waited and what the pane shows. Any other failure of the wait (the pane gone, herdr
  * unreachable) travels as it came, after the own pane's cleanup.
  *
  * A pane this call opened is closed when the call is over (success, timeout or a
@@ -21,12 +21,11 @@
 import { basename } from "node:path";
 import type { HerdrClient } from "../client/herdr.ts";
 import { RUN_WAIT_DEFAULT_MS, RUN_WAIT_MAX_MS } from "../client/herdr.ts";
-import { RUN_POLL_MS, paneAgentOf, type PaneAgent, type WaitOutcome } from "../client/pane.ts";
+import { RUN_POLL_MS, paneAgentOf, type PaneAgent, type SettledStatus, type WaitOutcome } from "../client/pane.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
-import { isRecord, type AgentStatus, type OutputMatch } from "../herdr-types.ts";
+import { isRecord, type OutputMatch } from "../herdr-types.ts";
 import { OwnedRegistry } from "../session/owned.ts";
 import { describeAvailable, parseLines } from "./format.ts";
-import { lastCleanLines } from "../readclean.ts";
 
 export const RUN_WAIT_DEFAULT_LINES = 40;
 
@@ -59,8 +58,8 @@ export interface RunResult {
 	/** An own pane, closed at the end of the call. */
 	closed: boolean;
 	timedOut: boolean;
-	/** The pane's agent settled (`idle`|`done`) with nothing matched: the wait ended there. */
-	settled: Extract<AgentStatus, "idle" | "done"> | null;
+	/** The pane's agent settled (`idle`|`done`|`blocked`) with nothing matched: the wait ended there. */
+	settled: SettledStatus | null;
 	/** How long the wait took, by `now`. */
 	waitedMs: number;
 	matchedLine: string | null;
@@ -103,7 +102,7 @@ export function planRun(args: RunArgs): { command: string; pane: string | undefi
 	}
 	const timeoutMs = parseTimeout(raw?.timeoutMs);
 	const lines = parseLines(raw?.lines, RUN_WAIT_DEFAULT_LINES, "herdr_run waitOutput.lines");
-	// 0 would make `wait_for_output {lines:0}` search nothing: never a match, always a spurious timeout.
+	// A window of 0 clean lines can never match: always a spurious timeout.
 	if (lines < 1) throw HerdrToolsError.validation("herdr_run waitOutput.lines", `debe ser un entero ≥ 1 (recibido ${lines})`);
 	const keep = args.keep === true;
 	if (keep && pane) throw HerdrToolsError.validation("herdr_run keep", "solo sin pane — un pane dado nunca se cierra");
@@ -198,7 +197,8 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 		throw err;
 	}
 	const waitedMs = Math.max(0, now() - started);
-	const lines = lastCleanLines(outcome.text, plan.wait.lines);
+	// Cleaned once, in the wait.
+	const lines = outcome.lines;
 	const notes: string[] = [];
 	let closedPane: { ok: boolean; note: string } | undefined;
 	if (own) {

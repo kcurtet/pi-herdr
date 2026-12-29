@@ -5,7 +5,7 @@ import { join } from "node:path";
 import extension from "../index.ts";
 import { HerdrUnavailableError } from "../src/errors.ts";
 import { socketTransport, type Transport } from "../src/transport/socket.ts";
-import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 
 import { fakePi, type Registered } from "./fake-pi.ts";
 
@@ -196,7 +196,7 @@ describe("extension glue", () => {
 		expect(run.description).toMatch(/TIMEOUT/);
 		// NUT-57: the wait matches the clean lines (herdr_read's cleaning), ends at the agent's settle, and points a longer wait at `monitor`.
 		expect(run.description).toMatch(/misma limpieza que herdr_read/);
-		expect(run.description).toMatch(/no coincidió; el agente quedó <estado>/);
+		expect(run.description).toMatch(/tras trabajar desde el comando, queda idle\|done\|blocked sin coincidir nada, la espera acaba ahí \(no coincidió; el agente quedó <estado>\)/);
 		expect(run.description).toMatch(/`monitor` sobre un agente lanzado/);
 		const keys = f.tools.get("herdr_keys")!;
 		expect(keys.parameters.$id).toBe("HerdrKeysParams");
@@ -220,6 +220,35 @@ describe("extension glue", () => {
 		expect(ask.description).toMatch(/último turno/);
 		expect(ask.description).toMatch(/se aceptan ambas/);
 		expect(ask.description).toMatch(/corta cualquier interbloqueo/);
+	});
+
+	it("herdr_run's details carry the settle (NUT-57): `settled` names the state the pane's agent ended in; `null` when a line matched", async () => {
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake);
+		// The own pane gets an agent that works, then is idle, with nothing matching: the wait ends at the settle.
+		let reads = 0;
+		fake.after("pane.read", (req) => {
+			const paneId = String(req.params.pane_id);
+			const alpha = sampleSnapshot().agents.find((a) => a.name === "alpha")!;
+			const { name: _name, title: _title, ...record } = alpha;
+			if (++reads <= 2) {
+				const status = reads === 1 ? "working" : "idle";
+				const snapshot = fake!.snapshot();
+				fake!.setSnapshot({ ...snapshot, agents: [...snapshot.agents.filter((a) => a.pane_id !== paneId), { ...record, pane_id: paneId, agent_status: status }] });
+			}
+		});
+		const run = f.tools.get("herdr_run")!;
+		const settled = await run.execute("r1", { command: "pi", waitOutput: { match: "never appears", timeoutMs: 20_000 } });
+		expect(settled.details).toMatchObject({ own: true, closed: true, timedOut: false, settled: "idle", matchedLine: null });
+		// A line that matches ends the wait by itself: nothing settled.
+		fake!.after("pane.split", (_req, reply) => {
+			const result = "result" in reply ? reply.result : undefined;
+			const pane = result && typeof result === "object" && "pane" in result ? (result.pane as { pane_id?: unknown }).pane_id : undefined;
+			if (typeof pane === "string") fake!.setReads({ ...fake!.reads(), [pane]: " listo\n(done)" });
+		});
+		reads = 2;
+		const matched = await run.execute("r2", { command: "npm test", waitOutput: { match: "listo", timeoutMs: 20_000 } });
+		expect(matched.details).toMatchObject({ own: true, closed: true, timedOut: false, settled: null, matchedLine: " listo" });
 	});
 
 	it("sin HERDR_ENV: nothing at start (no handler, no message); the tools are registered all the same and calling them fails with the clear error", async () => {

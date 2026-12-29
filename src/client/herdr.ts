@@ -24,7 +24,7 @@ import {
 	type StartAgentOptions,
 	type WaitAgentOptions,
 } from "./agent.ts";
-import { paneAgentOf, readPane, sendKeys, sendText, waitForOutput, type PaneAgent, type PaneReadOptions, type WaitOutcome, type WaitOutputOptions } from "./pane.ts";
+import { paneAgentOf, readPane, sendKeys, sendText, waitForOutput, type PaneReadOptions, type WaitOutcome, type WaitOutputOptions } from "./pane.ts";
 import { fetchSnapshot } from "./session.ts";
 import {
 	focusTarget,
@@ -84,7 +84,7 @@ export interface HerdrClient {
 	sendAgentKeys(target: string, keys: string[]): Promise<void>;
 	/**
 	 * The output wait of `herdr_run` (NUT-57): polls the pane's clean lines for a match, ≤ `timeoutMs`, and ends early
-	 * when the pane's agent settles with nothing matched (`pane.ts`).
+	 * when the pane's agent — after working since the command — settles (`idle`|`done`|`blocked`) with nothing matched (`pane.ts`).
 	 */
 	waitForOutput(paneId: string, opts: WaitOutputOptions): Promise<WaitOutcome>;
 	/**
