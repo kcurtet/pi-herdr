@@ -18,7 +18,7 @@
  *
  * A malformed answer is a `MalformedCreateError` like those of the other three creations (#69): it carries
  * the ids the reply did have, so the launch's undo locates and removes the worktree instead of assuming nothing
- * was created (NUT-177).
+ * was created.
  */
 import { HerdrToolsError } from "../errors.ts";
 import { isRecord, peek } from "../herdr-types.ts";

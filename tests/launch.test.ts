@@ -701,9 +701,10 @@ function fakeGit(state: { repoRoot?: string; linked?: string; commonDir?: string
 		if (args[0] === "rev-parse" && args[1] === "--path-format=absolute") return state.repoRoot ? ok(`${state.commonDir ?? `${state.repoRoot}/.git`}\n`) : fail(128);
 		if (args[0] === "symbolic-ref") return state.base ? ok(`refs/remotes/origin/${state.base}\n`) : fail(1, "fatal: ref refs/remotes/origin/HEAD is not a symbolic ref");
 		if (args[0] === "show-ref") return state.branches?.includes(String(args.at(-1)).replace("refs/heads/", "")) ? ok() : fail(1);
-		// `branch -d` runs where the extension runs it — in the repository (its main checkout): from elsewhere git would not even start (NUT-177).
+		// `branch -d` runs where the extension runs it, in the repository (its main checkout). From anywhere else — in practice the
+		// checkout `worktree.remove` just took — git never starts: 127 «directorio inexistente», as `gitRunner` reports it.
 		if (args[0] === "branch" && args[1] === "-d") {
-			if (!state.repoRoot || !opts.cwd.startsWith(state.repoRoot)) return fail(128, "fatal: not a git repository");
+			if (!state.repoRoot || !opts.cwd.startsWith(state.repoRoot)) return fail(127, `directorio inexistente: ${opts.cwd}`);
 			const branch = String(args[2]);
 			return state.unmerged?.includes(branch) ? fail(1, `error: the branch '${branch}' is not fully merged\nhint: If you are sure you want to delete it, run 'git branch -D ${branch}'\n`) : ok(`Eliminada la rama ${branch} (era 202e828).\n`);
 		}
