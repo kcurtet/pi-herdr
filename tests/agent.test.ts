@@ -114,7 +114,7 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 		// NUT-187: the preset's prompt reaches the child as a file, verbatim.
 		expect(readFileSync(join(r.promptsDir, `${result.paneId}.txt`), "utf8")).toBe(SHIPPED().get("reviewer")?.appendSystemPrompt);
 		expect(result).toMatchObject({ name: "rev", paneId: result.paneId, workspaceId: "w1", cwd: "/tmp", blocked: false });
-		expect(result.text).toMatch(/^Lanzado rev en w1:p\d+ \(tab w1:t\d+ en la workspace w1 · cwd \/tmp\)\. /);
+		expect(result.text).toMatch(/^Launched rev in w1:p\d+ \(tab w1:t\d+ in workspace w1 · cwd \/tmp\)\. /);
 	});
 
 	// NUT-178: the preset is the role, not the placement — the reviewer lands beside the agent whose cwd it takes, in one call.
@@ -136,7 +136,7 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 		expect(methods().slice(0, 4)).toEqual(["ping", "session.snapshot", "pane.split", "agent.start"]);
 		expect(fake.requests[2]?.params).toEqual({ direction: "right", cwd: dir, target_pane_id: "w9X:p1", focus: false, ratio: 0.45 });
 		expect(result).toMatchObject({ name: "rev", tabId: "w9X:t1", workspaceId: "w9X", cwd: dir });
-		expect(result.text).toContain("junto a nut-177 (w9X:p1)");
+		expect(result.text).toContain("beside nut-177 (w9X:p1)");
 	});
 
 	it("worker (a worktree by default) with worktree: false → the call wins: a normal launch in cwd, no worktree, the worker's profile — its three process skills and no other", async () => {
@@ -160,7 +160,7 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 		expect(skillPaths(childArgs())).toEqual(PROCESS_SKILLS.map((n) => join(r.agentDir, "skills", n, "SKILL.md")));
 		// The flag was given, so the launch says nothing about repos.
 		expect(result.note).toBeUndefined();
-		expect(result.text).toMatch(/^Lanzado wk en w\d+:p\d+ \(workspace w\d+ "wk" · tab w\d+:t\d+ · cwd \/tmp\)\. /);
+		expect(result.text).toMatch(/^Launched wk in w\d+:p\d+ \(workspace w\d+ "wk" · tab w\d+:t\d+ · cwd \/tmp\)\. /);
 	});
 
 	it("worker without the flag, cwd inside a repository → the preset's worktree reaches the launch: a worktree of its own and the child started in it", async () => {
@@ -193,14 +193,14 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 	it("no preset → a validation error before anything", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		expect(await error(() => r.run({ task: "t", cwd: "/tmp" }))).toBe("herdr_agent preset — hace falta el nombre del preset (recibido undefined)");
+		expect(await error(() => r.run({ task: "t", cwd: "/tmp" }))).toBe("herdr_agent preset — the preset name is required (received undefined)");
 		expect(fake.requests).toEqual([]);
 	});
 
 	it("a timeout that is not a duration → the shared duration error, before anything", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		expect(await error(() => r.run({ preset: "worker", task: "t", cwd: "/tmp", worktree: false, timeout: "later" }))).toBe('herdr_agent timeout — debe ser una duración: 30s, 45m o 2h (un número entero son segundos); recibido "later"');
+		expect(await error(() => r.run({ preset: "worker", task: "t", cwd: "/tmp", worktree: false, timeout: "later" }))).toBe('herdr_agent timeout — must be a duration: 30s, 45m or 2h (a lone integer is seconds); received "later"');
 		expect(fake.requests).toEqual([]);
 	});
 });
@@ -225,7 +225,7 @@ describe("herdr_agent: skills — the call's list is added to the preset's, neve
 		fake = await startFakeHerdr();
 		const r = rig(fake, { extensions: ["pi-herdr"], skills: PROCESS_SKILLS });
 		expect(await error(() => r.run({ preset: "worker", task: "hazlo", name: "wk", cwd: "/tmp", worktree: false, skills: ["zzz"] }))).toMatch(
-			/^herdr_agent skills — "zzz" no encontrada \(buscada en .*\/agent\/skills, \/home\/u\/\.agents\/skills\) — disponibles: systematic-debugging, test-driven-development, verification-before-completion; o pasa un path$/,
+			/^herdr_agent skills — "zzz" not found \(looked up in .*\/agent\/skills, \/home\/u\/\.agents\/skills\) — available: systematic-debugging, test-driven-development, verification-before-completion; or pass a path$/,
 		);
 		expect(fake.requests).toEqual([]);
 	});
@@ -234,7 +234,7 @@ describe("herdr_agent: skills — the call's list is added to the preset's, neve
 		fake = await startFakeHerdr();
 		const r = rig(fake, { extensions: ["pi-herdr"], skills: PROCESS_SKILLS });
 		expect(await error(() => r.run({ preset: "worker", task: "hazlo", name: "wk", cwd: "/tmp", worktree: false, skills: [42] }))).toBe(
-			'herdr_agent skills — debe ser true, false o una lista de nombres (recibido ["test-driven-development","verification-before-completion","systematic-debugging",42])',
+			'herdr_agent skills — must be true, false or a list of names (received ["test-driven-development","verification-before-completion","systematic-debugging",42])',
 		);
 		expect(fake.requests).toEqual([]);
 	});
@@ -309,7 +309,7 @@ describe("herdr_agent: scratch, and the two fields the launch is given (#93)", (
 		expect(methods()).toEqual(["ping", "session.snapshot", "tab.create", "agent.start", "agent.get"]);
 		expect(childArgs()).toEqual([]);
 		expect(result).toMatchObject({ name: "pi", tabId: expect.stringMatching(/^w1:t\d+$/), cwd: "/tmp", blocked: false });
-		expect(result.text).toContain("Sin encargo");
+		expect(result.text).toContain("No task");
 	});
 
 	it("launchArgs: the preset as defaults and the call on top; `$project` is the basename of the agent's cwd", () => {
@@ -352,7 +352,7 @@ describe("herdr_agent: scratch, and the two fields the launch is given (#93)", (
 		fake = await startFakeHerdr();
 		const r = rig(fake, { extensions: ["pi-herdr"], skills: PROCESS_SKILLS });
 		fake.after("workspace.create", (_req, reply) => ({ result: { type: "workspace_created", workspace: (reply as unknown as { result: { workspace: Record<string, unknown> } }).result.workspace } }));
-		await expect(r.run({ preset: "worker", task: "x", name: "wk", cwd: "/tmp", worktree: false })).rejects.toThrow(/^herdr-tools: herdr_agent rollback \(workspace w\d+ · wk\) — herdr workspace\.create — respuesta malformada \(esperado workspace_created\.workspace \+ tab \+ root_pane\): .*; workspace w\d+ · wk cerrado$/);
+		await expect(r.run({ preset: "worker", task: "x", name: "wk", cwd: "/tmp", worktree: false })).rejects.toThrow(/^herdr-tools: herdr_agent rollback \(workspace w\d+ · wk\) — herdr workspace\.create — malformed reply \(expected workspace_created\.workspace \+ tab \+ root_pane\): .*; workspace w\d+ · wk closed$/);
 		expect(methods()).not.toContain("agent.start");
 	});
 });

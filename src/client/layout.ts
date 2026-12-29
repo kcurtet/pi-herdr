@@ -66,7 +66,7 @@ function optionalString(record: Record<string, unknown>, key: string): string | 
 }
 
 function malformed(method: string, expected: string, result: unknown): never {
-	throw HerdrToolsError.validation(`herdr ${method}`, `respuesta malformada (esperado ${expected}): ${peek(result)}`);
+	throw HerdrToolsError.validation(`herdr ${method}`, `malformed reply (expected ${expected}): ${peek(result)}`);
 }
 
 export interface PaneSwapResult {

@@ -17,7 +17,7 @@ export interface TaskInput {
 }
 
 /** Task files are markdown: the natural separator for this run's notes. */
-export const NOTES_HEADER = "\n\n## Notas de esta vez\n";
+export const NOTES_HEADER = "\n\n## Notes of this run\n";
 
 export interface TaskEnv {
 	/** The orchestrator's cwd: relative paths are its own, not the agent's. */
@@ -31,7 +31,7 @@ export function effectiveTask(input: TaskInput, env: TaskEnv, what = "herdr_laun
 	const notes = input.task?.trim();
 	const ref = input.taskRef?.trim();
 	if (!ref && !notes) {
-		throw HerdrToolsError.validation(`${what} task`, "hace falta `task` (texto del encargo) o `taskRef` (path al fichero del encargo)");
+		throw HerdrToolsError.validation(`${what} task`, "either `task` (the task's text) or `taskRef` (path to the task file) is required");
 	}
 	// "" or whitespace = no ref (a task alone is a valid input; resolve(cwd, "") would be EISDIR)
 	if (!ref) return notes as string;
@@ -42,9 +42,9 @@ export function effectiveTask(input: TaskInput, env: TaskEnv, what = "herdr_laun
 	try {
 		base = readFileSync(path, "utf8").trim();
 	} catch (err) {
-		throw HerdrToolsError.validation(`${what} taskRef`, `ilegible (${path}): ${err instanceof Error ? err.message : String(err)}`);
+		throw HerdrToolsError.validation(`${what} taskRef`, `unreadable (${path}): ${err instanceof Error ? err.message : String(err)}`);
 	}
-	if (!base) throw HerdrToolsError.validation(`${what} taskRef`, `vacío (${path}) — el encargo no puede quedar vacío`);
+	if (!base) throw HerdrToolsError.validation(`${what} taskRef`, `empty (${path}) — the task cannot be empty`);
 	return notes ? `${base}${NOTES_HEADER}${notes}` : base;
 }
 
@@ -63,5 +63,5 @@ export function assertDirectory(cwd: string, what = "herdr_launch"): void {
 	} catch {
 		ok = false;
 	}
-	if (!ok) throw HerdrToolsError.validation(`${what} cwd`, `${cwd} no es un directorio existente`);
+	if (!ok) throw HerdrToolsError.validation(`${what} cwd`, `${cwd} is not an existing directory`);
 }

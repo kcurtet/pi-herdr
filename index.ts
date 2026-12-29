@@ -7,7 +7,7 @@
  * Tool contract for the model (§4): every tool returns text meant to be read
  * by the model and fails by throwing `Error` with the `herdr-tools:` prefix.
  * Outside herdr the tools are registered all the same and fail with a clear
- * `sin herdr (…)` error.
+ * `no herdr (…)` error.
  *
  * Stateless (#65) as to config: nothing is read from a config file and no job
  * re-arms at `session_start`. The session keeps two registries — the panes without an
@@ -357,7 +357,7 @@ const CloseParams = Type.Object(
 	{
 		targets: Type.Array(Type.String(), {
 			description:
-				"Agents launched by this session (name or pane_id) or panes/tabs/workspaces by id or label: those this session created (herdr_agent, herdr_launch, herdr_open, herdr_run) close without more; anything else requires force. A launch with a branch loses its worktree only if the checkout is clean and the branch is at its base; otherwise it stays open with the reason and the record stays live (… NO cerrado — worktree conservado: …).",
+				"Agents launched by this session (name or pane_id) or panes/tabs/workspaces by id or label: those this session created (herdr_agent, herdr_launch, herdr_open, herdr_run) close without more; anything else requires force. A launch with a branch loses its worktree only if the checkout is clean and the branch is at its base; otherwise it stays open with the reason and the record stays live (… NOT closed — worktree kept: …).",
 		}),
 		force: Type.Optional(
 			Type.Boolean({
@@ -457,8 +457,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"States: idle | working | blocked (waiting for a human's approval/input — never resolves by itself) | done (finished and not yet seen) | unknown. " +
 			"Without scope = everything; with scope (workspace_id / tab_id / pane_id / name) = that branch alone with the agent's detail. " +
 			`lines = lines per agent (default ${STATUS_DEFAULT_LINES}, 0 = none). It reads at most ${STATUS_MAX_AGENT_READS} agents per call: use scope if there are more. ` +
-			"A working agent is read through its visible screen, marked with '(agente working — pantalla visible)'. " +
-			`machine: the tree of that saved machine, with the same renderer, the same limits and absolute paths. Without machine, the local tree ends with a line \`máquinas guardadas: label (target, enabled|disabled)\` (from \`herdr machine list\`, never probing them).`,
+			"A working agent is read through its visible screen, marked with '(agent working — visible screen)'. " +
+			`machine: the tree of that saved machine, with the same renderer, the same limits and absolute paths. Without machine, the local tree ends with a line \`saved machines: label (target, enabled|disabled)\` (from \`herdr machine list\`, never probing them).`,
 		promptSnippet: "see how herdr's agents and panes are going (the whole tree or one branch)",
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
 		parameters: StatusParams,
@@ -479,7 +479,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Clean (recent-unwrapped) output of an agent by name, or of a pane by pane_id (w1:p2). " +
 			`Returns exactly the last \`lines\` clean lines (default ${READ_DEFAULT_LINES}) — no rules, statusline or TUI spinners. ` +
 			"If the target does not exist, the error lists the available agents. " +
-			"Outside herdr it fails with `herdr-tools: sin herdr (…)`. " +
+			"Outside herdr it fails with `herdr-tools: no herdr (…)`. " +
 			"machine: reads the agent or pane of that saved machine, with the same semantics as locally.",
 		promptSnippet: "read the clean output of a herdr agent or pane",
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
@@ -497,7 +497,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		description:
 			"Closes what this session created — agents launched with herdr_agent or herdr_launch (name or pane_id), panes/tabs/workspaces of herdr_open and the own kept panes of herdr_run — by id or label, without more. " +
 			"A pane of an opened workspace or a tab this session opened (the one herdr_open left, or one created with herdr_layout split inside) closes alone by its pane_id, without force; the workspace closes whole by its id or label. " +
-			"A launch with a branch loses its worktree only if the checkout is clean and the branch is at its base; otherwise it stays open with the reason and the record stays live (… NO cerrado — worktree conservado: …). " +
+			"A launch with a branch loses its worktree only if the checkout is clean and the branch is at its base; otherwise it stays open with the reason and the record stays live (… NOT closed — worktree kept: …). " +
 			"Anything else (opened by hand, by another pi, another session's launch) only with force:true: without force the reply does NOT close it and tells you what lives there (agents or a shell without an agent). " +
 			"A blocked agent can be closed like this. Your own pane is never closed. Idempotent, one line per target (closed / NOT closed with the reason / does not exist with what is available).",
 		promptSnippet: "close launched agents, panes or tabs of this session (or alien ones with force)",
@@ -534,7 +534,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"resize (`direction`, `amount`), zoom (`mode` on|off|toggle), split (new pane in the `direction` of `pane`), rename and focus (of a pane, a tab or a workspace). " +
 			"One herdr command per action, a one-line reply with the resulting ids (a move between workspaces renumbers the pane: the line says the new and the former one; " +
 			"if the move empties a tab, herdr closes it and the line says so). An id of another kind or nonexistent → the server's reason plus the valid ids of the expected kind. " +
-			"Never closes, restarts or interrupts anything (to close, herdr_close); the zoom does put the focus on the pane (that is how herdr works). Outside herdr: sin herdr.",
+			"Never closes, restarts or interrupts anything (to close, herdr_close); the zoom does put the focus on the pane (that is how herdr works). Outside herdr: no herdr.",
 		promptSnippet: "move, swap, resize, zoom, split, rename or focus herdr panes, tabs and workspaces",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: LayoutParams,
@@ -554,7 +554,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"How the child pi starts is controlled with skills, extensions, contextFiles, appendSystemPrompt and tier/model/thinking (with kind ≠ pi they are errors; builtin tiers only) and with worktree/setupCommand. " +
 			BUILDER_RECIPE + " — `herdr_launch` is the exception, for a role without a preset: a tab of this session's workspace, and a worktree only when the call says `worktree: true`. " +
 			"With worktree: it is created, the setup runs (setupCommand, lockfile or \"none\") BEFORE the start and its cwd is the worktree; the topology is ignored. " +
-			"What was launched is registered by this session (in its memory and in ~/.cache/herdr-tools/launches/<your pane>.json: it survives a /reload): herdr_close closes it by name without force and herdr_status marks it (lanzado por esta sesión). " +
+			"What was launched is registered by this session (in its memory and in ~/.cache/herdr-tools/launches/<your pane>.json: it survives a /reload): herdr_close closes it by name without force and herdr_status marks it (launched by this session). " +
 			"With a task, the extension's watcher tells you as soon as it settles (SETTLED <state> <name> <pane> + its last lines), and also with BLOCKED, GONE or TIMEOUT — no need to wait with a job; `timeout` sets a clock, `close` closes on a clean settle.",
 		promptSnippet: "launch an agent in herdr without waiting (in a tab of this workspace, without a task if you want)",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
@@ -591,7 +591,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Runs a command in a herdr pane (a given one with `pane`, which must exist and is not closed; or a new one, a split to the right of this session's pane, which closes by itself when done except with `keep:true`). " +
 			"Without `waitOutput`: types it with enter and returns at once (fire-and-forget; the own pane stays open, close it with herdr_close). " +
 			"With `waitOutput` (exactly one of `match` = substring or `regex`): waits up to `timeoutMs` (default 600000) for one of its output lines to match and returns the line and the last `lines` clean lines (default 40). " +
-			"The wait matches against the pane's clean lines (the same cleaning as herdr_read: an anchored regex `^…$` matches what the agent printed); if the pane has an agent and, after working since the command, it is idle|done|blocked with nothing matched, the wait ends there (no coincidió; el agente quedó <estado>). " +
+			"The wait matches against the pane's clean lines (the same cleaning as herdr_read: an anchored regex `^…$` matches what the agent printed); if the pane has an agent and, after working since the command, it is idle|done|blocked with nothing matched, the wait ends there (no match; the agent ended up <state>). " +
 			"If the time runs out it is NOT an error: the reply says TIMEOUT, how long it waited and the output until then (the command may still be running); for a longer wait, `monitor` over a launched agent, not a synchronous wait. " +
 			"Watch out (verified live): the typed command's line (`❯ echo FIN`) is recent output too — a `match` that appears in the command itself matches at once; use an anchored regex (`^FIN$`) or a text that is not in the command. " +
 			"Everything is validated before anything is typed (empty command, match+regex at once, invalid regex, nonexistent pane with the available panes).",

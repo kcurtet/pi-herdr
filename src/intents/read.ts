@@ -26,7 +26,7 @@ const NOT_FOUND = new Set(["agent_not_found", "pane_not_found"]);
 
 export async function readAgentOutput(client: HerdrReadClient, args: ReadArgs): Promise<string> {
 	const target = (args.target ?? "").trim();
-	if (!target) throw HerdrToolsError.validation("herdr_read target", "vacío — pasa un nombre de agente o un pane_id (w1:p2)");
+	if (!target) throw HerdrToolsError.validation("herdr_read target", "empty — pass an agent name or a pane_id (w1:p2)");
 	const lines = parseLines(args.lines, READ_DEFAULT_LINES, "herdr_read lines");
 	const source = parseSource(args.source, "herdr_read source");
 	const byPaneId = looksLikePaneId(target);
@@ -43,7 +43,7 @@ export async function readAgentOutput(client: HerdrReadClient, args: ReadArgs): 
 	} catch (err) {
 		if (err instanceof HerdrMethodError && NOT_FOUND.has(err.code)) throw await notFound(client, what);
 		if (err instanceof HerdrScreenUnreadableError) {
-			throw HerdrToolsError.validation(what, `${withoutPrefix(err)}. Reintenta cuando esté idle o usa herdr_read({target: "${target}", source: "visible"}).`);
+			throw HerdrToolsError.validation(what, `${withoutPrefix(err)}. Retry when it is idle or use herdr_read({target: "${target}", source: "visible"}).`);
 		}
 		throw err;
 	}
@@ -52,7 +52,7 @@ export async function readAgentOutput(client: HerdrReadClient, args: ReadArgs): 
 /** `herdr_read`, `herdr_ask` (#40) and the settle output render a clean read the same way: the marker while the agent works, a placeholder when nothing was captured. */
 export function renderCleanRead(kept: string[], working: boolean): string {
 	const head = working ? [WORKING_MARKER] : [];
-	if (kept.length === 0) return [...head, "(sin salida capturada)"].join("\n");
+	if (kept.length === 0) return [...head, "(no output captured)"].join("\n");
 	return [...head, ...kept].join("\n");
 }
 
@@ -69,9 +69,9 @@ async function notFound(client: HerdrReadClient, what: string): Promise<HerdrToo
 	try {
 		const snapshot = await client.snapshot();
 		const bare = barePaneIds(snapshot);
-		listing = `agentes: ${describeAgents(snapshot.agents)}; paneles sin agente: ${bare.length > 0 ? bare.join(", ") : "(ninguno)"}`;
+		listing = `agents: ${describeAgents(snapshot.agents)}; panes without an agent: ${bare.length > 0 ? bare.join(", ") : "(none)"}`;
 	} catch (err) {
-		listing = `no se pudo listar los disponibles: ${withoutPrefix(err)}`;
+		listing = `the available ones could not be listed: ${withoutPrefix(err)}`;
 	}
-	return HerdrToolsError.validation(what, `no existe; ${listing}`);
+	return HerdrToolsError.validation(what, `does not exist; ${listing}`);
 }

@@ -39,12 +39,12 @@ export interface SendResult {
 }
 
 export async function send(client: HerdrClient, args: SendArgs, env: SendEnv): Promise<SendResult> {
-	// Spec §4: outside herdr every tool fails with `sin herdr`, before any other validation.
+	// Spec §4: outside herdr every tool fails with `no herdr`, before any other validation.
 	await client.ensureAvailable();
 	const to = (args.to ?? "").trim();
 	const what = `herdr_send to "${to}"`;
-	if (!to) throw HerdrToolsError.validation("herdr_send to", "vacío — pasa un nombre de agente o un pane_id (w1:p2)");
-	if (typeof args.text !== "string" || args.text.trim() === "") throw HerdrToolsError.validation("herdr_send text", "vacío — pasa el mensaje");
+	if (!to) throw HerdrToolsError.validation("herdr_send to", "empty — pass an agent name or a pane_id (w1:p2)");
+	if (typeof args.text !== "string" || args.text.trim() === "") throw HerdrToolsError.validation("herdr_send text", "empty — pass the message");
 	const snapshot = await client.snapshot();
 	const receiver = resolveReceiver(snapshot, { to, tool: "herdr_send", env: env.env });
 	const sent = messageFrame(senderOf(snapshot, env.env, what), args.text.trim());
@@ -66,21 +66,21 @@ export async function send(client: HerdrClient, args: SendArgs, env: SendEnv): P
 
 /** D27: a receiver that cannot take the prompt is an error of the call — the sender decides what to do. */
 function notFree({ what, receiver, state, detail }: { what: string; receiver: Receiver; state: AgentStatus; detail: string }): HerdrToolsError {
-	return HerdrToolsError.validation(what, `${describeState(receiver, state)} — ${detail}; nada tecleado (D27: no hay cola): reinténtalo más tarde o avisa a un humano`);
+	return HerdrToolsError.validation(what, `${describeState(receiver, state)} — ${detail}; nothing typed (D27: no queue): retry later or tell a human`);
 }
 
 /** Why the receiver could not take the prompt: the verified state, or the code herdr answered when it changed under the call. */
 function whyDetail(state: AgentInfo, code?: string): string {
-	if (code) return `herdr no tecleó nada (${code})`;
-	if (state.agent_status === "blocked") return "está blocked (espera aprobación o input de un humano)";
+	if (code) return `herdr typed nothing (${code})`;
+	if (state.agent_status === "blocked") return "is blocked (waiting for a human's approval or input)";
 	// The third of `promptable`'s three causes: still launching.
-	return "está arrancando (aún no acepta prompts)";
+	return "is starting (does not take prompts yet)";
 }
 
 /** The sender: this pi's identity; without a pane there is nobody to answer to. */
 export function senderOf(snapshot: Parameters<typeof orchestratorIdentity>[0], env: Record<string, string | undefined>, what: string): Identity {
 	const identity = orchestratorIdentity(snapshot, env);
-	if (!identity.paneId) throw HerdrToolsError.validation(what, "HERDR_PANE_ID ausente — este pi no sabe desde qué panel habla; no se puede firmar el mensaje");
+	if (!identity.paneId) throw HerdrToolsError.validation(what, "HERDR_PANE_ID absent — this pi does not know which pane it speaks from; the message cannot be signed");
 	return identity;
 }
 
@@ -92,7 +92,7 @@ function promptable(agent: AgentInfo): boolean {
 function deliveredText(receiver: Receiver, state: AgentStatus): string {
 	const how =
 		state === "working"
-			? "entra como steering: lo procesa cuando termine la tool call en curso, dentro de ese mismo turno (ojo, verificado en vivo: sustituye la consigna que ese turno aún tenía pendiente)"
-			: "lo procesa como turno nuevo";
-	return `Enviado a ${describeState(receiver, state)}: entregado — ${how}.`;
+			? "enters as steering: it processes it when the tool call in course ends, within that same turn (watch out, verified live: it replaces the instruction that turn was still holding)"
+			: "it processes it as a new turn";
+	return `Sent to ${describeState(receiver, state)}: delivered — ${how}.`;
 }

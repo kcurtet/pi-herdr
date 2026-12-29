@@ -40,6 +40,6 @@ export const gitRunner: GitRunner = (args, opts) =>
 
 /** Our own wording for a git that did not run: the directory is clearer than node's `spawn git ENOENT`. */
 function whyNotRun(err: { code?: number | string | null; message: string }, opts: GitOptions): string {
-	if (err.code === "ENOENT" && opts.cwd !== undefined && !existsSync(opts.cwd)) return `directorio inexistente: ${opts.cwd}`;
-	return `git no se pudo ejecutar (${err.message})`;
+	if (err.code === "ENOENT" && opts.cwd !== undefined && !existsSync(opts.cwd)) return `directory does not exist: ${opts.cwd}`;
+	return `git could not be run (${err.message})`;
 }

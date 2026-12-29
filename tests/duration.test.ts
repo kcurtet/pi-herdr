@@ -47,6 +47,6 @@ describe("parseDuration: the one parser of `timeout` (#88)", () => {
 	});
 
 	it("the three forms the teaching error shows", () => {
-		expect(DURATION_FORMS).toBe("30s, 45m o 2h");
+		expect(DURATION_FORMS).toBe("30s, 45m or 2h");
 	});
 });

@@ -14,18 +14,18 @@ export async function fetchSnapshot(transport: Transport): Promise<SessionSnapsh
 	if (!isRecord(result) || result.type !== "session_snapshot" || !isRecord(result.snapshot)) {
 		throw HerdrToolsError.validation(
 			"herdr session.snapshot",
-			`respuesta malformada (esperado session_snapshot.snapshot): ${peek(result)}`,
+			`malformed reply (expected session_snapshot.snapshot): ${peek(result)}`,
 		);
 	}
 	const s = result.snapshot;
 	const lists = { workspaces: "workspaces", tabs: "tabs", panes: "panes", layouts: "layouts", agents: "agents" } as const;
 	for (const key of Object.values(lists)) {
 		if (!Array.isArray(s[key])) {
-			throw HerdrToolsError.validation("herdr session.snapshot", `respuesta malformada (${key} no es una lista): ${peek(result)}`);
+			throw HerdrToolsError.validation("herdr session.snapshot", `malformed reply (${key} is not a list): ${peek(result)}`);
 		}
 	}
 	if (typeof s.protocol !== "number" || typeof s.version !== "string") {
-		throw HerdrToolsError.validation("herdr session.snapshot", `respuesta malformada (sin version/protocol): ${peek(result)}`);
+		throw HerdrToolsError.validation("herdr session.snapshot", `malformed reply (without version/protocol): ${peek(result)}`);
 	}
 	return {
 		version: s.version,

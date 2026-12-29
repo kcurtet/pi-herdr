@@ -88,7 +88,7 @@ export function malformed(method: string, why: string, result: unknown): Malform
 /** A non-empty string field of a creation answer, or a `MalformedCreateError` naming the method and carrying what the reply did have (#69). */
 export function createdId(holder: Record<string, unknown>, key: string, method: string, result: unknown): string {
 	const value = holder[key];
-	if (typeof value !== "string" || value.length === 0) throw malformed(method, `respuesta malformada (${key} ausente): ${peek(holder)}`, result);
+	if (typeof value !== "string" || value.length === 0) throw malformed(method, `malformed reply (${key} missing): ${peek(holder)}`, result);
 	return value;
 }
 
@@ -99,7 +99,7 @@ function idsOf(method: string, pane: Record<string, unknown>, tab: Record<string
 export async function createTab(transport: Transport, opts: CreateTabOptions): Promise<CreatedTopology> {
 	const result: unknown = await transport.request("tab.create", { cwd: opts.cwd, label: opts.label, workspace_id: opts.workspaceId, focus: false });
 	if (!isRecord(result) || result.type !== "tab_created" || !isRecord(result.tab) || !isRecord(result.root_pane)) {
-		throw malformed("tab.create", `respuesta malformada (esperado tab_created.tab + root_pane): ${peek(result)}`, result);
+		throw malformed("tab.create", `malformed reply (expected tab_created.tab + root_pane): ${peek(result)}`, result);
 	}
 	return idsOf("tab.create", result.root_pane, result.tab, result);
 }
@@ -113,7 +113,7 @@ export async function splitPane(transport: Transport, opts: SplitPaneOptions): P
 		ratio: opts.ratio,
 	});
 	if (!isRecord(result) || result.type !== "pane_info" || !isRecord(result.pane)) {
-		throw malformed("pane.split", `respuesta malformada (esperado pane_info.pane): ${peek(result)}`, result);
+		throw malformed("pane.split", `malformed reply (expected pane_info.pane): ${peek(result)}`, result);
 	}
 	return idsOf("pane.split", result.pane, result.pane, result);
 }
@@ -121,7 +121,7 @@ export async function splitPane(transport: Transport, opts: SplitPaneOptions): P
 export async function createWorkspace(transport: Transport, opts: CreateWorkspaceOptions): Promise<CreatedTopology> {
 	const result: unknown = await transport.request("workspace.create", { cwd: opts.cwd, label: opts.label, focus: false });
 	if (!isRecord(result) || result.type !== "workspace_created" || !isRecord(result.workspace) || !isRecord(result.tab) || !isRecord(result.root_pane)) {
-		throw malformed("workspace.create", `respuesta malformada (esperado workspace_created.workspace + tab + root_pane): ${peek(result)}`, result);
+		throw malformed("workspace.create", `malformed reply (expected workspace_created.workspace + tab + root_pane): ${peek(result)}`, result);
 	}
 	return { ...idsOf("workspace.create", result.root_pane, result.tab, result), workspaceId: createdId(result.workspace, "workspace_id", "workspace.create", result) };
 }
@@ -174,7 +174,7 @@ export async function closeTarget(transport: Transport, target: { topology: "tab
 	const method = `${target.topology}.close`;
 	const result: unknown = await transport.request(method, params);
 	if (!isRecord(result) || result.type !== "ok") {
-		throw HerdrToolsError.validation(`herdr ${method}`, `respuesta malformada (esperado ok): ${peek(result)}`);
+		throw HerdrToolsError.validation(`herdr ${method}`, `malformed reply (expected ok): ${peek(result)}`);
 	}
 }
 

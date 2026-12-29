@@ -58,7 +58,7 @@ function withStatus(snapshot: SessionSnapshot, paneId: string, status: AgentInfo
 }
 
 describe("identidad y trama (puras)", () => {
-	it("orchestratorIdentity: el agente de HERDR_PANE_ID con su nombre; sin nombre o fuera del snapshot se nombra `pane <id>` y se direcciona por el pane", () => {
+	it("orchestratorIdentity: el agente de HERDR_PANE_ID con su nombre; unnamed o fuera del snapshot se nombra `pane <id>` y se direcciona por el pane", () => {
 		const named = orchestratorIdentity(sampleSnapshot(), IN_HERDR);
 		expect(named).toEqual({ paneId: "w1:p1", name: "alpha" });
 		expect(identityLabel(named)).toBe("alpha");
@@ -91,13 +91,13 @@ describe("identidad y trama (puras)", () => {
 });
 
 describe("herdr_send: the direct mailbox (D27)", () => {
-	it("receptor idle → agent.prompt inmediato con la trama; respuesta `entregado — turno nuevo`", async () => {
+	it("receptor idle → agent.prompt inmediato con la trama; respuesta `delivered — turno nuevo`", async () => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);
 		const out = await send(r.client, { to: "beta", text: "para cuando" }, { env: r.env });
 		expect(prompts(server)).toEqual([{ target: "beta", text: "[Mensaje de alpha w1:p1] para cuando", wait: undefined }]);
-		expect(out).toEqual({ target: "beta", paneId: "w2:p1", sent: "[Mensaje de alpha w1:p1] para cuando", text: "Enviado a beta (w2:p1, idle): entregado — lo procesa como turno nuevo." });
+		expect(out).toEqual({ target: "beta", paneId: "w2:p1", sent: "[Mensaje de alpha w1:p1] para cuando", text: "Sent to beta (w2:p1, idle): delivered — it processes it as a new turn." });
 	});
 
 	it("receptor working → agent.prompt ahora, como steering (sin espera, sin job)", async () => {
@@ -107,7 +107,7 @@ describe("herdr_send: the direct mailbox (D27)", () => {
 		const r = rig(server);
 		const out = await send(r.client, { to: "beta", text: "sí, sigue" }, { env: r.env });
 		expect(prompts(server)).toEqual([{ target: "beta", text: "[Mensaje de alpha w1:p1] sí, sigue", wait: undefined }]);
-		expect(out.text).toBe("Enviado a beta (w2:p1, working): entregado — entra como steering: lo procesa cuando termine la tool call en curso, dentro de ese mismo turno (ojo, verificado en vivo: sustituye la consigna que ese turno aún tenía pendiente).");
+		expect(out.text).toBe("Sent to beta (w2:p1, working): delivered — enters as steering: it processes it when the tool call in course ends, within that same turn (watch out, verified live: it replaces the instruction that turn was still holding).");
 	});
 
 	it("receptor blocked → error de la llamada que dice su estado; nada tecleado, nada en cola", async () => {
@@ -117,7 +117,7 @@ describe("herdr_send: the direct mailbox (D27)", () => {
 		const r = rig(server);
 		const err = await send(r.client, { to: "beta", text: "apúrate" }, { env: r.env }).catch((e: unknown) => e);
 		expect((err as HerdrToolsError).message).toBe(
-			'herdr-tools: herdr_send to "beta" — beta (w2:p1, blocked) — está blocked (espera aprobación o input de un humano); nada tecleado (D27: no hay cola): reinténtalo más tarde o avisa a un humano',
+			"herdr-tools: herdr_send to \"beta\" — beta (w2:p1, blocked) — is blocked (waiting for a human's approval or input); nothing typed (D27: no queue): retry later or tell a human",
 		);
 		expect(prompts(server)).toEqual([]);
 	});
@@ -128,7 +128,7 @@ describe("herdr_send: the direct mailbox (D27)", () => {
 		server.setSnapshot(launching(sampleSnapshot(), "w2:p1"));
 		const r = rig(server);
 		const err = await send(r.client, { to: "beta", text: "hola" }, { env: r.env }).catch((e: unknown) => e);
-		expect((err as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_send to "beta" — beta \(w2:p1, idle\) — está arrancando \(aún no acepta prompts\); nada tecleado \(D27/);
+		expect((err as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_send to "beta" — beta \(w2:p1, idle\) — is starting \(does not take prompts yet\); nothing typed \(D27/);
 		expect(prompts(server)).toEqual([]);
 	});
 
@@ -138,7 +138,7 @@ describe("herdr_send: the direct mailbox (D27)", () => {
 		server.failOnce("agent.prompt", { code: "agent_blocked", message: "blocked now" });
 		const r = rig(server);
 		const err = await send(r.client, { to: "beta", text: "va?" }, { env: r.env }).catch((e: unknown) => e);
-		expect((err as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_send to "beta" — beta \(w2:p1, idle\) — herdr no tecleó nada \(agent_blocked\); nada tecleado \(D27/);
+		expect((err as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_send to "beta" — beta \(w2:p1, idle\) — herdr typed nothing \(agent_blocked\); nothing typed \(D27/);
 		expect(prompts(server).length).toBe(1);
 	});
 
@@ -151,12 +151,12 @@ describe("herdr_send: the direct mailbox (D27)", () => {
 		expect(err).toBeInstanceOf(HerdrMethodError);
 	});
 
-	it("to o text vacíos → error de validación antes de preguntar a herdr", async () => {
+	it("to o text vacíos → error de validación before de preguntar a herdr", async () => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);
-		expect(((await send(r.client, { text: "x" }, { env: r.env }).catch((e: unknown) => e)) as Error).message).toMatch(/^herdr-tools: herdr_send to — vacío/);
-		expect(((await send(r.client, { to: "beta", text: "  " }, { env: r.env }).catch((e: unknown) => e)) as Error).message).toMatch(/^herdr-tools: herdr_send text — vacío/);
+		expect(((await send(r.client, { text: "x" }, { env: r.env }).catch((e: unknown) => e)) as Error).message).toMatch(/^herdr-tools: herdr_send to — empty/);
+		expect(((await send(r.client, { to: "beta", text: "  " }, { env: r.env }).catch((e: unknown) => e)) as Error).message).toMatch(/^herdr-tools: herdr_send text — empty/);
 		expect(server.requests.filter((q) => q.method === "agent.prompt")).toEqual([]);
 	});
 });
@@ -173,7 +173,7 @@ async function requested(server: FakeHerdr, method: string, count = 1): Promise<
 }
 
 describe("herdr_ask", () => {
-	it("constantes con nombre: timeout y líneas por defecto", () => {
+	it("constbefore con nombre: timeout y líneas por defecto", () => {
 		expect(ASK_TIMEOUT_MS).toBe(120_000);
 		expect(ASK_LINES).toBe(40);
 	});
@@ -190,7 +190,7 @@ describe("herdr_ask", () => {
 		const out = await pending;
 		expect(prompts(server)).toEqual([{ target: "beta", text: QUESTION, wait: { until: ["idle", "done", "blocked"], timeout_ms: ASK_TIMEOUT_MS } }]);
 		expect(out).toMatchObject({ outcome: "answered", target: "beta", paneId: "w2:p1", state: "done" });
-		expect(out.text).toBe("Respuesta de beta (w2:p1, done):\n\nLisboa");
+		expect(out.text).toBe("Answer from beta (w2:p1, done):\n\nLisboa");
 	});
 
 	it("el eco plegado por el ancho del pane se reconstruye: la respuesta empieza tras la última línea del eco", async () => {
@@ -203,7 +203,7 @@ describe("herdr_ask", () => {
 		await requested(server, "agent.prompt");
 		server.setStatus("w2:p1", "done");
 		const out = await pending;
-		expect(out.text).toBe("Respuesta de beta (w2:p1, done):\n\nThe user asks…\n Lisboa"); // dedent, not trim: the continuation line keeps its extra indent
+		expect(out.text).toBe("Answer from beta (w2:p1, done):\n\nThe user asks…\n Lisboa"); // dedent, not trim: the continuation line keeps its extra indent
 	});
 
 	it("la respuesta conserva la indentación relativa de sus bloques de código (el mismo dedent que herdr_read): no se recorta línea a línea", async () => {
@@ -218,7 +218,7 @@ describe("herdr_ask", () => {
 		server.setStatus("w2:p1", "done");
 		const out = await pending;
 		expect(out).toMatchObject({ outcome: "answered", echoFound: true });
-		expect(out.text).toBe(`Respuesta de beta (w2:p1, done):\n\n${answer}`);
+		expect(out.text).toBe(`Answer from beta (w2:p1, done):\n\n${answer}`);
 	});
 
 	it("sin eco de la pregunta en la lectura (el turno anterior acabó entre agent.get y agent.wait: la pregunta arrancó un turno que nadie esperó) → la salida lo dice con ⚠ y no lo vende como respuesta segura", async () => {
@@ -234,7 +234,7 @@ describe("herdr_ask", () => {
 		const out = await pending;
 		expect(out).toMatchObject({ outcome: "answered", echoFound: false, answer: "turno anterior\nVIEJO" });
 		expect(out.text).toBe(
-			"⚠ beta (w2:p1, done): sin eco de la pregunta en su lectura — lo que sigue puede ser el turno ANTERIOR, no la respuesta (el turno que la pregunta arrancó puede no haber asentado antes de esta lectura; compruébalo con herdr_read).\n\nturno anterior\nVIEJO",
+			"⚠ beta (w2:p1, done): no echo of the question in its read — what follows may be the PREVIOUS turn, not the answer (the turn the question started may not have settled before this read; check it with herdr_read).\n\nturno anterior\nVIEJO",
 		);
 	});
 
@@ -248,7 +248,7 @@ describe("herdr_ask", () => {
 		server.setStatus("w2:p1", "done");
 		const out = await pending;
 		expect(out).toMatchObject({ outcome: "answered", echoFound: false, answer: "VIEJO" });
-		expect(out.text).toMatch(/^⚠ beta \(w2:p1, done\): sin eco de la pregunta en su lectura — /);
+		expect(out.text).toMatch(/^⚠ beta \(w2:p1, done\): no echo of the question in its read — /);
 	});
 
 	it("el eco está pero no hay NADA tras él (visto en vivo una vez: la lectura a done no traía aún la respuesta) → ⚠ y no un `Respuesta de` vacío", async () => {
@@ -262,7 +262,7 @@ describe("herdr_ask", () => {
 		const out = await pending;
 		expect(out).toMatchObject({ outcome: "answered", echoFound: true, answer: "" });
 		expect(out.text).toBe(
-			"⚠ beta (w2:p1, done): la pregunta está en su lectura pero no hay nada tras su eco — su turno puede no haber terminado de pintarse al leerlo: compruébalo con herdr_read o pregunta de nuevo.",
+			"⚠ beta (w2:p1, done): the question is in its read but there is nothing after its echo — its turn may not have finished painting when it was read: check it with herdr_read or ask again.",
 		);
 	});
 
@@ -279,7 +279,7 @@ describe("herdr_ask", () => {
 		server.setStatus("w2:p1", "done");
 		const out = await pending;
 		expect(out).toMatchObject({ outcome: "answered", state: "done" });
-		expect(out.text).toBe("Respuesta de beta (w2:p1, done):\n\n4");
+		expect(out.text).toBe("Answer from beta (w2:p1, done):\n\n4");
 	});
 
 	it("receptor ya blocked → error inmediato (no se pregunta ni se encola) con sus últimas líneas", async () => {
@@ -289,7 +289,7 @@ describe("herdr_ask", () => {
 		server.setStatus("w2:p1", "blocked");
 		const err = await ask(r.client, { to: "beta", text: "¿?" }, { env: r.env }).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrToolsError);
-		expect((err as HerdrToolsError).message).toBe("herdr-tools: herdr_ask to \"beta\" — está blocked (espera aprobación o input de un humano): no se pregunta ni se encola. Sus últimas líneas:\nlisto\nsin warnings");
+		expect((err as HerdrToolsError).message).toBe("herdr-tools: herdr_ask to \"beta\" — is blocked (waiting for a human's approval or input): no question is asked or queued. Its last lines:\nlisto\nsin warnings");
 		expect(prompts(server)).toEqual([]);
 	});
 
@@ -304,7 +304,7 @@ describe("herdr_ask", () => {
 		const out = await pending;
 		expect(out).toMatchObject({ outcome: "blocked", state: "blocked" });
 		expect(out).not.toHaveProperty("echoFound"); // no echo was looked for: only `answered` carries it
-		expect(out.text).toBe("beta (w2:p1, blocked) está blocked — no respondió: espera aprobación o input de un humano en su pane. Sus últimas líneas:\n\nlisto\nsin warnings");
+		expect(out.text).toBe("beta (w2:p1, blocked) is blocked — it did not answer: it waits for a human's approval or input in its pane. Its last lines:\n\nlisto\nsin warnings");
 	});
 
 	it("timeout: a `timeout` result with the current state and the last lines; another question to the same receiver is accepted", async () => {
@@ -315,7 +315,7 @@ describe("herdr_ask", () => {
 		const out = await ask(r.client, { to: "beta", text: "tarda", timeoutMs: 60 }, { env: r.env });
 		expect(out).toMatchObject({ outcome: "timeout", state: "working" });
 		expect(out).not.toHaveProperty("echoFound"); // no echo was looked for: only `answered` carries it
-		expect(out.text).toBe("beta (w2:p1, working) no asentó en 60 ms (estado actual: working). Sus últimas líneas:\n\nlisto\nsin warnings\n\nLa pregunta sigue en su turno.");
+		expect(out.text).toBe("beta (w2:p1, working) did not settle within 60 ms (current state: working). Its last lines:\n\nlisto\nsin warnings\n\nThe question stays in its turn.");
 		const again = ask(r.client, { to: "beta", text: "otra", timeoutMs: 60 }, { env: r.env });
 		await expect(again).resolves.toMatchObject({ outcome: "timeout" });
 	});
@@ -354,26 +354,26 @@ describe("herdr_ask", () => {
 		const r = rig(server);
 		const err = await ask(r.client, { to: "beta", text: "x", timeoutMs: 300_001 }, { env: r.env }).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrToolsError);
-		expect((err as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_ask timeoutMs — debe ser un entero entre 1 y 300000/);
+		expect((err as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_ask timeoutMs — must be an integer between 1 and 300000/);
 		for (const lines of [-1, 0, 1.5]) {
 			const bad = await ask(r.client, { to: "beta", text: "x", lines }, { env: r.env }).catch((e: unknown) => e);
 			expect(bad).toBeInstanceOf(HerdrToolsError);
-			expect((bad as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_ask lines — debe ser un entero ≥ 1 /);
+			expect((bad as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_ask lines — must be an integer ≥ 1 /);
 		}
 		expect(prompts(server)).toEqual([]);
 	});
 });
 
 describe("errores de mensajería", () => {
-	it("un receptor que no existe → error que lista los agentes disponibles", async () => {
+	it("un receptor que does not exist → error que lista los agents disponibles", async () => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);
 		const err = await send(r.client, { to: "nadie", text: "hola" }, { env: r.env }).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrToolsError);
-		expect((err as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_send to "nadie" — no existe; agentes: alpha \(w1:p1, pi, working\), beta \(w2:p1, pi, idle\), w2:p2 \(claude, done, sin nombre\)/);
+		expect((err as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_send to "nadie" — does not exist; agents: alpha \(w1:p1, pi, working\), beta \(w2:p1, pi, idle\), w2:p2 \(claude, done, unnamed\)/);
 		const err2 = await ask(r.client, { to: "nadie", text: "¿?" }, { env: r.env }).catch((e: unknown) => e);
 		expect(err2).toBeInstanceOf(HerdrToolsError);
-		expect((err2 as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_ask to "nadie" — no existe; agentes: /);
+		expect((err2 as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_ask to "nadie" — does not exist; agents: /);
 	});
 });

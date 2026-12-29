@@ -66,8 +66,8 @@ function launched(path: string): { launches: LaunchRegistry; rec: ReturnType<Lau
 	return { launches, rec };
 }
 
-const KEPT_UNMERGED = "wk NO cerrado — worktree conservado: la rama wk tiene commits sin fusionar en main; su workspace sigue abierta (workspace w9 · wk) y sigue siendo de esta sesión; cuando lo revises: a mano: herdr worktree remove --force --workspace w9 y git branch -d wk";
-const ALREADY_GONE = (path: string) => `workspace w9 ya no existía (el checkout puede seguir: git worktree remove --force ${path}); rama wk eliminada; wk cerrado (workspace w9 · wk)`;
+const KEPT_UNMERGED = "wk NOT closed — worktree kept: branch wk has commits unmerged into main; its workspace stays open (workspace w9 · wk) and is still this session's; when you have reviewed it: by hand: herdr worktree remove --force --workspace w9 and git branch -d wk";
+const ALREADY_GONE = (path: string) => `workspace w9 no longer existed (the checkout may remain: git worktree remove --force ${path}); branch wk deleted; wk closed (workspace w9 · wk)`;
 
 afterEach(() => {
 	for (const dir of tmpDirs.splice(0)) spawnSync("rm", ["-rf", dir]);
@@ -78,7 +78,7 @@ describe("herdr_close of a worktree launch: the D7 rule (#94)", () => {
 		const { repo, path } = repoWithWorktree();
 		const { launches, rec } = launched(path);
 
-		expect(await closeWorktree({ deps: { client: herdrRemovingForReal(repo, path), git: gitReal }, launches, rec })).toBe("worktree wk eliminado (rama wk eliminada); wk cerrado (workspace w9 · wk)");
+		expect(await closeWorktree({ deps: { client: herdrRemovingForReal(repo, path), git: gitReal }, launches, rec })).toBe("worktree wk removed (branch wk deleted); wk closed (workspace w9 · wk)");
 		expect(existsSync(path)).toBe(false);
 		expect(branchExists(repo)).toBe("");
 		expect(rec.status).toBe("closed");
@@ -102,7 +102,7 @@ describe("herdr_close of a worktree launch: the D7 rule (#94)", () => {
 		const { launches, rec } = launched(path);
 
 		expect(await closeWorktree({ deps: { client: herdrRemovingForReal(repo, path), git: gitReal }, launches, rec })).toBe(
-			`wk NO cerrado — worktree conservado: el checkout tiene cambios sin commitear (1 entradas en ${path}); su workspace sigue abierta (workspace w9 · wk) y sigue siendo de esta sesión; cuando lo revises: a mano: herdr worktree remove --force --workspace w9 y git branch -d wk`,
+			`wk NOT closed — worktree kept: the checkout has uncommitted changes (1 entry in ${path}); its workspace stays open (workspace w9 · wk) and is still this session's; when you have reviewed it: by hand: herdr worktree remove --force --workspace w9 and git branch -d wk`,
 		);
 		expect(existsSync(path)).toBe(true);
 		expect(rec.status).toBe("live");
@@ -136,7 +136,7 @@ describe("herdr_close of a worktree launch: the D7 rule (#94)", () => {
 		});
 
 		expect(await closeWorktree({ deps: { client, git: gitReal }, launches, rec })).toBe(
-			"wk NO cerrado — herdr worktree.remove: agent_running — an agent still runs there; sigue siendo de esta sesión; si persiste: a mano: herdr worktree remove --force --workspace w9 y git branch -d wk",
+			"wk NOT closed — herdr worktree.remove: agent_running — an agent still runs there; it is still this session's; if it persists: by hand: herdr worktree remove --force --workspace w9 and git branch -d wk",
 		);
 		expect(existsSync(path)).toBe(true);
 		expect(branchExists(repo)).toBe("wk");

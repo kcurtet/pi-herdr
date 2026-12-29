@@ -17,11 +17,11 @@ import { HerdrToolsError } from "./errors.ts";
 import { peek } from "./herdr-types.ts";
 
 /** The three forms the teaching error shows. */
-export const DURATION_FORMS = "30s, 45m o 2h";
+export const DURATION_FORMS = "30s, 45m or 2h";
 
 /** The validation error for a value that is not a duration: the forms, and what was received. */
 export function durationError(what: string, value: unknown): HerdrToolsError {
-	return HerdrToolsError.validation(what, `debe ser una duración: ${DURATION_FORMS} (un número entero son segundos); recibido ${peek(value)}`);
+	return HerdrToolsError.validation(what, `must be a duration: ${DURATION_FORMS} (a lone integer is seconds); received ${peek(value)}`);
 }
 
 const PLAIN = /^(\d+)$/;

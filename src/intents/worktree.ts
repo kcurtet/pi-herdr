@@ -93,7 +93,7 @@ const firstLine = (text: string): string => text.trim().split("\n")[0] ?? "";
 /** Whether the checkout has uncommitted changes (`status --porcelain`), and how many entries it lists. */
 export async function checkoutState(git: Git, cwd: string): Promise<{ clean: boolean; changes: number }> {
 	const status = await git.run(["status", "--porcelain"], { cwd });
-	if (status.code !== 0) throw HerdrToolsError.validation("git status --porcelain", `falló en ${cwd}: ${firstLine(status.stderr)}`);
+	if (status.code !== 0) throw HerdrToolsError.validation("git status --porcelain", `failed in ${cwd}: ${firstLine(status.stderr)}`);
 	const changes = status.stdout.split("\n").filter((l) => l.trim() !== "").length;
 	return { clean: changes === 0, changes };
 }
@@ -129,7 +129,7 @@ export type BranchDeletion = { deleted: true } | { deleted: false; reason: strin
 export async function deleteBranch(git: Git, repoRoot: string, branch: string): Promise<BranchDeletion> {
 	const res = await git.run(["branch", "-d", branch], { cwd: repoRoot });
 	if (res.code === 0) return { deleted: true };
-	const reason = res.stderr.trim().split("\n")[0] || res.stdout.trim().split("\n")[0] || `git salió con código ${res.code}`;
+	const reason = res.stderr.trim().split("\n")[0] || res.stdout.trim().split("\n")[0] || `git exited with code ${res.code}`;
 	return { deleted: false, reason };
 }
 
@@ -180,25 +180,25 @@ export function lockfileNames(): string[] {
 export function assertSetupLiteral(raw: string, tool: string): string {
 	const literal = raw.trim().replace(/(?:\s*;)+$/, "");
 	if (/[\r\n]/.test(literal)) {
-		throw HerdrToolsError.validation(`${tool} setupCommand`, "una sola línea, por favor (recibido con saltos): encadena con &&");
+		throw HerdrToolsError.validation(`${tool} setupCommand`, "one single line, please (received with line breaks): chain with &&");
 	}
 	const quoted = JSON.stringify(raw);
 	if (literal.startsWith("#")) {
-		throw HerdrToolsError.validation(`${tool} setupCommand ${quoted}`, 'empieza por "#": en el shell es un comentario y nada correría (moriría en el timeout de 10 min)');
+		throw HerdrToolsError.validation(`${tool} setupCommand ${quoted}`, 'starts with "#": in the shell it is a comment and nothing would run (it would die at the 10 min timeout)');
 	}
 	if (literal.includes(";")) {
-		throw HerdrToolsError.validation(`${tool} setupCommand ${quoted}`, 'lleva ";": el sentinel solo certifica el último comando simple (npm ci; echo ok daría OK aunque npm ci fallara) — encadena con &&');
+		throw HerdrToolsError.validation(`${tool} setupCommand ${quoted}`, 'carries ";": the sentinel only certifies the last simple command (npm ci; echo ok would say OK even if npm ci failed) — chain with &&');
 	}
 	const open = literal.match(/(&&|\|\||[&|\\])$/)?.[1];
 	if (open !== undefined) {
-		throw HerdrToolsError.validation(`${tool} setupCommand ${quoted}`, `termina en "${open}": el comando queda incompleto y no se puede certificar su fin`);
+		throw HerdrToolsError.validation(`${tool} setupCommand ${quoted}`, `ends with "${open}": the command is incomplete and its end cannot be certified`);
 	}
 	// NUT-183: an `&` that is not part of `&&` backgrounds a command — typed as `npm ci & echo started &&
 	// printf … OK`, the sentinel prints while npm ci still runs. Checked AFTER the trailing connector, so
 	// `cmd &` keeps its incomplete-command message; `&&` and the redirects (`>&`, `&>`) are stripped first,
 	// so their `&` never counts — a foreground redirect is certifiable.
 	if (literal.replace(/&&|&>|>&/g, "").includes("&")) {
-		throw HerdrToolsError.validation(`${tool} setupCommand ${quoted}`, 'lleva "&" (no &&): un comando en segundo plano no se puede certificar (npm ci & echo ok daría OK mientras npm ci sigue corriendo) — quita el "&" o encadena con &&');
+		throw HerdrToolsError.validation(`${tool} setupCommand ${quoted}`, 'carries "&" (not &&): a background command cannot be certified (npm ci & echo ok would say OK while npm ci still runs) — remove the "&" or chain with &&');
 	}
 	return literal;
 }
@@ -217,7 +217,7 @@ export function launchSetup(setupCommand: string | undefined, repoRoot: string):
 	if (setupCommand === undefined) return noSetup(detectSetupCommand(repoRoot), "no-lockfile");
 	const command = setupCommand.trim();
 	if (command === "") {
-		throw HerdrToolsError.validation("herdr_launch setupCommand", `vacío: usa "${SETUP_NONE}" para desactivar el setup o da un comando real`);
+		throw HerdrToolsError.validation("herdr_launch setupCommand", `empty: use "${SETUP_NONE}" to turn the setup off or give a real command`);
 	}
 	if (command === SETUP_NONE) return { none: "none" };
 	if (command === SETUP_AUTO) return noSetup(detectSetupCommand(repoRoot), "no-lockfile");

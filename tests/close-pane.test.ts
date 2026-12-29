@@ -88,14 +88,14 @@ describe("NUT-150: one pane of an opened workspace", () => {
 		expect(r.owned.findPane("w3:p1")).toMatchObject({ rec: { topology: "workspace", targetId: "w3" }, pane: { paneId: "w3:p1", origin: "open" } });
 		// A second pane, so the first is not the tab's last: the tab and the workspace stay.
 		await r.layout({ action: "split", pane: "w3:p1" });
-		expect(await r.close({ targets: ["w3:p1"] })).toBe("w3:p1 cerrado (pane de workspace w3)");
+		expect(await r.close({ targets: ["w3:p1"] })).toBe("w3:p1 closed (pane of workspace w3)");
 		expect(closes(fake)).toEqual([{ method: "pane.close", id: "w3:p1" }]);
 		expect(r.owned.findPane("w3:p1")).toBeUndefined();
 		expect(r.owned.live().map((o) => o.panes)).toEqual([[{ paneId: "w3:p2", origin: "split" }]]);
 		const snapshot = await r.client.snapshot();
 		expect(snapshot.workspaces.map((w) => w.workspace_id)).toContain("w3");
 		// The workspace closes as before when asked by id — whole, without force.
-		expect(await r.close({ targets: ["w3"] })).toBe("w3 cerrado (workspace w3)");
+		expect(await r.close({ targets: ["w3"] })).toBe("w3 closed (workspace w3)");
 		expect(r.owned.live()).toEqual([]);
 	});
 
@@ -106,9 +106,9 @@ describe("NUT-150: one pane of an opened workspace", () => {
 		expect(opened).toMatchObject({ topology: "tab", tabId: "w1:t2", paneId: "w1:p3" });
 		expect(r.owned.findPane("w1:p3")).toMatchObject({ pane: { paneId: "w1:p3", origin: "open" } });
 		await r.layout({ action: "split", pane: "w1:p3" });
-		expect(await r.close({ targets: ["w1:p3"] })).toBe("w1:p3 cerrado (pane de tab w1:t2)");
+		expect(await r.close({ targets: ["w1:p3"] })).toBe("w1:p3 closed (pane of tab w1:t2)");
 		expect(closes(fake)).toEqual([{ method: "pane.close", id: "w1:p3" }]);
-		expect(await r.close({ targets: [opened.tabId] })).toBe("w1:t2 cerrado (tab w1:t2)");
+		expect(await r.close({ targets: [opened.tabId] })).toBe("w1:t2 closed (tab w1:t2)");
 		expect(closes(fake).slice(1)).toEqual([{ method: "tab.close", id: "w1:t2" }]);
 	});
 
@@ -116,13 +116,13 @@ describe("NUT-150: one pane of an opened workspace", () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		await r.open({ topology: "workspace", cwd: "/tmp" });
-		expect(await r.close({ targets: ["w3:p1"] })).toBe("w3:p1 cerrado (pane de workspace w3) · workspace w3 cerrada (quedó vacía)");
+		expect(await r.close({ targets: ["w3:p1"] })).toBe("w3:p1 closed (pane of workspace w3) · workspace w3 closed (it was left empty)");
 		expect(r.owned.live()).toEqual([]);
 		expect((await r.client.snapshot()).workspaces.map((w) => w.workspace_id)).not.toContain("w3");
 		expect(existsSync(file())).toBe(false);
 		// A tab opening: the tab goes, the workspace (this session's own) stays.
 		const tab = await r.open({ topology: "tab", label: "build" });
-		expect(await r.close({ targets: [tab.paneId] })).toBe("w1:p3 cerrado (pane de tab w1:t2) · tab w1:t2 cerrado (quedó vacío)");
+		expect(await r.close({ targets: [tab.paneId] })).toBe("w1:p3 closed (pane of tab w1:t2) · tab w1:t2 closed (it was left empty)");
 		expect(r.owned.live()).toEqual([]);
 		expect((await r.client.snapshot()).workspaces.map((w) => w.workspace_id)).toContain("w1");
 	});
@@ -136,9 +136,9 @@ describe("NUT-150: one pane of an opened workspace", () => {
 		const snap = fake.snapshot();
 		const alpha = sampleSnapshot().agents.find((a) => a.name === "alpha")!;
 		fake.setSnapshot({ ...snap, panes: snap.panes.map((p) => (p.pane_id === "w3:p1" ? { ...p, agent: "pi", agent_status: "working" } : p)), agents: [...snap.agents, { ...alpha, name: "gamma", pane_id: "w3:p1", workspace_id: "w3", tab_id: "w3:t1" }] });
-		expect(await r.close({ targets: ["w3:p1"] })).toBe("w3:p1 NO cerrado — es de esta sesión (pane de workspace w3) pero hay vivo ahí: gamma (w3:p1, pi, working); usa force:true para cerrarlo igual");
+		expect(await r.close({ targets: ["w3:p1"] })).toBe("w3:p1 NOT closed — it is this session's (pane of workspace w3) but something lives in there: gamma (w3:p1, pi, working); use force:true to close it anyway");
 		expect(closes(fake)).toEqual([]);
-		expect(await r.close({ targets: ["w3:p1"], force: true })).toBe("w3:p1 cerrado (pane de workspace w3)");
+		expect(await r.close({ targets: ["w3:p1"], force: true })).toBe("w3:p1 closed (pane of workspace w3)");
 		expect(r.owned.findPane("w3:p1")).toBeUndefined();
 	});
 });
@@ -148,18 +148,18 @@ describe("NUT-150: herdr_layout split records the new pane", () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		await r.open({ topology: "workspace", cwd: "/tmp" });
-		expect(await r.layout({ action: "split", pane: "w3:p1", direction: "down" })).toBe("pane w3:p2 creado debajo de w3:p1 en tab w3:t1, sin foco");
+		expect(await r.layout({ action: "split", pane: "w3:p1", direction: "down" })).toBe("pane w3:p2 created below w3:p1 in tab w3:t1, without focus");
 		expect(r.owned.findPane("w3:p2")).toMatchObject({ rec: { targetId: "w3" }, pane: { paneId: "w3:p2", origin: "split" } });
-		expect(await r.close({ targets: ["w3:p2"] })).toBe("w3:p2 cerrado (pane de workspace w3)");
+		expect(await r.close({ targets: ["w3:p2"] })).toBe("w3:p2 closed (pane of workspace w3)");
 		expect(closes(fake)).toEqual([{ method: "pane.close", id: "w3:p2" }]);
 	});
 
 	it("a split outside any opening of this session (a launched agent's pane, a workspace opened by hand) records nothing: closing the new pane takes force, as today", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		expect(await r.layout({ action: "split", pane: "w2:p1" })).toBe("pane w2:p3 creado a la derecha de w2:p1 en tab w2:t1, sin foco");
+		expect(await r.layout({ action: "split", pane: "w2:p1" })).toBe("pane w2:p3 created to the right of w2:p1 in tab w2:t1, without focus");
 		expect(r.owned.findPane("w2:p3")).toBeUndefined();
-		expect(await r.close({ targets: ["w2:p3"] })).toBe("w2:p3 NO cerrado — no lo creó esta sesión (pane w2:p3) y hay vivo ahí: un panel sin agente (un shell); usa force:true para cerrarlo igual");
+		expect(await r.close({ targets: ["w2:p3"] })).toBe("w2:p3 NOT closed — this session did not create it (pane w2:p3) and something lives in there: a pane without an agent (a shell); use force:true to close it anyway");
 	});
 
 	it("a pane split by hand inside the opened workspace is not recorded either: only what this session created closes without force", async () => {
@@ -185,11 +185,11 @@ describe("NUT-150: herdr_layout move updates the record (a cross-workspace move 
 			pane.workspace_id = "w2";
 			return { result: moveResult("w2:p3", "w2:t2", "w3:p1") };
 		});
-		expect(await r.layout({ action: "move", pane: "w3:p1", tab: "w2:t2" })).toBe("pane w2:p3 movido a tab w2:t2 (antes w3:p1)");
+		expect(await r.layout({ action: "move", pane: "w3:p1", tab: "w2:t2" })).toBe("pane w2:p3 moved to tab w2:t2 (before w3:p1)");
 		expect(r.owned.findPane("w3:p1")).toBeUndefined();
 		expect(r.owned.findPane("w2:p3")).toMatchObject({ rec: { targetId: "w3" }, pane: { paneId: "w2:p3", origin: "open" } });
-		expect(await r.close({ targets: ["w2:p3"] })).toBe("w2:p3 cerrado (pane de workspace w3)");
-		expect(await r.close({ targets: ["w3:p1"] })).toMatch(/^w3:p1 no existe — workspaces: /);
+		expect(await r.close({ targets: ["w2:p3"] })).toBe("w2:p3 closed (pane of workspace w3)");
+		expect(await r.close({ targets: ["w3:p1"] })).toMatch(/^w3:p1 does not exist — workspaces: /);
 	});
 
 	it("a reply that cannot be parsed (no pane id in it) leaves the record as it was and the line says so — nothing is guessed", async () => {
@@ -198,7 +198,7 @@ describe("NUT-150: herdr_layout move updates the record (a cross-workspace move 
 		await r.open({ topology: "workspace", cwd: "/tmp" });
 		await r.layout({ action: "split", pane: "w3:p1" });
 		fake.on("pane.move", () => ({ result: { type: "pane_move", move_result: { changed: true, previous_pane_id: "w3:p1", pane: {} } } }));
-		expect(await r.layout({ action: "move", pane: "w3:p1", tab: "w2:t2" })).toBe("pane ? movido a tab ? (antes w3:p1) · registro de esta sesión conservado con su id anterior (w3:p1): la respuesta no trajo el nuevo id del pane");
+		expect(await r.layout({ action: "move", pane: "w3:p1", tab: "w2:t2" })).toBe("pane ? moved to tab ? (before w3:p1) · this session's record kept under its former id (w3:p1): the answer did not carry the pane's new id");
 		expect(r.owned.findPane("w3:p1")).toMatchObject({ pane: { paneId: "w3:p1", origin: "open" } });
 	});
 
@@ -294,11 +294,11 @@ describe("NUT-150: the openings live in the launch file (one file, one loader) a
 			emptied.move_result = { ...(emptied.move_result as object), closed_tab_id: "w1:t2" };
 			return { result: emptied };
 		});
-		expect(await r.layout({ action: "move", pane: "w1:p3", tab: "w2:t2" })).toBe("pane w2:p3 movido a tab w2:t2 (antes w1:p3) · tab w1:t2 cerrado (quedó vacío)");
+		expect(await r.layout({ action: "move", pane: "w1:p3", tab: "w2:t2" })).toBe("pane w2:p3 moved to tab w2:t2 (before w1:p3) · tab w1:t2 closed (it was left empty)");
 		expect(r.owned.find("w1:t2")).toMatchObject({ status: "live" });
 		expect(r.owned.findPane("w2:p3")).toMatchObject({ rec: { targetId: "w1:t2" }, pane: { paneId: "w2:p3", origin: "open" } });
 		// The tab was gone before this close: the record ends with its last pane, and nothing is claimed.
-		expect(await r.close({ targets: ["w2:p3"] })).toBe("w2:p3 cerrado (pane de tab w1:t2)");
+		expect(await r.close({ targets: ["w2:p3"] })).toBe("w2:p3 closed (pane of tab w1:t2)");
 		expect(r.owned.live()).toEqual([]);
 		expect(existsSync(file())).toBe(false);
 	});
@@ -318,7 +318,7 @@ describe("NUT-150: the openings live in the launch file (one file, one loader) a
 		await readoptOpenings(again, r.client);
 		expect(again.live().map((o) => [o.targetId, o.panes])).toEqual([["w3", [{ paneId: "w3:p2", origin: "split" }, { paneId: "w3:p3", origin: "split" }]]]);
 		expect(written().openings).toEqual([expect.objectContaining({ targetId: "w3", panes: [{ paneId: "w3:p2", origin: "split" }, { paneId: "w3:p3", origin: "split" }] })]);
-		expect(await closeTargets({ client: r.client, owned: again, launches: new LaunchRegistry(), env: r.env, git: NO_GIT }, { targets: ["w3:p2"] })).toBe("w3:p2 cerrado (pane de workspace w3)");
+		expect(await closeTargets({ client: r.client, owned: again, launches: new LaunchRegistry(), env: r.env, git: NO_GIT }, { targets: ["w3:p2"] })).toBe("w3:p2 closed (pane of workspace w3)");
 		// A refused snapshot decides nothing: every opening stays as written.
 		const third = new OwnedRegistry(store());
 		await readoptOpenings(third, { snapshot: async () => { throw new Error("socket closed"); } });

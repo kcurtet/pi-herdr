@@ -26,18 +26,18 @@ describe("HerdrClient.ensureAvailable", () => {
 		expect(fake.requests.filter((r) => r.method === "ping")).toHaveLength(1);
 	});
 
-	it("outside herdr (HERDR_ENV ausente) → 'sin herdr' without touching the socket", async () => {
+	it("outside herdr (HERDR_ENV absent) → 'no herdr' without touching the socket", async () => {
 		fake = await startFakeHerdr();
 		const c = client(fake, {});
-		await expect(c.snapshot()).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
+		await expect(c.snapshot()).rejects.toThrow("herdr-tools: no herdr (HERDR_ENV absent)");
 		expect(fake.requests).toHaveLength(0);
 	});
 
-	it("protocol mismatch → 'sin herdr (protocolo N ≠ 22)' and every method reports it", async () => {
+	it("protocol mismatch → 'no herdr (protocol N ≠ 22)' and every method reports it", async () => {
 		fake = await startFakeHerdr({ protocol: 23 });
 		const c = client(fake);
-		await expect(c.snapshot()).rejects.toThrow("herdr-tools: sin herdr (protocolo 23 ≠ 22)");
-		await expect(c.listAgents()).rejects.toThrow("herdr-tools: sin herdr (protocolo 23 ≠ 22)");
+		await expect(c.snapshot()).rejects.toThrow("herdr-tools: no herdr (protocol 23 ≠ 22)");
+		await expect(c.listAgents()).rejects.toThrow("herdr-tools: no herdr (protocol 23 ≠ 22)");
 	});
 
 	it("herdr dying mid-session → the failing call reports it and the NEXT call re-probes instead of trusting the cache", async () => {
@@ -49,7 +49,7 @@ describe("HerdrClient.ensureAvailable", () => {
 				calls.push(method);
 				if (method === "ping") return { type: "pong", version: "0.9.5", protocol: 22 };
 				if (method === "agent.list") {
-					if (listFails) throw new HerdrUnavailableError("socket gone inaccesible — ENOENT");
+					if (listFails) throw new HerdrUnavailableError("socket gone unreachable — ENOENT");
 					return { type: "agent_list", agents: [] };
 				}
 				throw new Error(`unexpected ${method}`);
@@ -78,7 +78,7 @@ describe("typed reads against the fake server", () => {
 	it("snapshot with a malformed result → explicit §10 error", async () => {
 		fake = await startFakeHerdr();
 		fake.on("session.snapshot", () => ({ result: { type: "session_snapshot", snapshot: { workspaces: "nope" } } }));
-		await expect(client(fake).snapshot()).rejects.toThrow(/^herdr-tools: herdr session\.snapshot — respuesta malformada/);
+		await expect(client(fake).snapshot()).rejects.toThrow(/^herdr-tools: herdr session\.snapshot — malformed reply/);
 	});
 
 	it("readAgent sends {target, source:'recent_unwrapped', lines, strip_ansi:true, format:'text'} and returns result.read", async () => {

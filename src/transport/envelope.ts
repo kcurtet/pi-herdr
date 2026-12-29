@@ -21,19 +21,19 @@ export function parseReply(line: string, opts: ReplyOptions): unknown {
 	try {
 		parsed = JSON.parse(line);
 	} catch {
-		return malformed(opts, "respuesta no es JSON", line);
+		return malformed(opts, "the reply is not JSON", line);
 	}
-	if (!isRecord(parsed)) return malformed(opts, "respuesta no es un objeto JSON", line);
+	if (!isRecord(parsed)) return malformed(opts, "the reply is not a JSON object", line);
 	// One connection per request, but never trust a reply that is not ours.
 	if (opts.requestId !== undefined && parsed.id !== opts.requestId) {
-		throw HerdrToolsError.validation(`herdr ${opts.method}`, `respuesta con id ${JSON.stringify(parsed.id)} ≠ ${JSON.stringify(opts.requestId)}`);
+		throw HerdrToolsError.validation(`herdr ${opts.method}`, `reply with id ${JSON.stringify(parsed.id)} ≠ ${JSON.stringify(opts.requestId)}`);
 	}
 	if (isRecord(parsed.error)) {
 		const code = typeof parsed.error.code === "string" ? parsed.error.code : "unknown";
 		const message = typeof parsed.error.message === "string" ? parsed.error.message : JSON.stringify(parsed.error);
 		throw new HerdrMethodError(opts.method, code, message);
 	}
-	if (!("result" in parsed)) return malformed(opts, `respuesta sin result ni error (${opts.source})`, line);
+	if (!("result" in parsed)) return malformed(opts, `reply with neither result nor error (${opts.source})`, line);
 	return parsed.result;
 }
 

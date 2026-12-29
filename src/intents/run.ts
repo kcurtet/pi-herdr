@@ -9,14 +9,14 @@
  *
  * How the wait can end, none of them a throw: a line matched; the pane's agent settled
  * (`idle`|`done`|`blocked`, after working since the command) with nothing matched —
- * «no coincidió; el agente quedó <estado>»; the deadline — `timedOut:true`, the command
+ * «no match; the agent ended up <state>»; the deadline — `timedOut:true`, the command
  * WAS sent, so the answer says timeout, how long it waited and what the pane shows. Any other failure of the wait (the pane gone, herdr
  * unreachable) travels as it came, after the own pane's cleanup.
  *
  * A pane this call opened is closed when the call is over (success, timeout or a
  * failed wait), unless `keep:true`; a failed close is reported and the pane stays
  * registered as this session's so `herdr_close` can retry — a pane that is already
- * gone is «ya estaba cerrado», never a failure.
+ * gone is «was already closed», never a failure.
  */
 import { basename } from "node:path";
 import type { HerdrClient } from "../client/herdr.ts";
@@ -81,31 +81,31 @@ const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => set
 
 export function planRun(args: RunArgs): { command: string; pane: string | undefined; wait: Wait | undefined; keep: boolean } {
 	const command = (args.command ?? "").trim();
-	if (!command) throw HerdrToolsError.validation("herdr_run command", "vacío — pasa el comando a ejecutar");
+	if (!command) throw HerdrToolsError.validation("herdr_run command", "empty — pass the command to run");
 	const pane = (args.pane ?? "").trim() || undefined;
 	if (args.waitOutput !== undefined && args.waitOutput !== null && !isRecord(args.waitOutput)) {
-		throw HerdrToolsError.validation("herdr_run waitOutput", "debe ser un objeto {match | regex, timeoutMs?, lines?}");
+		throw HerdrToolsError.validation("herdr_run waitOutput", "must be an object {match | regex, timeoutMs?, lines?}");
 	}
 	const raw = isRecord(args.waitOutput) ? args.waitOutput : undefined;
 	const match = text(raw?.match);
 	const regex = text(raw?.regex);
-	if (raw && match !== undefined && regex !== undefined) throw HerdrToolsError.validation("herdr_run waitOutput", "exactamente uno de match o regex (recibido ambos)");
-	if (raw && match === undefined && regex === undefined) throw HerdrToolsError.validation("herdr_run waitOutput", "exactamente uno de match o regex (recibido ninguno)");
+	if (raw && match !== undefined && regex !== undefined) throw HerdrToolsError.validation("herdr_run waitOutput", "exactly one of match or regex (both received)");
+	if (raw && match === undefined && regex === undefined) throw HerdrToolsError.validation("herdr_run waitOutput", "exactly one of match or regex (none received)");
 	const wanted: OutputMatch | undefined = match !== undefined ? { type: "substring", value: match } : regex !== undefined ? { type: "regex", value: regex } : undefined;
 	// Validated here, before anything is typed: herdr would answer `invalid_regex` with the command already running.
 	if (regex !== undefined) {
 		try {
 			void new RegExp(regex);
 		} catch (err) {
-			throw HerdrToolsError.validation("herdr_run waitOutput.regex", `regex inválida: ${withoutPrefix(err)}`);
+			throw HerdrToolsError.validation("herdr_run waitOutput.regex", `invalid regex: ${withoutPrefix(err)}`);
 		}
 	}
 	const timeoutMs = parseTimeout(raw?.timeoutMs);
 	const lines = parseLines(raw?.lines, RUN_WAIT_DEFAULT_LINES, "herdr_run waitOutput.lines");
 	// A window of 0 clean lines can never match: always a spurious timeout.
-	if (lines < 1) throw HerdrToolsError.validation("herdr_run waitOutput.lines", `debe ser un entero ≥ 1 (recibido ${lines})`);
+	if (lines < 1) throw HerdrToolsError.validation("herdr_run waitOutput.lines", `must be an integer ≥ 1 (received ${lines})`);
 	const keep = args.keep === true;
-	if (keep && pane) throw HerdrToolsError.validation("herdr_run keep", "solo sin pane — un pane dado nunca se cierra");
+	if (keep && pane) throw HerdrToolsError.validation("herdr_run keep", "only without pane — a given pane is never closed");
 	return { command, pane, wait: wanted ? { match: wanted, timeoutMs, lines } : undefined, keep };
 }
 
@@ -116,16 +116,16 @@ function text(value: unknown): string | undefined {
 function parseTimeout(value: unknown): number {
 	if (value === undefined || value === null) return RUN_WAIT_DEFAULT_MS;
 	if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
-		throw HerdrToolsError.validation("herdr_run waitOutput.timeoutMs", `debe ser un entero ≥ 0 (recibido ${String(value)})`);
+		throw HerdrToolsError.validation("herdr_run waitOutput.timeoutMs", `must be an integer ≥ 0 (received ${String(value)})`);
 	}
-	if (value > RUN_WAIT_MAX_MS) throw HerdrToolsError.validation("herdr_run waitOutput.timeoutMs", `como máximo ${RUN_WAIT_MAX_MS} (recibido ${value})`);
+	if (value > RUN_WAIT_MAX_MS) throw HerdrToolsError.validation("herdr_run waitOutput.timeoutMs", `at most ${RUN_WAIT_MAX_MS} (received ${value})`);
 	return value;
 }
 
 export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDeps): Promise<RunResult> {
 	const plan = planRun(args);
 	const now = deps.now ?? Date.now;
-	// Spec §4: every tool fails with `sin herdr` outside herdr.
+	// Spec §4: every tool fails with `no herdr` outside herdr.
 	await client.ensureAvailable();
 
 	let paneId: string;
@@ -136,20 +136,20 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 	if (plan.pane) {
 		// The orchestrator's own pane is a pi: a command typed there is a prompt to itself (keys.ts refuses it too).
 		if (deps.env.HERDR_PANE_ID && plan.pane === deps.env.HERDR_PANE_ID) {
-			throw HerdrToolsError.validation("herdr_run pane", `es tu propio panel (${plan.pane}): no recibe comandos — se teclearía dentro de tu propio pi`);
+			throw HerdrToolsError.validation("herdr_run pane", `it is your own pane (${plan.pane}): it takes no commands — they would be typed inside your own pi`);
 		}
 		const snapshot = await client.snapshot();
 		if (!snapshot.panes.some((p) => p.pane_id === plan.pane)) {
 			throw HerdrToolsError.validation(
 				`herdr_run pane "${plan.pane}"`,
-				`no existe; ${describeAvailable(snapshot)}`,
+				`does not exist; ${describeAvailable(snapshot)}`,
 			);
 		}
 		paneId = plan.pane;
 		// The agent as it is BEFORE the command is typed: a settle that ends the wait must come after it (client/pane.ts).
 		baseline = paneAgentOf(snapshot, paneId);
 	} else {
-		if (!deps.env.HERDR_PANE_ID) throw HerdrToolsError.validation("herdr_run", "HERDR_PANE_ID ausente — no se sabe de qué panel hacer el split del pane propio");
+		if (!deps.env.HERDR_PANE_ID) throw HerdrToolsError.validation("herdr_run", "HERDR_PANE_ID absent — the pane to split the own pane from is unknown");
 		const cwd = (args.cwd ?? "").trim() || deps.cwd;
 		const ids = await client.splitPane({ cwd, targetPaneId: deps.env.HERDR_PANE_ID, direction: "right" });
 		paneId = ids.paneId;
@@ -173,7 +173,7 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 	const output: string[] = [];
 	const base = { paneId, own, matchedLine: null, output };
 	if (!plan.wait) {
-		const text = `Ejecutado en ${paneId}: ${plan.command} (fire-and-forget; usa waitOutput si necesitas su salida).${own ? ` Pane propio ${paneId}: queda abierto — ciérralo con herdr_close.` : ""}`;
+		const text = `Ran in ${paneId}: ${plan.command} (fire-and-forget; use waitOutput if you need its output).${own ? ` Own pane ${paneId}: it stays open — close it with herdr_close.` : ""}`;
 		return { ...base, closed: false, timedOut: false, settled: null, waitedMs: 0, text };
 	}
 
@@ -202,16 +202,16 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 	const notes: string[] = [];
 	let closedPane: { ok: boolean; note: string } | undefined;
 	if (own) {
-		if (plan.keep) notes.push(`pane propio ${paneId} conservado: ciérralo con herdr_close`);
+		if (plan.keep) notes.push(`own pane ${paneId} kept: close it with herdr_close`);
 		else notes.push((closedPane = await closeOwn(client, deps.owned, record)).note);
 	}
 	const what = `${plan.wait.match.type} "${plan.wait.match.value}"`;
 	const head =
 		outcome.kind === "matched"
-			? `Ejecutado en ${paneId}: ${plan.command}\nCoincidió en ${waitedMs} ms (${what}): ${outcome.matchedLine}`
+			? `Ran in ${paneId}: ${plan.command}\nMatched in ${waitedMs} ms (${what}): ${outcome.matchedLine}`
 			: outcome.kind === "settled"
-				? `Ejecutado en ${paneId}: ${plan.command}\nTras ${waitedMs} ms esperando ${what}: no coincidió; el agente quedó ${outcome.status} — salida hasta ese momento:`
-				: `Ejecutado en ${paneId}: ${plan.command}\nTIMEOUT tras ${waitedMs} ms esperando ${what} — salida hasta ese momento (el comando puede seguir corriendo; para una espera más larga: \`monitor\` sobre un agente lanzado con herdr_launch, no una espera síncrona):`;
+				? `Ran in ${paneId}: ${plan.command}\nAfter ${waitedMs} ms waiting for ${what}: no match; the agent ended up ${outcome.status} — output until then:`
+				: `Ran in ${paneId}: ${plan.command}\nTIMEOUT after ${waitedMs} ms waiting for ${what} — output until then (the command may still be running; for a longer wait: \`monitor\` over an agent launched with herdr_launch, not a synchronous wait):`;
 	const matchedLine = outcome.kind === "matched" ? outcome.matchedLine : null;
 	return {
 		...base,
@@ -221,27 +221,27 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 		waitedMs,
 		matchedLine,
 		output: lines,
-		text: [head, "", ...(lines.length > 0 ? lines : ["(sin salida capturada)"]), ...(notes.length > 0 ? ["", ...notes.map((n) => `(${n})`)] : [])].join("\n"),
+		text: [head, "", ...(lines.length > 0 ? lines : ["(no output captured)"]), ...(notes.length > 0 ? ["", ...notes.map((n) => `(${n})`)] : [])].join("\n"),
 	};
 }
 
 /**
  * Closes an own run pane; the record is closed only when the pane IS closed (a failure leaves it live for
  * `herdr_close`). A pane herdr no longer knows was closed meanwhile (by hand, herdr cleaned it up): said as
- * «ya estaba cerrado», the record closed — there is nothing left to retry (NUT-57).
+ * «was already closed», the record closed — there is nothing left to retry (NUT-57).
  */
 async function closeOwn(client: HerdrClient, owned: OwnedRegistry, record: ReturnType<OwnedRegistry["add"]> | undefined): Promise<{ ok: boolean; note: string }> {
 	const paneId = record?.targetId ?? "";
 	try {
 		await client.closePane(paneId);
 		if (record) owned.markClosed(record);
-		return { ok: true, note: `pane propio ${paneId} cerrado` };
+		return { ok: true, note: `own pane ${paneId} closed` };
 	} catch (err) {
 		if (err instanceof HerdrMethodError && err.code === PANE_GONE_CODE) {
 			if (record) owned.markClosed(record);
-			return { ok: true, note: `pane propio ${paneId} ya estaba cerrado` };
+			return { ok: true, note: `own pane ${paneId} was already closed` };
 		}
-		return { ok: false, note: `⚠ el pane propio ${paneId} NO se cerró — ${withoutPrefix(err)}; sigue siendo de esta sesión: ciérralo con herdr_close` };
+		return { ok: false, note: `⚠ the own pane ${paneId} was NOT closed — ${withoutPrefix(err)}; it is still this session's: close it with herdr_close` };
 	}
 }
 

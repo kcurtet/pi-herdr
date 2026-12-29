@@ -48,18 +48,18 @@ export interface OpenResult {
 export function planOpen(args: OpenArgs, deps: OpenDeps): { topology: Topology; cwd: string; label: string; direction: "right" | "down" } {
 	const raw = (args.topology ?? "tab").trim();
 	const topology = OPEN_TOPOLOGIES.find((t) => t === raw);
-	if (!topology) throw HerdrToolsError.validation("herdr_open topology", `debe ser uno de ${OPEN_TOPOLOGIES.join("|")} (recibido ${String(args.topology)})`);
+	if (!topology) throw HerdrToolsError.validation("herdr_open topology", `must be one of ${OPEN_TOPOLOGIES.join("|")} (received ${String(args.topology)})`);
 	const cwd = (args.cwd ?? deps.cwd).trim() || deps.cwd;
-	if (!(deps.exists ?? isDirectory)(cwd)) throw HerdrToolsError.validation("herdr_open cwd", `no existe o no es un directorio: ${cwd}`);
+	if (!(deps.exists ?? isDirectory)(cwd)) throw HerdrToolsError.validation("herdr_open cwd", `does not exist or is not a directory: ${cwd}`);
 	const rawDirection = (args.direction ?? "").trim();
 	const direction = SPLIT_DIRECTIONS.find((d) => d === rawDirection);
-	if (rawDirection && !direction) throw HerdrToolsError.validation("herdr_open direction", `debe ser uno de ${SPLIT_DIRECTIONS.join("|")} (recibido ${String(args.direction)})`);
-	if (direction && topology !== "pane") throw HerdrToolsError.validation("herdr_open direction", `solo con topology pane (recibido topology ${topology})`);
+	if (rawDirection && !direction) throw HerdrToolsError.validation("herdr_open direction", `must be one of ${SPLIT_DIRECTIONS.join("|")} (received ${String(args.direction)})`);
+	if (direction && topology !== "pane") throw HerdrToolsError.validation("herdr_open direction", `only with topology pane (received topology ${topology})`);
 	if (topology === "tab" && !deps.env.HERDR_WORKSPACE_ID) {
-		throw HerdrToolsError.validation("herdr_open topology tab", "HERDR_WORKSPACE_ID ausente — no se puede anclar la tab a la workspace de esta sesión");
+		throw HerdrToolsError.validation("herdr_open topology tab", "HERDR_WORKSPACE_ID absent — the tab cannot be anchored to this session's workspace");
 	}
 	if (topology === "pane" && !deps.env.HERDR_PANE_ID) {
-		throw HerdrToolsError.validation("herdr_open topology pane", "HERDR_PANE_ID ausente — no se sabe de qué panel hacer el split");
+		throw HerdrToolsError.validation("herdr_open topology pane", "HERDR_PANE_ID absent — the pane to split is unknown");
 	}
 	const label = topology === "pane" ? "" : ((args.label ?? "").trim() || basename(cwd));
 	return { topology, cwd, label, direction: direction ?? "right" };
@@ -67,7 +67,7 @@ export function planOpen(args: OpenArgs, deps: OpenDeps): { topology: Topology; 
 
 export async function openPanel(client: HerdrClient, args: OpenArgs, deps: OpenDeps): Promise<OpenResult> {
 	const plan = planOpen(args, deps);
-	// Spec §4: every tool fails with `sin herdr` outside herdr, even when its answer would not need herdr.
+	// Spec §4: every tool fails with `no herdr` outside herdr, even when its answer would not need herdr.
 	await client.ensureAvailable();
 	const ids =
 		plan.topology === "pane"
@@ -96,9 +96,9 @@ function renderOpen(topology: Topology, ids: { workspaceId: string; tabId: strin
 		topology === "tab"
 			? `tab ${ids.tabId} "${plan.label}" (pane ${ids.paneId}, workspace ${ids.workspaceId})`
 			: topology === "pane"
-				? `pane ${ids.paneId} (split ${plan.direction} de ${env.HERDR_PANE_ID}, tab ${ids.tabId})`
+				? `pane ${ids.paneId} (split ${plan.direction} of ${env.HERDR_PANE_ID}, tab ${ids.tabId})`
 				: `workspace ${ids.workspaceId} "${plan.label}" (tab ${ids.tabId}, pane ${ids.paneId})`;
-	return `Abierto ${where}, sin foco, cwd ${plan.cwd}. Está vacío (sin agente): ejecuta en él con herdr_run({pane:"${ids.paneId}"}) o envía teclas con herdr_keys. Ciérralo con herdr_close.`;
+	return `Opened ${where}, without focus, cwd ${plan.cwd}. It is empty (no agent): run in it with herdr_run({pane:"${ids.paneId}"}) or send keys with herdr_keys. Close it with herdr_close.`;
 }
 
 function isDirectory(path: string): boolean {

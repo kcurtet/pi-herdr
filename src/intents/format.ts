@@ -8,7 +8,7 @@ import { isReadSource, READ_SOURCES, type AgentInfo, type PaneInfo, type ReadSou
 
 /** Prepended when an agent is working and what we show is its visible screen
  * (herdr refuses `agent.read` with `agent_not_idle` beyond the visible area). */
-export const WORKING_MARKER = "(agente working — pantalla visible)";
+export const WORKING_MARKER = "(agent working — visible screen)";
 
 
 /** A duration as the model reads it: `250 ms`, `5.0 s`, `2.3 min` (setup notes, timeouts). */
@@ -22,7 +22,7 @@ export function formatDuration(ms: number): string {
 export function parseLines(value: unknown, fallback: number, what: string): number {
 	if (value === undefined || value === null) return fallback;
 	if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
-		throw HerdrToolsError.validation(what, `debe ser un entero ≥ 0 (recibido ${typeof value === "object" ? JSON.stringify(value) : String(value)})`);
+		throw HerdrToolsError.validation(what, `must be an integer ≥ 0 (received ${typeof value === "object" ? JSON.stringify(value) : String(value)})`);
 	}
 	return value;
 }
@@ -30,7 +30,7 @@ export function parseLines(value: unknown, fallback: number, what: string): numb
 export function parseSource(value: unknown, what: string): ReadSource | undefined {
 	if (value === undefined || value === null) return undefined;
 	if (!isReadSource(value)) {
-		throw HerdrToolsError.validation(what, `debe ser uno de ${READ_SOURCES.join("|")} (recibido ${String(value)})`);
+		throw HerdrToolsError.validation(what, `must be one of ${READ_SOURCES.join("|")} (received ${String(value)})`);
 	}
 	return value;
 }
@@ -42,30 +42,30 @@ export function tilde(path: string | null | undefined, home: string | undefined)
 }
 
 /** `● name kind pane state cwd "title"` (spec §4); an unnamed agent is addressed by
- * its pane_id, so the pane is not repeated. `mark` is appended at the end (herdr_status: `(lanzado por esta sesión)`). */
+ * its pane_id, so the pane is not repeated. `mark` is appended at the end (herdr_status: `(launched by this session)`). */
 export function agentLine(agent: AgentInfo, home: string | undefined, mark?: string): string {
 	const title = agent.title ? ` "${agent.title}"` : "";
 	const where = agent.name ? `${agent.name} ${agent.agent ?? "?"} ${agent.pane_id}` : `${agent.pane_id} ${agent.agent ?? "?"}`;
 	return `● ${where} ${agent.agent_status} ${tilde(agent.cwd, home)}${title}${mark ? ` ${mark}` : ""}`;
 }
 
-/** `○ pane (sin agente) cwd`. */
+/** `○ pane (no agent) cwd`. */
 export function barePaneLine(pane: PaneInfo, home: string | undefined): string {
-	return `○ ${pane.pane_id} (sin agente) ${tilde(pane.cwd, home)}`;
+	return `○ ${pane.pane_id} (no agent) ${tilde(pane.cwd, home)}`;
 }
 
 export function workspaceLine(ws: SessionSnapshot["workspaces"][number]): string {
-	return `workspace ${ws.workspace_id} "${ws.label}"${ws.focused ? " (focused)" : ""} · ${ws.tab_count} tab${ws.tab_count === 1 ? "" : "s"} · ${ws.pane_count} paneles · ${ws.agent_status}`;
+	return `workspace ${ws.workspace_id} "${ws.label}"${ws.focused ? " (focused)" : ""} · ${ws.tab_count} tab${ws.tab_count === 1 ? "" : "s"} · ${ws.pane_count} panes · ${ws.agent_status}`;
 }
 
 export function tabLine(tab: SessionSnapshot["tabs"][number], workspace?: SessionSnapshot["workspaces"][number]): string {
 	const ws = workspace ? ` · workspace ${workspace.workspace_id} "${workspace.label}"` : "";
-	return `tab ${tab.tab_id} "${tab.label}"${tab.focused ? " (focused)" : ""} · ${tab.pane_count} paneles${ws}`;
+	return `tab ${tab.tab_id} "${tab.label}"${tab.focused ? " (focused)" : ""} · ${tab.pane_count} panes${ws}`;
 }
 
 /** Extra facts for the scoped view of one agent (each line already indented by 2). */
 export function agentDetailLines(agent: AgentInfo, location: string, home: string | undefined): string[] {
-	const yesNo = (v: boolean | undefined) => (v ? "sí" : "no");
+	const yesNo = (v: boolean | undefined) => (v ? "yes" : "no");
 	const facts = [
 		`focused: ${yesNo(agent.focused)}`,
 		`interactive_ready: ${yesNo(agent.interactive_ready)}`,
@@ -83,18 +83,18 @@ export function agentDetailLines(agent: AgentInfo, location: string, home: strin
 	return lines;
 }
 
-/** One-line listing for error messages: `alpha (w1:p1, pi, working), w2:p2 (claude, done, sin nombre)`. */
+/** One-line listing for error messages: `alpha (w1:p1, pi, working), w2:p2 (claude, done, unnamed)`. */
 export function describeAgents(agents: AgentInfo[]): string {
-	if (agents.length === 0) return "(ninguno)";
+	if (agents.length === 0) return "(none)";
 	return agents
-		.map((a) => (a.name ? `${a.name} (${a.pane_id}, ${a.agent ?? "?"}, ${a.agent_status})` : `${a.pane_id} (${a.agent ?? "?"}, ${a.agent_status}, sin nombre)`))
+		.map((a) => (a.name ? `${a.name} (${a.pane_id}, ${a.agent ?? "?"}, ${a.agent_status})` : `${a.pane_id} (${a.agent ?? "?"}, ${a.agent_status}, unnamed)`))
 		.join(", ");
 }
 
-/** What exists, for a "no existe" error (herdr_run / herdr_keys / herdr_close): `paneles sin agente: …; agentes: …`. */
+/** What exists, for a "does not exist" error (herdr_run / herdr_keys / herdr_close): `panes without an agent: …; agents: …`. */
 export function describeAvailable(snapshot: SessionSnapshot): string {
 	const bare = barePaneIds(snapshot);
-	return `paneles sin agente: ${bare.length > 0 ? bare.join(", ") : "(ninguno)"}; agentes: ${describeAgents(snapshot.agents)}`;
+	return `panes without an agent: ${bare.length > 0 ? bare.join(", ") : "(none)"}; agents: ${describeAgents(snapshot.agents)}`;
 }
 
 /** Panes that carry no agent: `w1:p2`. */

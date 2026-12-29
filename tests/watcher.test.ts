@@ -351,7 +351,7 @@ describe("the watcher (#92)", () => {
 		await tick();
 		s.status = "idle";
 		await tick();
-		expect(notices[0].split("\n").at(-1)).toBe("⚠ worker NO cerrado — herdr says no; sigue siendo de esta sesión: reinténtalo");
+		expect(notices[0].split("\n").at(-1)).toBe("⚠ worker NOT closed — herdr says no; it is still this session's: retry");
 		expect(launches.find("worker")).toBeDefined();
 	});
 

@@ -2,10 +2,10 @@
  * Error contract of the extension (spec #32 §10) — one format, thrown as `Error`
  * so pi shows the model the message and nothing else:
  *
- *   herdr-tools: <qué> — <motivo>                       validaciones propias / fallos locales
- *   herdr-tools: herdr <method>: <code> — <message>     fallos devueltos por el socket
- *   herdr-tools: sin herdr (<motivo>)                   HERDR_ENV ausente · socket inaccesible · protocolo ≠ 22
- *   herdr-tools: machine <label> (<target>) inaccesible — <motivo>   una máquina guardada a la que `herdr --machine` no llegó
+ *   herdr-tools: <what> — <why>                           our own validations / local failures
+ *   herdr-tools: herdr <method>: <code> — <message>     failures returned by the socket
+ *   herdr-tools: no herdr (<why>)                         HERDR_ENV absent · socket unreachable · protocol ≠ 22
+ *   herdr-tools: machine <label> (<target>) unreachable — <why>   a saved machine `herdr --machine` could not reach
  */
 
 const PREFIX = "herdr-tools";
@@ -39,11 +39,11 @@ export class HerdrMethodError extends HerdrToolsError {
 	}
 }
 
-/** herdr is not usable from this session: `herdr-tools: sin herdr (<reason>)` (spec §4) — it means OUTSIDE herdr, never a saved machine that did not answer (that is `MachineUnreachableError`). */
+/** herdr is not usable from this session: `herdr-tools: no herdr (<reason>)` (spec §4) — it means OUTSIDE herdr, never a saved machine that did not answer (that is `MachineUnreachableError`). */
 export class HerdrUnavailableError extends HerdrToolsError {
 	readonly reason: string;
 
-	constructor(reason: string, message = `sin herdr (${reason})`) {
+	constructor(reason: string, message = `no herdr (${reason})`) {
 		super(message);
 		this.name = "HerdrUnavailableError";
 		this.reason = reason;
@@ -52,12 +52,12 @@ export class HerdrUnavailableError extends HerdrToolsError {
 
 /**
  * A saved machine `herdr --machine` could not reach (ssh down, no route, a hung command cut at the deadline):
- * `herdr-tools: machine <label> (<target>) inaccesible — <reason>`. Still a `HerdrUnavailableError` for the
+ * `herdr-tools: machine <label> (<target>) unreachable — <reason>`. Still a `HerdrUnavailableError` for the
  * machines line and the callers that treat it as the wire, not the method; the transport retries it once (D13).
  */
 export class MachineUnreachableError extends HerdrUnavailableError {
 	constructor(label: string, target: string, reason: string) {
-		super(reason, `machine ${label} (${target}) inaccesible — ${reason}`);
+		super(reason, `machine ${label} (${target}) unreachable — ${reason}`);
 		this.name = "MachineUnreachableError";
 	}
 }
@@ -71,7 +71,7 @@ export function withoutPrefix(err: unknown): string {
 /** The agent is working (herdr refuses its history with `agent_not_idle`) and its visible screen could not be read either. */
 export class HerdrScreenUnreadableError extends HerdrToolsError {
 	constructor(cause: string) {
-		super(`el agente está working y su pantalla no se pudo leer: ${cause}`);
+		super(`the agent is working and its screen could not be read: ${cause}`);
 		this.name = "HerdrScreenUnreadableError";
 	}
 }

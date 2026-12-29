@@ -72,7 +72,7 @@ export function runHerdr(args: readonly string[], opts: RunOptions): Promise<Run
 function missingBinary(err: unknown): HerdrUnavailableError {
 	const code = typeof err === "object" && err !== null && "code" in err ? err.code : undefined;
 	const why = code !== undefined ? String(code) : err instanceof Error ? err.message : String(err);
-	return new HerdrUnavailableError(`herdr no disponible en PATH (${why})`);
+	return new HerdrUnavailableError(`herdr not available on PATH (${why})`);
 }
 
 /** The group leader is the child (`detached`): the negative pid reaches ssh too. */
@@ -134,19 +134,19 @@ export function machineTransport(opts: MachineTransportOptions): Transport {
 
 	async function runOnce(method: string, command: Command, params: Record<string, unknown>): Promise<unknown> {
 		const run = await runHerdr(["--machine", opts.machine.id, ...command.args], { env, timeoutMs, binary: opts.binary });
-		if (run.kind === "timeout") throw unreachable(`timeout tras ${timeoutMs} ms sin respuesta`);
+		if (run.kind === "timeout") throw unreachable(`timeout after ${timeoutMs} ms without a reply`);
 		const cmd = `${what} ${command.args.join(" ")}`;
 		// Exit 0 is the answer whatever stderr says: a text read is its stdout, empty included (a pane with nothing on screen).
 		if (run.code === 0 && command.output === "text") return readEnvelope(method, params, stripFinalNewline(run.stdout));
 		if (run.code === 0) {
 			// A reply-less exit 0 (a warning on stderr, nothing else) is said, not retried: the machine answered.
 			if (run.stdout) return parseReply(run.stdout.trim(), { method, source: what });
-			throw HerdrToolsError.validation(cmd, run.stderr ? `sin respuesta (exit 0; stderr: ${run.stderr.trim()})` : "sin respuesta (exit 0; stdout y stderr vacíos)");
+			throw HerdrToolsError.validation(cmd, run.stderr ? `no reply (exit 0; stderr: ${run.stderr.trim()})` : "no reply (exit 0; stdout and stderr empty)");
 		}
 		// Any other exit is a failure even with a reply on stdout (the code decides, not the stdout): stderr says why.
 		if (run.stderr) throw stderrError(method, command, run.stderr);
-		const stdio = run.stdout ? "stdout no vacío" : "stdout y stderr vacíos";
-		throw HerdrToolsError.validation(cmd, run.signal ? `muerto por ${run.signal} sin stderr (${stdio})` : `exit ${run.code} sin stderr (${stdio})`);
+		const stdio = run.stdout ? "stdout not empty" : "stdout and stderr empty";
+		throw HerdrToolsError.validation(cmd, run.signal ? `killed by ${run.signal} without stderr (${stdio})` : `exit ${run.code} without stderr (${stdio})`);
 	}
 
 	/** Reads (and only reads, D13) get one more chance when the wire failed — a machine that did not answer. A missing herdr binary is this session's own problem: once is enough. */
@@ -162,7 +162,7 @@ export function machineTransport(opts: MachineTransportOptions): Transport {
 	return {
 		request(method, params) {
 			const command = commandFor(method, params);
-			if (!command) return Promise.reject(HerdrToolsError.validation(`${what} ${method}`, `sin comando \`herdr --machine\` para ${method}`));
+			if (!command) return Promise.reject(HerdrToolsError.validation(`${what} ${method}`, `no \`herdr --machine\` command for ${method}`));
 			return command.kind === "read" ? retriedOnce(method, command, params) : runOnce(method, command, params);
 		},
 	};

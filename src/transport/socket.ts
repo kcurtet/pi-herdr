@@ -23,7 +23,7 @@ export interface Transport {
 }
 
 export interface SocketTransportOptions {
-	/** Without a path every request fails as "sin herdr" — no sentinel ever reaches the socket. */
+	/** Without a path every request fails as "no herdr" — no sentinel ever reaches the socket. */
 	socketPath: string | undefined;
 	timeoutMs?: number;
 }
@@ -37,7 +37,7 @@ export function socketTransport(opts: SocketTransportOptions): Transport {
 	const socketPath = opts.socketPath;
 	if (!socketPath) {
 		return {
-			request: () => Promise.reject(new HerdrUnavailableError("HERDR_SOCKET_PATH ausente")),
+			request: () => Promise.reject(new HerdrUnavailableError("HERDR_SOCKET_PATH absent")),
 		};
 	}
 	const timeoutMs = opts.timeoutMs ?? CONTROL_TIMEOUT_MS;
@@ -65,7 +65,7 @@ function exchange(socketPath: string, method: string, payload: string, timeoutMs
 		sock.setEncoding("utf8"); // whole characters across chunk borders
 		const timer = setTimeout(() => {
 			sock.destroy();
-			finish(() => reject(HerdrToolsError.validation(`herdr ${method}`, `timeout tras ${timeoutMs} ms sin respuesta (${socketPath})`)));
+			finish(() => reject(HerdrToolsError.validation(`herdr ${method}`, `timeout after ${timeoutMs} ms without a reply (${socketPath})`)));
 		}, timeoutMs);
 		sock.on("connect", () => sock.write(payload));
 		sock.on("data", (chunk: string) => {
@@ -81,7 +81,7 @@ function exchange(socketPath: string, method: string, payload: string, timeoutMs
 			finish(() =>
 				line.trim().length > 0
 					? resolve(line)
-					: reject(new HerdrUnavailableError(`socket ${socketPath} inaccesible — conexión cerrada sin respuesta`)),
+					: reject(new HerdrUnavailableError(`socket ${socketPath} unreachable — connection closed without a reply`)),
 			);
 		});
 		sock.on("error", (err: NodeJS.ErrnoException) => {
@@ -90,10 +90,10 @@ function exchange(socketPath: string, method: string, payload: string, timeoutMs
 	});
 }
 
-/** Socket-level failures: a herdr we cannot reach is "sin herdr"; anything else is a §10 error. */
+/** Socket-level failures: a herdr we cannot reach is "no herdr"; anything else is a §10 error. */
 function transportError(err: NodeJS.ErrnoException, socketPath: string, method: string): Error {
 	if (err.code && UNREACHABLE_CODES.has(err.code)) {
-		return new HerdrUnavailableError(`socket ${socketPath} inaccesible — ${err.code}`);
+		return new HerdrUnavailableError(`socket ${socketPath} unreachable — ${err.code}`);
 	}
 	return HerdrToolsError.validation(`herdr ${method}`, `socket ${socketPath}: ${err.message}`);
 }

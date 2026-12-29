@@ -26,9 +26,9 @@ export const KEY_MODIFIERS = ["ctrl", "control", "shift", "alt", "super", "meta"
 export const CTRL_C_ALT = "C-c";
 
 export const KEY_SYNTAX =
-	`nombres: ${KEY_NAMES.join(", ")}, f1..f99; un carácter (h, 1, +, ñ); ` +
-	`mod+…+base con mod ${KEY_MODIFIERS.join("|")} (ctrl+c, shift+tab, alt+x); C-c = ctrl+c; ` +
-	`sin guiones: ctrl-c NO vale, es ctrl+c; home/end/insert/delete/pageup NO existen como teclas; texto con espacios o <Esc> NO vale`;
+	`names: ${KEY_NAMES.join(", ")}, f1..f99; a character (h, 1, +, ñ); ` +
+	`mod+…+base with mod ${KEY_MODIFIERS.join("|")} (ctrl+c, shift+tab, alt+x); C-c = ctrl+c; ` +
+	`no hyphens: ctrl-c is NOT valid, it is ctrl+c; home/end/insert/delete/pageup do NOT exist as keys; text with spaces or <Esc> is NOT valid`;
 
 export interface KeysArgs {
 	target?: string;
@@ -48,19 +48,19 @@ const MODS = new Set<string>(KEY_MODIFIERS);
  * same grammar the live server was observed to apply — see the module doc.
  */
 export function validateKey(key: string): string | undefined {
-	if (key === "") return "vacía";
+	if (key === "") return "empty";
 	const k = key.toLowerCase();
 	if (k === CTRL_C_ALT.toLowerCase()) return undefined;
 	const chars = [...k];
-	if (chars.length === 1) return /\s/.test(k) ? "un espacio no es una tecla (es \"space\")" : undefined;
+	if (chars.length === 1) return /\s/.test(k) ? "a space is not a key (it is \"space\")" : undefined;
 	if (NAMED.has(k) || /^f\d{1,2}$/.test(k)) return undefined;
 	const at = k.lastIndexOf("+");
-	if (at <= 0) return "no es un nombre de tecla ni un carácter ni mod+…+base";
+	if (at <= 0) return "not a key name, a character or mod+…+base";
 	const base = k.slice(at + 1);
 	const mods = k.slice(0, at).split("+");
-	if (!mods.every((m) => MODS.has(m))) return `"${mods.find((m) => !MODS.has(m)) ?? ""}" no es un modificador (${KEY_MODIFIERS.join("|")})`;
-	if (base === "" || base === ",") return `base "${base}" no vale tras el modificador`;
-	return [...base].length === 1 ? (/\s/.test(base) ? "un espacio no vale como base" : undefined) : NAMED.has(base) || /^f\d{1,2}$/.test(base) ? undefined : `"${base}" no es un nombre de tecla`;
+	if (!mods.every((m) => MODS.has(m))) return `"${mods.find((m) => !MODS.has(m)) ?? ""}" is not a modifier (${KEY_MODIFIERS.join("|")})`;
+	if (base === "" || base === ",") return `base "${base}" is not valid after the modifier`;
+	return [...base].length === 1 ? (/\s/.test(base) ? "a space is not valid as a base" : undefined) : NAMED.has(base) || /^f\d{1,2}$/.test(base) ? undefined : `"${base}" is not a key name`;
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -68,27 +68,27 @@ function isStringArray(value: unknown): value is string[] {
 }
 
 function parseKeys(raw: unknown): string[] {
-	if (!isStringArray(raw)) throw HerdrToolsError.validation("herdr_keys keys", "debe ser una lista de teclas (strings)");
+	if (!isStringArray(raw)) throw HerdrToolsError.validation("herdr_keys keys", "must be a list of keys (strings)");
 	const keys = raw;
-	if (keys.length === 0) throw HerdrToolsError.validation("herdr_keys keys", "vacío — pasa al menos una tecla (enter, esc, ctrl+c, up…)");
+	if (keys.length === 0) throw HerdrToolsError.validation("herdr_keys keys", "empty — pass at least one key (enter, esc, ctrl+c, up…)");
 	const bad = keys.find((k) => validateKey(k) !== undefined);
-	if (bad !== undefined) throw HerdrToolsError.validation("herdr_keys keys", `"${bad}" no es una tecla válida — teclas válidas: ${KEY_SYNTAX}`);
+	if (bad !== undefined) throw HerdrToolsError.validation("herdr_keys keys", `"${bad}" is not a valid key — valid keys: ${KEY_SYNTAX}`);
 	return keys;
 }
 
 export async function sendKeys(client: HerdrClient, args: KeysArgs, deps: KeysDeps): Promise<string> {
 	const target = (args.target ?? "").trim();
 	const keys = parseKeys(args.keys);
-	if (!target) throw HerdrToolsError.validation("herdr_keys target", "vacío — pasa un nombre de agente o un pane_id (w1:p2)");
+	if (!target) throw HerdrToolsError.validation("herdr_keys target", "empty — pass an agent name or a pane_id (w1:p2)");
 	const own = deps.env.HERDR_PANE_ID;
-	if (own && target === own) throw HerdrToolsError.validation("herdr_keys target", `es tu propio panel (${own}): no te envías teclas a ti mismo`);
-	// Spec §4: every tool fails with `sin herdr` outside herdr.
+	if (own && target === own) throw HerdrToolsError.validation("herdr_keys target", `it is your own pane (${own}): you do not send keys to yourself`);
+	// Spec §4: every tool fails with `no herdr` outside herdr.
 	await client.ensureAvailable();
 	const byPaneId = looksLikePaneId(target);
 	if (!byPaneId && own) {
 		// The name of THIS session's agent (its pane is `HERDR_PANE_ID`) would reach ourselves the same way.
 		const me = (await client.snapshot()).agents.find((a) => a.name === target);
-		if (me?.pane_id === own) throw HerdrToolsError.validation("herdr_keys target", `es tu propio panel (${own}, agente "${target}"): no te envías teclas a ti mismo`);
+		if (me?.pane_id === own) throw HerdrToolsError.validation("herdr_keys target", `it is your own pane (${own}, agent "${target}"): you do not send keys to yourself`);
 	}
 	const what = `herdr_keys target "${target}"`;
 	try {
@@ -98,7 +98,7 @@ export async function sendKeys(client: HerdrClient, args: KeysArgs, deps: KeysDe
 		if (err instanceof HerdrMethodError && NOT_FOUND.has(err.code)) throw await notFound(client, what);
 		throw err;
 	}
-	return `Teclas enviadas a ${target}: ${keys.join(", ")}`;
+	return `Keys sent to ${target}: ${keys.join(", ")}`;
 }
 
 const NOT_FOUND = new Set(["agent_not_found", "pane_not_found"]);
@@ -108,9 +108,9 @@ async function notFound(client: HerdrClient, what: string): Promise<HerdrToolsEr
 	let listing: string;
 	try {
 		const snapshot = await client.snapshot();
-		listing = `no existe; ${describeAvailable(snapshot)}`;
+		listing = `does not exist; ${describeAvailable(snapshot)}`;
 	} catch (err) {
-		listing = `no se pudo listar los disponibles: ${withoutPrefix(err)}`;
+		listing = `the available ones could not be listed: ${withoutPrefix(err)}`;
 	}
 	return HerdrToolsError.validation(what, listing);
 }

@@ -63,12 +63,12 @@ export interface AskResult {
 }
 
 export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Promise<AskResult> {
-	// Spec §4: outside herdr every tool fails with `sin herdr`, before any other validation.
+	// Spec §4: outside herdr every tool fails with `no herdr`, before any other validation.
 	await client.ensureAvailable();
 	const to = (args.to ?? "").trim();
 	const what = `herdr_ask to "${to}"`;
-	if (!to) throw HerdrToolsError.validation("herdr_ask to", "vacío — pasa un nombre de agente o un pane_id (w1:p2)");
-	if (typeof args.text !== "string" || args.text.trim() === "") throw HerdrToolsError.validation("herdr_ask text", "vacío — pasa la pregunta");
+	if (!to) throw HerdrToolsError.validation("herdr_ask to", "empty — pass an agent name or a pane_id (w1:p2)");
+	if (typeof args.text !== "string" || args.text.trim() === "") throw HerdrToolsError.validation("herdr_ask text", "empty — pass the question");
 	const timeoutMs = parseTimeout(args.timeoutMs);
 	const lines = parseAnswerLines(args.lines);
 	const snapshot = await client.snapshot();
@@ -78,10 +78,10 @@ export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Prom
 	const before = await client.getAgent(target);
 	const shown = (): Promise<string> => lastLines(client, receiver, lines);
 	if (before.agent_status === "blocked") {
-		throw HerdrToolsError.validation(what, `está blocked (espera aprobación o input de un humano): no se pregunta ni se encola. Sus últimas líneas:\n${await shown()}`);
+		throw HerdrToolsError.validation(what, `is blocked (waiting for a human's approval or input): no question is asked or queued. Its last lines:\n${await shown()}`);
 	}
 	if (before.launch_pending === true || before.interactive_ready === false) {
-		throw HerdrToolsError.validation(what, "está arrancando (aún no acepta prompts): pregunta en unos segundos");
+		throw HerdrToolsError.validation(what, "is starting (does not take prompts yet): ask again in a few seconds");
 	}
 	// herdr's word when the wait ended without an answer (the deadline, or a receiver that never started).
 	let noAnswer: string | undefined;
@@ -101,19 +101,19 @@ export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Prom
 	const last = await shown();
 	const base = { target, paneId, state, answer: last };
 	if (state === "blocked") {
-		return { ...base, outcome: "blocked", text: `${describeState(receiver, state)} está blocked — no respondió: espera aprobación o input de un humano en su pane. Sus últimas líneas:\n\n${last}` };
+		return { ...base, outcome: "blocked", text: `${describeState(receiver, state)} is blocked — it did not answer: it waits for a human's approval or input in its pane. Its last lines:\n\n${last}` };
 	}
 	if (noAnswer !== undefined) {
-		return { ...base, outcome: "timeout", text: `${describeState(receiver, state)} no asentó en ${timeoutMs} ms (estado actual: ${state}). Sus últimas líneas:\n\n${last}\n\nLa pregunta sigue en su turno.` };
+		return { ...base, outcome: "timeout", text: `${describeState(receiver, state)} did not settle within ${timeoutMs} ms (current state: ${state}). Its last lines:\n\n${last}\n\nThe question stays in its turn.` };
 	}
 	const { answer, echoFound } = turnAfter(last, question);
 	// The echo missing, or nothing after it (seen live once: the read at `done` did not carry the answer yet): what
 	// follows is not sold as the answer — the previous turn at best, nothing at worst — and the text says so.
 	const head = !echoFound
-		? `⚠ ${describeState(receiver, state)}: sin eco de la pregunta en su lectura — lo que sigue puede ser el turno ANTERIOR, no la respuesta (el turno que la pregunta arrancó puede no haber asentado antes de esta lectura; compruébalo con herdr_read).`
+		? `⚠ ${describeState(receiver, state)}: no echo of the question in its read — what follows may be the PREVIOUS turn, not the answer (the turn the question started may not have settled before this read; check it with herdr_read).`
 		: answer.trim() === ""
-			? `⚠ ${describeState(receiver, state)}: la pregunta está en su lectura pero no hay nada tras su eco — su turno puede no haber terminado de pintarse al leerlo: compruébalo con herdr_read o pregunta de nuevo.`
-			: `Respuesta de ${describeState(receiver, state)}:`;
+			? `⚠ ${describeState(receiver, state)}: the question is in its read but there is nothing after its echo — its turn may not have finished painting when it was read: check it with herdr_read or ask again.`
+			: `Answer from ${describeState(receiver, state)}:`;
 	return { ...base, outcome: "answered", answer, echoFound, text: answer.trim() === "" ? head : `${head}\n\n${answer}` };
 }
 
@@ -121,7 +121,7 @@ export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Prom
 function parseAnswerLines(raw: unknown): number {
 	if (raw === undefined || raw === null) return ASK_LINES;
 	if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1) {
-		throw HerdrToolsError.validation("herdr_ask lines", `debe ser un entero ≥ 1 (recibido ${typeof raw === "object" ? JSON.stringify(raw) : String(raw)})`);
+		throw HerdrToolsError.validation("herdr_ask lines", `must be an integer ≥ 1 (received ${typeof raw === "object" ? JSON.stringify(raw) : String(raw)})`);
 	}
 	return raw;
 }
@@ -130,7 +130,7 @@ function parseAnswerLines(raw: unknown): number {
 function parseTimeout(raw: unknown): number {
 	if (raw === undefined || raw === null) return ASK_TIMEOUT_MS;
 	if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1 || raw > ASK_TIMEOUT_MAX_MS) {
-		throw HerdrToolsError.validation("herdr_ask timeoutMs", `debe ser un entero entre 1 y ${ASK_TIMEOUT_MAX_MS} (recibido ${typeof raw === "object" ? JSON.stringify(raw) : String(raw)})`);
+		throw HerdrToolsError.validation("herdr_ask timeoutMs", `must be an integer between 1 and ${ASK_TIMEOUT_MAX_MS} (received ${typeof raw === "object" ? JSON.stringify(raw) : String(raw)})`);
 	}
 	return raw;
 }

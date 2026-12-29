@@ -103,7 +103,7 @@ async function run(action: LayoutAction, ctx: LayoutContext, args: LayoutArgs): 
 
 function parseAction(value: string | undefined): LayoutAction {
 	if (value && (LAYOUT_ACTIONS as readonly string[]).includes(value)) return value as LayoutAction;
-	throw HerdrToolsError.validation("herdr_layout action", `desconocida: ${value ?? "(ausente)"}; válidas: ${LAYOUT_ACTIONS.join(", ")}`);
+	throw HerdrToolsError.validation("herdr_layout action", `unknown: ${value ?? "(absent)"}; valid: ${LAYOUT_ACTIONS.join(", ")}`);
 }
 
 function lazySnapshot(client: HerdrClient): () => Promise<SessionSnapshot> {
@@ -115,7 +115,7 @@ function lazySnapshot(client: HerdrClient): () => Promise<SessionSnapshot> {
 
 /** The pane an action works on: its id, or the pane of the agent with that name (herdr_status's snapshot). */
 async function paneTarget(target: string | undefined, action: LayoutAction, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
-	if (!target) throw HerdrToolsError.validation(`herdr_layout ${action}`, "falta el pane (id de pane o nombre de agente)");
+	if (!target) throw HerdrToolsError.validation(`herdr_layout ${action}`, "the pane is missing (pane id or agent name)");
 	if (looksLikePaneId(target)) return target;
 	const agent = (await snapshotOf()).agents.find((a) => a.name === target);
 	return agent ? agent.pane_id : target;
@@ -124,8 +124,8 @@ async function paneTarget(target: string | undefined, action: LayoutAction, snap
 /** Exactly one of pane | tab | workspace (rename, focus). */
 async function singleTarget(args: LayoutArgs, action: LayoutAction, snapshotOf: () => Promise<SessionSnapshot>): Promise<{ kind: TargetKind; id: string }> {
 	const given = (["pane", "tab", "workspace"] as const).filter((kind) => args[kind] !== undefined);
-	if (given.length === 0) throw HerdrToolsError.validation(`herdr_layout ${action}`, "falta el objetivo: pane, tab o workspace (uno)");
-	if (given.length > 1) throw HerdrToolsError.validation(`herdr_layout ${action}`, `${given.slice(0, 2).join(" y ")} a la vez: un solo objetivo`);
+	if (given.length === 0) throw HerdrToolsError.validation(`herdr_layout ${action}`, "the target is missing: pane, tab or workspace (one)");
+	if (given.length > 1) throw HerdrToolsError.validation(`herdr_layout ${action}`, `${given.slice(0, 2).join(" and ")} at once: one single target`);
 	const kind = given[0];
 	return { kind, id: kind === "pane" ? await paneTarget(args.pane, action, snapshotOf) : (args[kind] as string) };
 }
@@ -139,13 +139,13 @@ function oneOf<T extends string>(value: string | undefined, allowed: readonly T[
 
 /** A value that must be given and be one of `allowed`. */
 function requiredOneOf<T extends string>(value: string | undefined, allowed: readonly T[], action: LayoutAction, what: string): T {
-	if (value === undefined || value === "") throw HerdrToolsError.validation(`herdr_layout ${action}`, `falta ${what} (${allowed.join("|")})`);
+	if (value === undefined || value === "") throw HerdrToolsError.validation(`herdr_layout ${action}`, `${what} is missing (${allowed.join("|")})`);
 	return oneOf(value, allowed, action, what) ?? invalid(action, what, value, allowed);
 }
 
 /** The refusal of a value outside `allowed`; returns `never`, so a `??` on it needs no cast. */
 function invalid(action: LayoutAction, what: string, value: string | undefined, allowed: readonly string[]): never {
-	throw HerdrToolsError.validation(`herdr_layout ${action}`, `${what} "${value}" no vale (${allowed.join("|")})`);
+	throw HerdrToolsError.validation(`herdr_layout ${action}`, `${what} "${value}" is not valid (${allowed.join("|")})`);
 }
 
 /** `swap` and `resize`: the direction must be given. */
@@ -155,11 +155,11 @@ function requiredDirection(value: string | undefined, allowed: readonly AnyDirec
 
 function ratio(value: number | undefined, action: LayoutAction): number | undefined {
 	if (value === undefined) return undefined;
-	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value >= 1) throw HerdrToolsError.validation(`herdr_layout ${action}`, `ratio ${value} fuera de (0, 1)`);
+	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value >= 1) throw HerdrToolsError.validation(`herdr_layout ${action}`, `ratio ${value} outside (0, 1)`);
 	return value;
 }
 
-const SIDE = { right: "a la derecha", down: "debajo" } as const;
+const SIDE = { right: "to the right of", down: "below" } as const;
 
 // ---- move ----
 
@@ -173,7 +173,7 @@ async function move(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
 	const result = await ctx.client.movePane({ paneId, destination });
 	// NUT-150: a recorded pane that herdr renumbered is recorded under its new id; a reply without it keeps the old one, said here.
 	const followed = ctx.owned?.recordMove(paneId, { changed: result.changed, paneId: paneIdOf(result) });
-	const kept = followed?.kind === "kept" ? `registro de esta sesión conservado con su id anterior (${followed.oldPaneId}): la respuesta no trajo el nuevo id del pane` : undefined;
+	const kept = followed?.kind === "kept" ? `this session's record kept under its former id (${followed.oldPaneId}): the answer did not carry the pane's new id` : undefined;
 	return movedLine(result, destination, kept);
 }
 
@@ -185,7 +185,7 @@ function paneIdOf(result: PaneMoveResult): string | undefined {
 
 /** `--tab <id> --split <right|down>`: herdr 0.9.5 always splits inside the destination tab (right unless told otherwise). */
 async function tabDestination(args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<TabMoveDestination> {
-	if (!args.tab) throw HerdrToolsError.validation("herdr_layout move", "falta el destino: tab (id de tab) o newTab: true");
+	if (!args.tab) throw HerdrToolsError.validation("herdr_layout move", "the destination is missing: tab (tab id) or newTab: true");
 	const destination: TabMoveDestination = { type: "tab", tab_id: args.tab, split: oneOf(args.direction, SPLIT_DIRECTIONS, "move", "direction") ?? "right" };
 	// `targetPane` is a pane like any other (D10): an id, or the pane of the agent with that name.
 	if (args.targetPane !== undefined) destination.target_pane_id = await paneTarget(args.targetPane, "move", snapshotOf);
@@ -194,11 +194,11 @@ async function tabDestination(args: LayoutArgs, snapshotOf: () => Promise<Sessio
 	return destination;
 }
 
-/** `con newTab no valen tab, targetPane, direction ni ratio`: the parameters of the other form of a move, named. */
+/** `with newTab neither tab, targetPane, direction nor ratio is valid`: the parameters of the other form of a move, named. */
 function refuseBesides(form: "newTab" | "tab", names: string[]): void {
 	if (names.length === 0) return;
-	const listed = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} ni ${names[names.length - 1]}`;
-	throw HerdrToolsError.validation("herdr_layout move", `con ${form} no ${names.length === 1 ? "vale" : "valen"} ${listed}`);
+	const listed = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} nor ${names[names.length - 1]}`;
+	throw HerdrToolsError.validation("herdr_layout move", `with ${form} ${names.length === 1 ? "" : "neither "}${listed} is not valid`);
 }
 
 function newTabDestination(args: LayoutArgs): PaneMoveDestination {
@@ -211,23 +211,23 @@ function newTabDestination(args: LayoutArgs): PaneMoveDestination {
 function movedLine(result: PaneMoveResult, destination: PaneMoveDestination, note?: string): string {
 	const { pane } = result;
 	const now = paneIdOf(result) ?? "?";
-	if (!result.changed) return `pane ${now} no movido (${result.reason ?? "sin cambio"})`;
+	if (!result.changed) return `pane ${now} not moved (${result.reason ?? "no change"})`;
 	// A reply that carried no tab id says so, like a swap without its counterpart.
 	const tabId = pane.tab_id || "?";
 	const where = destination.type === "new_tab"
-		? `tab nueva ${tabId}${quoted(result.createdTab?.label)} (workspace ${pane.workspace_id ?? "?"})`
+		? `new tab ${tabId}${quoted(result.createdTab?.label)} (workspace ${pane.workspace_id ?? "?"})`
 		: `tab ${tabId}${beside(destination)}`;
-	const before = result.previousPaneId && result.previousPaneId !== now ? ` (antes ${result.previousPaneId})` : "";
-	const parts = [`pane ${now} movido a ${where}${before}`];
+	const before = result.previousPaneId && result.previousPaneId !== now ? ` (before ${result.previousPaneId})` : "";
+	const parts = [`pane ${now} moved to ${where}${before}`];
 	if (result.closedTabId) parts.push(closed("tab", result.closedTabId));
 	if (result.closedWorkspaceId) parts.push(closed("workspace", result.closedWorkspaceId));
 	if (note) parts.push(note);
 	return parts.join(" · ");
 }
 
-/** The anchored split of a tab move: ` debajo de w1:p1 (0.3)`; empty for the plain form. Says what was sent, ids included. */
+/** The anchored split of a tab move: ` below w1:p1 (0.3)`; empty for the plain form. Says what was sent, ids included. */
 function beside(destination: TabMoveDestination): string {
-	const anchor = destination.target_pane_id ? ` ${SIDE[destination.split]} de ${destination.target_pane_id}` : "";
+	const anchor = destination.target_pane_id ? ` ${SIDE[destination.split]} ${destination.target_pane_id}` : "";
 	return `${anchor}${destination.ratio !== undefined ? ` (${destination.ratio})` : ""}`;
 }
 
@@ -236,7 +236,7 @@ function quoted(label: string | undefined): string {
 }
 
 function closed(kind: "tab" | "workspace", id: string): string {
-	return `${kind} ${id} cerrado (quedó vacío)`;
+	return `${kind} ${id} closed (it was left empty)`;
 }
 
 // ---- swap, resize ----
@@ -244,21 +244,21 @@ function closed(kind: "tab" | "workspace", id: string): string {
 async function swap(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
 	const hasDirection = args.direction !== undefined;
 	const hasTarget = args.targetPane !== undefined;
-	if (!hasDirection && !hasTarget) throw HerdrToolsError.validation("herdr_layout swap", "falta direction (left|right|up|down) o targetPane");
-	if (hasDirection && hasTarget) throw HerdrToolsError.validation("herdr_layout swap", "direction y targetPane a la vez: uno de los dos");
+	if (!hasDirection && !hasTarget) throw HerdrToolsError.validation("herdr_layout swap", "direction (left|right|up|down) or targetPane is missing");
+	if (hasDirection && hasTarget) throw HerdrToolsError.validation("herdr_layout swap", "direction and targetPane at once: one of the two");
 	const result = hasTarget
 		? await ctx.client.swapPane({ sourcePaneId: await paneTarget(args.pane, "swap", ctx.snapshotOf), targetPaneId: await paneTarget(args.targetPane, "swap", ctx.snapshotOf) })
 		: await ctx.client.swapPane({ paneId: await paneTarget(args.pane, "swap", ctx.snapshotOf), direction: requiredDirection(args.direction, ANY_DIRECTIONS, "swap") });
-	if (!result.changed) return `pane ${result.sourcePaneId} no intercambiado (${result.reason ?? "sin cambio"})`;
-	return `pane ${result.sourcePaneId} intercambiado con ${result.targetPaneId ?? result.reason ?? "?"}`;
+	if (!result.changed) return `pane ${result.sourcePaneId} not swapped (${result.reason ?? "no change"})`;
+	return `pane ${result.sourcePaneId} swapped with ${result.targetPaneId ?? result.reason ?? "?"}`;
 }
 
 async function resize(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
 	const paneId = await paneTarget(args.pane, "resize", ctx.snapshotOf);
 	const way = requiredDirection(args.direction, ANY_DIRECTIONS, "resize");
 	const result = await ctx.client.resizePane({ paneId, direction: way, amount: args.amount });
-	if (!result.changed) return `pane ${result.paneId} sin cambio (${result.reason ?? "sin cambio"})`;
-	return `pane ${result.paneId} redimensionado hacia ${way}${args.amount !== undefined ? ` (${args.amount})` : ""}`;
+	if (!result.changed) return `pane ${result.paneId} unchanged (${result.reason ?? "no change"})`;
+	return `pane ${result.paneId} resized ${way}${args.amount !== undefined ? ` (${args.amount})` : ""}`;
 }
 
 // ---- zoom ----
@@ -271,8 +271,8 @@ async function zoom(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
 
 function zoomLine(result: PaneZoomResult): string {
 	const where = `pane ${result.paneId}`;
-	if (!result.changed) return `${where} ya estaba ${result.zoomed ? "con" : "sin"} zoom (${result.reason ?? "sin cambio"})`;
-	return `${where} zoom ${result.zoomed ? "on" : "off"}${result.focusChanged ? " · foco en el pane" : ""}`;
+	if (!result.changed) return `${where} was already ${result.zoomed ? "with" : "without"} zoom (${result.reason ?? "no change"})`;
+	return `${where} zoom ${result.zoomed ? "on" : "off"}${result.focusChanged ? " · focus on the pane" : ""}`;
 }
 
 // ---- split ----
@@ -285,7 +285,7 @@ async function split(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
 	const opening = ctx.owned?.hasOpenings() ? await openingOf(ctx, origin) : undefined;
 	const created = await ctx.client.splitPane({ targetPaneId: origin, direction: way, ratio: size, cwd: args.cwd });
 	if (opening) ctx.owned?.addPane(opening, { paneId: created.paneId, origin: "split" });
-	return `pane ${created.paneId} creado ${SIDE[way]} de ${origin}${size !== undefined ? ` (${size})` : ""} en tab ${created.tabId}, sin foco`;
+	return `pane ${created.paneId} created ${SIDE[way]} ${origin}${size !== undefined ? ` (${size})` : ""} in tab ${created.tabId}, without focus`;
 }
 
 /** NUT-150: the live workspace / tab opening of this session that holds `paneId` (by id, or by the agent named after it). */
@@ -297,16 +297,16 @@ async function openingOf(ctx: LayoutContext, paneId: string): Promise<OwnedRecor
 // ---- rename, focus ----
 
 async function rename(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
-	if (!args.label) throw HerdrToolsError.validation("herdr_layout rename", "falta label");
+	if (!args.label) throw HerdrToolsError.validation("herdr_layout rename", "label is missing");
 	const { kind, id } = await singleTarget(args, "rename", ctx.snapshotOf);
 	const target = await ctx.client.renameTarget({ kind, id, label: args.label });
-	return `${kind} ${target.id} renombrado${quoted(target.label)}`;
+	return `${kind} ${target.id} renamed${quoted(target.label)}`;
 }
 
 async function focus(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
 	const { kind, id } = await singleTarget(args, "focus", ctx.snapshotOf);
 	const target = await ctx.client.focusTarget(kind, id);
-	return `foco en ${kind} ${target.id}`;
+	return `focus on ${kind} ${target.id}`;
 }
 
 // ---- errors: the server's reason plus the ids of the kind it did not find ----
@@ -350,8 +350,8 @@ function describeKind(snapshot: SessionSnapshot, kind: TargetKind): string {
 	const withLabel = (id: string, label: string | undefined) => (label ? `${id} "${label}"` : id);
 	if (kind === "pane") {
 		const agents = snapshot.agents.map((a) => `${a.name ?? a.pane_id} (${a.pane_id})`).join(", ");
-		return `paneles válidos: ${snapshot.panes.map((p) => p.pane_id).join(", ")}; agentes: ${agents}`;
+		return `valid panes: ${snapshot.panes.map((p) => p.pane_id).join(", ")}; agents: ${agents}`;
 	}
-	if (kind === "tab") return `tabs válidos: ${snapshot.tabs.map((t) => withLabel(t.tab_id, t.label)).join(", ")}`;
-	return `workspaces válidos: ${snapshot.workspaces.map((w) => withLabel(w.workspace_id, w.label)).join(", ")}`;
+	if (kind === "tab") return `valid tabs: ${snapshot.tabs.map((t) => withLabel(t.tab_id, t.label)).join(", ")}`;
+	return `valid workspaces: ${snapshot.workspaces.map((w) => withLabel(w.workspace_id, w.label)).join(", ")}`;
 }

@@ -80,7 +80,7 @@ describe("saved machines", () => {
 	it("listSavedMachines names the signal when herdr died by one, not «exit null»", async () => {
 		cli = startFakeHerdrCli([]);
 		vi.mocked(spawn).mockReturnValueOnce(signalledChild("SIGTERM"));
-		await expect(listSavedMachines(cli.env)).rejects.toThrow("herdr-tools: sin herdr (herdr machine list --json — muerto por SIGTERM sin stderr)");
+		await expect(listSavedMachines(cli.env)).rejects.toThrow("herdr-tools: no herdr (herdr machine list --json — killed by SIGTERM without stderr)");
 	});
 
 	it("resolveMachine takes the label or the id", () => {
@@ -90,23 +90,23 @@ describe("saved machines", () => {
 
 	it("resolveMachine: an unknown machine lists the saved ones", () => {
 		const err = (() => { try { resolveMachine([PANTHER], "nosuch"); return undefined; } catch (err) { return err; } })();
-		expect(message(err)).toBe("herdr-tools: herdr --machine nosuch — máquina desconocida: guardadas panther (panther-wifi, enabled)");
+		expect(message(err)).toBe("herdr-tools: herdr --machine nosuch — unknown machine: saved panther (panther-wifi, enabled)");
 	});
 
 	it("resolveMachine: a disabled machine says so and lists the saved ones with their state", () => {
 		const disabled: SavedMachine = { ...PANTHER, enabled: false };
 		const err = (() => { try { resolveMachine([disabled], "panther"); return undefined; } catch (err) { return err; } })();
-		expect(message(err)).toBe("herdr-tools: herdr --machine panther — máquina deshabilitada: guardadas panther (panther-wifi, disabled)");
+		expect(message(err)).toBe("herdr-tools: herdr --machine panther — machine disabled: saved panther (panther-wifi, disabled)");
 	});
 
 	it("resolveMachine: with nothing saved, an unknown machine says how to add one", () => {
 		const err = (() => { try { resolveMachine([], "panther"); return undefined; } catch (err) { return err; } })();
-		expect(message(err)).toBe("herdr-tools: herdr --machine panther — máquina desconocida: no hay máquinas guardadas (herdr machine add <ssh-target>)");
+		expect(message(err)).toBe("herdr-tools: herdr --machine panther — unknown machine: no machine is saved (herdr machine add <ssh-target>)");
 	});
 
 	it("resolveMachine: with nothing saved, an empty machine says how to add one", () => {
 		const err = (() => { try { resolveMachine([], "  "); return undefined; } catch (err) { return err; } })();
-		expect(message(err)).toBe("herdr-tools: parámetro machine — vacío; no hay máquinas guardadas (herdr machine add <ssh-target>); omítelo para la máquina local");
+		expect(message(err)).toBe("herdr-tools: machine parameter — empty; no machine is saved (herdr machine add <ssh-target>); omit it for the local machine");
 	});
 
 	it("resolveMachine: a label shared by two machines is an error listing both with their ids — the id disambiguates", () => {
@@ -114,7 +114,7 @@ describe("saved machines", () => {
 		const lan: SavedMachine = { ...PANTHER, id: "bbb2", target: "panther-lan" };
 		expect(resolveMachine([wifi, lan], "bbb2")).toBe(lan);
 		const err = (() => { try { resolveMachine([wifi, lan], "panther"); return undefined; } catch (e) { return e; } })();
-		expect(message(err)).toBe("herdr-tools: herdr --machine panther — etiqueta ambigua: panther (panther-wifi, enabled) id aaa1, panther (panther-lan, enabled) id bbb2; el id desambigua");
+		expect(message(err)).toBe("herdr-tools: herdr --machine panther — ambiguous label: panther (panther-wifi, enabled) id aaa1, panther (panther-lan, enabled) id bbb2; the id disambiguates");
 	});
 
 	it("describeMachines renders `label (target, enabled|disabled)`", () => {
@@ -146,7 +146,7 @@ describe("machine transport", () => {
 		const t = transport();
 		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(MachineUnreachableError);
-		expect(message(err)).toBe('herdr-tools: machine panther (panther-wifi) inaccesible — ssh: \\"connect to host\\" failed: No route to host');
+		expect(message(err)).toBe('herdr-tools: machine panther (panther-wifi) unreachable — ssh: \\"connect to host\\" failed: No route to host');
 	});
 
 	it("a remote banner with a quoted word before the wire error does not become the reason", async () => {
@@ -154,7 +154,7 @@ describe("machine transport", () => {
 		const t = transport();
 		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(MachineUnreachableError);
-		expect(message(err)).toBe("herdr-tools: machine panther (panther-wifi) inaccesible — ssh: connect to host 192.168.1.100 port 22: No route to host");
+		expect(message(err)).toBe("herdr-tools: machine panther (panther-wifi) unreachable — ssh: connect to host 192.168.1.100 port 22: No route to host");
 	});
 
 	it("herdr's own unknown-machine error (exit 2) is a validation error", async () => {
@@ -173,7 +173,7 @@ describe("machine transport", () => {
 		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(MachineUnreachableError);
 		expect(message(err)).toBe(
-			"herdr-tools: machine panther (panther-wifi) inaccesible — machine 'panther' (session default): remote SSH connection failed: ssh: connect to host 192.168.1.100 port 22: No route to host",
+			"herdr-tools: machine panther (panther-wifi) unreachable — machine 'panther' (session default): remote SSH connection failed: ssh: connect to host 192.168.1.100 port 22: No route to host",
 		);
 		expect(cli!.invocations()).toEqual([[...REMOTE, "api", "snapshot"], [...REMOTE, "api", "snapshot"]]);
 	});
@@ -182,7 +182,7 @@ describe("machine transport", () => {
 		fakeCli([{ args: [...REMOTE, "api", "snapshot"], stdout: SNAPSHOT, delayMs: 2_000 }]);
 		const t = transport(50);
 		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
-		expect(message(err)).toBe("herdr-tools: machine panther (panther-wifi) inaccesible — timeout tras 50 ms sin respuesta");
+		expect(message(err)).toBe("herdr-tools: machine panther (panther-wifi) unreachable — timeout after 50 ms without a reply");
 		// The retry hung too: two invocations, both cut at the deadline, well before the 2 s they asked for.
 		expect(cli!.invocations()).toHaveLength(2);
 	});
@@ -202,7 +202,7 @@ describe("machine transport", () => {
 		spawnCalls.mockClear();
 		const t = machineTransport({ machine: PANTHER, env: fakeCli().env, binary: "/nonexistent/bin/herdr" });
 		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
-		expect(message(err)).toBe("herdr-tools: sin herdr (herdr no disponible en PATH (ENOENT))");
+		expect(message(err)).toBe("herdr-tools: no herdr (herdr not available on PATH (ENOENT))");
 		expect(spawnCalls).toHaveBeenCalledTimes(1);
 	});
 
@@ -210,24 +210,24 @@ describe("machine transport", () => {
 		fakeCli();
 		const t = transport();
 		const err = await t.request("agent.start", {}).catch((e: unknown) => e);
-		expect(message(err)).toBe("herdr-tools: herdr --machine panther agent.start — sin comando `herdr --machine` para agent.start");
+		expect(message(err)).toBe("herdr-tools: herdr --machine panther agent.start — no `herdr --machine` command for agent.start");
 		expect(cli!.invocations()).toEqual([]);
 	});
 
-	it("exit 0 with nothing on stdout or stderr is «sin respuesta»", async () => {
+	it("exit 0 with nothing on stdout or stderr is «no reply»", async () => {
 		fakeCli([{ args: [...REMOTE, "api", "snapshot"], stdout: "" }]);
 		const t = transport();
 		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
-		expect(message(err)).toBe("herdr-tools: herdr --machine panther api snapshot — sin respuesta (exit 0; stdout y stderr vacíos)");
+		expect(message(err)).toBe("herdr-tools: herdr --machine panther api snapshot — no reply (exit 0; stdout and stderr empty)");
 	});
 
-	it("exit 0 with an empty stdout and a warning on stderr is «sin respuesta» naming the warning, not retried", async () => {
+	it("exit 0 with an empty stdout and a warning on stderr is «no reply» naming the warning, not retried", async () => {
 		fakeCli([{ args: [...REMOTE, "api", "snapshot"], stdout: "", stderr: "warning: ignoring an unreadable config file\n" }]);
 		const t = transport();
 		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrToolsError);
 		expect(err).not.toBeInstanceOf(HerdrUnavailableError);
-		expect(message(err)).toBe("herdr-tools: herdr --machine panther api snapshot — sin respuesta (exit 0; stderr: warning: ignoring an unreadable config file)");
+		expect(message(err)).toBe("herdr-tools: herdr --machine panther api snapshot — no reply (exit 0; stderr: warning: ignoring an unreadable config file)");
 		expect(cli!.invocations()).toHaveLength(1);
 	});
 
@@ -236,7 +236,7 @@ describe("machine transport", () => {
 		const t = transport();
 		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrUnavailableError);
-		expect(message(err)).toMatch(/inaccesible — machine 'panther' \(session default\): remote SSH connection failed/);
+		expect(message(err)).toMatch(/unreachable — machine 'panther' \(session default\): remote SSH connection failed/);
 		expect(cli!.invocations()).toHaveLength(2);
 	});
 
@@ -246,7 +246,7 @@ describe("machine transport", () => {
 		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrToolsError);
 		expect(err).not.toBeInstanceOf(HerdrUnavailableError);
-		expect(message(err)).toBe("herdr-tools: herdr --machine panther api snapshot — exit 7 sin stderr (stdout no vacío)");
+		expect(message(err)).toBe("herdr-tools: herdr --machine panther api snapshot — exit 7 without stderr (stdout not empty)");
 		expect(cli!.invocations()).toHaveLength(1);
 	});
 
@@ -259,7 +259,7 @@ describe("machine transport", () => {
 		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrToolsError);
 		expect(err).not.toBeInstanceOf(HerdrUnavailableError);
-		expect(message(err)).toBe("herdr-tools: herdr --machine panther api snapshot — muerto por SIGKILL sin stderr (stdout no vacío)");
+		expect(message(err)).toBe("herdr-tools: herdr --machine panther api snapshot — killed by SIGKILL without stderr (stdout not empty)");
 		expect(spawnCalls.mock.calls).toHaveLength(1);
 	});
 
@@ -291,7 +291,7 @@ describe("machine read client", () => {
 		const t = transport();
 		const err = await machineReadClient(t, PANTHER).snapshot().catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrUnavailableError);
-		expect(message(err)).toBe("herdr-tools: sin herdr (machine panther (panther-wifi): protocolo 21 ≠ 22)");
+		expect(message(err)).toBe("herdr-tools: no herdr (machine panther (panther-wifi): protocol 21 ≠ 22)");
 	});
 });
 
@@ -308,11 +308,11 @@ describe("herdr_status and herdr_read with a machine", () => {
 		const tools = registerTools({ ...fakeCli().env, HOME: "/home/kx" });
 		const { content } = await run(tools.get("herdr_status"), { machine: "panther", lines: 3 });
 		const text = content[0].text;
-		expect(text.split("\n")[0]).toBe("herdr 0.9.5 · 2 workspaces · 4 paneles · 3 agentes · foco w1:p1");
+		expect(text.split("\n")[0]).toBe("herdr 0.9.5 · 2 workspaces · 4 panes · 3 agents · focus w1:p1");
 		expect(text).toContain('workspace w1 "pi-herdr"');
 		expect(text).toContain('workspace w2 "nyx"');
 		expect(text).toContain(" history line");
-		expect(text).not.toContain("máquinas guardadas");
+		expect(text).not.toContain("saved machines");
 		expect(cli!.invocations()[0]).toEqual(["machine", "list", "--json"]);
 		expect(cli!.invocations()[1]).toEqual([...REMOTE, "api", "snapshot"]);
 		expect(cli!.invocations().every((args) => args[0] === "machine" || args[0] === "--machine")).toBe(true);
@@ -323,7 +323,7 @@ describe("herdr_status and herdr_read with a machine", () => {
 		const { content } = await run(tools.get("herdr_status"), { machine: "panther", lines: 0 });
 		const text = content[0].text;
 		expect(text).toContain("● alpha pi w1:p1 working /home/kx/dev/pi-herdr \"ticket #33\"");
-		expect(text).toContain("○ w1:p2 (sin agente) /home/kx/dev/pi-herdr");
+		expect(text).toContain("○ w1:p2 (no agent) /home/kx/dev/pi-herdr");
 		expect(text).not.toContain("~/");
 	});
 
@@ -333,7 +333,7 @@ describe("herdr_status and herdr_read with a machine", () => {
 		const tools = registerTools({ ...cli.env, HERDR_ENV: "1", HERDR_SOCKET_PATH: fake.socketPath, HERDR_PANE_ID: "w1:p1", HERDR_WORKSPACE_ID: "w1", HOME: "/home/kx" });
 		const { content } = await run(tools.get("herdr_status"), { lines: 0 });
 		const lines = content[0].text.split("\n");
-		expect(lines.at(-1)).toBe("máquinas guardadas: panther (panther-wifi, enabled)");
+		expect(lines.at(-1)).toBe("saved machines: panther (panther-wifi, enabled)");
 		expect(lines.at(-2)).toMatch(/^\s+[●○]/); // the line above is still the tree
 		expect(cli.invocations()).toEqual([["machine", "list", "--json"]]);
 		expect(fake.requests.every((r) => r.method !== "machine.status")).toBe(true);
@@ -344,20 +344,20 @@ describe("herdr_status and herdr_read with a machine", () => {
 		cli = startFakeHerdrCli([{ args: ["machine", "list", "--json"], exitCode: 1, stderr: "error: boom\n" }]);
 		const tools = registerTools({ ...cli.env, HERDR_ENV: "1", HERDR_SOCKET_PATH: fake.socketPath, HERDR_PANE_ID: "w1:p1", HERDR_WORKSPACE_ID: "w1", HOME: "/home/kx" });
 		const { content } = await run(tools.get("herdr_status"), { lines: 0 });
-		expect(content[0].text.split("\n").at(-1)).toBe("máquinas guardadas: no disponibles (herdr machine list --json — exit 1: error: boom)");
+		expect(content[0].text.split("\n").at(-1)).toBe("saved machines: unavailable (herdr machine list --json — exit 1: error: boom)");
 	});
 
 	it("an unknown machine fails listing the saved ones, before anything runs", async () => {
 		const tools = registerTools(fakeCli().env);
 		const err = await run(tools.get("herdr_status"), { machine: "nosuch" }).catch((e: unknown) => e);
-		expect(message(err)).toBe("herdr-tools: herdr --machine nosuch — máquina desconocida: guardadas panther (panther-wifi, enabled)");
+		expect(message(err)).toBe("herdr-tools: herdr --machine nosuch — unknown machine: saved panther (panther-wifi, enabled)");
 		expect(cli!.invocations()).toEqual([["machine", "list", "--json"]]);
 	});
 
 	it("an empty machine is an error naming the saved ones, never the local tree", async () => {
 		const tools = registerTools(fakeCli().env);
 		const status = await run(tools.get("herdr_status"), { machine: "" }).catch((e: unknown) => e);
-		expect(message(status)).toBe("herdr-tools: parámetro machine — vacío; pasa la etiqueta o el id de una guardada (panther (panther-wifi, enabled)) u omítelo para la máquina local");
+		expect(message(status)).toBe("herdr-tools: machine parameter — empty; pass the label or the id of a saved one (panther (panther-wifi, enabled)) or omit it for the local machine");
 		const read = await run(tools.get("herdr_read"), { machine: "", target: "w4T:p1" }).catch((e: unknown) => e);
 		expect(message(read)).toBe(message(status));
 		expect(cli!.invocations()).toEqual([["machine", "list", "--json"], ["machine", "list", "--json"]]);
@@ -366,14 +366,14 @@ describe("herdr_status and herdr_read with a machine", () => {
 	it("an empty machine with nothing saved says how to add one, never the local tree", async () => {
 		const tools = registerTools(fakeCli([{ args: ["machine", "list", "--json"], stdout: "[]\n" }]).env);
 		const err = await run(tools.get("herdr_status"), { machine: "" }).catch((e: unknown) => e);
-		expect(message(err)).toBe("herdr-tools: parámetro machine — vacío; no hay máquinas guardadas (herdr machine add <ssh-target>); omítelo para la máquina local");
+		expect(message(err)).toBe("herdr-tools: machine parameter — empty; no machine is saved (herdr machine add <ssh-target>); omit it for the local machine");
 		expect(cli!.invocations()).toEqual([["machine", "list", "--json"]]);
 	});
 
 	it("an unreachable machine fails naming it — never the local tree", async () => {
 		const tools = registerTools(fakeCli([UNREACHABLE, ...baseRules]).env);
 		const err = await run(tools.get("herdr_status"), { machine: "panther" }).catch((e: unknown) => e);
-		expect(message(err)).toMatch(/^herdr-tools: machine panther \(panther-wifi\) inaccesible — machine 'panther' \(session default\): remote SSH connection failed/);
+		expect(message(err)).toMatch(/^herdr-tools: machine panther \(panther-wifi\) unreachable — machine 'panther' \(session default\): remote SSH connection failed/);
 		expect(cli!.invocations()).toHaveLength(3);
 	});
 
@@ -390,7 +390,7 @@ describe("herdr_status and herdr_read with a machine", () => {
 		const notIdle = { args: [...REMOTE, "agent", "read"], exitCode: 1, stderr: '{"error":{"code":"agent_not_idle","message":"agent alpha is working; read its visible screen"},"id":"cli:agent:read"}\n' };
 		const tools = registerTools(fakeCli([notIdle, ...baseRules]).env);
 		const { content, details } = await run(tools.get("herdr_read"), { machine: "panther", target: "alpha", lines: 5 });
-		expect(content[0].text.split("\n")[0]).toBe("(agente working — pantalla visible)");
+		expect(content[0].text.split("\n")[0]).toBe("(agent working — visible screen)");
 		expect(content[0].text).toContain(" pane line 1");
 		expect(details).toEqual({ target: "alpha", lines: 5, machine: "panther" });
 		// The refusal is not retried: a snapshot locates alpha's pane and the visible read follows at once (an idle agent costs no snapshot).
