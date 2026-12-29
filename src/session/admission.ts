@@ -76,13 +76,19 @@ export function readSessionRecords(cacheRoot: string | undefined): SessionRecord
 
 /**
  * The one admission question. `sessions` is `readSessionRecords` at this call; `snapshot` the tree as the tool
- * took it. Rule (1) first (the caller's own panes, then its file), then rule (2); a refusal follows the target's
- * record: no record anywhere → by hand; a record whose session has no live agent → gone; else its session.
+ * took it. Rule (1) first — the caller's own panes, then its OWN file: by the pane the target sits in now, or an
+ * opening, whatever the ranking below says (a stale file of a dead session that holds the same pane and sorts
+ * first decides nothing against the live launcher), and by name alone only when no other file holds the target
+ * better (an idle launch moved by hand keeps its record's old pane: admission follows the record, NUT-64). Then
+ * rule (2). A refusal follows the ranking: no record anywhere → by hand; the session of the file that ranks first
+ * has no live agent → gone; else that session.
  */
 export function mayReach(caller: ReachCaller, target: ReachTarget, sessions: readonly SessionRecords[], snapshot: SessionSnapshot): Admission {
-	const owner = ownerOf(sessions, target);
 	const known = caller.paneId !== "";
-	if (known && (caller.ownPanes?.includes(target.pane_id) === true || owner === caller.paneId)) return { admitted: true };
+	const own = known ? sessions.find((s) => s.paneId === caller.paneId) : undefined;
+	const ownRank = own === undefined ? undefined : holdRank(own, target);
+	const owner = ownerOf(sessions, target);
+	if (known && (caller.ownPanes?.includes(target.pane_id) === true || (ownRank !== undefined && ownRank <= HOLD_OPENING) || owner === caller.paneId)) return { admitted: true };
 	if (known && seated(target.cwd, caller.cwd)) return { admitted: true };
 	const label = target.name ? `${target.name} (${target.pane_id})` : target.pane_id;
 	if (owner === undefined) return { admitted: false, refusal: `NOT admitted — ${label} was launched by hand; ask the user` };

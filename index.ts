@@ -377,7 +377,7 @@ const CloseParams = Type.Object(
 /** The injection seam: what the default export may take instead of the process — env, cwd, agent dir, the entry file, the presets dir, the transport. */
 export interface HerdrToolsDeps {
 	env: Record<string, string | undefined>;
-	/** The orchestrator's cwd (default cwd of launched agents, base of relative taskRef paths). */
+	/** The orchestrator's cwd: the default cwd of launched agents, the base of relative taskRef paths, and — since NUT-191 — the admission's rule 2 (a target seated in it is reachable). */
 	cwd?: string;
 	/** pi's agent dir (default: pi's own `getAgentDir()`): the skills/extensions a list names, the state integration. */
 	agentDir?: string;

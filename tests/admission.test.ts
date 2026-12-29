@@ -128,6 +128,24 @@ describe("mayReach: the two admitted cases and the three refusals (NUT-191, spec
 		expect(mayReach(STRANGER, { ...gamma, pane_id: "w3:p7" }, [gammaByOrch()], GAMMA)).toEqual({ admitted: false, refusal: "NOT admitted — gamma (w3:p7) was launched by w5Q:p1; ask it to relay, or its orchestrator" });
 	});
 
+	it("rule (1) is the caller's OWN file, whatever the ranking says: a stale file of a dead session that holds the same pane and sorts first does not get the live launcher refused «which is gone»", () => {
+		const stale: SessionRecords = launchesOf("w1:p9", [{ name: "old-gamma", paneId: "w3:p1", cwd: "/home/kx/dev/gamma", status: "gone" }]);
+		// w1:p9 is in no tree here (its session died) and its file sorts before w5Q:p1's, at the same rank: the ranking names it — for a stranger.
+		expect(mayReach(STRANGER, gamma, [stale, gammaByOrch()], GAMMA)).toEqual({ admitted: false, refusal: "NOT admitted — gamma (w3:p1) was launched by w1:p9, which is gone; ask the user" });
+		// The live launcher is admitted all the same: its own file holds the pane the target sits in.
+		expect(mayReach({ paneId: "w5Q:p1", cwd: "/home/kx/dev/main" }, gamma, [stale, gammaByOrch()], GAMMA)).toEqual({ admitted: true });
+	});
+
+	it("by name alone the caller's file admits only while no other file holds the target better: an idle launch moved by hand (its record keeps the old pane) is still reached; another session's agent at the pane it sits in is not", () => {
+		// Moved: the record says w3:p1, the agent sits at w3:p7 — nothing else holds it: the launcher reaches it (admission follows the record).
+		expect(mayReach({ paneId: "w5Q:p1", cwd: "/home/kx/dev/main" }, { ...gamma, pane_id: "w3:p7" }, [gammaByOrch()], GAMMA)).toEqual({ admitted: true });
+		// Name reuse: w5Q:p1's old `gamma` is gone (w3:p1), w7B:p1 launched a new one at w3:p7 — the record at the pane outranks the stale name.
+		const staleName = gammaByOrch();
+		const newHolder = launchesOf("w7B:p1", [{ name: "gamma", paneId: "w3:p7", cwd: "/home/kx/dev/gamma" }]);
+		const withNewHolder = tree({ name: "gamma", paneId: "w3:p1", cwd: "/home/kx/dev/gamma" }, { name: "orch", paneId: "w5Q:p1", cwd: "/home/kx/dev/main" }, { name: "gamma-holder", paneId: "w7B:p1", cwd: "/home/kx/dev/other" });
+		expect(mayReach({ paneId: "w5Q:p1", cwd: "/home/kx/dev/main" }, { ...gamma, pane_id: "w3:p7" }, [staleName, newHolder], withNewHolder)).toEqual({ admitted: false, refusal: "NOT admitted — gamma (w3:p7) was launched by w7B:p1; ask it to relay, or its orchestrator" });
+	});
+
 	it("a target herdr reports no cwd for is never seated with anybody (rule 2 needs both cwds)", () => {
 		expect(mayReach({ paneId: "w7B:p1", cwd: "/home/kx/dev/gamma" }, { pane_id: "w3:p1", name: "gamma", cwd: null }, [], GAMMA)).toEqual({ admitted: false, refusal: "NOT admitted — gamma (w3:p1) was launched by hand; ask the user" });
 		expect(mayReach({ paneId: "w7B:p1", cwd: "/home/kx/dev/gamma" }, { pane_id: "w3:p1", name: "gamma" }, [], GAMMA)).toEqual({ admitted: false, refusal: "NOT admitted — gamma (w3:p1) was launched by hand; ask the user" });

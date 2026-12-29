@@ -20,10 +20,9 @@ import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
 import type { AgentStatus } from "../herdr-types.ts";
 import { lastCleanLines, rawWindowFor } from "../readclean.ts";
 import { WORKING_MARKER } from "./format.ts";
-import { QUESTION_FRAME_PREFIX, questionFrame } from "./identity.ts";
+import { QUESTION_FRAME_PREFIX, orchestratorIdentity, questionFrame } from "./identity.ts";
 import { renderCleanRead } from "./read.ts";
 import { describeState, resolveReceiver, type Receiver } from "./receiver.ts";
-import { senderOf } from "./send.ts";
 
 /** Default wait for an answer (a question should be brief; the timeout only cuts deadlocks). */
 export const ASK_TIMEOUT_MS = 120_000;
@@ -60,6 +59,13 @@ export interface AskResult {
 	answer: string;
 	/** Only when `answered`: whether the echo of THIS question was found in the read. Absent otherwise (no echo was looked for); false = the answer may be the previous turn, and `text` says so. */
 	echoFound?: boolean;
+}
+
+/** The sender: this pi's identity; without a pane there is nobody to answer to. (`herdr_ask` is not under admission yet — NUT-192 wires it; `herdr_send` refuses such a caller earlier.) */
+function senderOf(snapshot: Parameters<typeof orchestratorIdentity>[0], env: Record<string, string | undefined>, what: string) {
+	const identity = orchestratorIdentity(snapshot, env);
+	if (!identity.paneId) throw HerdrToolsError.validation(what, "HERDR_PANE_ID absent — this pi does not know which pane it speaks from; the message cannot be signed");
+	return identity;
 }
 
 export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Promise<AskResult> {

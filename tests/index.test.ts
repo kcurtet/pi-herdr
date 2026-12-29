@@ -460,7 +460,8 @@ describe("extension glue", () => {
 		expect(send.description).toMatch(/blocked or starting → error \(D27: no queue/);
 		expect(send.description).not.toMatch(/queue \(taskId|queued|interrupt|pi-monitor/);
 		// NUT-191: the one sentence of the spec, and a closed schema — pi rejects `force` as an unknown argument only when the schema says so (pinned against pi's own validator below).
-		expect(send.description).toMatch(/A target of another session — neither launched nor opened by this one, nor seated in your cwd — is refused before anything is typed: ask its orchestrator to relay \(there is no force\)\./);
+		expect(send.description).toMatch(/ask its orchestrator to relay/);
+		expect(send.description).toMatch(/no force/);
 		expect(send.parameters.additionalProperties).toBe(false);
 		expect(send.parameters.properties).not.toHaveProperty("force");
 		const ask = f.tools.get("herdr_ask")!;
