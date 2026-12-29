@@ -130,6 +130,8 @@ async function watchOne(ctx: PollContext, state: Watched, rec: LaunchRecord): Pr
 			return info.agent_status;
 		} catch (err) {
 			if (!isGone(err)) return undefined;
+			// NUT-197: a new poll never starts for an ended record (followable says no), but this read was already out when herdr_close ended it — nothing to mark or tell; a record already gone is left alone the same way.
+			if (rec.status !== "live") return undefined;
 			// NUT-169: the record says gone — written, so it is never polled again (followable says no), by this instance or the next, and still closable by name.
 			ctx.launches.markGone(rec);
 			if (ctx.active()) ctx.deliver(`GONE ${rec.name} ${rec.paneId}`);
