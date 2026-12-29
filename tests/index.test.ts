@@ -113,6 +113,7 @@ describe("the tool list (#65): stateless", () => {
 	});
 
 	it("NUT-169: a launch's record outlives the instance — written under the cache root, never the agent dir; after a /reload the new instance re-adopts it: the settle is still told, herdr_status hints it, herdr_close closes it without force, and the file goes with the last close", async () => {
+		// These NUT-169 glue tests ask a workspace of its own: they are about the launch file's lifecycle, and the launch's default is a tab since NUT-175 (the «two panes» test below rides the default).
 		fake = await startFakeHerdr();
 		const agentDir = agentDirWithOldConfig();
 		const cacheRoot = freshCache();
@@ -122,7 +123,7 @@ describe("the tool list (#65): stateless", () => {
 			const agent = { cwd: "/tmp", agentDir, selfExtension: join(agentDir, "nowhere", "index.ts"), cacheRoot, watchPollMs: 20 };
 			const first = fakePi();
 			extension(first.pi, { env, ...agent });
-			const launched = await first.tools.get("herdr_launch")!.execute("l1", { task: "responde solo OK", cwd: "/tmp" });
+			const launched = await first.tools.get("herdr_launch")!.execute("l1", { task: "responde solo OK", cwd: "/tmp", topology: "workspace" });
 			const { name, paneId, workspaceId } = launched.details as { name: string; paneId: string; workspaceId: string };
 			expect(tree(agentDir)).toEqual(before);
 			expect(first.appendEntry).not.toHaveBeenCalled();
@@ -164,7 +165,7 @@ describe("the tool list (#65): stateless", () => {
 		const agent = { cwd: "/tmp", ...AGENT, cacheRoot, watchPollMs: 20 };
 		const first = fakePi();
 		extension(first.pi, { env, ...agent });
-		const launched = await first.tools.get("herdr_launch")!.execute("l1", { task: "responde solo OK", cwd: "/tmp" });
+		const launched = await first.tools.get("herdr_launch")!.execute("l1", { task: "responde solo OK", cwd: "/tmp", topology: "workspace" });
 		const { name, paneId, workspaceId } = launched.details as { name: string; paneId: string; workspaceId: string };
 		await first.handlers.get("session_shutdown")!({ reason: "reload" }, undefined);
 		// The agent left herdr while nobody watched (pi exited: the pane stays, the agent is gone).
@@ -196,7 +197,7 @@ describe("the tool list (#65): stateless", () => {
 			const agent = { cwd: repo, ...AGENT, cacheRoot, watchPollMs: 20 };
 			const first = fakePi();
 			extension(first.pi, { env, ...agent });
-			const launched = await first.tools.get("herdr_launch")!.execute("l1", { task: "responde solo OK" });
+			const launched = await first.tools.get("herdr_launch")!.execute("l1", { task: "responde solo OK", topology: "workspace" });
 			const { name, paneId, workspaceId } = launched.details as { name: string; paneId: string; workspaceId: string };
 			expect(launched.details).toMatchObject({ branch: name });
 			await first.handlers.get("session_shutdown")!({ reason: "reload" }, undefined);
@@ -242,7 +243,7 @@ describe("the tool list (#65): stateless", () => {
 		try {
 			const f = fakePi();
 			extension(f.pi, { env: { HERDR_ENV: "1", HERDR_SOCKET_PATH: fake.socketPath, HOME: "/home/kx" }, ...AGENT, cacheRoot });
-			await f.tools.get("herdr_launch")!.execute("l1", { task: "responde solo OK", cwd: "/tmp" });
+			await f.tools.get("herdr_launch")!.execute("l1", { task: "responde solo OK", cwd: "/tmp", topology: "workspace" });
 			expect(readdirSync(cacheRoot)).toEqual([]);
 		} finally {
 			rmSync(cacheRoot, { recursive: true, force: true });
@@ -256,7 +257,7 @@ describe("the tool list (#65): stateless", () => {
 		const agent = { cwd: "/tmp", ...AGENT, cacheRoot, watchPollMs: 20 };
 		const first = fakePi();
 		extension(first.pi, { env, ...agent });
-		const launched = await first.tools.get("herdr_launch")!.execute("l1", { task: "responde solo OK", cwd: "/tmp" });
+		const launched = await first.tools.get("herdr_launch")!.execute("l1", { task: "responde solo OK", cwd: "/tmp", topology: "workspace" });
 		const { name, workspaceId } = launched.details as { name: string; workspaceId: string };
 		await first.handlers.get("session_shutdown")!({ reason: "reload" }, undefined);
 		// The file as a dying instance leaves it: the record as `add` wrote it, before the creation's answer (no ids, never prompted) — while its workspace exists.
@@ -471,17 +472,21 @@ describe("extension glue", () => {
 });
 
 describe("extension glue: herdr_launch through the tool", () => {
-	it("a workspace of its own, the agent working, details carry the ids; herdr_status hints it; herdr_close closes it by name", async () => {
+	it("a tab of this session's workspace (the default, D28), the agent working, details carry the ids; herdr_status hints it; herdr_close closes it by name — its tab, never the workspace", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
 		const tool = f.tools.get("herdr_launch")!;
 		expect(tool.parameters.$id).toBe("HerdrLaunchParams");
 		expect(tool.parameters.required).toBeUndefined();
-		expect(tool.description).toMatch(/workspace/);
+		// The texts say the default: the description, and the schema's topology.
+		expect(tool.description).toMatch(/Default: tab nueva en la workspace de esta sesión/);
+		expect(JSON.stringify(tool.parameters.properties?.topology)).toMatch(/tab \(default/);
 		const result = await tool.execute("call-1", { task: "responde solo OK", cwd: "/tmp" });
-		expect(text(result)).toMatch(/^Lanzado responde-solo en w\d+:p\d+ \(workspace \w+ "responde-solo"/);
+		expect(text(result)).toMatch(/^Lanzado responde-solo en w1:p\d+ \(tab w1:t\d+ en la workspace w1 · cwd \/tmp\)/);
 		// #59: /tmp is not a git repo (the real git runner says so through the glue) → a normal launch, said in the note.
-		expect(result.details).toEqual({ name: "responde-solo", paneId: expect.stringMatching(/^w\d+:p\d+$/), tabId: expect.stringMatching(/^w\d+:t\d+$/), workspaceId: expect.stringMatching(/^w\d+$/), cwd: "/tmp", blocked: false, note: "/tmp no está en un repo git: lanzamiento normal sin worktree" });
+		expect(result.details).toEqual({ name: "responde-solo", paneId: expect.stringMatching(/^w1:p\d+$/), tabId: expect.stringMatching(/^w1:t\d+$/), workspaceId: "w1", cwd: "/tmp", blocked: false, note: "/tmp no está en un repo git: lanzamiento normal sin worktree" });
+		expect(methods()).toContain("tab.create");
+		expect(methods()).not.toContain("workspace.create");
 		expect(methods()).toContain("agent.prompt");
 		// Nothing waits and nothing follows it: no agent.wait, no subscription for it.
 		expect(methods()).not.toContain("agent.wait");
@@ -489,14 +494,15 @@ describe("extension glue: herdr_launch through the tool", () => {
 		const status = await f.tools.get("herdr_status")!.execute("call-2", { scope: (result.details as { paneId: string }).paneId, lines: 0 });
 		expect(text(status)).toContain("(lanzado por esta sesión)");
 		const closed = await f.tools.get("herdr_close")!.execute("call-3", { targets: [(result.details as { name: string }).name] });
-		expect(text(closed)).toBe(`responde-solo cerrado (workspace ${(result.details as { workspaceId: string }).workspaceId})`);
-		expect(fake!.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: (result.details as { workspaceId: string }).workspaceId }]);
+		expect(text(closed)).toBe(`responde-solo cerrado (tab ${(result.details as { tabId: string }).tabId})`);
+		expect(fake!.requests.filter((q) => q.method === "tab.close").map((q) => q.params)).toEqual([{ tab_id: (result.details as { tabId: string }).tabId }]);
+		expect(methods()).not.toContain("workspace.close");
 	});
 
 	it("#92: a prompted launch arms the watcher — one handler, session_shutdown, which stops it and lets the launch file go (NUT-169): a close that lands after it is not written", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
-		const result = await f.tools.get("herdr_launch")!.execute("call-2", { task: "responde solo OK", cwd: "/tmp" });
+		const result = await f.tools.get("herdr_launch")!.execute("call-2", { task: "responde solo OK", cwd: "/tmp", topology: "workspace" });
 		const name = (result.details as { name: string }).name;
 		expect(text(result)).toMatch(/el watcher te avisa en cuanto asiente/);
 		expect([...f.handlers.keys()]).toEqual(["session_shutdown"]);
