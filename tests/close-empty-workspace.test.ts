@@ -10,8 +10,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { HerdrMethodError } from "../src/errors.ts";
 import { gitRunner } from "../src/git.ts";
-import { closeWorktree, type CloseDeps } from "../src/intents/close.ts";
+import { closeTargets, closeWorktree, type CloseDeps } from "../src/intents/close.ts";
 import { LaunchRegistry } from "../src/session/launches.ts";
+import { OwnedRegistry } from "../src/session/owned.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 
 const IN_HERDR = { HERDR_ENV: "1", HERDR_SOCKET_PATH: "x", HERDR_PANE_ID: "w1:p1", HERDR_WORKSPACE_ID: "w1" };
@@ -65,6 +66,8 @@ function launched(path: string, repoWorkspaceId: string | undefined, wtWs = "w9"
 const TAIL = "; wk cerrado (workspace w9 · wk)";
 const closed = (server: FakeHerdr): string[] => server.requests.filter((q) => q.method === "workspace.close").map((q) => String(q.params.workspace_id));
 const asked = (server: FakeHerdr, method: string): number => server.requests.filter((q) => q.method === method).length;
+/** The name of branch `wk` when it exists (the empty string otherwise). */
+const branchExists = (dir: string): string => spawnSync("git", ["for-each-ref", "--format=%(refname:short)", "refs/heads/wk"], { cwd: dir, encoding: "utf8" }).stdout.trim();
 
 /** The fake's snapshot with one more bare workspace labelled like `name` (what `worktree.create` opens for a repo). */
 async function repoWorkspaceIn(server: FakeHerdr, name = "repo"): Promise<string> {
@@ -199,5 +202,33 @@ describe("herdr_close of a worktree launch: the repo workspace closes only if no
 		expect(closed(fake).filter((id) => id !== wtWs)).toEqual([]); // the one close is the removal's own
 		expect((await c.snapshot()).workspaces.map((w) => w.workspace_id)).toContain(bare);
 		expect((await c.snapshot()).workspaces.map((w) => w.workspace_id)).not.toContain(wtWs);
+	});
+
+	// NUT-177 (#69 through a worktree): the record a malformed `worktree.create` leaves WITHOUT any id is unlocated — but it carries its
+	// branch. Closed by name, the worktree's workspace is the one the snapshot found by its label: the removal goes by THAT id.
+	it("an unlocated record that carries its branch (#69) → closed by name: worktree.remove without force by the id the snapshot found, the branch deleted, the repository's workspace closed when bare; the record ends", async () => {
+		fake = await startFakeHerdr();
+		const path = "/nowhere/wk";
+		const repoWs = await repoWorkspaceIn(fake);
+		const main = repo();
+		const { c } = herdr(fake, path);
+		// What herdr has: the worktree's own workspace under the agent's label, and the repository's, bare.
+		const wtWs = (await c.createWorktree({ cwd: main, branch: "wk", path, label: "wk" })).workspaceId;
+		expect(branchExists(main)).toBe("wk");
+		// The record the malformed-create undo leaves: live, no location, with its branch (and the repository's workspace, as a located one would).
+		const launches = new LaunchRegistry();
+		const rec = launches.add({ name: "wk", topology: "workspace", cwd: path, branch: "wk", base: "main", mainCheckout: main, createdAt: 0 });
+		launches.markUnlocated(rec, "herdr worktree.create — respuesta malformada (esperado worktree_created.workspace + tab + root_pane + worktree): {}");
+		rec.repoWorkspaceId = repoWs;
+		expect(rec.workspaceId).toBe(""); // the record itself cannot say where the worktree is
+
+		expect(await closeTargets({ client: c, owned: new OwnedRegistry(), launches, env: IN_HERDR, git: gitReal }, { targets: ["wk"] })).toBe(`worktree wk eliminado (rama wk eliminada); workspace ${repoWs} (la del repo) cerrada; wk cerrado (workspace ${wtWs} · wk)`);
+		// The removal went by the id the snapshot found, never by the record's (empty) one, and without force.
+		expect(fake.requests.filter((q) => q.method === "worktree.remove").map((q) => q.params)).toEqual([{ workspace_id: wtWs }]);
+		expect(closed(fake)).toEqual([repoWs]);
+		expect((await c.snapshot()).workspaces.map((w) => w.workspace_id)).not.toContain(wtWs);
+		expect(branchExists(main)).toBe("");
+		expect(rec.status).toBe("closed");
+		expect(launches.live()).toEqual([]);
 	});
 });

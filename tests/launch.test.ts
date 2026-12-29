@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
-import type { SessionSnapshot } from "../src/herdr-types.ts";
+import type { AgentStatus, SessionSnapshot } from "../src/herdr-types.ts";
 import { HerdrToolsError } from "../src/errors.ts";
 import { gitRunner } from "../src/git.ts";
 import { closeTargets } from "../src/intents/close.ts";
@@ -736,7 +736,10 @@ function fakeGit(state: { repoRoot?: string; linked?: string; commonDir?: string
 		if (args[0] === "rev-parse" && args[1] === "--path-format=absolute") return state.repoRoot ? ok(`${state.commonDir ?? `${state.repoRoot}/.git`}\n`) : fail(128);
 		if (args[0] === "symbolic-ref") return state.base ? ok(`refs/remotes/origin/${state.base}\n`) : fail(1, "fatal: ref refs/remotes/origin/HEAD is not a symbolic ref");
 		if (args[0] === "show-ref") return state.branches?.includes(String(args.at(-1)).replace("refs/heads/", "")) ? ok() : fail(1);
+		// `branch -d` runs where the extension runs it, in the repository (its main checkout). From anywhere else — in practice the
+		// checkout `worktree.remove` just took — git never starts: 127 «directorio inexistente», as `gitRunner` reports it.
 		if (args[0] === "branch" && args[1] === "-d") {
+			if (!state.repoRoot || !opts.cwd.startsWith(state.repoRoot)) return fail(127, `directorio inexistente: ${opts.cwd}`);
 			const branch = String(args[2]);
 			return state.unmerged?.includes(branch) ? fail(1, `error: the branch '${branch}' is not fully merged\nhint: If you are sure you want to delete it, run 'git branch -D ${branch}'\n`) : ok(`Eliminada la rama ${branch} (era 202e828).\n`);
 		}
@@ -993,6 +996,62 @@ describe("herdr_launch: worktree by default (#59)", () => {
 		expect(fake.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: repoWs }]);
 		expect(methods(fake)).not.toContain("worktree.remove");
 		expect(r.launches.live()).toEqual([]);
+	});
+
+	// NUT-177 (#69 through `worktree.create`): the creation RAN — the worktree's workspace, the branch and the repository's workspace all exist — but its
+	// answer cannot be parsed. The undo locates the worktree by the id the reply carried, removes it (its branch from the repository's root), and
+	// learns the repository's workspace like after a parsed creation: closed when nothing lives in it, kept when something does. One pair.
+	/** The reply loses its type — every id still in place: the shape check fails, the ids are carried (#69). */
+	const untypeTheWorktreeReply = (server: FakeHerdr): void => {
+		server.after("worktree.create", (_req, reply) => {
+			const { result } = reply as unknown as { result: Record<string, unknown> };
+			return { result: { ...result, type: "workspace_created" } };
+		});
+	};
+	/** From the moment the repository's workspace exists, its pane is not bare: `status` is what herdr reports once something runs there. */
+	const repoPaneReports = (server: FakeHerdr, repoName: string, status: AgentStatus): void => {
+		server.after("session.snapshot", (_req, reply) => {
+			const result = reply.result as { snapshot: SessionSnapshot };
+			const repoWs = result.snapshot.workspaces.find((w) => w.label === repoName)?.workspace_id;
+			if (repoWs === undefined) return;
+			const panes = result.snapshot.panes.map((p) => (p.workspace_id === repoWs ? { ...p, agent_status: status } : p));
+			return { result: { ...result, snapshot: { ...result.snapshot, panes } } };
+		});
+	};
+
+	it("`worktree.create` answers malformed, the repository's workspace bare → the worktree is removed (its branch from the repo's root) and the repository's workspace closed; the error names both, nothing stays (NUT-177)", async () => {
+		fake = await startFakeHerdr(REPO_WS_OPENED);
+		const r = worktreeRig(fake);
+		untypeTheWorktreeReply(fake);
+		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo }));
+		const m = err?.message.replace(/^herdr-tools: /, "").match(/^herdr_launch rollback \(workspace (w\d+) · responde-solo\) — herdr worktree\.create — respuesta malformada \(esperado worktree_created\.workspace \+ tab \+ root_pane \+ worktree\): .*; worktree responde-solo eliminado \(rama responde-solo eliminada\); workspace (w\d+) \(la del repo\) cerrada, workspace \1 · responde-solo cerrado$/);
+		expect(m).not.toBeNull();
+		const [, wtWs, repoWs] = m!;
+		expect(repoWs).not.toBe(wtWs);
+		// The undo's order: the snapshot that learns the repository's workspace, the worktree's removal, the one that judges it bare, its close.
+		expect(methods(fake)).toEqual(["ping", "session.snapshot", "worktree.create", "session.snapshot", "worktree.remove", "session.snapshot", "workspace.close"]);
+		expect(fake.requests.filter((q) => q.method === "worktree.remove").map((q) => q.params)).toEqual([{ workspace_id: wtWs }]);
+		expect(fake.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: repoWs }]);
+		expect(r.git.calls.at(-1)).toEqual(["branch", "-d", "responde-solo"]);
+		expect(r.launches.live()).toEqual([]);
+		const labels = (await r.client.snapshot()).workspaces.map((w) => w.label);
+		expect(labels).not.toContain(basename(r.repo));
+		expect(labels).not.toContain("responde-solo");
+	});
+
+	it("…and with something living in the repository's workspace → the worktree is removed all the same, that workspace stays and the error says why; no workspace.close (NUT-177)", async () => {
+		fake = await startFakeHerdr(REPO_WS_OPENED);
+		const r = worktreeRig(fake);
+		untypeTheWorktreeReply(fake);
+		repoPaneReports(fake, basename(r.repo), "working");
+		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo }));
+		expect(err?.message.replace(/^herdr-tools: /, "")).toMatch(/^herdr_launch rollback \(workspace (w\d+) · responde-solo\) — herdr worktree\.create — respuesta malformada \(esperado worktree_created\.workspace \+ tab \+ root_pane \+ worktree\): .*; worktree responde-solo eliminado \(rama responde-solo eliminada\); workspace (w\d+) \(la del repo\) conservada — un panel con algo en marcha \(\2:p1\), workspace \1 · responde-solo cerrado$/);
+		expect(methods(fake)).toEqual(["ping", "session.snapshot", "worktree.create", "session.snapshot", "worktree.remove", "session.snapshot"]);
+		expect(r.git.calls.at(-1)).toEqual(["branch", "-d", "responde-solo"]);
+		expect(r.launches.live()).toEqual([]);
+		const labels = (await r.client.snapshot()).workspaces.map((w) => w.label);
+		expect(labels).toContain(basename(r.repo)); // it stays, under its label
+		expect(labels).not.toContain("responde-solo");
 	});
 
 	it("the snapshot after the creation is refused → no repo workspace on the record, nothing else happens; the launch goes on (NUT-151)", async () => {
