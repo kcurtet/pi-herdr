@@ -152,7 +152,7 @@ async function outputLines(ctx: PollContext, rec: LaunchRecord): Promise<string[
 		const output = await readWithWorkingFallback(ctx.client, { rawLines, paneId: rec.paneId }, () => ctx.client.readAgent(rec.name, { rawLines }));
 		return lastCleanLines(output.text, WATCHER_LINES);
 	} catch (err) {
-		return [`(sin captura de salida — ${withoutPrefix(err)})`];
+		return [`(no output captured — ${withoutPrefix(err)})`];
 	}
 }
 
