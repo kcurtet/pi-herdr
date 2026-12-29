@@ -23,6 +23,7 @@ import { buildPiArgs } from "../piargs.ts";
 import { effectiveTiers } from "../tiers.ts";
 import { type LaunchRecord, LaunchRegistry, targetFor } from "../session/launches.ts";
 import { OwnedRegistry } from "../session/owned.ts";
+import { assertHerdrEnv } from "../transport/resolve.ts";
 import { PANE_READY_RETRY_MS, PANE_READY_WAIT_MS, PROMPT_RETRY_MS, PROMPT_WAIT_MS, READY_POLL_MS, promptWhenReady, startWhenPaneReady, waitInteractive } from "./agent-start.ts";
 import { closeEmptyWorkspace } from "./close.ts";
 import { formatDuration } from "./format.ts";
@@ -51,8 +52,11 @@ import {
 	type Repo,
 } from "./worktree.ts";
 
-/** Spec D8: the agent gets a workspace of its own, labelled with its name. */
-export const LAUNCH_DEFAULT_TOPOLOGY: Topology = "workspace";
+/**
+ * D28 (NUT-175): without a worktree an agent opens a tab of the launcher's workspace — a new workspace
+ * (D8, `topology: "workspace"`) only when asked. A worktree always lives in a workspace of herdr's own, whatever this says.
+ */
+export const LAUNCH_DEFAULT_TOPOLOGY: Topology = "tab";
 /** Without a task there is no slug to name the agent after. */
 const LAUNCH_DEFAULT_NAME = "pi";
 
@@ -182,6 +186,8 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan 
 	const topologyGiven = args.topology !== undefined && args.topology.trim() !== "";
 	const topology = topologyGiven ? parseTopology(args.topology ?? "", tool) : LAUNCH_DEFAULT_TOPOLOGY;
 	if (topology === "tab" && !env.env.HERDR_WORKSPACE_ID) {
+		// The default is a tab (D28): the tab branch says `sin herdr` before the missing anchor — outside herdr the anchor is missing like everything else.
+		assertHerdrEnv(env.env);
 		throw HerdrToolsError.validation(`${tool} topology tab`, "HERDR_WORKSPACE_ID ausente — no se puede anclar la tab a la workspace de esta sesión");
 	}
 	if (topology === "pane" && !env.env.HERDR_PANE_ID) {
