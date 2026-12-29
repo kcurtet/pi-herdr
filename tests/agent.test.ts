@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createClient } from "../src/client/herdr.ts";
@@ -243,7 +243,9 @@ describe("herdr_agent: skills — the call's list is added to the preset's, neve
 describe("herdr_agent: a role by name — the preset keeps the launch shape and yields to the profile (NUT-199)", () => {
 	/** The fixture role files (NUT-199) under the rig's agent dir: `profiles/builder.md`, `reviewer.md`, `general.md`. */
 	function withProfiles(r: Rig): void {
-		cpSync(join(import.meta.dirname, "fixtures", "profiles"), join(r.agentDir, "profiles"), { recursive: true });
+		const dir = join(r.agentDir, "profiles");
+		mkdirSync(dir, { recursive: true });
+		for (const role of ["builder", "reviewer", "general"]) writeFileSync(join(dir, `${role}.md`), readFileSync(join(import.meta.dirname, "fixtures", "profiles", `${role}.md`)));
 	}
 	const builderBody = (): string => readFileSync(join(import.meta.dirname, "fixtures", "profiles", "builder.md"), "utf8").split("\n---\n").slice(1).join("\n---\n").trim();
 
