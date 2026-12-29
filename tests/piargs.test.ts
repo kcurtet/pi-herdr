@@ -114,12 +114,12 @@ describe("buildPiArgs: skills", () => {
 	});
 	it("unknown name → error naming it and the available ones; a missing path → error with the resolved path", () => {
 		const ctx = layout();
-		expect(() => args(flags({ skills: ["zzz"] }), ctx)).toThrow(/^herdr-tools: herdr_launch skills — "zzz" no encontrada \(buscada en .*\/agent\/skills, .*\/home\/\.agents\/skills\) — disponibles: a, b, c, d; o pasa un path$/);
+		expect(() => args(flags({ skills: ["zzz"] }), ctx)).toThrow(/^herdr-tools: herdr_launch skills — "zzz" not found \(looked up in .*\/agent\/skills, .*\/home\/\.agents\/skills\) — available: a, b, c, d; or pass a path$/);
 		expect(() => args(flags({ skills: ["./nope"] }), ctx)).toThrow(/herdr_launch skills — path inexistente: \.\/nope \(.*\/cwd\/nope\)$/);
 	});
 	it("bad shape → error saying what is accepted", () => {
-		expect(() => args(flags({ skills: 3 }), layout())).toThrow('herdr-tools: herdr_launch skills — debe ser true, false o una lista de nombres (recibido 3)');
-		expect(() => args(flags({ skills: ["ok", ""] }), layout())).toThrow('herdr-tools: herdr_launch skills — debe ser true, false o una lista de nombres (recibido ["ok",""])');
+		expect(() => args(flags({ skills: 3 }), layout())).toThrow('herdr-tools: herdr_launch skills — must be true, false or a list of names (received 3)');
+		expect(() => args(flags({ skills: ["ok", ""] }), layout())).toThrow('herdr-tools: herdr_launch skills — must be true, false or a list of names (received ["ok",""])');
 	});
 });
 
@@ -178,20 +178,20 @@ describe("buildPiArgs: extensions", () => {
 	});
 	it("validation precedence: the extensions resolve before the tier and the skills — with all three bad, the error is the extensions'; then the tier, then the skills", () => {
 		const ctx = layout();
-		expect(() => args(flags({ extensions: ["zzz"], skills: ["zzz"], tier: "turbo" }), ctx)).toThrow(/^herdr-tools: herdr_launch extensions — "zzz" no encontrada/);
-		expect(() => args(flags({ extensions: ["loc"], skills: ["zzz"], tier: "turbo" }), ctx)).toThrow(/^herdr-tools: herdr_launch tier — "turbo" desconocido/);
-		expect(() => args(flags({ extensions: ["loc"], skills: ["zzz"] }), ctx)).toThrow(/^herdr-tools: herdr_launch skills — "zzz" no encontrada/);
+		expect(() => args(flags({ extensions: ["zzz"], skills: ["zzz"], tier: "turbo" }), ctx)).toThrow(/^herdr-tools: herdr_launch extensions — "zzz" not found/);
+		expect(() => args(flags({ extensions: ["loc"], skills: ["zzz"], tier: "turbo" }), ctx)).toThrow(/^herdr-tools: herdr_launch tier — "turbo" unknown/);
+		expect(() => args(flags({ extensions: ["loc"], skills: ["zzz"] }), ctx)).toThrow(/^herdr-tools: herdr_launch skills — "zzz" not found/);
 	});
 	it("unknown name → error naming it and the installed ones; a directory without entry → error", () => {
 		const ctx = layout();
 		expect(() => args(flags({ extensions: ["zzz"] }), ctx)).toThrow(
-			/^herdr-tools: herdr_launch extensions — "zzz" no encontrada \(buscada en .*\/agent\/extensions, settings\.json y .*\/agent\/git\) — disponibles: loc, named, pi-monitor, pkg, plain, thing, with-index; o pasa un path$/,
+			/^herdr-tools: herdr_launch extensions — "zzz" not found \(looked up in .*\/agent\/extensions, settings\.json and .*\/agent\/git\) — available: loc, named, pi-monitor, pkg, plain, thing, with-index; or pass a path$/,
 		);
 		mkdirSync(join(ctx.agentDir, "extensions", "empty"), { recursive: true });
-		expect(() => args(flags({ extensions: ["empty"] }), ctx)).toThrow(/herdr_launch extensions — "empty" \(.*\/extensions\/empty\) no tiene entrada: se esperaba package\.json con pi\.extensions o index\.ts$/);
+		expect(() => args(flags({ extensions: ["empty"] }), ctx)).toThrow(/herdr_launch extensions — "empty" \(.*\/extensions\/empty\) has no entry: a package\.json with pi\.extensions or an index\.ts was expected$/);
 	});
 	it("bad shape → error", () => {
-		expect(() => args(flags({ extensions: "loc" }), layout())).toThrow('herdr-tools: herdr_launch extensions — debe ser true, false o una lista de nombres (recibido "loc")');
+		expect(() => args(flags({ extensions: "loc" }), layout())).toThrow('herdr-tools: herdr_launch extensions — must be true, false or a list of names (received "loc")');
 	});
 });
 
@@ -202,8 +202,8 @@ describe("buildPiArgs: appendSystemPrompt, tier, model, thinking", () => {
 		expect(args(flags({ appendSystemPrompt: "sé breve", contextFiles: true }), ctx)).toEqual(["--no-skills", "--no-extensions", "--append-system-prompt", "sé breve"]);
 	});
 	it("appendSystemPrompt vacío → error; no boolean contextFiles → error", () => {
-		expect(() => args(flags({ appendSystemPrompt: "  " }), layout())).toThrow("herdr-tools: herdr_launch appendSystemPrompt — vacío — quítalo o da un valor");
-		expect(() => args(flags({ contextFiles: "true" }), layout())).toThrow('herdr-tools: herdr_launch contextFiles — debe ser true o false (recibido "true")');
+		expect(() => args(flags({ appendSystemPrompt: "  " }), layout())).toThrow("herdr-tools: herdr_launch appendSystemPrompt — empty — remove it or give a value");
+		expect(() => args(flags({ contextFiles: "true" }), layout())).toThrow('herdr-tools: herdr_launch contextFiles — must be true or false (received "true")');
 	});
 	it("tier fast → --thinking low (the builtin); frontier + explicit model → the explicit model, the tier's thinking; explicit thinking wins field by field", () => {
 		const ctx = layout();
@@ -220,9 +220,9 @@ describe("buildPiArgs: appendSystemPrompt, tier, model, thinking", () => {
 	});
 	it("tier/thinking outside the lists, model empty → error naming the valid values", () => {
 		const ctx = layout();
-		expect(() => args(flags({ tier: "turbo" }), ctx)).toThrow('herdr-tools: herdr_launch tier — "turbo" desconocido — válidos: frontier|standard|fast');
-		expect(() => args(flags({ thinking: "ultra" }), ctx)).toThrow('herdr-tools: herdr_launch thinking — "ultra" fuera de lista — válidos: off|minimal|low|medium|high|xhigh|max');
-		expect(() => args(flags({ model: "" }), ctx)).toThrow("herdr-tools: herdr_launch model — vacío — quítalo o da un valor");
+		expect(() => args(flags({ tier: "turbo" }), ctx)).toThrow('herdr-tools: herdr_launch tier — "turbo" unknown — valid: frontier|standard|fast');
+		expect(() => args(flags({ thinking: "ultra" }), ctx)).toThrow('herdr-tools: herdr_launch thinking — "ultra" outside the list — valid: off|minimal|low|medium|high|xhigh|max');
+		expect(() => args(flags({ model: "" }), ctx)).toThrow("herdr-tools: herdr_launch model — empty — remove it or give a value");
 	});
 	it("full order: skills → extensions → context → append → model → thinking (a list of extensions: nothing injected behind it, D1)", () => {
 		const ctx = layout({ stateExt: true, self: true });

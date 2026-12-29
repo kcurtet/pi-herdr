@@ -62,13 +62,13 @@ describe("topology mutations against the fake server", () => {
 		const err = await c.createWorkspace({ cwd: "/tmp", label: "x" }).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(MalformedCreateError);
 		expect(err).toMatchObject({ ids: { workspaceId: "w9", tabId: "w9:t1" } });
-		expect((err as Error).message).toMatch(/^herdr-tools: herdr workspace\.create — respuesta malformada \(pane_id ausente\)/);
+		expect((err as Error).message).toMatch(/^herdr-tools: herdr workspace\.create — malformed reply \(pane_id missing\)/);
 		// A bare envelope: the ids are read wherever they are, the message is the same as before.
 		fake.on("tab.create", () => ({ result: { type: "tab_created", tab: { workspace_id: "w1" } } }));
 		const tabErr = await c.createTab({ cwd: "/tmp", label: "x", workspaceId: "w1" }).catch((e: unknown) => e);
 		expect(tabErr).toBeInstanceOf(MalformedCreateError);
 		expect(tabErr).toMatchObject({ ids: { workspaceId: "w1" } });
-		expect((tabErr as Error).message).toMatch(/^herdr-tools: herdr tab\.create — respuesta malformada \(esperado tab_created\.tab \+ root_pane\)/);
+		expect((tabErr as Error).message).toMatch(/^herdr-tools: herdr tab\.create — malformed reply \(expected tab_created\.tab \+ root_pane\)/);
 		fake.on("pane.split", () => ({ result: { type: "pane_info", pane: { pane_id: "w1:p9" } } }));
 		const paneErr = await c.splitPane({ targetPaneId: "w1:p1" }).catch((e: unknown) => e);
 		expect(paneErr).toMatchObject({ ids: { paneId: "w1:p9" } });
@@ -112,9 +112,9 @@ describe("topology mutations against the fake server", () => {
 	it("a worktree answer of another shape is an explicit error", async () => {
 		fake = await startFakeHerdr();
 		fake.on("worktree.create", () => ({ result: { type: "workspace_created", workspace: { workspace_id: "w3" } } }));
-		await expect(client(fake).createWorktree({ cwd: "/repo", branch: "hd/x", path: "/.hd-worktrees/x", label: "x" })).rejects.toThrow(/herdr-tools: herdr worktree\.create — respuesta malformada \(esperado worktree_created\.workspace \+ tab \+ root_pane \+ worktree\)/);
+		await expect(client(fake).createWorktree({ cwd: "/repo", branch: "hd/x", path: "/.hd-worktrees/x", label: "x" })).rejects.toThrow(/herdr-tools: herdr worktree\.create — malformed reply \(expected worktree_created\.workspace \+ tab \+ root_pane \+ worktree\)/);
 		fake.on("worktree.remove", () => ({ result: { type: "ok" } }));
-		await expect(client(fake).removeWorktree("w3")).rejects.toThrow(/herdr-tools: herdr worktree\.remove — respuesta malformada \(esperado worktree_removed\)/);
+		await expect(client(fake).removeWorktree("w3")).rejects.toThrow(/herdr-tools: herdr worktree\.remove — malformed reply \(expected worktree_removed\)/);
 	});
 
 	it("closeTab / closePane / closeWorkspace send the right id and expect {type:'ok'}; herdr errors travel with their code", async () => {
@@ -136,7 +136,7 @@ describe("topology mutations against the fake server", () => {
 	it("a close that answers something else than ok is an explicit error, never a silent success", async () => {
 		fake = await startFakeHerdr();
 		fake.on("tab.close", () => ({ result: { type: "closed" } }));
-		await expect(client(fake).closeTab("w1:t1")).rejects.toThrow(/^herdr-tools: herdr tab\.close — respuesta malformada \(esperado ok\)/);
+		await expect(client(fake).closeTab("w1:t1")).rejects.toThrow(/^herdr-tools: herdr tab\.close — malformed reply \(expected ok\)/);
 	});
 });
 
@@ -201,10 +201,10 @@ describe("agent.start / agent.prompt against the fake server", () => {
 		fake.setStatus(paneId, "working");
 		const held = await c.promptAgent({ target: "t-uno", text: "tarda", wait: { until: ["idle", "done", "blocked"], timeoutMs: 5_000 } }).catch((e: unknown) => e);
 		expect(held).toBeInstanceOf(HerdrToolsError);
-		expect((held as HerdrToolsError).message).toMatch(/^herdr-tools: herdr agent\.prompt — timeout tras 60 ms sin respuesta/);
+		expect((held as HerdrToolsError).message).toMatch(/^herdr-tools: herdr agent\.prompt — timeout after 60 ms without a reply/);
 		const waited = await c.waitAgent({ target: "t-uno", until: ["idle", "done", "blocked"], timeoutMs: 5_000 }).catch((e: unknown) => e);
 		expect(waited).toBeInstanceOf(HerdrToolsError);
-		expect((waited as HerdrToolsError).message).toMatch(/^herdr-tools: herdr agent\.wait — timeout tras 60 ms sin respuesta/);
+		expect((waited as HerdrToolsError).message).toMatch(/^herdr-tools: herdr agent\.wait — timeout after 60 ms without a reply/);
 	});
 
 	it("a blocked agent → HerdrMethodError agent_blocked (nothing was sent)", async () => {
@@ -230,7 +230,7 @@ describe("agent.start / agent.prompt against the fake server", () => {
 		fake.on("agent.wait", () => ({ result: { type: "wait_matched", event: { event: "pane_agent_status_changed", data: { pane_id: paneId, agent_status: "idle" } } } }));
 		expect(await c.waitAgent({ target: "t-uno", until: ["idle"], timeoutMs: 5_000 })).toEqual({ event: "pane_agent_status_changed", data: { pane_id: paneId, agent_status: "idle" } });
 		fake.on("agent.wait", () => ({ result: { type: "something_else" } }));
-		await expect(c.waitAgent({ target: "t-uno", until: ["idle"], timeoutMs: 5_000 })).rejects.toThrow(/^herdr-tools: herdr agent\.wait — respuesta malformada/);
+		await expect(c.waitAgent({ target: "t-uno", until: ["idle"], timeoutMs: 5_000 })).rejects.toThrow(/^herdr-tools: herdr agent\.wait — malformed reply/);
 	});
 
 	it("duplicate name → herdr error with its code", async () => {

@@ -71,26 +71,26 @@ function isNameList(v: unknown): v is string[] {
 function parseListOrBool(ctx: PiArgsContext, key: "skills" | "extensions", v: unknown): boolean | string[] {
 	if (v === true || v === false) return v;
 	if (isNameList(v)) return v;
-	throw invalid(ctx, key, `debe ser true, false o una lista de nombres (recibido ${describe(v)})`);
+	throw invalid(ctx, key, `must be true, false or a list of names (received ${describe(v)})`);
 }
 
 function parseBool(ctx: PiArgsContext, key: string, v: unknown): boolean {
 	if (typeof v === "boolean") return v;
-	throw invalid(ctx, key, `debe ser true o false (recibido ${describe(v)})`);
+	throw invalid(ctx, key, `must be true or false (received ${describe(v)})`);
 }
 
 function parseText(ctx: PiArgsContext, key: string, v: unknown): string {
 	if (typeof v === "string" && v.trim().length > 0) return v;
-	throw invalid(ctx, key, "vacío — quítalo o da un valor");
+	throw invalid(ctx, key, "empty — remove it or give a value");
 }
 
 /** `tier` / `model` / `thinking` as the tool receives them: anything outside the lists is refused by name. */
 function parseTierInput(ctx: PiArgsContext, input: PiFlagsInput): { tier?: (typeof TIERS)[number]; model?: string; thinking?: (typeof THINKING_LEVELS)[number] } {
 	if (input.tier !== undefined && !isTier(input.tier)) {
-		throw invalid(ctx, "tier", `"${String(input.tier)}" desconocido — válidos: ${TIERS.join("|")}`);
+		throw invalid(ctx, "tier", `"${String(input.tier)}" unknown — valid: ${TIERS.join("|")}`);
 	}
 	if (input.thinking !== undefined && !isThinkingLevel(input.thinking)) {
-		throw invalid(ctx, "thinking", `"${String(input.thinking)}" fuera de lista — válidos: ${THINKING_LEVELS.join("|")}`);
+		throw invalid(ctx, "thinking", `"${String(input.thinking)}" outside the list — valid: ${THINKING_LEVELS.join("|")}`);
 	}
 	return {
 		...(isTier(input.tier) ? { tier: input.tier } : {}),
@@ -209,7 +209,7 @@ function resolveSkill(item: string, ctx: PiArgsContext): string {
 		if (existsSync(file)) return file;
 	}
 	const available = listSkillNames(ctx);
-	throw invalid(ctx, "skills", `"${item}" no encontrada (buscada en ${dirs.join(", ")}) — disponibles: ${available.length > 0 ? available.join(", ") : "ninguna"}; o pasa un path`);
+	throw invalid(ctx, "skills", `"${item}" not found (looked up in ${dirs.join(", ")}) — available: ${available.length > 0 ? available.join(", ") : "none"}; or pass a path`);
 }
 
 function resolveExtension(item: string, ctx: PiArgsContext): string {
@@ -256,11 +256,11 @@ function resolveExtension(item: string, ctx: PiArgsContext): string {
 		}
 	}
 	const available = listExtensionNames(ctx);
-	throw invalid(ctx, "extensions", `"${item}" no encontrada (buscada en ${extensionsDir}, settings.json y ${join(ctx.agentDir, "git")}) — disponibles: ${available.length > 0 ? available.join(", ") : "ninguna"}; o pasa un path`);
+	throw invalid(ctx, "extensions", `"${item}" not found (looked up in ${extensionsDir}, settings.json and ${join(ctx.agentDir, "git")}) — available: ${available.length > 0 ? available.join(", ") : "none"}; or pass a path`);
 }
 
 function invalidEntry(ctx: PiArgsContext, item: string, dir: string): never {
-	throw invalid(ctx, "extensions", `"${item}" (${dir}) no tiene entrada: se esperaba package.json con pi.extensions o index.ts`);
+	throw invalid(ctx, "extensions", `"${item}" (${dir}) has no entry: a package.json with pi.extensions or an index.ts was expected`);
 }
 
 /** Skill names available to a list / to the completions: pi's dir first, no duplicates. */

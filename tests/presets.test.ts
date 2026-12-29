@@ -146,8 +146,8 @@ describe("the schema: one for the shipped files and the user's", () => {
 			[{ model: "" }, "f: model — must be a non-empty string (received \"\")"],
 			[{ thinking: "high " }, "f: thinking — must be a thinking level (received \"high \")"],
 			[{ topology: "split" }, "f: topology — must be tab, pane or workspace (received \"split\")"],
-			[{ timeout: 45 }, "f: timeout — debe ser una duración: 30s, 45m o 2h (un número entero son segundos); recibido 45"],
-			[{ timeout: "1h30" }, "f: timeout — debe ser una duración: 30s, 45m o 2h (un número entero son segundos); recibido \"1h30\""],
+			[{ timeout: 45 }, "f: timeout — must be a duration: 30s, 45m or 2h (a lone integer is seconds); received 45"],
+			[{ timeout: "1h30" }, "f: timeout — must be a duration: 30s, 45m or 2h (a lone integer is seconds); received \"1h30\""],
 			[{ label: "  " }, "f: label — must be a non-empty string (received \"  \")"],
 		];
 		for (const [raw, expected] of cases) expect(why(() => parsePreset(raw, "f")), JSON.stringify(raw)).toBe(expected);

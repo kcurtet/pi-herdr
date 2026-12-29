@@ -29,7 +29,7 @@ export async function readAgent(transport: Transport, target: string, opts: Agen
 export async function listAgents(transport: Transport): Promise<AgentInfo[]> {
 	const result: unknown = await transport.request("agent.list", {});
 	if (!isRecord(result) || result.type !== "agent_list" || !Array.isArray(result.agents)) {
-		throw HerdrToolsError.validation("herdr agent.list", `respuesta malformada (esperado agent_list.agents): ${peek(result)}`);
+		throw HerdrToolsError.validation("herdr agent.list", `malformed reply (expected agent_list.agents): ${peek(result)}`);
 	}
 	// Element shape is the schema's AgentInfo (src/herdr-types.ts); presence of optional fields is not asserted.
 	return result.agents as AgentInfo[];
@@ -64,7 +64,7 @@ export async function startAgent(transport: Transport, opts: StartAgentOptions):
 		timeout_ms: opts.timeoutMs,
 	});
 	if (!isRecord(result)) {
-		throw HerdrToolsError.validation("herdr agent.start", `respuesta malformada (esperado agent_started.agent): ${peek(result)}`);
+		throw HerdrToolsError.validation("herdr agent.start", `malformed reply (expected agent_started.agent): ${peek(result)}`);
 	}
 	return parseAgentInfo(result, "agent.start", "agent_started");
 }
@@ -77,7 +77,7 @@ export async function startAgent(transport: Transport, opts: StartAgentOptions):
 export async function explainAgent(transport: Transport, target: string): Promise<Record<string, unknown>> {
 	const result: unknown = await transport.request("agent.explain", { target });
 	if (!isRecord(result) || result.type !== "agent_explain") {
-		throw HerdrToolsError.validation("herdr agent.explain", `respuesta malformada (esperado agent_explain): ${peek(result)}`);
+		throw HerdrToolsError.validation("herdr agent.explain", `malformed reply (expected agent_explain): ${peek(result)}`);
 	}
 	return result;
 }
@@ -102,7 +102,7 @@ export async function waitAgent(transport: Transport, opts: WaitAgentOptions): P
 	if (isRecord(result) && result.type === "agent_info") {
 		return { event: "pane_agent_status_changed", data: parseAgentInfo(result, "agent.wait", "agent_info") };
 	}
-	throw HerdrToolsError.validation("herdr agent.wait", `respuesta malformada (esperado wait_matched.event o agent_info.agent): ${peek(result)}`);
+	throw HerdrToolsError.validation("herdr agent.wait", `malformed reply (expected wait_matched.event or agent_info.agent): ${peek(result)}`);
 }
 
 export interface PromptWait {
@@ -133,7 +133,7 @@ export async function promptAgent(transport: Transport, opts: PromptAgentOptions
 		...(opts.wait ? { wait: { until: opts.wait.until, timeout_ms: opts.wait.timeoutMs } } : {}),
 	});
 	if (!isRecord(result)) {
-		throw HerdrToolsError.validation("herdr agent.prompt", `respuesta malformada (esperado agent_prompted.agent): ${peek(result)}`);
+		throw HerdrToolsError.validation("herdr agent.prompt", `malformed reply (expected agent_prompted.agent): ${peek(result)}`);
 	}
 	return parseAgentInfo(result, "agent.prompt", "agent_prompted");
 }
@@ -142,13 +142,13 @@ export async function promptAgent(transport: Transport, opts: PromptAgentOptions
 export async function sendAgentKeys(transport: Transport, target: string, keys: string[]): Promise<void> {
 	const result: unknown = await transport.request("agent.send_keys", { target, keys });
 	if (!isRecord(result) || result.type !== "ok") {
-		throw HerdrToolsError.validation("herdr agent.send_keys", `respuesta malformada (esperado ok): ${peek(result)}`);
+		throw HerdrToolsError.validation("herdr agent.send_keys", `malformed reply (expected ok): ${peek(result)}`);
 	}
 }
 
 function parseAgentInfo(result: unknown, method: string, expectedType: string): AgentInfo {
 	if (!isRecord(result) || result.type !== expectedType || !isRecord(result.agent) || typeof result.agent.pane_id !== "string" || typeof result.agent.agent_status !== "string") {
-		throw HerdrToolsError.validation(`herdr ${method}`, `respuesta malformada (esperado ${expectedType}.agent con pane_id y agent_status): ${peek(result)}`);
+		throw HerdrToolsError.validation(`herdr ${method}`, `malformed reply (expected ${expectedType}.agent with pane_id and agent_status): ${peek(result)}`);
 	}
 	// Element shape is the schema's AgentInfo (src/herdr-types.ts); presence of other optional fields is not asserted.
 	return result.agent as AgentInfo;

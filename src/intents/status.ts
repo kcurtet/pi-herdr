@@ -29,9 +29,9 @@ export interface StatusArgs {
 export interface StatusEnv {
 	/** `$HOME`, to shorten cwd paths. */
 	home?: string;
-	/** Panes this session opened without an agent (#37): marked `(abierto por esta sesión)` / `(run de esta sesión)`. */
+	/** Panes this session opened without an agent (#37): marked `(opened by this session)` / `(this session's run)`. */
 	owned?: readonly { paneId: string; kind: "opening" | "run" }[];
-	/** Agents this session launched (#56): marked `(lanzado por esta sesión)`. */
+	/** Agents this session launched (#56): marked `(launched by this session)`. */
 	launched?: readonly { paneId: string }[];
 	/** The saved machines for the last line of the full tree (#58); absent → no such line (a machine's own tree). */
 	machines?: MachineLister;
@@ -55,7 +55,7 @@ export async function status(client: HerdrReadClient, args: StatusArgs, env: Sta
 	const out: string[] = [];
 	if (view.kind === "all") {
 		out.push(
-			`herdr ${snapshot.version} · ${snapshot.workspaces.length} workspaces · ${snapshot.panes.length} paneles · ${snapshot.agents.length} agentes · foco ${snapshot.focused_pane_id ?? "—"}`,
+			`herdr ${snapshot.version} · ${snapshot.workspaces.length} workspace${snapshot.workspaces.length === 1 ? "" : "s"} · ${snapshot.panes.length} pane${snapshot.panes.length === 1 ? "" : "s"} · ${snapshot.agents.length} agent${snapshot.agents.length === 1 ? "" : "s"} · focus ${snapshot.focused_pane_id ?? "—"}`,
 			"",
 		);
 		for (const ws of snapshot.workspaces) out.push(...renderWorkspace(snapshot, ws.workspace_id, reads, lines, env));
@@ -73,7 +73,7 @@ export async function status(client: HerdrReadClient, args: StatusArgs, env: Sta
 		if (pane) out.push(...renderPane(snapshot, pane, 0, 4, reads.byPane, lines, env, true));
 	}
 	if (reads.truncated > 0) {
-		out.push(`(+${reads.truncated} agentes sin leer: herdr_status lee como máximo ${STATUS_MAX_AGENT_READS} — usa scope)`);
+		out.push(`(+${reads.truncated} agents not read: herdr_status reads at most ${STATUS_MAX_AGENT_READS} — use scope)`);
 	}
 	if (view.kind === "all" && env.machines) out.push(await machinesLine(env.machines));
 	return out.join("\n");
@@ -90,7 +90,7 @@ function resolveScope(snapshot: SessionSnapshot, scope: string): View {
 	const named = snapshot.agents.filter((a) => a.name).map((a) => `${a.name} (${a.pane_id})`).join(", ");
 	throw HerdrToolsError.validation(
 		`herdr_status scope "${scope}"`,
-		`no existe; workspaces: ${workspaces}; tabs: ${tabs}; agentes: ${named || "(ninguno con nombre)"}`,
+		`does not exist; workspaces: ${workspaces}; tabs: ${tabs}; agents: ${named || "(none with a name)"}`,
 	);
 }
 
@@ -160,17 +160,17 @@ function renderPane(
 	const agent = agentsByPane(snapshot).get(pane.pane_id);
 	if (!agent) {
 		const own = env.owned?.find((o) => o.paneId === pane.pane_id);
-		const head = `${pad}${barePaneLine(pane, env.home)}${own ? (own.kind === "run" ? " (run de esta sesión)" : " (abierto por esta sesión)") : ""}`;
-		return detail ? [head, `${pad}  ${locationLine(snapshot, pane)} · focused: ${pane.focused ? "sí" : "no"}`] : [head];
+		const head = `${pad}${barePaneLine(pane, env.home)}${own ? (own.kind === "run" ? " (this session's run)" : " (opened by this session)") : ""}`;
+		return detail ? [head, `${pad}  ${locationLine(snapshot, pane)} · focused: ${pane.focused ? "yes" : "no"}`] : [head];
 	}
 	const launched = env.launched?.some((l) => l.paneId === pane.pane_id);
-	const mark = launched ? "(lanzado por esta sesión)" : undefined;
+	const mark = launched ? "(launched by this session)" : undefined;
 	const out = [`${pad}${agentLine(agent, env.home, mark)}`, ...(detail ? agentDetailLines(agent, locationLine(snapshot, pane), env.home).map((l) => `${pad}${l}`) : [])];
 	if (lines === 0) return out;
 	const read = reads.get(pane.pane_id);
 	if (!read) return out;
-	if ("error" in read) return [...out, `${outPad}(salida no disponible: ${read.error})`];
-	if (read.length === 0) return [...out, `${outPad}(sin salida)`];
+	if ("error" in read) return [...out, `${outPad}(output unavailable: ${read.error})`];
+	if (read.length === 0) return [...out, `${outPad}(no output)`];
 	return [...out, ...read.map((l) => `${outPad}${l}`)];
 }
 

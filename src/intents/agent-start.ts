@@ -86,8 +86,8 @@ export async function waitInteractive(client: HerdrClient, ctx: { name: string; 
 async function notInteractive(client: HerdrClient, ctx: { name: string; waitMs: number; last: Readiness; tool: string }): Promise<HerdrToolsError> {
 	const { name, waitMs, last, tool } = ctx;
 	const getLast = last.kind === "agent" ? `agent_status=${last.agent.agent_status} launch_pending=${last.agent.launch_pending === true} interactive_ready=${last.agent.interactive_ready === true}` : last.message;
-	const explained = await client.explainAgent(name).then((x) => peek(x, 400), (err: unknown) => `no disponible: ${withoutPrefix(err)}`);
-	return HerdrToolsError.validation(`${tool} agent.start`, `${name} no quedó interactivo en ${waitMs} ms — agent.get: ${getLast}; agent.explain: ${explained}`);
+	const explained = await client.explainAgent(name).then((x) => peek(x, 400), (err: unknown) => `unavailable: ${withoutPrefix(err)}`);
+	return HerdrToolsError.validation(`${tool} agent.start`, `${name} did not become interactive within ${waitMs} ms — agent.get: ${getLast}; agent.explain: ${explained}`);
 }
 
 /** `agent.prompt`, retried while the agent is still booting (`agent_not_ready` sends nothing). */

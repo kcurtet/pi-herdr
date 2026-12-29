@@ -18,7 +18,7 @@ export function machineReadClient(transport: Transport, machine: MachineIdentity
 		async snapshot() {
 			const snapshot = await fetchSnapshot(transport);
 			if (snapshot.protocol !== EXPECTED_PROTOCOL) {
-				throw new HerdrUnavailableError(`machine ${machine.label} (${machine.target}): protocolo ${snapshot.protocol} ≠ ${EXPECTED_PROTOCOL}`);
+				throw new HerdrUnavailableError(`machine ${machine.label} (${machine.target}): protocol ${snapshot.protocol} ≠ ${EXPECTED_PROTOCOL}`);
 			}
 			return snapshot;
 		},

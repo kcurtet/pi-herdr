@@ -19,7 +19,7 @@ export interface SavedMachine {
 
 export type MachineLister = () => Promise<SavedMachine[]>;
 
-const MACHINES_LINE = "máquinas guardadas: ";
+const MACHINES_LINE = "saved machines: ";
 
 export async function listSavedMachines(env: Record<string, string | undefined>, binary?: string): Promise<SavedMachine[]> {
 	const what = "herdr machine list --json";
@@ -27,7 +27,7 @@ export async function listSavedMachines(env: Record<string, string | undefined>,
 	if (run.kind === "timeout" || run.code !== 0) {
 		// A signalled death has no exit code (`null`): the signal is the reason, with stderr's first line when there is one.
 		const line = run.kind === "timeout" ? "" : run.stderr.trim().split("\n")[0];
-		const why = run.kind === "timeout" ? "timeout" : run.signal ? `muerto por ${run.signal}${line ? `: ${line}` : " sin stderr"}` : `exit ${run.code}: ${line}`;
+		const why = run.kind === "timeout" ? "timeout" : run.signal ? `killed by ${run.signal}${line ? `: ${line}` : " without stderr"}` : `exit ${run.code}: ${line}`;
 		throw new HerdrUnavailableError(`${what} — ${why}`);
 	}
 	return parseMachineList(run.stdout);
@@ -39,15 +39,15 @@ function parseMachineList(stdout: string): SavedMachine[] {
 	try {
 		parsed = JSON.parse(stdout);
 	} catch {
-		throw HerdrToolsError.validation(what, `salida no es JSON: ${stdout.slice(0, 120)}`);
+		throw HerdrToolsError.validation(what, `the output is not JSON: ${stdout.slice(0, 120)}`);
 	}
-	if (!Array.isArray(parsed)) throw HerdrToolsError.validation(what, `salida no es una lista: ${peek(parsed)}`);
+	if (!Array.isArray(parsed)) throw HerdrToolsError.validation(what, `the output is not a list: ${peek(parsed)}`);
 	return parsed.map(parseMachine);
 }
 
 function parseMachine(value: unknown): SavedMachine {
 	if (!isRecord(value) || typeof value.id !== "string" || typeof value.label !== "string" || typeof value.target !== "string" || typeof value.enabled !== "boolean") {
-		throw HerdrToolsError.validation("herdr machine list --json", `máquina malformada (esperado {id, label, target, enabled}): ${peek(value)}`);
+		throw HerdrToolsError.validation("herdr machine list --json", `malformed machine (expected {id, label, target, enabled}): ${peek(value)}`);
 	}
 	return { id: value.id, label: value.label, target: value.target, session: typeof value.session === "string" ? value.session : "default", enabled: value.enabled };
 }
@@ -57,27 +57,27 @@ export function resolveMachine(machines: readonly SavedMachine[], machine: strin
 	const what = `herdr --machine ${machine}`;
 	if (!machine.trim()) {
 		throw HerdrToolsError.validation(
-			"parámetro machine",
+			"machine parameter",
 			machines.length
-				? `vacío; pasa la etiqueta o el id de una guardada (${describeMachines(machines)}) u omítelo para la máquina local`
-				: "vacío; no hay máquinas guardadas (herdr machine add <ssh-target>); omítelo para la máquina local",
+				? `empty; pass the label or the id of a saved one (${describeMachines(machines)}) or omit it for the local machine`
+				: "empty; no machine is saved (herdr machine add <ssh-target>); omit it for the local machine",
 		);
 	}
 	const found = machines.find((m) => m.id === machine);
 	if (found) return enabledOrThrow(found, what, machines);
 	const byLabel = machines.filter((m) => m.label === machine);
 	if (byLabel.length > 1) {
-		throw HerdrToolsError.validation(what, `etiqueta ambigua: ${byLabel.map((m) => `${describeMachine(m)} id ${m.id}`).join(", ")}; el id desambigua`);
+		throw HerdrToolsError.validation(what, `ambiguous label: ${byLabel.map((m) => `${describeMachine(m)} id ${m.id}`).join(", ")}; the id disambiguates`);
 	}
 	if (byLabel[0]) return enabledOrThrow(byLabel[0], what, machines);
 	throw HerdrToolsError.validation(
 		what,
-		machines.length ? `máquina desconocida: guardadas ${describeMachines(machines)}` : "máquina desconocida: no hay máquinas guardadas (herdr machine add <ssh-target>)",
+		machines.length ? `unknown machine: saved ${describeMachines(machines)}` : "unknown machine: no machine is saved (herdr machine add <ssh-target>)",
 	);
 }
 
 function enabledOrThrow(machine: SavedMachine, what: string, machines: readonly SavedMachine[]): SavedMachine {
-	if (!machine.enabled) throw HerdrToolsError.validation(what, `máquina deshabilitada: guardadas ${describeMachines(machines)}`);
+	if (!machine.enabled) throw HerdrToolsError.validation(what, `machine disabled: saved ${describeMachines(machines)}`);
 	return machine;
 }
 
@@ -94,9 +94,9 @@ function describeMachine(m: SavedMachine): string {
 export async function machinesLine(list: MachineLister): Promise<string> {
 	try {
 		const machines = await list();
-		return MACHINES_LINE + (machines.length ? describeMachines(machines) : "ninguna");
+		return MACHINES_LINE + (machines.length ? describeMachines(machines) : "none");
 	} catch (err) {
 		const why = err instanceof HerdrUnavailableError ? err.reason : withoutPrefix(err);
-		return `${MACHINES_LINE}no disponibles (${why})`;
+		return `${MACHINES_LINE}unavailable (${why})`;
 	}
 }

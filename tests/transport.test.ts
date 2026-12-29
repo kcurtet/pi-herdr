@@ -36,11 +36,11 @@ describe("socket transport (one connection per request, JSON line)", () => {
 		expect(fake.requests[1].method).toBe("agent.list");
 	});
 
-	it("protocol mismatch → explicit 'sin herdr (protocolo N ≠ 22)'", async () => {
+	it("protocol mismatch → explicit 'no herdr (protocol N ≠ 22)'", async () => {
 		fake = await startFakeHerdr({ protocol: 21 });
 		const err = await ping(socketTransport({ socketPath: fake.socketPath })).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrUnavailableError);
-		expect((err as Error).message).toBe("herdr-tools: sin herdr (protocolo 21 ≠ 22)");
+		expect((err as Error).message).toBe("herdr-tools: no herdr (protocol 21 ≠ 22)");
 	});
 
 	it("herdr error envelope {id, error:{code,message}} → HerdrMethodError 'herdr-tools: herdr <method>: <code> — <message>' keeping .code", async () => {
@@ -69,67 +69,67 @@ describe("socket transport (one connection per request, JSON line)", () => {
 });
 
 describe("socket failures → format §10, no stack traces leaking", () => {
-	it("missing socket → 'herdr-tools: sin herdr (socket <path> inaccesible — ENOENT)'", async () => {
+	it("missing socket → 'herdr-tools: no herdr (socket <path> unreachable — ENOENT)'", async () => {
 		const path = "/tmp/fake-herdr-does-not-exist/herdr.sock";
 		const err = await ping(socketTransport({ socketPath: path })).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrUnavailableError);
-		expect((err as Error).message).toBe(`herdr-tools: sin herdr (socket ${path} inaccesible — ENOENT)`);
+		expect((err as Error).message).toBe(`herdr-tools: no herdr (socket ${path} unreachable — ENOENT)`);
 	});
 
-	it("connection reset by peer → sin herdr (socket inaccesible — ECONNRESET/EPIPE)", async () => {
+	it("connection reset by peer → no herdr (socket unreachable — ECONNRESET/EPIPE)", async () => {
 		fake = await startFakeHerdr();
 		fake.setResponder((_req, sock) => sock.destroy());
 		const err = await ping(socketTransport({ socketPath: fake.socketPath })).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrUnavailableError);
 		// The peer dropping the connection surfaces either as an errno (ECONNRESET/EPIPE)
-		// or as a clean close before any line; both mean "socket inaccesible".
-		expect((err as Error).message).toMatch(/^herdr-tools: sin herdr \(socket .* inaccesible — (ECONNRESET|EPIPE|conexión cerrada sin respuesta)\)$/);
+		// or as a clean close before any line; both mean "socket unreachable".
+		expect((err as Error).message).toMatch(/^herdr-tools: no herdr \(socket .* unreachable — (ECONNRESET|EPIPE|connection closed without a reply)\)$/);
 	});
 
 	it("response id ≠ request id → §10 error (never answer a request with someone else's reply)", async () => {
 		fake = await startFakeHerdr();
 		fake.setResponder((_req, sock) => sock.end(`${JSON.stringify({ id: "bogus", result: { type: "pong", version: "0.9.5", protocol: 22 } })}\n`));
 		const err = await ping(socketTransport({ socketPath: fake.socketPath })).catch((e: unknown) => e);
-		expect((err as Error).message).toMatch(/^herdr-tools: herdr ping — respuesta con id "bogus" ≠ "pi-herdr:\d+:\d+"$/);
+		expect((err as Error).message).toMatch(/^herdr-tools: herdr ping — reply with id "bogus" ≠ "pi-herdr:\d+:\d+"$/);
 	});
 
-	it("closed without a line → sin herdr (conexión cerrada sin respuesta)", async () => {
+	it("closed without a line → no herdr (connection closed without a reply)", async () => {
 		fake = await startFakeHerdr();
 		fake.setResponder((_req, sock) => sock.end());
 		const err = await ping(socketTransport({ socketPath: fake.socketPath })).catch((e: unknown) => e);
-		expect((err as Error).message).toMatch(/^herdr-tools: sin herdr \(socket .* inaccesible — conexión cerrada sin respuesta\)$/);
+		expect((err as Error).message).toMatch(/^herdr-tools: no herdr \(socket .* unreachable — connection closed without a reply\)$/);
 	});
 
-	it("no answer within the timeout → 'herdr-tools: herdr <method> — timeout tras N ms sin respuesta'", async () => {
+	it("no answer within the timeout → 'herdr-tools: herdr <method> — timeout after N ms without a reply'", async () => {
 		fake = await startFakeHerdr();
 		fake.setResponder(() => {});
 		const err = await ping(socketTransport({ socketPath: fake.socketPath, timeoutMs: 60 })).catch((e: unknown) => e);
-		expect((err as Error).message).toMatch(/^herdr-tools: herdr ping — timeout tras 60 ms sin respuesta \(/);
+		expect((err as Error).message).toMatch(/^herdr-tools: herdr ping — timeout after 60 ms without a reply \(/);
 	});
 
-	it("garbage line → 'herdr-tools: herdr ping — respuesta no es JSON: <peek>'", async () => {
+	it("garbage line → 'herdr-tools: herdr ping — the reply is not JSON: <peek>'", async () => {
 		fake = await startFakeHerdr();
 		fake.setResponder((_req, sock) => sock.end("not json at all\n"));
 		const err = await ping(socketTransport({ socketPath: fake.socketPath })).catch((e: unknown) => e);
-		expect((err as Error).message).toBe("herdr-tools: herdr ping — respuesta no es JSON: not json at all");
+		expect((err as Error).message).toBe("herdr-tools: herdr ping — the reply is not JSON: not json at all");
 	});
 
 	it("pong without a numeric protocol → explicit malformed error", async () => {
 		fake = await startFakeHerdr();
 		fake.on("ping", () => ({ result: { type: "pong", version: "0.9.5" } }));
 		const err = await ping(socketTransport({ socketPath: fake.socketPath })).catch((e: unknown) => e);
-		expect((err as Error).message).toMatch(/^herdr-tools: herdr ping — respuesta malformada/);
+		expect((err as Error).message).toMatch(/^herdr-tools: herdr ping — malformed reply/);
 	});
 });
 
 describe("socket resolution from the environment", () => {
-	it("HERDR_ENV ausente → static reason, no I/O", () => {
-		expect(herdrUnavailableReason({})).toBe("HERDR_ENV ausente");
-		expect(herdrUnavailableReason({ HERDR_SOCKET_PATH: "/x/herdr.sock" })).toBe("HERDR_ENV ausente");
+	it("HERDR_ENV absent → static reason, no I/O", () => {
+		expect(herdrUnavailableReason({})).toBe("HERDR_ENV absent");
+		expect(herdrUnavailableReason({ HERDR_SOCKET_PATH: "/x/herdr.sock" })).toBe("HERDR_ENV absent");
 	});
 
 	it("HERDR_ENV=1 without HERDR_SOCKET_PATH → reason names the missing variable", () => {
-		expect(herdrUnavailableReason({ HERDR_ENV: "1" })).toBe("HERDR_SOCKET_PATH ausente");
+		expect(herdrUnavailableReason({ HERDR_ENV: "1" })).toBe("HERDR_SOCKET_PATH absent");
 	});
 
 	it("inside herdr → no static reason, path resolved from HERDR_SOCKET_PATH", () => {

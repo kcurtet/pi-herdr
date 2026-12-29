@@ -78,7 +78,7 @@ describe("herdr_open: las otras dos topologías", () => {
 		const result = await r.open({ topology: "pane", direction: "down", cwd: "/tmp" });
 		expect(result).toMatchObject({ topology: "pane", workspaceId: "w1", tabId: "w1:t1", paneId: "w1:p3", label: "" });
 		expect(calls(fake, "pane.split")).toEqual([{ direction: "down", cwd: "/tmp", target_pane_id: "w1:p2", focus: false }]);
-		expect(result.text).toMatch(/^Abierto pane w1:p3 \(split down de w1:p2, tab w1:t1\), sin foco, cwd \/tmp\./);
+		expect(result.text).toMatch(/^Opened pane w1:p3 \(split down of w1:p2, tab w1:t1\), without focus, cwd \/tmp\./);
 		expect(r.owned.find("w1:p3")).toMatchObject({ kind: "opening", topology: "pane", targetId: "w1:p3" });
 	});
 
@@ -88,25 +88,25 @@ describe("herdr_open: las otras dos topologías", () => {
 		const result = await r.open({ topology: "workspace", cwd: "/home/kx/dev/nyx" });
 		expect(result).toMatchObject({ topology: "workspace", workspaceId: "w3", tabId: "w3:t1", paneId: "w3:p1", label: "nyx" });
 		expect(calls(fake, "workspace.create")).toEqual([{ cwd: "/home/kx/dev/nyx", label: "nyx", focus: false }]);
-		expect(result.text).toMatch(/^Abierto workspace w3 "nyx" \(tab w3:t1, pane w3:p1\), sin foco/);
+		expect(result.text).toMatch(/^Opened workspace w3 "nyx" \(tab w3:t1, pane w3:p1\), without focus/);
 		expect(r.owned.find("w3")).toMatchObject({ kind: "opening", topology: "workspace", targetId: "w3" });
 	});
 });
 
-describe("herdr_open: validaciones antes de crear nada", () => {
+describe("herdr_open: validaciones before de crear nada", () => {
 	it("topology pane sin HERDR_PANE_ID → error; sin llamada de creación", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { HERDR_PANE_ID: undefined });
-		await expect(r.open({ topology: "pane" })).rejects.toThrow(/^herdr-tools: herdr_open topology pane — HERDR_PANE_ID ausente/);
+		await expect(r.open({ topology: "pane" })).rejects.toThrow(/^herdr-tools: herdr_open topology pane — HERDR_PANE_ID absent/);
 		expect(calls(fake, "pane.split")).toEqual([]);
 	});
 
 	it("cwd inexistente → error; topología o direction fuera de lista → error", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		await expect(r.open({ cwd: "/no/existe/37" })).rejects.toThrow(/herdr_open cwd — no existe/);
-		await expect(r.open({ topology: "window" })).rejects.toThrow(/herdr_open topology — debe ser uno de tab\|pane\|workspace/);
-		await expect(r.open({ topology: "tab", direction: "down" })).rejects.toThrow(/herdr_open direction — solo con topology pane/);
+		await expect(r.open({ cwd: "/no/existe/37" })).rejects.toThrow(/herdr_open cwd — does not exist/);
+		await expect(r.open({ topology: "window" })).rejects.toThrow(/herdr_open topology — must be one of tab\|pane\|workspace/);
+		await expect(r.open({ topology: "tab", direction: "down" })).rejects.toThrow(/herdr_open direction — only with topology pane/);
 		expect(calls(fake, "tab.create")).toEqual([]);
 	});
 });
@@ -127,7 +127,7 @@ describe("herdr_keys", () => {
 		const text = await r.keys({ target: "w2:p1", keys: ["ctrl+c", "up", "enter"] });
 		expect(calls(fake, "pane.send_keys")).toEqual([{ pane_id: "w2:p1", keys: ["ctrl+c", "up", "enter"] }]);
 		expect(calls(fake, "agent.send_keys")).toEqual([]);
-		expect(text).toBe("Teclas enviadas a w2:p1: ctrl+c, up, enter");
+		expect(text).toBe("Keys sent to w2:p1: ctrl+c, up, enter");
 	});
 
 	it("target = nombre de agente → agent.send_keys {target, keys}", async () => {
@@ -135,21 +135,21 @@ describe("herdr_keys", () => {
 		const r = rig(fake);
 		const text = await r.keys({ target: "alpha", keys: ["esc"] });
 		expect(calls(fake, "agent.send_keys")).toEqual([{ target: "alpha", keys: ["esc"] }]);
-		expect(text).toBe("Teclas enviadas a alpha: esc");
+		expect(text).toBe("Keys sent to alpha: esc");
 	});
 
 	it("tecla inválida → error que lista la sintaxis válida, ANTES de llamar a herdr", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		await expect(r.keys({ target: "w1:p2", keys: ["ctrl-c"] })).rejects.toThrow(/^herdr-tools: herdr_keys keys — "ctrl-c" no es una tecla válida — /);
-		await expect(r.keys({ target: "w1:p2", keys: ["texto crudo"] })).rejects.toThrow(/herdr_keys keys — "texto crudo" no es una tecla válida/);
-		await expect(r.keys({ target: "w1:p2", keys: ["<Esc>"] })).rejects.toThrow(/"\<Esc\>" no es una tecla válida/);
+		await expect(r.keys({ target: "w1:p2", keys: ["ctrl-c"] })).rejects.toThrow(/^herdr-tools: herdr_keys keys — "ctrl-c" is not a valid key — /);
+		await expect(r.keys({ target: "w1:p2", keys: ["texto crudo"] })).rejects.toThrow(/herdr_keys keys — "texto crudo" is not a valid key/);
+		await expect(r.keys({ target: "w1:p2", keys: ["<Esc>"] })).rejects.toThrow(/"\<Esc\>" is not a valid key/);
 		expect(calls(fake, "pane.send_keys")).toEqual([]);
 		// What the error teaches: the verified grammar.
 		const message = await messageOf(r.keys({ target: "w1:p2", keys: ["pageup"] }));
-		expect(message).toMatch(/nombres: enter, return, esc, escape, tab, backspace, bs, space, up, down, left, right, minus, plus, comma, period, semicolon, slash, backslash, quote, f1\.\.f99/);
-		expect(message).toMatch(/mod\+…\+base con mod ctrl\|control\|shift\|alt\|super\|meta\|cmd \(ctrl\+c, shift\+tab, alt\+x\)/);
-		expect(message).toMatch(/sin guiones: ctrl-c NO vale, es ctrl\+c/);
+		expect(message).toMatch(/names: enter, return, esc, escape, tab, backspace, bs, space, up, down, left, right, minus, plus, comma, period, semicolon, slash, backslash, quote, f1\.\.f99/);
+		expect(message).toMatch(/mod\+…\+base with mod ctrl\|control\|shift\|alt\|super\|meta\|cmd \(ctrl\+c, shift\+tab, alt\+x\)/);
+		expect(message).toMatch(/no hyphens: ctrl-c is NOT valid, it is ctrl\+c/);
 	});
 
 	it("la gramática validada en cliente: nombres, f-teclas, un carácter, mod+base, C-c; no home/pageup/espacio", () => {
@@ -161,13 +161,13 @@ describe("herdr_keys", () => {
 		}
 	});
 
-	it("panel inexistente / agente desconocido → error que lista los paneles y agentes; el propio panel → error", async () => {
+	it("panel inexistente / agente desconocido → error que lista los panes y agents; el propio panel → error", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		await expect(r.keys({ target: "w9:p9", keys: ["enter"] })).rejects.toThrow(/^herdr-tools: herdr_keys target "w9:p9" — no existe; paneles sin agente: w1:p2; agentes: /);
-		await expect(r.keys({ target: "nobody", keys: ["enter"] })).rejects.toThrow(/herdr_keys target "nobody" — no existe; paneles sin agente: w1:p2; agentes: /);
-		await expect(r.keys({ target: "w1:p2", keys: ["enter"] })).rejects.toThrow(/herdr_keys target — es tu propio panel \(w1:p2\): no te envías teclas a ti mismo/);
-		await expect(r.keys({ target: "w1:p2", keys: [] })).rejects.toThrow(/herdr_keys keys — vacío/);
+		await expect(r.keys({ target: "w9:p9", keys: ["enter"] })).rejects.toThrow(/^herdr-tools: herdr_keys target "w9:p9" — does not exist; panes without an agent: w1:p2; agents: /);
+		await expect(r.keys({ target: "nobody", keys: ["enter"] })).rejects.toThrow(/herdr_keys target "nobody" — does not exist; panes without an agent: w1:p2; agents: /);
+		await expect(r.keys({ target: "w1:p2", keys: ["enter"] })).rejects.toThrow(/herdr_keys target — it is your own pane \(w1:p2\): you do not send keys to yourself/);
+		await expect(r.keys({ target: "w1:p2", keys: [] })).rejects.toThrow(/herdr_keys keys — empty/);
 		// Only the two lookups that herdr refused were sent; nothing reached a pane.
 		expect(calls(fake, "pane.send_keys")).toEqual([{ pane_id: "w9:p9", keys: ["enter"] }]);
 		expect(calls(fake, "agent.send_keys")).toEqual([{ target: "nobody", keys: ["enter"] }]);
@@ -190,11 +190,11 @@ describe("herdr_close extendido", () => {
 		const r = rig(fake);
 		const opened = await r.open({ topology: "tab", label: "build" });
 		// By pane id: the pane alone — and herdr closes the tab it emptied (the fake says the same as the live server).
-		expect(await r.close({ targets: [opened.paneId] })).toBe(`${opened.paneId} cerrado (pane de tab ${opened.tabId}) · tab ${opened.tabId} cerrado (quedó vacío)`);
+		expect(await r.close({ targets: [opened.paneId] })).toBe(`${opened.paneId} closed (pane of tab ${opened.tabId}) · tab ${opened.tabId} closed (it was left empty)`);
 		expect(calls(fake, "pane.close")).toEqual([{ pane_id: opened.paneId }]);
 		expect(r.owned.find(opened.tabId)).toBeUndefined();
 		// Idempotent: the second close finds nothing of this session and nothing in herdr.
-		expect(await r.close({ targets: [opened.tabId] })).toMatch(/^w1:t2 no existe — workspaces: /);
+		expect(await r.close({ targets: [opened.tabId] })).toMatch(/^w1:t2 does not exist — workspaces: /);
 	});
 
 	it("un run con keep se cierra sin force (pane.close)", async () => {
@@ -202,17 +202,17 @@ describe("herdr_close extendido", () => {
 		const r = rig(fake);
 		scriptSplitOutput(fake, "Listening");
 		await r.run({ command: "dev server", keep: true, waitOutput: { match: "Listening" } });
-		expect(await r.close({ targets: ["w1:p3"] })).toBe("w1:p3 cerrado (pane w1:p3)");
+		expect(await r.close({ targets: ["w1:p3"] })).toBe("w1:p3 closed (pane w1:p3)");
 		expect(calls(fake, "pane.close")).toEqual([{ pane_id: "w1:p3" }]);
 	});
 
 	it("un panel ajeno sin force → se niega explicando qué hay vivo ahí (agente o shell); con force → se cierra", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		expect(await r.close({ targets: ["w1:p1"] })).toBe("w1:p1 NO cerrado — no lo creó esta sesión (pane w1:p1) y hay vivo ahí: alpha (w1:p1, pi, working); usa force:true para cerrarlo igual");
-		expect(await r.close({ targets: ["w2:p2"] })).toBe("w2:p2 NO cerrado — no lo creó esta sesión (pane w2:p2) y hay vivo ahí: w2:p2 (claude, done, sin nombre); usa force:true para cerrarlo igual");
-		expect(await r.close({ targets: ["nyx"] })).toBe('nyx NO cerrado — no lo creó esta sesión (workspace w2 "nyx") y hay vivo ahí: beta (w2:p1, pi, idle), w2:p2 (claude, done, sin nombre); usa force:true para cerrarlo igual');
-		expect(await r.close({ targets: ["w1:p1", "nyx"], force: true })).toBe('w1:p1 cerrado (pane w1:p1)\nnyx cerrado (workspace w2)');
+		expect(await r.close({ targets: ["w1:p1"] })).toBe("w1:p1 NOT closed — this session did not create it (pane w1:p1) and something lives in there: alpha (w1:p1, pi, working); use force:true to close it anyway");
+		expect(await r.close({ targets: ["w2:p2"] })).toBe("w2:p2 NOT closed — this session did not create it (pane w2:p2) and something lives in there: w2:p2 (claude, done, unnamed); use force:true to close it anyway");
+		expect(await r.close({ targets: ["nyx"] })).toBe('nyx NOT closed — this session did not create it (workspace w2 "nyx") and something lives in there: beta (w2:p1, pi, idle), w2:p2 (claude, done, unnamed); use force:true to close it anyway');
+		expect(await r.close({ targets: ["w1:p1", "nyx"], force: true })).toBe('w1:p1 closed (pane w1:p1)\nnyx closed (workspace w2)');
 		expect(calls(fake, "workspace.close")).toEqual([{ workspace_id: "w2" }]);
 		expect((await r.client.snapshot()).workspaces.map((w) => w.workspace_id)).toEqual(["w1"]);
 	});
@@ -220,16 +220,16 @@ describe("herdr_close extendido", () => {
 	it("el propio panel nunca se cierra (ni con force); un objetivo desconocido dice qué hay; un tab ajeno vacío sin agente también exige force", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		expect(await r.close({ targets: ["w1:p2"] })).toBe("w1:p2 NO cerrado — es tu propio panel: no te cierres a ti mismo");
-		expect(await r.close({ targets: ["w1:p2"], force: true })).toBe("w1:p2 NO cerrado — es tu propio panel: no te cierres a ti mismo");
-		expect(await r.close({ targets: ["nada-de-nada"] })).toMatch(/^nada-de-nada no existe — workspaces: w1 "pi-herdr", w2 "nyx"; tabs: w1:t1, w2:t1; paneles sin agente: w1:p2; agentes: /);
+		expect(await r.close({ targets: ["w1:p2"] })).toBe("w1:p2 NOT closed — it is your own pane: do not close yourself");
+		expect(await r.close({ targets: ["w1:p2"], force: true })).toBe("w1:p2 NOT closed — it is your own pane: do not close yourself");
+		expect(await r.close({ targets: ["nada-de-nada"] })).toMatch(/^nada-de-nada does not exist — workspaces: w1 "pi-herdr", w2 "nyx"; tabs: w1:t1, w2:t1; panes without an agent: w1:p2; agents: /);
 		// A tab that contains this session's own pane is never closed either, force or not.
-		expect(await r.close({ targets: ["w1:t1"], force: true })).toBe("w1:t1 NO cerrado — contiene tu propio panel (w1:p2): cierra los demás pane_ids uno a uno");
+		expect(await r.close({ targets: ["w1:t1"], force: true })).toBe("w1:t1 NOT closed — it holds your own pane (w1:p2): close the other pane_ids one by one");
 	});
 });
 
 describe("ronda 2 (#37 review)", () => {
-	it("B1 close: un agente en un pane HERMANO de un tab abierto por esta sesión → sin force se niega nombrándolo; con force cierra el tab", async () => {
+	it("B1 close: un agente en un pane HERMANO de un tab opened by this session → sin force se niega nombrándolo; con force cierra el tab", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		const opened = await r.open({ topology: "tab", label: "build" });
@@ -239,16 +239,16 @@ describe("ronda 2 (#37 review)", () => {
 		const sibling = snap.panes.find((p) => p.tab_id === opened.tabId && p.pane_id !== opened.paneId);
 		if (!sibling) throw new Error("no sibling pane in the fake");
 		fake.setSnapshot({ ...snap, agents: [...snap.agents, gamma(sibling.pane_id, opened.tabId)] });
-		expect(await r.close({ targets: [opened.tabId] })).toBe("w1:t2 NO cerrado — es de esta sesión pero hay vivo ahí: gamma (w1:p4, pi, idle); usa force:true para cerrarlo igual");
+		expect(await r.close({ targets: [opened.tabId] })).toBe("w1:t2 NOT closed — it is this session's but something lives in there: gamma (w1:p4, pi, idle); use force:true to close it anyway");
 		expect(calls(fake, "tab.close")).toEqual([]);
-		expect(await r.close({ targets: [opened.tabId], force: true })).toBe("w1:t2 cerrado (tab w1:t2)");
+		expect(await r.close({ targets: [opened.tabId], force: true })).toBe("w1:t2 closed (tab w1:t2)");
 		expect(calls(fake, "tab.close")).toEqual([{ tab_id: opened.tabId }]);
 	});
 
-	it("B2 run: el panel propio (HERDR_PANE_ID) no recibe comandos — error antes de teclear nada", async () => {
+	it("B2 run: el panel propio (HERDR_PANE_ID) no recibe comandos — error before de teclear nada", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		await expect(r.run({ command: "ls", pane: "w1:p2" })).rejects.toThrow(/^herdr-tools: herdr_run pane — es tu propio panel \(w1:p2\): no recibe comandos/);
+		await expect(r.run({ command: "ls", pane: "w1:p2" })).rejects.toThrow(/^herdr-tools: herdr_run pane — it is your own pane \(w1:p2\): it takes no commands/);
 		expect(calls(fake, "pane.send_text")).toEqual([]);
 		expect(calls(fake, "pane.send_keys")).toEqual([]);
 	});
@@ -258,28 +258,28 @@ describe("ronda 2 (#37 review)", () => {
 		const r = rig(fake);
 		const opened = await r.open({ topology: "pane" }); // split of w1:p2 → lives in w1:t1, this session's tab
 		expect(opened.tabId).toBe("w1:t1");
-		expect(await r.close({ targets: ["w1:t1"] })).toBe("w1:t1 NO cerrado — contiene tu propio panel (w1:p2): cierra los demás pane_ids uno a uno");
+		expect(await r.close({ targets: ["w1:t1"] })).toBe("w1:t1 NOT closed — it holds your own pane (w1:p2): close the other pane_ids one by one");
 		expect(calls(fake, "pane.close")).toEqual([]);
-		expect(await r.close({ targets: [opened.paneId] })).toBe("w1:p3 cerrado (pane w1:p3)");
+		expect(await r.close({ targets: [opened.paneId] })).toBe("w1:p3 closed (pane w1:p3)");
 	});
 
 	it("4 keys: el nombre del propio agente (su pane es HERDR_PANE_ID) también se niega, sin llamar a herdr", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { HERDR_PANE_ID: "w1:p1" }); // alpha's pane
-		await expect(r.keys({ target: "alpha", keys: ["esc"] })).rejects.toThrow(/^herdr-tools: herdr_keys target — es tu propio panel \(w1:p1, agente "alpha"\): no te envías teclas a ti mismo/);
+		await expect(r.keys({ target: "alpha", keys: ["esc"] })).rejects.toThrow(/^herdr-tools: herdr_keys target — it is your own pane \(w1:p1, agent "alpha"\): you do not send keys to yourself/);
 		expect(calls(fake, "agent.send_keys")).toEqual([]);
 	});
 
-	it("5 status: marca los paneles sin agente abiertos por esta sesión (abierto / run de esta sesión), y no los demás", async () => {
+	it("5 status: marca los panes sin agente abiertos por esta sesión (abierto / this session's run), y no los demás", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		await r.open({ topology: "tab", label: "build" }); // w1:p3
 		scriptSplitOutput(fake, "Listening");
 		await r.run({ command: "dev server", keep: true, waitOutput: { match: "Listening" } }); // w1:p4
 		const text = await status(r.client, { lines: 0 }, { home: "/home/kx", owned: r.owned.live() });
-		expect(text).toContain("○ w1:p3 (sin agente) /tmp (abierto por esta sesión)");
-		expect(text).toContain("○ w1:p4 (sin agente) /tmp (run de esta sesión)");
-		expect(text).toContain("○ w1:p2 (sin agente) ~/dev/pi-herdr\n");
+		expect(text).toContain("○ w1:p3 (no agent) /tmp (opened by this session)");
+		expect(text).toContain("○ w1:p4 (no agent) /tmp (this session's run)");
+		expect(text).toContain("○ w1:p2 (no agent) ~/dev/pi-herdr\n");
 	});
 });
 

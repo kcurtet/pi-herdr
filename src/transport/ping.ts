@@ -1,7 +1,7 @@
 /**
  * `ping` with protocol check: the gate every session crosses before using herdr
- * (spec §4 "sin herdr", §9 "protocol: 22 comprobado en ping y error claro si no
- * coincide").
+ * (spec §4 "no herdr", §9 "protocol: 22 checked on ping and a clear error if it
+ * does not match").
  */
 import { HerdrToolsError, HerdrUnavailableError } from "../errors.ts";
 import { EXPECTED_PROTOCOL, isRecord, peek, type Pong, type ServerCapabilities } from "../herdr-types.ts";
@@ -11,7 +11,7 @@ export async function ping(transport: Transport): Promise<Pong> {
 	const result: unknown = await transport.request("ping", {});
 	const pong = parsePong(result);
 	if (pong.protocol !== EXPECTED_PROTOCOL) {
-		throw new HerdrUnavailableError(`protocolo ${pong.protocol} ≠ ${EXPECTED_PROTOCOL}`);
+		throw new HerdrUnavailableError(`protocol ${pong.protocol} ≠ ${EXPECTED_PROTOCOL}`);
 	}
 	return pong;
 }
@@ -20,7 +20,7 @@ function parsePong(result: unknown): Pong {
 	if (!isRecord(result) || result.type !== "pong" || typeof result.version !== "string" || typeof result.protocol !== "number") {
 		throw HerdrToolsError.validation(
 			"herdr ping",
-			`respuesta malformada (esperado pong {version, protocol}): ${peek(result)}`,
+			`malformed reply (expected pong {version, protocol}): ${peek(result)}`,
 		);
 	}
 	return { type: "pong", version: result.version, protocol: result.protocol, capabilities: parseCapabilities(result.capabilities) };

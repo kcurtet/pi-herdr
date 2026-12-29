@@ -27,7 +27,7 @@ export async function readPane(transport: Transport, paneId: string, opts: PaneR
 
 export function parsePaneRead(result: unknown, method: string): PaneReadResult {
 	if (!isRecord(result) || result.type !== "pane_read" || !isRecord(result.read)) {
-		throw HerdrToolsError.validation(`herdr ${method}`, `respuesta malformada (esperado pane_read.read): ${peek(result)}`);
+		throw HerdrToolsError.validation(`herdr ${method}`, `malformed reply (expected pane_read.read): ${peek(result)}`);
 	}
 	return parseRead(result.read, method);
 }
@@ -131,13 +131,13 @@ export function findCleanMatch(lines: string[], match: OutputMatch): string | nu
 async function expectOk(transport: Transport, method: string, params: Record<string, unknown>): Promise<void> {
 	const result: unknown = await transport.request(method, params);
 	if (!isRecord(result) || result.type !== "ok") {
-		throw HerdrToolsError.validation(`herdr ${method}`, `respuesta malformada (esperado ok): ${peek(result)}`);
+		throw HerdrToolsError.validation(`herdr ${method}`, `malformed reply (expected ok): ${peek(result)}`);
 	}
 }
 
 function parseRead(read: Record<string, unknown>, method: string): PaneReadResult {
 	if (typeof read.pane_id !== "string" || typeof read.text !== "string") {
-		throw HerdrToolsError.validation(`herdr ${method}`, `respuesta malformada (pane_read.read sin pane_id/text): ${peek(read)}`);
+		throw HerdrToolsError.validation(`herdr ${method}`, `malformed reply (pane_read.read without pane_id/text): ${peek(read)}`);
 	}
 	// Fields nobody reads yet (workspace_id, tab_id, format, revision, truncated) default silently; pane_id and text are checked because we rely on them.
 	return {

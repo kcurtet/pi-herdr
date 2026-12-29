@@ -72,7 +72,7 @@ export function assertValidName(name: string, what = `herdr_launch name "${name}
 	if (!AGENT_NAME_RE.test(name)) {
 		throw HerdrToolsError.validation(
 			what,
-			`inválido (debe de cumplir ^[a-z][a-z0-9_-]{0,31}$: minúsculas, dígitos, - y _, empieza por letra, máx ${AGENT_NAME_MAX_LEN} chars)`,
+			`invalid (it must satisfy ^[a-z][a-z0-9_-]{0,31}$: lowercase letters, digits, - and _, starting with a letter, at most ${AGENT_NAME_MAX_LEN} chars)`,
 		);
 	}
 	return name;
@@ -87,7 +87,7 @@ export function resolveAgentName(input: NameInput): string {
 	if (input.explicit !== undefined) {
 		const name = assertValidName(input.explicit);
 		if (input.taken.has(name)) {
-			throw HerdrToolsError.validation(`herdr_launch name "${name}"`, `ya existe un agente vivo con ese nombre; prueba "${withSuffix(name, "-2")}"`);
+			throw HerdrToolsError.validation(`herdr_launch name "${name}"`, `a live agent with that name already exists; try "${withSuffix(name, "-2")}"`);
 		}
 		return name;
 	}
@@ -103,7 +103,7 @@ export function freeName(base: string, taken: Set<string>, what: string): string
 	for (const candidate of [base, ...suffixCandidates(base)]) {
 		if (!taken.has(candidate)) return candidate;
 	}
-	throw HerdrToolsError.validation(what, `sin nombre libre tras ${MAX_SUFFIX - 1} colisiones; pasa un \`name\` explícito`);
+	throw HerdrToolsError.validation(what, `no free name left after ${MAX_SUFFIX - 1} collisions; pass an explicit \`name\``);
 }
 
 export function suffixCandidates(base: string): string[] {

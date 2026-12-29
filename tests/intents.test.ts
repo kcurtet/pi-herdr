@@ -34,16 +34,16 @@ describe("herdr_status — sin scope: full tree", () => {
 		const out = await st({ lines: 2 });
 		expect(out).toBe(
 			[
-				"herdr 0.9.5 · 2 workspaces · 4 paneles · 3 agentes · foco w1:p1",
+				"herdr 0.9.5 · 2 workspaces · 4 panes · 3 agents · focus w1:p1",
 				"",
-				'workspace w1 "pi-herdr" (focused) · 1 tab · 2 paneles · working',
-				'  tab w1:t1 "1" (focused) · 2 paneles',
+				'workspace w1 "pi-herdr" (focused) · 1 tab · 2 panes · working',
+				'  tab w1:t1 "1" (focused) · 2 panes',
 				'    ● alpha pi w1:p1 working ~/dev/pi-herdr "ticket #33"',
 				"      todo listo",
 				"      186 passed",
-				"    ○ w1:p2 (sin agente) ~/dev/pi-herdr",
-				'workspace w2 "nyx" · 1 tab · 2 paneles · idle',
-				'  tab w2:t1 "nyx" · 2 paneles',
+				"    ○ w1:p2 (no agent) ~/dev/pi-herdr",
+				'workspace w2 "nyx" · 1 tab · 2 panes · idle',
+				'  tab w2:t1 "nyx" · 2 panes',
 				"    ● beta pi w2:p1 idle ~/dev/nyx",
 				"      listo",
 				"      sin warnings",
@@ -83,8 +83,28 @@ describe("herdr_status — sin scope: full tree", () => {
 			String(req.params.target) === "w2:p1" ? { error: { code: "agent_not_found", message: "gone racing" } } : { result: { type: "pane_read", read: { text: "x" } } },
 		);
 		const out = await st({ lines: 1 });
-		expect(out).toContain("(salida no disponible: herdr agent.read: agent_not_found — gone racing)");
+		expect(out).toContain("(output unavailable: herdr agent.read: agent_not_found — gone racing)");
 		expect(out).toContain("● alpha pi w1:p1 working");
+	});
+
+	it("one workspace, one pane, one agent: every count is singular — the header (1 workspace · 1 pane · 1 agent), workspaceLine and tabLine (· 1 tab · 1 pane)", async () => {
+		fake = await startFakeHerdr();
+		const full = sampleSnapshot();
+		fake.setSnapshot({
+			...full,
+			workspaces: [{ ...full.workspaces[0]!, pane_count: 1 }],
+			tabs: [{ ...full.tabs[0]!, pane_count: 1 }],
+			panes: full.panes.filter((p) => p.pane_id === "w1:p1"),
+			agents: full.agents.filter((a) => a.pane_id === "w1:p1"),
+		});
+		const out = await st({ lines: 0 });
+		expect(out.split("\n")).toEqual([
+			"herdr 0.9.5 · 1 workspace · 1 pane · 1 agent · focus w1:p1",
+			"",
+			'workspace w1 "pi-herdr" (focused) · 1 tab · 1 pane · working',
+			'  tab w1:t1 "1" (focused) · 1 pane',
+			'    ● alpha pi w1:p1 working ~/dev/pi-herdr "ticket #33"',
+		]);
 	});
 
 	it("a working agent (agent.read → agent_not_idle) falls back to pane.read visible so its screen is still shown", async () => {
@@ -93,7 +113,7 @@ describe("herdr_status — sin scope: full tree", () => {
 		fake.on("agent.read", (req) => (String(req.params.target) === "w1:p1" ? notIdle : { result: { type: "pane_read", read: { text: "x" } } }));
 		fake.on("pane.read", (req) => ({ result: { type: "pane_read", read: { pane_id: String(req.params.pane_id), text: "── ⠴ Working ──────\n editando src/a.ts   " } } }));
 		const out = await st({ scope: "w1:p1", lines: 3 });
-		expect(out.split("\n").slice(-2)).toEqual(["    (agente working — pantalla visible)", "    editando src/a.ts"]);
+		expect(out.split("\n").slice(-2)).toEqual(["    (agent working — visible screen)", "    editando src/a.ts"]);
 		expect(out).not.toContain("⠴ Working");
 		const pane = fake.requests.find((r) => r.method === "pane.read");
 		expect(pane?.params).toEqual({ pane_id: "w1:p1", source: "visible", lines: expect.any(Number), strip_ansi: true, format: "text" });
@@ -104,7 +124,7 @@ describe("herdr_status — sin scope: full tree", () => {
 		fake.on("agent.read", (req) => (String(req.params.target) === "w1:p1" ? { error: { code: "agent_not_idle", message: "cannot read 65 lines … use --source visible" } } : { result: { type: "pane_read", read: { text: "x" } } }));
 		fake.on("pane.read", () => ({ error: { code: "pane_not_found", message: "pane gone" } }));
 		const out = await st({ scope: "w1:p1", lines: 1 });
-		expect(out.split("\n").slice(-1)).toEqual(["    (salida no disponible: el agente está working y su pantalla no se pudo leer: herdr pane.read: pane_not_found — pane gone)"]);
+		expect(out.split("\n").slice(-1)).toEqual(["    (output unavailable: the agent is working and its screen could not be read: herdr pane.read: pane_not_found — pane gone)"]);
 		expect(out).not.toContain("--source");
 	});
 
@@ -115,7 +135,7 @@ describe("herdr_status — sin scope: full tree", () => {
 		snap.panes = [...snap.panes, ...many.map((a) => ({ ...snap.panes[0], pane_id: a.pane_id, terminal_id: `t${a.pane_id}` }))];
 		fake = await startFakeHerdr({ snapshot: snap });
 		const out = await st({ lines: 1 });
-		expect(out).toContain("(+3 agentes sin leer: herdr_status lee como máximo 20 — usa scope)");
+		expect(out).toContain("(+3 agents not read: herdr_status reads at most 20 — use scope)");
 		expect(fake.requests.filter((r) => r.method === "agent.read")).toHaveLength(20);
 	});
 });
@@ -126,8 +146,8 @@ describe("herdr_status — con scope", () => {
 		const out = await st({ scope: "w2", lines: 1 });
 		expect(out).toBe(
 			[
-				'workspace w2 "nyx" · 1 tab · 2 paneles · idle',
-				'  tab w2:t1 "nyx" · 2 paneles',
+				'workspace w2 "nyx" · 1 tab · 2 panes · idle',
+				'  tab w2:t1 "nyx" · 2 panes',
 				"    ● beta pi w2:p1 idle ~/dev/nyx",
 				"      sin warnings",
 				"    ● w2:p2 claude done ~/dev/nyx",
@@ -140,7 +160,7 @@ describe("herdr_status — con scope", () => {
 	it("tab id → only that tab", async () => {
 		fake = await startFakeHerdr();
 		const out = await st({ scope: "w2:t1", lines: 0 });
-		expect(out).toBe(['tab w2:t1 "nyx" · 2 paneles · workspace w2 "nyx"', "  ● beta pi w2:p1 idle ~/dev/nyx", "  ● w2:p2 claude done ~/dev/nyx"].join("\n"));
+		expect(out).toBe(['tab w2:t1 "nyx" · 2 panes · workspace w2 "nyx"', "  ● beta pi w2:p1 idle ~/dev/nyx", "  ● w2:p2 claude done ~/dev/nyx"].join("\n"));
 	});
 
 	it("pane id / agent name → detail of that agent (ids, state flags, session) + its recent lines", async () => {
@@ -162,20 +182,20 @@ describe("herdr_status — con scope", () => {
 	it("pane without agent → pane detail, no read attempted", async () => {
 		fake = await startFakeHerdr();
 		const out = await st({ scope: "w1:p2", lines: 3 });
-		expect(out).toBe(["○ w1:p2 (sin agente) ~/dev/pi-herdr", '  workspace w1 "pi-herdr" · tab w1:t1 · focused: no'].join("\n"));
+		expect(out).toBe(["○ w1:p2 (no agent) ~/dev/pi-herdr", '  workspace w1 "pi-herdr" · tab w1:t1 · focused: no'].join("\n"));
 		expect(fake.requests.some((r) => r.method === "pane.read" || r.method === "agent.read")).toBe(false);
 	});
 
 	it("unknown scope → error listing workspaces and agents", async () => {
 		fake = await startFakeHerdr();
 		await expect(st({ scope: "nope" })).rejects.toThrow(
-			'herdr-tools: herdr_status scope "nope" — no existe; workspaces: w1 "pi-herdr", w2 "nyx"; tabs: w1:t1, w2:t1; agentes: alpha (w1:p1), beta (w2:p1)',
+			'herdr-tools: herdr_status scope "nope" — does not exist; workspaces: w1 "pi-herdr", w2 "nyx"; tabs: w1:t1, w2:t1; agents: alpha (w1:p1), beta (w2:p1)',
 		);
 	});
 
 	it("invalid lines → own validation error, nothing sent", async () => {
 		fake = await startFakeHerdr();
-		await expect(st({ lines: -1 })).rejects.toThrow("herdr-tools: herdr_status lines — debe ser un entero ≥ 0 (recibido -1)");
+		await expect(st({ lines: -1 })).rejects.toThrow("herdr-tools: herdr_status lines — must be an integer ≥ 0 (received -1)");
 		expect(fake.requests).toHaveLength(0);
 	});
 });
@@ -236,7 +256,7 @@ describe("herdr_read", () => {
 		fake.on("agent.read", () => ({ error: { code: "agent_not_idle", message: "cannot read 65 lines while w1:p1 is working: … or use --source visible" } }));
 		fake.on("pane.read", (req) => ({ result: { type: "pane_read", read: { pane_id: String(req.params.pane_id), text: "── ⠴ Working ──────\n editando src/a.ts" } } }));
 		const out = await readAgentOutput(client(), { target: "alpha", lines: 3 });
-		expect(out).toBe("(agente working — pantalla visible)\neditando src/a.ts");
+		expect(out).toBe("(agent working — visible screen)\neditando src/a.ts");
 		expect(fake.requests.filter((r) => r.method !== "ping").map((r) => [r.method, r.params.target ?? r.params.pane_id ?? "", r.params.source ?? ""].filter(Boolean).join(" "))).toEqual([
 			"agent.read alpha recent_unwrapped",
 			"session.snapshot",
@@ -253,7 +273,7 @@ describe("herdr_read", () => {
 				: { result: { type: "pane_read", read: { pane_id: String(req.params.pane_id), text: " pantalla" } } },
 		);
 		const out = await readAgentOutput(client(), { target: "w1:p1", lines: 3 });
-		expect(out).toBe("(agente working — pantalla visible)\npantalla");
+		expect(out).toBe("(agent working — visible screen)\npantalla");
 		expect(fake.requests.filter((r) => r.method !== "ping").map((r) => `${r.method} ${String(r.params.pane_id)} ${String(r.params.source)}`)).toEqual([
 			"pane.read w1:p1 recent_unwrapped",
 			"pane.read w1:p1 visible",
@@ -266,7 +286,7 @@ describe("herdr_read", () => {
 		fake.on("pane.read", () => ({ error: { code: "pane_not_found", message: "pane gone" } }));
 		const err = await readAgentOutput(client(), { target: "alpha", lines: 3 }).catch((e: unknown) => e);
 		expect((err as Error).message).toBe(
-			'herdr-tools: herdr_read target "alpha" — el agente está working y su pantalla no se pudo leer: herdr pane.read: pane_not_found — pane gone. Reintenta cuando esté idle o usa herdr_read({target: "alpha", source: "visible"}).',
+			'herdr-tools: herdr_read target "alpha" — the agent is working and its screen could not be read: herdr pane.read: pane_not_found — pane gone. Retry when it is idle or use herdr_read({target: "alpha", source: "visible"}).',
 		);
 		expect((err as Error).message).not.toContain("--source");
 	});
@@ -276,19 +296,19 @@ describe("herdr_read", () => {
 		const err = await readAgentOutput(client(), { target: "ghost" }).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrToolsError);
 		expect((err as Error).message).toBe(
-			'herdr-tools: herdr_read target "ghost" — no existe; agentes: alpha (w1:p1, pi, working), beta (w2:p1, pi, idle), w2:p2 (claude, done, sin nombre); paneles sin agente: w1:p2',
+			'herdr-tools: herdr_read target "ghost" — does not exist; agents: alpha (w1:p1, pi, working), beta (w2:p1, pi, idle), w2:p2 (claude, done, unnamed); panes without an agent: w1:p2',
 		);
 	});
 
 	it("unknown pane_id → same listing, via pane_not_found", async () => {
 		fake = await startFakeHerdr();
-		await expect(readAgentOutput(client(), { target: "w9:p9" })).rejects.toThrow(/^herdr-tools: herdr_read target "w9:p9" — no existe; agentes: alpha/);
+		await expect(readAgentOutput(client(), { target: "w9:p9" })).rejects.toThrow(/^herdr-tools: herdr_read target "w9:p9" — does not exist; agents: alpha/);
 	});
 
 	it("invalid source → §10 error naming the valid values, nothing sent", async () => {
 		fake = await startFakeHerdr();
 		await expect(readAgentOutput(client(), { target: "beta", source: "bogus" })).rejects.toThrow(
-			"herdr-tools: herdr_read source — debe ser uno de visible|recent|recent_unwrapped|detection (recibido bogus)",
+			"herdr-tools: herdr_read source — must be one of visible|recent|recent_unwrapped|detection (received bogus)",
 		);
 		expect(fake.requests).toHaveLength(0);
 	});
@@ -301,13 +321,13 @@ describe("herdr_read", () => {
 
 	it("empty output → explicit placeholder instead of an empty string", async () => {
 		fake = await startFakeHerdr({ reads: { alpha: "" } });
-		expect(await readAgentOutput(client(), { target: "alpha", lines: 5 })).toBe("(sin salida capturada)");
+		expect(await readAgentOutput(client(), { target: "alpha", lines: 5 })).toBe("(no output captured)");
 	});
 
 	it("empty target / bad lines → validation errors, nothing sent", async () => {
 		fake = await startFakeHerdr();
-		await expect(readAgentOutput(client(), { target: "" })).rejects.toThrow(/^herdr-tools: herdr_read target — vacío/);
-		await expect(readAgentOutput(client(), { target: "alpha", lines: 1.5 })).rejects.toThrow(/^herdr-tools: herdr_read lines — debe ser un entero ≥ 0/);
+		await expect(readAgentOutput(client(), { target: "" })).rejects.toThrow(/^herdr-tools: herdr_read target — empty/);
+		await expect(readAgentOutput(client(), { target: "alpha", lines: 1.5 })).rejects.toThrow(/^herdr-tools: herdr_read lines — must be an integer ≥ 0/);
 		expect(fake.requests).toHaveLength(0);
 	});
 });

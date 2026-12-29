@@ -89,7 +89,7 @@ function findIn(snapshot: SessionSnapshot, target: string, ownPane: string | und
 }
 
 function alive(found: Found): string {
-	return found.agents.length > 0 ? describeAgents(found.agents) : "un panel sin agente (un shell)";
+	return found.agents.length > 0 ? describeAgents(found.agents) : "a pane without an agent (a shell)";
 }
 
 function naming(found: Found): string {
@@ -99,16 +99,16 @@ function naming(found: Found): string {
 /**
  * #69 (M1): what the lookup of an unlocated record searched when it found nothing — its own kind only (a tab, in
  * this session's workspace), and for a pane nothing at all (a split carries no label). The line names that kind,
- * not «nada en herdr».
+ * not «nothing in herdr».
  */
 function nothingNamed(rec: LaunchRecord): string {
 	switch (rec.topology) {
 		case "workspace":
-			return "ningún workspace lleva su nombre";
+			return "no workspace carries its name";
 		case "tab":
-			return "ningún tab de esta workspace lleva su nombre";
+			return "no tab of this workspace carries its name";
 		case "pane":
-			return "un panel no lleva nombre (no se busca por él)";
+			return "a pane carries no name (nothing is looked up by it)";
 	}
 }
 
@@ -117,10 +117,10 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 	const { client, owned } = deps;
 	const raw = (args.targets ?? []).map((t) => t.trim()).filter((t) => t !== "");
 	if (raw.length === 0) {
-		throw HerdrToolsError.validation("herdr_close targets", "vacío — pasa agentes lanzados, paneles/tab/workspaces abiertos por esta sesión (ids o labels), o cualquier objetivo con force:true");
+		throw HerdrToolsError.validation("herdr_close targets", "empty — pass launched agents, panes/tabs/workspaces opened by this session (ids or labels), or any target with force:true");
 	}
 	const force = args.force === true;
-	// Spec §4: every tool fails with `sin herdr` outside herdr, even when its answer would not need herdr.
+	// Spec §4: every tool fails with `no herdr` outside herdr, even when its answer would not need herdr.
 	await client.ensureAvailable();
 	const lines: string[] = [];
 	let snapshot: SessionSnapshot | undefined;
@@ -146,7 +146,7 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 		}
 		// One whose creation is still in flight has no location yet (`find` skips it): nothing to close — not even with `force`.
 		if (deps.launches.pending(target)) {
-			lines.push(`${target} aún no existe en herdr — se está creando; reinténtalo`);
+			lines.push(`${target} does not exist in herdr yet — it is being created; retry`);
 			continue;
 		}
 		// 4. Anything else in herdr. An unlocated record (#69) is looked up by its label, on its own kind only (M1).
@@ -157,26 +157,26 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 			if (unlocated && force) {
 				// m2 (#69): the model forces it — the remedy (looked up and closed by id) was followed, or nothing was ever created: the record ends, like an opening whose target is gone.
 				deps.launches.markClosed(unlocated);
-				lines.push(`${target} marcado cerrado — ${nothingNamed(unlocated)} y se cerró con force (¿cerrado a mano por su id?); nombre liberado`);
+				lines.push(`${target} marked closed — ${nothingNamed(unlocated)} and it was closed with force (closed by hand by its id?); name released`);
 				continue;
 			}
 			lines.push(
 				unlocated
-					? `${target} NO cerrado — su creación respondió mal formada y no dejó su id (${unlocated.note}); ${nothingNamed(unlocated)}: búscalo con herdr_status y ciérralo con force:true por su id — sigue siendo de esta sesión`
-					: `${target} no existe — ${listing(current)}`,
+					? `${target} NOT closed — its creation answered malformed and left no id (${unlocated.note}); ${nothingNamed(unlocated)}: look for it with herdr_status and close it with force:true by its id — it is still this session's`
+					: `${target} does not exist — ${listing(current)}`,
 			);
 			continue;
 		}
 		if (found.holdsOwnPane) {
 			lines.push(
 				found.kind === "pane"
-					? `${target} NO cerrado — es tu propio panel: no te cierres a ti mismo`
-					: `${target} NO cerrado — contiene tu propio panel (${deps.env?.HERDR_PANE_ID}): cierra los demás pane_ids uno a uno`,
+					? `${target} NOT closed — it is your own pane: do not close yourself`
+					: `${target} NOT closed — it holds your own pane (${deps.env?.HERDR_PANE_ID}): close the other pane_ids one by one`,
 			);
 			continue;
 		}
 		if (!force && !unlocated) {
-			lines.push(`${target} NO cerrado — no lo creó esta sesión (${naming(found)}) y hay vivo ahí: ${alive(found)}; usa force:true para cerrarlo igual`);
+			lines.push(`${target} NOT closed — this session did not create it (${naming(found)}) and something lives in there: ${alive(found)}; use force:true to close it anyway`);
 			continue;
 		}
 		if (unlocated) {
@@ -186,9 +186,9 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 		}
 		try {
 			await closeTopology(client, { topology: found.kind, targetId: found.id });
-			lines.push(`${target} cerrado (${found.kind} ${found.id})${freedUnlocated(deps.launches, found, deps.env?.HERDR_WORKSPACE_ID)}`);
+			lines.push(`${target} closed (${found.kind} ${found.id})${freedUnlocated(deps.launches, found, deps.env?.HERDR_WORKSPACE_ID)}`);
 		} catch (err) {
-			lines.push(`${target} NO cerrado — ${withoutPrefix(err)}`);
+			lines.push(`${target} NOT closed — ${withoutPrefix(err)}`);
 		}
 	}
 	return lines.join("\n");
@@ -205,7 +205,7 @@ function freedUnlocated(launches: LaunchRegistry, found: Found, ownWorkspace: st
 	const rec = candidates.length === 1 ? candidates[0] : candidates.find((r) => r.name === found.label);
 	if (rec === undefined) return "";
 	launches.markClosed(rec);
-	return `; ${rec.name} marcado cerrado (lanzado sin id: su creación respondió mal formada)`;
+	return `; ${rec.name} marked closed (launched without an id: its creation answered malformed)`;
 }
 
 /** Panes an owned record closes: its own pane, every pane of its tab, or of its workspace — what `closeTopology` will take. */
@@ -220,7 +220,7 @@ async function closeOwn(client: HerdrClient, owned: OwnedRegistry, rec: OwnedRec
 	const paneIds = panesOfRecord(snapshot, rec);
 	const agents = snapshot.agents.filter((a) => paneIds.includes(a.pane_id));
 	if (agents.length > 0 && !force) {
-		return `${rec.targetId} NO cerrado — es de esta sesión pero hay vivo ahí: ${describeAgents(agents)}; usa force:true para cerrarlo igual`;
+		return `${rec.targetId} NOT closed — it is this session's but something lives in there: ${describeAgents(agents)}; use force:true to close it anyway`;
 	}
 	try {
 		await closeTopology(client, rec);
@@ -228,12 +228,12 @@ async function closeOwn(client: HerdrClient, owned: OwnedRegistry, rec: OwnedRec
 		if (err instanceof HerdrMethodError && NOT_FOUND.has(err.code)) {
 			// Already gone from herdr (closed by hand): nothing to close, the record just ends.
 			owned.markClosed(rec);
-			return `${rec.targetId} ya no existe en herdr (¿cerrado a mano?) — marcado cerrado`;
+			return `${rec.targetId} no longer exists in herdr (closed by hand?) — marked closed`;
 		}
-		return `${rec.targetId} NO cerrado — ${withoutPrefix(err)}; sigue siendo de esta sesión: reinténtalo`;
+		return `${rec.targetId} NOT closed — ${withoutPrefix(err)}; it is still this session's: retry`;
 	}
 	owned.markClosed(rec);
-	return `${rec.targetId} cerrado (${rec.topology} ${rec.targetId})`;
+	return `${rec.targetId} closed (${rec.topology} ${rec.targetId})`;
 }
 
 /**
@@ -246,11 +246,11 @@ async function closeOwn(client: HerdrClient, owned: OwnedRegistry, rec: OwnedRec
  */
 async function closeOwnPane(client: HerdrClient, owned: OwnedRegistry, { rec, pane }: PaneOfOpening, force: boolean, before: SessionSnapshot, ownPane: string | undefined): Promise<string> {
 	const { paneId } = pane;
-	const where = `pane de ${rec.topology} ${rec.targetId}`;
-	if (paneId === ownPane) return `${paneId} NO cerrado — es tu propio panel: no te cierres a ti mismo`;
+	const where = `pane of ${rec.topology} ${rec.targetId}`;
+	if (paneId === ownPane) return `${paneId} NOT closed — it is your own pane: do not close yourself`;
 	const agents = before.agents.filter((a) => a.pane_id === paneId);
 	if (agents.length > 0 && !force) {
-		return `${paneId} NO cerrado — es de esta sesión (${where}) pero hay vivo ahí: ${describeAgents(agents)}; usa force:true para cerrarlo igual`;
+		return `${paneId} NOT closed — it is this session's (${where}) but something lives in there: ${describeAgents(agents)}; use force:true to close it anyway`;
 	}
 	try {
 		await client.closePane(paneId);
@@ -258,17 +258,17 @@ async function closeOwnPane(client: HerdrClient, owned: OwnedRegistry, { rec, pa
 		if (err instanceof HerdrMethodError && NOT_FOUND.has(err.code)) {
 			// Already gone from herdr (closed by hand): nothing to close, the record just forgets it.
 			owned.forgetPane(rec, paneId);
-			return `${paneId} ya no existe en herdr (¿cerrado a mano?) — olvidado${await emptiedWith(rec, client, owned, before)}`;
+			return `${paneId} no longer exists in herdr (closed by hand?) — forgotten${await emptiedWith(rec, client, owned, before)}`;
 		}
-		return `${paneId} NO cerrado — ${withoutPrefix(err)}; sigue siendo de esta sesión: reinténtalo`;
+		return `${paneId} NOT closed — ${withoutPrefix(err)}; it is still this session's: retry`;
 	}
 	owned.forgetPane(rec, paneId);
-	return `${paneId} cerrado (${where})${await emptiedWith(rec, client, owned, before)}`;
+	return `${paneId} closed (${where})${await emptiedWith(rec, client, owned, before)}`;
 }
 
 /**
  * What the closed pane left empty, judged against the snapshot taken BEFORE the close: the tab of a tab opening,
- * the workspace of a workspace opening is claimed («quedó vací@») only when herdr had it before and no longer has
+ * the workspace of a workspace opening is claimed («it was left empty») only when herdr had it before and no longer has
  * it after — this close emptied it. Gone already before (a move had taken its last pane and herdr closed it then),
  * nothing is claimed; either way, with no recorded pane left, the record ends with its target. "" while herdr
  * still has it, when a recorded pane remains, or when it cannot be asked.
@@ -284,7 +284,7 @@ async function emptiedWith(rec: OwnedRecord, client: HerdrClient, owned: OwnedRe
 	if (has(after) || rec.panes.length > 0) return "";
 	const emptiedNow = has(before);
 	owned.markClosed(rec);
-	return emptiedNow ? (rec.topology === "tab" ? ` · tab ${rec.targetId} cerrado (quedó vacío)` : ` · workspace ${rec.targetId} cerrada (quedó vacía)`) : "";
+	return emptiedNow ? (rec.topology === "tab" ? ` · tab ${rec.targetId} closed (it was left empty)` : ` · workspace ${rec.targetId} closed (it was left empty)`) : "";
 }
 
 /** What a close needs to judge and remove a worktree launch (D7): herdr and git. */
@@ -309,15 +309,15 @@ function bare(p: PaneInfo): boolean {
 function livesIn(snapshot: SessionSnapshot, workspaceId: string): string {
 	const panes = snapshot.panes.filter((p) => p.workspace_id === workspaceId);
 	const agents = snapshot.agents.filter((a) => a.workspace_id === workspaceId);
-	if (agents.length > 0) return `vive ${describeAgents(agents)}`;
+	if (agents.length > 0) return `${describeAgents(agents)} live${agents.length === 1 ? "s" : ""} there`;
 	const withAgent = panes.filter((p) => (p.agent ?? null) !== null);
-	if (withAgent.length > 0) return `un panel con agente (${withAgent.map((p) => p.pane_id).join(", ")})`;
+	if (withAgent.length > 0) return `a pane with an agent (${withAgent.map((p) => p.pane_id).join(", ")})`;
 	const running = panes.find((p) => p.agent_status === "working");
-	if (running) return `un panel con algo en marcha (${running.pane_id})`;
+	if (running) return `a pane with something running (${running.pane_id})`;
 	const waiting = panes.find((p) => !bare(p) && (p.agent_status === "idle" || p.agent_status === "done"));
-	if (waiting) return `un panel que espera o perdió su agente (${waiting.pane_id}, ${waiting.agent_status})`;
+	if (waiting) return `a pane that waits for or has lost its agent (${waiting.pane_id}, ${waiting.agent_status})`;
 	const odd = panes.find((p) => !bare(p));
-	if (odd) return `un panel sin forma conocida (${odd.pane_id})`;
+	if (odd) return `a pane of no known shape (${odd.pane_id})`;
 	return "";
 }
 
@@ -330,7 +330,7 @@ function livesIn(snapshot: SessionSnapshot, workspaceId: string): string {
  * throws; "" when there is nothing to say.
  */
 export async function closeEmptyWorkspace(client: EmptyWorkspaceClient, workspaceId: string): Promise<string> {
-	const kept = (why: string): string => `; workspace ${workspaceId} (la del repo) conservada — ${why}`;
+	const kept = (why: string): string => `; workspace ${workspaceId} (the repo's) kept — ${why}`;
 	let snapshot: SessionSnapshot;
 	try {
 		snapshot = await client.snapshot();
@@ -344,9 +344,9 @@ export async function closeEmptyWorkspace(client: EmptyWorkspaceClient, workspac
 		await client.closeWorkspace(workspaceId);
 	} catch (err) {
 		if (err instanceof HerdrMethodError && err.code === "workspace_not_found") return "";
-		return `; workspace ${workspaceId} (la del repo) NO cerrada — ${withoutPrefix(err)}`;
+		return `; workspace ${workspaceId} (the repo's) NOT closed — ${withoutPrefix(err)}`;
 	}
-	return `; workspace ${workspaceId} (la del repo) cerrada`;
+	return `; workspace ${workspaceId} (the repo's) closed`;
 }
 
 /**
@@ -362,12 +362,12 @@ export async function closeLaunch({ deps, launches, rec, target = rec }: { deps:
 	} catch (err) {
 		if (err instanceof HerdrMethodError && NOT_FOUND.has(err.code)) {
 			launches.markClosed(rec);
-			return `${rec.name} ya no existe en herdr (¿cerrado a mano?) — marcado cerrado`;
+			return `${rec.name} no longer exists in herdr (closed by hand?) — marked closed`;
 		}
-		return `${rec.name} NO cerrado — ${withoutPrefix(err)}; sigue siendo de esta sesión: reinténtalo`;
+		return `${rec.name} NOT closed — ${withoutPrefix(err)}; it is still this session's: retry`;
 	}
 	launches.markClosed(rec);
-	return `${rec.name} cerrado (${target.topology} ${target.targetId})`;
+	return `${rec.name} closed (${target.topology} ${target.targetId})`;
 }
 
 /**
@@ -383,13 +383,13 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: { dep
 	const where = `${target.topology} ${target.targetId} · ${rec.name}`;
 	// #69: an unlocated record carries no id of its own — the worktree's workspace is the one `herdr_close` found by its label (`target`).
 	const worktreeWorkspace = target.targetId;
-	const byHand = `a mano: herdr worktree remove --force --workspace ${worktreeWorkspace} y git branch -d ${branch}`;
+	const byHand = `by hand: herdr worktree remove --force --workspace ${worktreeWorkspace} and git branch -d ${branch}`;
 	// NUT-149: the guard before any judgement — a shared worktree stays while a live record still uses it. It ignores `force` on purpose, as D7's rule does: the sharers are live agents this session launched, not this close's to kill — they are closed by name first, one by one.
 	const sharing = launches.sharingWith(rec);
 	if (sharing.length > 0) {
 		const names = sharing.map((r) => r.name).join(", ");
-		const n = sharing.length;
-		return `${rec.name} NO cerrado — worktree compartido con ${names} (${n === 1 ? "vive" : "viven"} en su ${where}) y herdr se ${n === 1 ? "lo" : "los"} llevaría con el worktree; ciérralos primero (herdr_close ${names}); el worktree y su workspace siguen ahí y siguen siendo de esta sesión`;
+		const one = sharing.length === 1;
+		return `${rec.name} NOT closed — worktree shared with ${names} (living in its ${where}) and herdr would take ${one ? "it" : "them"} with the worktree; close ${one ? "it" : "them"} first (herdr_close ${names}); the worktree and its workspace stay there and are still this session's`;
 	}
 	try {
 		// The checkout can be gone already (closed by hand): nothing to judge then.
@@ -398,8 +398,8 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: { dep
 		const state = present ? await checkoutState(git, rec.cwd) : { clean: true, changes: 0 };
 		const merged = !present || (rec.base !== undefined && main !== undefined && (await isMergedInto({ git, repoRoot: main, branch, base: rec.base })));
 		if (!state.clean || !merged) {
-			const why = !state.clean ? `el checkout tiene cambios sin commitear (${state.changes} entradas en ${rec.cwd})` : `la rama ${branch} tiene commits sin fusionar en ${rec.base}`;
-			return `${rec.name} NO cerrado — worktree conservado: ${why}; su workspace sigue abierta (${where}) y sigue siendo de esta sesión; cuando lo revises: ${byHand}`;
+			const why = !state.clean ? `the checkout has uncommitted changes (${state.changes} ${state.changes === 1 ? "entry" : "entries"} in ${rec.cwd})` : `branch ${branch} has commits unmerged into ${rec.base}`;
+			return `${rec.name} NOT closed — worktree kept: ${why}; its workspace stays open (${where}) and is still this session's; when you have reviewed it: ${byHand}`;
 		}
 		let gone: string | undefined;
 		try {
@@ -408,14 +408,14 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: { dep
 			if (!(err instanceof HerdrMethodError && err.code === "workspace_not_found")) throw err;
 			gone = worktreeWorkspace;
 		}
-		const deleted = main !== undefined ? await deleteBranch(git, main, branch) : { deleted: false, reason: "git no dijo cuál es el checkout principal" };
+		const deleted = main !== undefined ? await deleteBranch(git, main, branch) : { deleted: false, reason: "git did not say which the main checkout is" };
 		launches.markClosed(rec);
-		const branchNote = deleted.deleted ? `rama ${branch} eliminada` : `rama ${branch} conservada: ${deleted.reason}`;
+		const branchNote = deleted.deleted ? `branch ${branch} deleted` : `branch ${branch} kept: ${deleted.reason}`;
 		// D2 (NUT-151): the workspace herdr opened for the repository, if any — only while nothing lives in it (a note either way; never fails the close).
 		const emptied = rec.repoWorkspaceId !== undefined ? await closeEmptyWorkspace(client, rec.repoWorkspaceId) : "";
-		return gone ? `workspace ${gone} ya no existía (el checkout puede seguir: git worktree remove --force ${rec.cwd}); ${branchNote}${emptied}; ${rec.name} cerrado (${where})` : `worktree ${rec.name} eliminado (${branchNote})${emptied}; ${rec.name} cerrado (${where})`;
+		return gone ? `workspace ${gone} no longer existed (the checkout may remain: git worktree remove --force ${rec.cwd}); ${branchNote}${emptied}; ${rec.name} closed (${where})` : `worktree ${rec.name} removed (${branchNote})${emptied}; ${rec.name} closed (${where})`;
 	} catch (err) {
-		return `${rec.name} NO cerrado — ${withoutPrefix(err)}; sigue siendo de esta sesión; si persiste: ${byHand}`;
+		return `${rec.name} NOT closed — ${withoutPrefix(err)}; it is still this session's; if it persists: ${byHand}`;
 	}
 }
 

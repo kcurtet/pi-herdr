@@ -92,7 +92,7 @@ describe("herdr_launch: tracer bullet (topology workspace, asked explicitly)", (
 			workspaceId: result.workspaceId,
 			cwd: "/tmp",
 			blocked: false,
-			text: `Lanzado responde-solo en ${result.paneId} (workspace ${result.workspaceId} "${result.name}" · tab ${result.tabId} · cwd /tmp). No espera nada aquí: el watcher te avisa en cuanto asiente (idle|done) — SETTLED <estado> responde-solo ${result.paneId}, con sus últimas líneas — y también con BLOCKED, GONE o TIMEOUT. Mientras: herdr_status, herdr_read; ciérralo con herdr_close.`,
+			text: `Launched responde-solo in ${result.paneId} (workspace ${result.workspaceId} "${result.name}" · tab ${result.tabId} · cwd /tmp). Nothing waits here: the watcher tells you as soon as it settles (idle|done) — SETTLED <state> responde-solo ${result.paneId}, with its last lines — and also with BLOCKED, GONE or TIMEOUT. Meanwhile: herdr_status, herdr_read; close it with herdr_close.`,
 		});
 		expect(methods(fake).slice(0, 6)).toEqual(["ping", "session.snapshot", "workspace.create", "agent.start", "agent.get", "agent.prompt"]);
 		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "responde-solo", focus: false });
@@ -120,15 +120,15 @@ describe("herdr_launch: task optional", () => {
 		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "pi", workspace_id: "w1", focus: false });
 		// Nothing was prompted: no agent.prompt in the whole run, and the text says the agent is idle.
 		expect(methods(fake)).not.toContain("agent.prompt");
-		expect(result.text).toContain("Sin encargo");
+		expect(result.text).toContain("No task");
 	});
 
 	it("no task, but `timeout` or `close` given → the result says both do nothing: no prompt, nothing to time or to close", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		const result = await r.run({ cwd: "/tmp", timeout: "1m", close: true });
-		expect(result.text).toContain("Sin encargo");
-		expect(result.text).toContain("timeout y close no hacen nada sin encargo");
+		expect(result.text).toContain("No task");
+		expect(result.text).toContain("timeout and close do nothing without a task");
 		// The record is un-prompted: the watcher never follows it, so the clock and the close are inert there too.
 		expect(r.launches.live()[0]).toEqual(expect.objectContaining({ prompted: false }));
 		expect(methods(fake)).not.toContain("agent.prompt");
@@ -150,7 +150,7 @@ describe("herdr_launch: topologies", () => {
 			workspaceId: "w1",
 			cwd: "/tmp",
 			blocked: false,
-			text: `Lanzado tab-default en ${result.paneId} (tab ${result.tabId} en la workspace w1 · cwd /tmp). No espera nada aquí: el watcher te avisa en cuanto asiente (idle|done) — SETTLED <estado> tab-default ${result.paneId}, con sus últimas líneas — y también con BLOCKED, GONE o TIMEOUT. Mientras: herdr_status, herdr_read; ciérralo con herdr_close.`,
+			text: `Launched tab-default in ${result.paneId} (tab ${result.tabId} in workspace w1 · cwd /tmp). Nothing waits here: the watcher tells you as soon as it settles (idle|done) — SETTLED <state> tab-default ${result.paneId}, with its last lines — and also with BLOCKED, GONE or TIMEOUT. Meanwhile: herdr_status, herdr_read; close it with herdr_close.`,
 		});
 		expect(result.tabId).toMatch(/^w1:t\d+$/);
 		expect(r.launches.live()).toEqual([expect.objectContaining({ name: "tab-default", topology: "tab", targetId: result.tabId, paneId: result.paneId, tabId: result.tabId, workspaceId: "w1", cwd: "/tmp", status: "live" })]);
@@ -187,16 +187,16 @@ describe("herdr_launch: topologies", () => {
 	it("topology tab without HERDR_WORKSPACE_ID → error before any effect: inside herdr the missing anchor is named; outside herdr `sin herdr` comes first (the default tab never hides it)", async () => {
 		fake = await startFakeHerdr();
 		const inside = rig(fake, { HERDR_WORKSPACE_ID: undefined });
-		await expect(inside.run({ task: "x", topology: "tab" })).rejects.toThrow(/^herdr-tools: herdr_launch topology tab — HERDR_WORKSPACE_ID ausente — no se puede anclar la tab a la workspace de esta sesión$/);
+		await expect(inside.run({ task: "x", topology: "tab" })).rejects.toThrow(/^herdr-tools: herdr_launch topology tab — HERDR_WORKSPACE_ID absent — the tab cannot be anchored to this session's workspace$/);
 		const outside = rig(fake, { HERDR_ENV: undefined, HERDR_WORKSPACE_ID: undefined });
-		await expect(outside.run({ task: "x" })).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
+		await expect(outside.run({ task: "x" })).rejects.toThrow("herdr-tools: no herdr (HERDR_ENV absent)");
 		expect(methods(fake)).toEqual([]);
 	});
 
 	it("topology pane without HERDR_PANE_ID → error before any effect", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { HERDR_PANE_ID: undefined });
-		await expect(r.run({ task: "x", topology: "pane" })).rejects.toThrow(/HERDR_PANE_ID ausente/);
+		await expect(r.run({ task: "x", topology: "pane" })).rejects.toThrow(/HERDR_PANE_ID absent/);
 		expect(methods(fake)).toEqual([]);
 	});
 });
@@ -233,7 +233,7 @@ describe("herdr_launch: names", () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		// `alpha` is live in the fake's snapshot: the error suggests the suffix and nothing is created.
-		await expect(r.run({ name: "alpha", task: "otra vez", cwd: "/tmp" })).rejects.toThrow(/herdr_launch name "alpha" — ya existe un agente vivo con ese nombre; prueba "alpha-2"/);
+		await expect(r.run({ name: "alpha", task: "otra vez", cwd: "/tmp" })).rejects.toThrow(/herdr_launch name "alpha" — a live agent with that name already exists; try "alpha-2"/);
 		expect(methods(fake)).toEqual(["ping", "session.snapshot"]);
 	});
 
@@ -246,13 +246,13 @@ describe("herdr_launch: names", () => {
 		expect(fake.requests.find((q) => q.method === "agent.start")?.params.name).toBe("solo");
 		expect(methods(fake)).not.toContain("agent.prompt");
 		expect(fake.turnsOf(result.paneId)).toEqual([]);
-		expect(result.text).toContain("Sin encargo");
+		expect(result.text).toContain("No task");
 	});
 
 	it("an invalid name → error before any effect", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		await expect(r.run({ name: "Bad Name", cwd: "/tmp" })).rejects.toThrow(/herdr_launch name "Bad Name" — inválido/);
+		await expect(r.run({ name: "Bad Name", cwd: "/tmp" })).rejects.toThrow(/herdr_launch name "Bad Name" — invalid/);
 		expect(methods(fake)).toEqual([]);
 	});
 
@@ -268,7 +268,7 @@ describe("herdr_launch: pi knobs", () => {
 	it("kind claude + model → error naming the param, zero herdr requests", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		await expect(r.run({ task: "x", kind: "claude", model: "opus" })).rejects.toThrow(/herdr_launch model — solo aplican a kind "pi" \(pedido: "claude"\)/);
+		await expect(r.run({ task: "x", kind: "claude", model: "opus" })).rejects.toThrow(/herdr_launch model — only apply to kind "pi" \(asked: "claude"\)/);
 		expect(methods(fake)).toEqual([]);
 	});
 
@@ -389,7 +389,7 @@ describe("herdr_launch: appendSystemPrompt goes through a file (NUT-187)", () =>
 		});
 		const text = "You are a worker.\n\n```js\nawait tools.herdr_send({ to: \"w1:p1\", text: \"x\" });\n```";
 		const err = await rejection(r.run({ task: "x", cwd: r.repo, worktree: true, appendSystemPrompt: text, name: "p" }));
-		expect(err?.message).toMatch(/^herdr-tools: herdr_launch rollback \(workspace \S+ · p\) — herdr_launch setup "npm ci" — falló[\s\S]*; worktree p eliminado \(rama p eliminada\), workspace \S+ · p cerrado$/);
+		expect(err?.message).toMatch(/^herdr-tools: herdr_launch rollback \(workspace \S+ · p\) — herdr_launch setup "npm ci" — failed[\s\S]*; worktree p removed \(branch p deleted\), workspace \S+ · p closed$/);
 		expect(dirAtCreate).toBe(true);
 		expect(fileAtSetup).toBe(text);
 		expect(existsSync(join(r.promptsDir, `${paneId}.txt`))).toBe(false);
@@ -404,21 +404,21 @@ describe("herdr_launch: error labels", () => {
 	it("an invalid cwd → herdr_launch cwd, zero herdr requests", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		await expect(r.run({ task: "x", cwd: "/no/such/dir" })).rejects.toThrow(/^herdr-tools: herdr_launch cwd — \/no\/such\/dir no es un directorio existente$/);
+		await expect(r.run({ task: "x", cwd: "/no/such/dir" })).rejects.toThrow(/^herdr-tools: herdr_launch cwd — \/no\/such\/dir is not an existing directory$/);
 		expect(methods(fake)).toEqual([]);
 	});
 
 	it("an unknown tier → herdr_launch tier (the pi-knob path), zero herdr requests", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		await expect(r.run({ task: "x", tier: "bogus" })).rejects.toThrow(/^herdr-tools: herdr_launch tier — "bogus" desconocido — válidos: frontier\|standard\|fast$/);
+		await expect(r.run({ task: "x", tier: "bogus" })).rejects.toThrow(/^herdr-tools: herdr_launch tier — "bogus" unknown — valid: frontier\|standard\|fast$/);
 		expect(methods(fake)).toEqual([]);
 	});
 
 	it("an unreadable taskRef → herdr_launch taskRef", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		await expect(r.run({ taskRef: "/no/such/file.md" })).rejects.toThrow(/^herdr-tools: herdr_launch taskRef — ilegible \(\/no\/such\/file\.md\)/);
+		await expect(r.run({ taskRef: "/no/such/file.md" })).rejects.toThrow(/^herdr-tools: herdr_launch taskRef — unreadable \(\/no\/such\/file\.md\)/);
 		expect(methods(fake)).toEqual([]);
 	});
 
@@ -434,16 +434,16 @@ describe("herdr_launch: error labels", () => {
 	it("an unknown topology → named like the rest of the tools", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		await expect(r.run({ task: "x", topology: "grid" })).rejects.toThrow(/^herdr-tools: herdr_launch topology "grid" — debe ser uno de tab\|pane\|workspace$/);
+		await expect(r.run({ task: "x", topology: "grid" })).rejects.toThrow(/^herdr-tools: herdr_launch topology "grid" — must be one of tab\|pane\|workspace$/);
 		expect(methods(fake)).toEqual([]);
 	});
 
 	// The shared validators (launch.ts, piargs.ts) take the tool's name: from here it is never herdr_dispatch.
 	it.each([
-		["kind", { task: "x y z", kind: 3 }, /^herdr-tools: herdr_launch kind — debe ser un nombre de agente \(recibido 3\)$/],
-		["skills with kind ≠ pi", { task: "x y z", kind: "claude", skills: true }, /herdr_launch skills — solo aplican a kind "pi" \(pedido: "claude"\): son flags de la CLI de pi\. Quita esos params o usa kind pi$/],
-		["skills (a list naming nothing)", { task: "x y z", skills: ["zzz"] }, /^herdr-tools: herdr_launch skills — "zzz" no encontrada \(buscada en .*\) — disponibles: ninguna; o pasa un path$/],
-		["extensions (a list naming nothing)", { task: "x y z", extensions: ["zzz"] }, /^herdr-tools: herdr_launch extensions — "zzz" no encontrada \(buscada en .*\) — disponibles: ninguna; o pasa un path$/],
+		["kind", { task: "x y z", kind: 3 }, /^herdr-tools: herdr_launch kind — must be an agent name \(received 3\)$/],
+		["skills with kind ≠ pi", { task: "x y z", kind: "claude", skills: true }, /herdr_launch skills — only apply to kind "pi" \(asked: "claude"\): they are flags of the pi CLI\. Remove those params or use kind pi$/],
+		["skills (a list naming nothing)", { task: "x y z", skills: ["zzz"] }, /^herdr-tools: herdr_launch skills — "zzz" not found \(looked up in .*\) — available: none; or pass a path$/],
+		["extensions (a list naming nothing)", { task: "x y z", extensions: ["zzz"] }, /^herdr-tools: herdr_launch extensions — "zzz" not found \(looked up in .*\) — available: none; or pass a path$/],
 	])("%s → herdr_launch, zero herdr requests", async (_label, args, message) => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
@@ -464,8 +464,8 @@ describe("herdr_launch: rollback", () => {
 	it("agent.start fails in a workspace → it is closed, nothing stays, the error names the step and herdr's reason", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		fake.failOnce("agent.start", { code: "agent_start_failed", message: "binario de pi no encontrado" });
-		await expect(r.run({ task: "x", cwd: "/tmp", topology: "workspace" })).rejects.toThrow(/^herdr-tools: herdr_launch rollback \(workspace (\S+) · pi\) — herdr agent\.start: agent_start_failed — binario de pi no encontrado; workspace \1 · pi cerrado$/);
+		fake.failOnce("agent.start", { code: "agent_start_failed", message: "pi binary not found" });
+		await expect(r.run({ task: "x", cwd: "/tmp", topology: "workspace" })).rejects.toThrow(/^herdr-tools: herdr_launch rollback \(workspace (\S+) · pi\) — herdr agent\.start: agent_start_failed — pi binary not found; workspace \1 · pi closed$/);
 		expect(fake.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: expect.any(String) }]);
 		expect(r.launches.live()).toEqual([]);
 	});
@@ -478,9 +478,9 @@ describe("herdr_launch: rollback", () => {
 	] as const)("agent.start fails in a %s → it is closed: no agent, no %s of the launch remains", async (topology, closeMethod, idParam, idsOf) => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		fake.failOnce("agent.start", { code: "agent_start_failed", message: "binario de pi no encontrado" });
+		fake.failOnce("agent.start", { code: "agent_start_failed", message: "pi binary not found" });
 		await expect(r.run({ task: "x", topology, cwd: "/tmp" })).rejects.toThrow(
-			new RegExp(`^herdr-tools: herdr_launch rollback \\(${topology} (\\S+) · pi\\) — herdr agent\\.start: agent_start_failed — binario de pi no encontrado; ${topology} \\1 · pi cerrado$`),
+			new RegExp(`^herdr-tools: herdr_launch rollback \\(${topology} (\\S+) · pi\\) — herdr agent\\.start: agent_start_failed — pi binary not found; ${topology} \\1 · pi closed$`),
 		);
 		const closes = fake.requests.filter((q) => q.method === closeMethod).map((q) => q.params);
 		expect(closes).toEqual([{ [idParam]: expect.any(String) }]);
@@ -494,15 +494,15 @@ describe("herdr_launch: rollback", () => {
 	it("the close fails too → the error names both failures (topology, id and name in each), the record stays live and herdr_close by name closes it", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		fake.failOnce("agent.start", { code: "agent_start_failed", message: "binario de pi no encontrado" });
+		fake.failOnce("agent.start", { code: "agent_start_failed", message: "pi binary not found" });
 		fake.failOnce("workspace.close", { code: "internal_error", message: "boom" });
 		await expect(r.run({ task: "x", cwd: "/tmp", topology: "workspace" })).rejects.toThrow(
-			/^herdr-tools: herdr_launch rollback \(workspace (\S+) · pi\) — herdr agent\.start: agent_start_failed — binario de pi no encontrado; workspace \1 · pi TAMBIÉN falló al cerrar: herdr workspace\.close: internal_error — boom — sigue siendo de esta sesión; ciérralo con herdr_close$/,
+			/^herdr-tools: herdr_launch rollback \(workspace (\S+) · pi\) — herdr agent\.start: agent_start_failed — pi binary not found; workspace \1 · pi ALSO failed to close: herdr workspace\.close: internal_error — boom — it is still this session's; close it with herdr_close$/,
 		);
 		const [record] = r.launches.live();
 		expect(record).toMatchObject({ name: "pi", topology: "workspace", status: "live" });
 		// The retry through herdr_close works (no force needed) and closes the record then.
-		expect(await r.close({ targets: ["pi"] })).toBe(`pi cerrado (workspace ${record?.targetId})`);
+		expect(await r.close({ targets: ["pi"] })).toBe(`pi closed (workspace ${record?.targetId})`);
 		expect(fake.requests.filter((q) => q.method === "workspace.close")).toHaveLength(2);
 		expect(r.launches.live()).toEqual([]);
 	});
@@ -536,14 +536,14 @@ describe("herdr_launch: malformed creation reply (#69)", () => {
 			return { result: { ...result, workspace: strip(result.workspace), tab: strip(result.tab), root_pane: strip(result.root_pane) } };
 		});
 		const err = await rejection(r.run({ task: "x", cwd: "/tmp", topology: "workspace" }));
-		expect(err?.message).toMatch(/^herdr-tools: herdr_launch rollback \(workspace · pi\) — herdr workspace\.create — respuesta malformada \(workspace_id ausente\): .*; workspace · pi NO cerrado: la respuesta no trajo su id y puede seguir en herdr — sigue siendo de esta sesión; ciérralo con herdr_close$/);
+		expect(err?.message).toMatch(/^herdr-tools: herdr_launch rollback \(workspace · pi\) — herdr workspace\.create — malformed reply \(workspace_id missing\): .*; workspace · pi NOT closed: the answer carried no id and it may still be in herdr — it is still this session's; close it with herdr_close$/);
 		// Nothing was closed by a guess (the reply still carried a tab id and a pane id) and no agent was started in what may exist.
 		expect(methods(fake)).toEqual(["ping", "session.snapshot", "workspace.create"]);
 		const leaked = (await r.client.snapshot()).workspaces.find((w) => w.label === "pi");
 		expect(leaked).toBeDefined();
-		expect(r.launches.live()).toEqual([expect.objectContaining({ name: "pi", topology: "workspace", targetId: "", paneId: "", tabId: "", workspaceId: "", status: "live", note: expect.stringContaining("herdr workspace.create — respuesta malformada (workspace_id ausente)") })]);
+		expect(r.launches.live()).toEqual([expect.objectContaining({ name: "pi", topology: "workspace", targetId: "", paneId: "", tabId: "", workspaceId: "", status: "live", note: expect.stringContaining("herdr workspace.create — malformed reply (workspace_id missing)") })]);
 		// The retry: herdr_close by name resolves what herdr labelled with it and closes it without force.
-		expect(await r.close({ targets: ["pi"] })).toBe(`pi cerrado (workspace ${leaked?.workspace_id})`);
+		expect(await r.close({ targets: ["pi"] })).toBe(`pi closed (workspace ${leaked?.workspace_id})`);
 		expect(fake.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: leaked?.workspace_id }]);
 		expect((await r.client.snapshot()).workspaces.some((w) => w.label === "pi")).toBe(false);
 		expect(r.launches.live()).toEqual([]);
@@ -554,7 +554,7 @@ describe("herdr_launch: malformed creation reply (#69)", () => {
 		const r = rig(fake);
 		fake.after("workspace.create", (_req, reply) => ({ result: { type: "workspace_created", workspace: (reply as unknown as Created).result.workspace } }));
 		await expect(r.run({ task: "x", cwd: "/tmp", topology: "workspace" })).rejects.toThrow(
-			/^herdr-tools: herdr_launch rollback \(workspace (w\d+) · pi\) — herdr workspace\.create — respuesta malformada \(esperado workspace_created\.workspace \+ tab \+ root_pane\): .*; workspace \1 · pi cerrado$/,
+			/^herdr-tools: herdr_launch rollback \(workspace (w\d+) · pi\) — herdr workspace\.create — malformed reply \(expected workspace_created\.workspace \+ tab \+ root_pane\): .*; workspace \1 · pi closed$/,
 		);
 		expect(methods(fake)).toEqual(["ping", "session.snapshot", "workspace.create", "workspace.close"]);
 		expect(fake.requests[3]?.params).toEqual({ workspace_id: expect.stringMatching(/^w\d+$/) });
@@ -562,18 +562,18 @@ describe("herdr_launch: malformed creation reply (#69)", () => {
 		expect(r.launches.live()).toEqual([]);
 	});
 
-	it("…and when that close fails too → the «TAMBIÉN falló al cerrar» branch: the record keeps its location and stays live, herdr_close by name retries it", async () => {
+	it("…and when that close fails too → the «ALSO failed to close» branch: the record keeps its location and stays live, herdr_close by name retries it", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		fake.after("workspace.create", (_req, reply) => ({ result: { type: "workspace_created", workspace: (reply as unknown as Created).result.workspace } }));
 		fake.failOnce("workspace.close", { code: "internal_error", message: "boom" });
 		await expect(r.run({ task: "x", cwd: "/tmp", topology: "workspace" })).rejects.toThrow(
-			/^herdr-tools: herdr_launch rollback \(workspace (w\d+) · pi\) — herdr workspace\.create — respuesta malformada \(esperado workspace_created\.workspace \+ tab \+ root_pane\): .*; workspace \1 · pi TAMBIÉN falló al cerrar: herdr workspace\.close: internal_error — boom — sigue siendo de esta sesión; ciérralo con herdr_close$/,
+			/^herdr-tools: herdr_launch rollback \(workspace (w\d+) · pi\) — herdr workspace\.create — malformed reply \(expected workspace_created\.workspace \+ tab \+ root_pane\): .*; workspace \1 · pi ALSO failed to close: herdr workspace\.close: internal_error — boom — it is still this session's; close it with herdr_close$/,
 		);
 		const [record] = r.launches.live();
 		expect(record).toMatchObject({ name: "pi", topology: "workspace", status: "live" });
 		expect(record?.targetId).toMatch(/^w\d+$/);
-		expect(await r.close({ targets: ["pi"] })).toBe(`pi cerrado (workspace ${record?.targetId})`);
+		expect(await r.close({ targets: ["pi"] })).toBe(`pi closed (workspace ${record?.targetId})`);
 		expect(r.launches.live()).toEqual([]);
 	});
 
@@ -586,7 +586,7 @@ describe("herdr_launch: malformed creation reply (#69)", () => {
 			return { result: { ...result, tab: strip(result.tab), root_pane: strip(result.root_pane) } };
 		});
 		const err = await rejection(r.run({ task: "x", topology: "tab", cwd: "/tmp" }));
-		expect(err?.message).toMatch(/^herdr-tools: herdr_launch rollback \(tab · pi\) — herdr tab\.create — respuesta malformada \(tab_id ausente\): .*; tab · pi NO cerrado: .* — sigue siendo de esta sesión; ciérralo con herdr_close$/);
+		expect(err?.message).toMatch(/^herdr-tools: herdr_launch rollback \(tab · pi\) — herdr tab\.create — malformed reply \(tab_id missing\): .*; tab · pi NOT closed: .* — it is still this session's; close it with herdr_close$/);
 		expect(methods(fake)).toEqual(["ping", "session.snapshot", "tab.create"]);
 		expect(r.launches.live()).toEqual([expect.objectContaining({ name: "pi", topology: "tab", targetId: "", status: "live" })]);
 	});
@@ -600,7 +600,7 @@ describe("herdr_launch: malformed creation reply (#69)", () => {
 			return { result: { ...result, tab } };
 		});
 		const err = await rejection(r.run({ task: "x", topology: "tab", cwd: "/tmp" }));
-		expect(err?.message).toMatch(/^herdr-tools: herdr_launch rollback \(tab (w\d+:t\d+) · pi\) — herdr tab\.create — respuesta malformada \(tab_id ausente\): .*; tab \1 · pi cerrado$/);
+		expect(err?.message).toMatch(/^herdr-tools: herdr_launch rollback \(tab (w\d+:t\d+) · pi\) — herdr tab\.create — malformed reply \(tab_id missing\): .*; tab \1 · pi closed$/);
 		expect(methods(fake)).toEqual(["ping", "session.snapshot", "tab.create", "tab.close"]);
 		expect(r.launches.live()).toEqual([]);
 	});
@@ -617,7 +617,7 @@ describe("herdr_launch: malformed creation reply (#69)", () => {
 		await rejection(r.run({ task: "x", topology: "tab", cwd: "/tmp" }));
 		const leaked = (await r.client.snapshot()).tabs.find((t) => t.label === "pi");
 		expect(leaked).toMatchObject({ workspace_id: "w1" });
-		expect(await r.close({ targets: ["pi"] })).toBe(`pi cerrado (tab ${leaked?.tab_id})`);
+		expect(await r.close({ targets: ["pi"] })).toBe(`pi closed (tab ${leaked?.tab_id})`);
 		expect(fake.requests.filter((q) => q.method === "tab.close").map((q) => q.params)).toEqual([{ tab_id: leaked?.tab_id }]);
 		expect(r.launches.live()).toEqual([]);
 	});
@@ -626,24 +626,24 @@ describe("herdr_launch: malformed creation reply (#69)", () => {
 	it("herdr_close of an unlocated record matches its label on its own kind only: a tab that merely carries the name is not closed for a workspace record, nor a tab of another workspace for a tab record", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		const note = "herdr x.create — respuesta malformada (id ausente): {}";
+		const note = "herdr x.create — malformed reply (id missing): {}";
 		const unlocated = (name: string, topology: "workspace" | "tab") => r.launches.markUnlocated(r.launches.add({ name, topology, cwd: "/tmp", createdAt: 0 }), note);
 		unlocated("ws-rec", "workspace");
 		unlocated("tab-rec", "tab");
 		// Opened by hand: tabs labelled like the records — one in this session's workspace, one in another.
 		await r.client.createTab({ cwd: "/tmp", label: "ws-rec", workspaceId: "w1" });
 		await r.client.createTab({ cwd: "/tmp", label: "tab-rec", workspaceId: "w2" });
-		const notFound = (name: string, nothing: string) => `${name} NO cerrado — su creación respondió mal formada y no dejó su id (${note}); ${nothing}: búscalo con herdr_status y ciérralo con force:true por su id — sigue siendo de esta sesión`;
+		const notFound = (name: string, nothing: string) => `${name} NOT closed — its creation answered malformed and left no id (${note}); ${nothing}: look for it with herdr_status and close it with force:true by its id — it is still this session's`;
 		fake.requests.length = 0;
-		expect((await r.close({ targets: ["ws-rec", "tab-rec"] })).split("\n")).toEqual([notFound("ws-rec", "ningún workspace lleva su nombre"), notFound("tab-rec", "ningún tab de esta workspace lleva su nombre")]);
+		expect((await r.close({ targets: ["ws-rec", "tab-rec"] })).split("\n")).toEqual([notFound("ws-rec", "no workspace carries its name"), notFound("tab-rec", "no tab of this workspace carries its name")]);
 		expect(fake.requests.filter((q) => /\.close$/.test(q.method))).toEqual([]);
 		expect((await r.client.snapshot()).tabs.filter((t) => t.label === "ws-rec" || t.label === "tab-rec")).toHaveLength(2);
 		// A tab of THIS session's workspace under the tab record's label is the record's: closed, without force.
 		const mine = await r.client.createTab({ cwd: "/tmp", label: "tab-rec", workspaceId: "w1" });
-		expect(await r.close({ targets: ["tab-rec"] })).toBe(`tab-rec cerrado (tab ${mine.tabId})`);
+		expect(await r.close({ targets: ["tab-rec"] })).toBe(`tab-rec closed (tab ${mine.tabId})`);
 		expect(r.launches.live().map((x) => x.name)).toEqual(["ws-rec"]);
 		// Nothing of its own kind carries the last one's name and the model forces it: the record ends, naming the kind that was searched.
-		expect(await r.close({ targets: ["ws-rec"], force: true })).toBe("ws-rec marcado cerrado — ningún workspace lleva su nombre y se cerró con force (¿cerrado a mano por su id?); nombre liberado");
+		expect(await r.close({ targets: ["ws-rec"], force: true })).toBe("ws-rec marked closed — no workspace carries its name and it was closed with force (closed by hand by its id?); name released");
 		expect(r.launches.live()).toEqual([]);
 	});
 
@@ -657,12 +657,12 @@ describe("herdr_launch: malformed creation reply (#69)", () => {
 			return { result: { ...result, pane } };
 		});
 		const err = await rejection(r.run({ task: "x", topology: "pane", cwd: "/tmp" }));
-		expect(err?.message).toMatch(/^herdr-tools: herdr_launch rollback \(pane · pi\) — herdr pane\.split — respuesta malformada \(pane_id ausente\): .*; pane · pi NO cerrado: la respuesta no trajo su id y puede seguir en herdr — sigue siendo de esta sesión; ciérralo a mano: herdr_status \+ herdr_close con force:true por su id$/);
+		expect(err?.message).toMatch(/^herdr-tools: herdr_launch rollback \(pane · pi\) — herdr pane\.split — malformed reply \(pane_id missing\): .*; pane · pi NOT closed: the answer carried no id and it may still be in herdr — it is still this session's; close it by hand: herdr_status \+ herdr_close with force:true by its id$/);
 		expect(methods(fake)).toEqual(["ping", "session.snapshot", "pane.split"]);
 		const split = (await r.client.snapshot()).panes.find((p) => p.tab_id === "w1:t1" && !["w1:p1", "w1:p2"].includes(p.pane_id));
 		expect(split).toBeDefined();
 		expect(await r.close({ targets: ["pi"] })).toMatch(
-			/^pi NO cerrado — su creación respondió mal formada y no dejó su id \(herdr pane\.split — respuesta malformada \(pane_id ausente\): .*\); un panel no lleva nombre \(no se busca por él\): búscalo con herdr_status y ciérralo con force:true por su id — sigue siendo de esta sesión$/,
+			/^pi NOT closed — its creation answered malformed and left no id \(herdr pane\.split — malformed reply \(pane_id missing\): .*\); a pane carries no name \(nothing is looked up by it\): look for it with herdr_status and close it with force:true by its id — it is still this session's$/,
 		);
 		expect(fake.requests.filter((q) => /\.close$/.test(q.method))).toEqual([]);
 		expect(r.launches.live()).toEqual([expect.objectContaining({ name: "pi", topology: "pane", targetId: "", status: "live" })]);
@@ -672,16 +672,16 @@ describe("herdr_launch: malformed creation reply (#69)", () => {
 	it("herdr_close by id with force of what an unlocated record left behind → closed, and the record ends with it (the name is free again); by name with force, when nothing carries it, the record ends too", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		const note = "herdr pane.split — respuesta malformada (pane_id ausente): {}";
+		const note = "herdr pane.split — malformed reply (pane_id missing): {}";
 		r.launches.markUnlocated(r.launches.add({ name: "pi", topology: "pane", cwd: "/tmp", createdAt: 0 }), note);
 		const before = (await r.client.snapshot()).panes.map((p) => p.pane_id);
 		const split = await r.client.splitPane({ targetPaneId: "w1:p1", direction: "right" });
 		expect(before).not.toContain(split.paneId);
-		expect(await r.close({ targets: [split.paneId], force: true })).toBe(`${split.paneId} cerrado (pane ${split.paneId}); pi marcado cerrado (lanzado sin id: su creación respondió mal formada)`);
+		expect(await r.close({ targets: [split.paneId], force: true })).toBe(`${split.paneId} closed (pane ${split.paneId}); pi marked closed (launched without an id: its creation answered malformed)`);
 		expect(r.launches.live()).toEqual([]);
 		// Nothing in herdr carries its name and the model forces its close: the record ends, like an opening whose target is gone.
 		r.launches.markUnlocated(r.launches.add({ name: "otro", topology: "pane", cwd: "/tmp", createdAt: 0 }), note);
-		expect(await r.close({ targets: ["otro"], force: true })).toBe("otro marcado cerrado — un panel no lleva nombre (no se busca por él) y se cerró con force (¿cerrado a mano por su id?); nombre liberado");
+		expect(await r.close({ targets: ["otro"], force: true })).toBe("otro marked closed — a pane carries no name (nothing is looked up by it) and it was closed with force (closed by hand by its id?); name released");
 		expect(r.launches.live()).toEqual([]);
 		expect(fake.requests.filter((q) => /\.close$/.test(q.method)).map((q) => q.params)).toEqual([{ pane_id: split.paneId }]);
 	});
@@ -690,20 +690,20 @@ describe("herdr_launch: malformed creation reply (#69)", () => {
 	it("two unlocated tab records and a force close by tab id: a tab of another workspace ends nothing, a tab of this workspace no record is named by ends nothing, and one a record is named by ends that record; by name with force, the last one ends naming the kind searched", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		const note = "herdr tab.create — respuesta malformada (tab_id ausente): {}";
+		const note = "herdr tab.create — malformed reply (tab_id missing): {}";
 		for (const name of ["alfa", "beta"]) r.launches.markUnlocated(r.launches.add({ name, topology: "tab", cwd: "/tmp", createdAt: 0 }), note);
 		// Opened by hand: in this session's workspace a tab labelled like one record and one labelled like none; in another workspace, one labelled like a record.
 		const match = await r.client.createTab({ cwd: "/tmp", label: "beta", workspaceId: "w1" });
 		const unnamed = await r.client.createTab({ cwd: "/tmp", label: "otro", workspaceId: "w1" });
 		const elsewhere = await r.client.createTab({ cwd: "/tmp", label: "beta", workspaceId: "w2" });
-		expect(await r.close({ targets: [elsewhere.tabId], force: true })).toBe(`${elsewhere.tabId} cerrado (tab ${elsewhere.tabId})`);
-		expect(await r.close({ targets: [unnamed.tabId], force: true })).toBe(`${unnamed.tabId} cerrado (tab ${unnamed.tabId})`);
+		expect(await r.close({ targets: [elsewhere.tabId], force: true })).toBe(`${elsewhere.tabId} closed (tab ${elsewhere.tabId})`);
+		expect(await r.close({ targets: [unnamed.tabId], force: true })).toBe(`${unnamed.tabId} closed (tab ${unnamed.tabId})`);
 		expect(r.launches.live().map((x) => x.name)).toEqual(["alfa", "beta"]);
-		expect(await r.close({ targets: [match.tabId], force: true })).toBe(`${match.tabId} cerrado (tab ${match.tabId}); beta marcado cerrado (lanzado sin id: su creación respondió mal formada)`);
+		expect(await r.close({ targets: [match.tabId], force: true })).toBe(`${match.tabId} closed (tab ${match.tabId}); beta marked closed (launched without an id: its creation answered malformed)`);
 		expect(r.launches.live().map((x) => x.name)).toEqual(["alfa"]);
 		expect(fake.requests.filter((q) => q.method === "tab.close").map((q) => q.params)).toEqual([{ tab_id: elsewhere.tabId }, { tab_id: unnamed.tabId }, { tab_id: match.tabId }]);
 		// Nothing of its kind carries the last one's name and the model forces it: the record ends, naming the kind that was searched.
-		expect(await r.close({ targets: ["alfa"], force: true })).toBe("alfa marcado cerrado — ningún tab de esta workspace lleva su nombre y se cerró con force (¿cerrado a mano por su id?); nombre liberado");
+		expect(await r.close({ targets: ["alfa"], force: true })).toBe("alfa marked closed — no tab of this workspace carries its name and it was closed with force (closed by hand by its id?); name released");
 		expect(r.launches.live()).toEqual([]);
 	});
 });
@@ -713,11 +713,11 @@ describe("herdr_launch: close and status hints", () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		const { name, workspaceId } = await r.run({ task: "x", cwd: "/tmp", topology: "workspace" });
-		expect(await r.close({ targets: [name] })).toBe(`${name} cerrado (workspace ${workspaceId})`);
+		expect(await r.close({ targets: [name] })).toBe(`${name} closed (workspace ${workspaceId})`);
 		expect(r.launches.live()).toEqual([]);
 		expect(fake.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: workspaceId }]);
 		// Idempotent: the second close finds no live record of this session and asks herdr — nothing is closed twice.
-		expect(await r.close({ targets: [name] })).toMatch(new RegExp(`^${name} no existe — workspaces: .*`));
+		expect(await r.close({ targets: [name] })).toMatch(new RegExp(`^${name} does not exist — workspaces: .*`));
 		expect(fake.requests.filter((q) => q.method === "workspace.close")).toHaveLength(1);
 	});
 
@@ -731,7 +731,7 @@ describe("herdr_launch: close and status hints", () => {
 			closing = r.close({ targets: ["lento"] });
 		});
 		const result = await r.run({ name: "lento", cwd: "/tmp", topology: "workspace" });
-		expect(await closing).toBe("lento aún no existe en herdr — se está creando; reinténtalo");
+		expect(await closing).toBe("lento does not exist in herdr yet — it is being created; retry");
 		expect(fake.requests.filter((q) => /\.close$/.test(q.method)).map((q) => q.params)).toEqual([]);
 		// The launch went on untouched: its record has its location now.
 		expect(r.launches.live()[0]).toMatchObject({ name: "lento", targetId: result.workspaceId, status: "live" });
@@ -745,7 +745,7 @@ describe("herdr_launch: close and status hints", () => {
 		const result = await r.run({ task: "responde solo OK", cwd: "/tmp", topology: "workspace" });
 		expect(result.blocked).toBe(true);
 		expect(result.text).toBe(
-			`Lanzado responde-solo en ${result.paneId} (workspace ${result.workspaceId} "responde-solo" · tab ${result.tabId} · cwd /tmp). ATENCIÓN: el encargo NO se envió — herdr lo rechazó con agent_blocked: responde-solo espera aprobación o input de un humano en ${result.paneId}. Decide ahí; cuando pase a idle, pásale el encargo con herdr_send.`,
+			`Launched responde-solo in ${result.paneId} (workspace ${result.workspaceId} "responde-solo" · tab ${result.tabId} · cwd /tmp). WARNING: the task was NOT sent — herdr refused it with agent_blocked: responde-solo waits for a human's approval or input in ${result.paneId}. Decide there; once it is idle, pass it the task with herdr_send.`,
 		);
 		expect(fake.turnsOf(result.paneId)).toEqual([]);
 		expect(methods(fake)).not.toContain("workspace.close");
@@ -758,7 +758,7 @@ describe("herdr_launch: close and status hints", () => {
 		const { name, paneId } = await r.run({ task: "x", cwd: "/tmp" });
 		const text = await r.status({ scope: paneId, lines: 0 });
 		expect(text).toContain(`● ${name} pi ${paneId} idle`);
-		expect(text).toContain("(lanzado por esta sesión)");
+		expect(text).toContain("(launched by this session)");
 	});
 });
 
@@ -856,9 +856,9 @@ function fakeGit(state: { repoRoot?: string; linked?: string; commonDir?: string
 		// `branch -d` runs where the extension runs it, in the repository (its main checkout). From anywhere else — in practice the
 		// checkout `worktree.remove` just took — git never starts: 127 «directorio inexistente», as `gitRunner` reports it.
 		if (args[0] === "branch" && args[1] === "-d") {
-			if (!state.repoRoot || !opts.cwd.startsWith(state.repoRoot)) return fail(127, `directorio inexistente: ${opts.cwd}`);
+			if (!state.repoRoot || !opts.cwd.startsWith(state.repoRoot)) return fail(127, `directory does not exist: ${opts.cwd}`);
 			const branch = String(args[2]);
-			return state.unmerged?.includes(branch) ? fail(1, `error: the branch '${branch}' is not fully merged\nhint: If you are sure you want to delete it, run 'git branch -D ${branch}'\n`) : ok(`Eliminada la rama ${branch} (era 202e828).\n`);
+			return state.unmerged?.includes(branch) ? fail(1, `error: the branch '${branch}' is not fully merged\nhint: If you are sure you want to delete it, run 'git branch -D ${branch}'\n`) : ok(`Eliminada branch ${branch} (era 202e828).\n`);
 		}
 		return fail(1, `unexpected git ${args.join(" ")}`);
 	};
@@ -922,7 +922,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		const path = worktreesPath(basename(r.repo), "responde-solo");
 		expect(result).toMatchObject({ name: "responde-solo", cwd: path, branch: "responde-solo", setup: "npm ci" });
 		expect(result).not.toHaveProperty("note");
-		expect(result.text).toContain('Setup "npm ci" terminó OK antes de arrancar.');
+		expect(result.text).toContain('Setup "npm ci" finished OK before the start.');
 		expect(result.text).not.toContain("topology se ignora");
 		const order = methods(fake).filter((m) => ["worktree.create", "pane.send_text", "pane.read", "agent.start"].includes(m));
 		expect(order).toEqual(["worktree.create", "pane.send_text", "pane.read", "agent.start"]);
@@ -950,8 +950,8 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		const r = worktreeRig(fake);
 		void scriptSetupInCreatedPane(fake, "OK");
 		const result = await r.run({ task: "x", cwd: r.repo, topology, worktree: true });
-		expect(result.note).toBe("topology se ignora: el worktree vive en una workspace de herdr propia");
-		expect(result.text).toContain("topology se ignora: el worktree vive en una workspace de herdr propia.");
+		expect(result.note).toBe("topology is ignored: the worktree lives in a herdr workspace of its own");
+		expect(result.text).toContain("topology is ignored: the worktree lives in a herdr workspace of its own.");
 		expect(methods(fake)).toContain("worktree.create");
 		expect(methods(fake)).not.toContain("tab.create");
 		expect(methods(fake)).not.toContain("pane.split");
@@ -965,7 +965,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		const r = worktreeRig(fake);
 		void scriptSetupInCreatedPane(fake, "OK");
 		const result = await r.run({ task: "x", cwd: r.repo, label: "review 1", worktree: true });
-		expect(result.note).toBe("label se ignora: en un worktree el label es el nombre del agente");
+		expect(result.note).toBe("label is ignored: in a worktree the label is the agent's name");
 		expect(fake.requests.find((q) => q.method === "worktree.create")?.params).toMatchObject({ label: result.name });
 	});
 
@@ -974,7 +974,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		const r = worktreeRig(fake);
 		void scriptSetupInCreatedPane(fake, "OK");
 		const result = await r.run({ task: "y", cwd: r.repo, label: "review 2", topology: "tab", worktree: true });
-		expect(result.note).toBe("topology se ignora: el worktree vive en una workspace de herdr propia; label se ignora: en un worktree el label es el nombre del agente");
+		expect(result.note).toBe("topology is ignored: the worktree lives in a herdr workspace of its own; label is ignored: in a worktree the label is the agent's name");
 	});
 
 	it("cwd inside a linked worktree → refused before anything is created, with the fix: the main checkout or worktree:false (#94)", async () => {
@@ -987,7 +987,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		const r = worktreeRig(fake, { repoRoot: main, linked, commonDir: join(main, ".git") });
 		const err = await rejection(r.run({ task: "x", cwd: linked, setupCommand: "none", worktree: true }));
 		expect(err?.message).toBe(
-			`herdr-tools: herdr_launch worktree — ${linked} es un worktree enlazado (${linked}) y herdr no crea un worktree desde otro (linked_worktree_source); lanza desde el checkout principal (${main}) o pasa worktree:false`,
+			`herdr-tools: herdr_launch worktree — ${linked} is a linked worktree (${linked}) and herdr does not create a worktree from another (linked_worktree_source); launch from the main checkout (${main}) or pass worktree:false`,
 		);
 		expect(fake.requests.map((q) => q.method)).not.toContain("workspace.create");
 		expect(fake.requests.map((q) => q.method)).not.toContain("worktree.create");
@@ -1045,7 +1045,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 	it("setupCommand without worktree: true → validation error before any effect, advising worktree: true (NUT-179)", async () => {
 		fake = await startFakeHerdr();
 		const r = worktreeRig(fake);
-		await expect(r.run({ task: "x", cwd: r.repo, setupCommand: "npm ci" })).rejects.toThrow(/^herdr-tools: herdr_launch setupCommand "npm ci" — solo aplica con un worktree \(pasa worktree:true para lanzar en uno\)$/);
+		await expect(r.run({ task: "x", cwd: r.repo, setupCommand: "npm ci" })).rejects.toThrow(/^herdr-tools: herdr_launch setupCommand "npm ci" — only applies with a worktree \(pass worktree:true to launch in one\)$/);
 		expect(methods(fake)).toEqual([]);
 		expect(r.git.calls).toEqual([]);
 	});
@@ -1063,7 +1063,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 	it("the setup never prints its final line → at the cap everything is undone (worktree.remove WITH force — the agent was never started — then branch -d) and the error says so (AC4)", async () => {
 		fake = await startFakeHerdr();
 		const r = worktreeRig(fake);
-		await expect(r.run({ task: "responde solo OK", cwd: r.repo, worktree: true })).rejects.toThrow(/^herdr-tools: herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_launch setup "npm ci" — no terminó en 5\.0 s \(panel \S+\); salida del panel:[\s\S]*; worktree responde-solo eliminado \(rama responde-solo eliminada\), workspace \1 · responde-solo cerrado$/);
+		await expect(r.run({ task: "responde solo OK", cwd: r.repo, worktree: true })).rejects.toThrow(/^herdr-tools: herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_launch setup "npm ci" — did not finish within 5\.0 s \(pane \S+\); pane output:[\s\S]*; worktree responde-solo removed \(branch responde-solo deleted\), workspace \1 · responde-solo closed$/);
 		expect(methods(fake)).not.toContain("agent.start");
 		expect(fake.requests.filter((q) => q.method === "worktree.remove").map((q) => q.params)).toEqual([{ workspace_id: expect.any(String), force: true }]);
 		expect(r.git.calls.at(-1)).toEqual(["branch", "-d", "responde-solo"]);
@@ -1080,7 +1080,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		const r = worktreeRig(fake);
 		void scriptSetupInCreatedPane(fake, "FAIL", "__HERDR_SETUP_FAIL__");
 		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo, worktree: true }));
-		const m = err?.message.replace(/^herdr-tools: /, "").match(/^herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_launch setup "npm ci" — falló[\s\S]*; worktree responde-solo eliminado \(rama responde-solo eliminada\); workspace (\S+) \(la del repo\) cerrada, workspace \1 · responde-solo cerrado$/);
+		const m = err?.message.replace(/^herdr-tools: /, "").match(/^herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_launch setup "npm ci" — failed[\s\S]*; worktree responde-solo removed \(branch responde-solo deleted\); workspace (\S+) \(the repo's\) closed, workspace \1 · responde-solo closed$/);
 		expect(m).not.toBeNull();
 		const [, wtWs, repoWs] = m!;
 		expect(repoWs).not.toBe(wtWs);
@@ -1096,7 +1096,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		fake.after("session.snapshot", () => (++snapshots === 5 ? { error: { code: "internal_error", message: "boom" } } : undefined));
 		void scriptSetupInCreatedPane(fake, "FAIL", "__HERDR_SETUP_FAIL__");
 		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo, worktree: true }));
-		expect(err?.message.replace(/^herdr-tools: /, "")).toMatch(/^herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_launch setup "npm ci" — falló[\s\S]*; worktree responde-solo eliminado \(rama responde-solo eliminada\); workspace (\S+) \(la del repo\) conservada — herdr session\.snapshot: internal_error — boom, workspace \1 · responde-solo cerrado$/);
+		expect(err?.message.replace(/^herdr-tools: /, "")).toMatch(/^herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_launch setup "npm ci" — failed[\s\S]*; worktree responde-solo removed \(branch responde-solo deleted\); workspace (\S+) \(the repo's\) kept — herdr session\.snapshot: internal_error — boom, workspace \1 · responde-solo closed$/);
 		expect(methods(fake)).not.toContain("workspace.close");
 	});
 
@@ -1140,8 +1140,8 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		const r = worktreeRig(fake);
 		fake.failWorktreeCreate("worktree_create_failed", "git died");
 		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo, worktree: true }));
-		expect(err?.message).toMatch(/^herdr-tools: herdr_launch rollback \(workspace · responde-solo\) — herdr worktree\.create: worktree_create_failed — git died; workspace (w\d+) \(la del repo\) cerrada$/);
-		const repoWs = err?.message.match(/workspace (w\d+) \(la del repo\) cerrada/)?.[1];
+		expect(err?.message).toMatch(/^herdr-tools: herdr_launch rollback \(workspace · responde-solo\) — herdr worktree\.create: worktree_create_failed — git died; workspace (w\d+) \(the repo's\) closed$/);
+		const repoWs = err?.message.match(/workspace (w\d+) \(the repo's\) closed/)?.[1];
 		expect(fake.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: repoWs }]);
 		expect(methods(fake)).not.toContain("worktree.remove");
 		expect(r.launches.live()).toEqual([]);
@@ -1173,7 +1173,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		const r = worktreeRig(fake);
 		untypeTheWorktreeReply(fake);
 		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo, worktree: true }));
-		const m = err?.message.replace(/^herdr-tools: /, "").match(/^herdr_launch rollback \(workspace (w\d+) · responde-solo\) — herdr worktree\.create — respuesta malformada \(esperado worktree_created\.workspace \+ tab \+ root_pane \+ worktree\): .*; worktree responde-solo eliminado \(rama responde-solo eliminada\); workspace (w\d+) \(la del repo\) cerrada, workspace \1 · responde-solo cerrado$/);
+		const m = err?.message.replace(/^herdr-tools: /, "").match(/^herdr_launch rollback \(workspace (w\d+) · responde-solo\) — herdr worktree\.create — malformed reply \(expected worktree_created\.workspace \+ tab \+ root_pane \+ worktree\): .*; worktree responde-solo removed \(branch responde-solo deleted\); workspace (w\d+) \(the repo's\) closed, workspace \1 · responde-solo closed$/);
 		expect(m).not.toBeNull();
 		const [, wtWs, repoWs] = m!;
 		expect(repoWs).not.toBe(wtWs);
@@ -1194,7 +1194,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		untypeTheWorktreeReply(fake);
 		repoPaneReports(fake, basename(r.repo), "working");
 		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo, worktree: true }));
-		expect(err?.message.replace(/^herdr-tools: /, "")).toMatch(/^herdr_launch rollback \(workspace (w\d+) · responde-solo\) — herdr worktree\.create — respuesta malformada \(esperado worktree_created\.workspace \+ tab \+ root_pane \+ worktree\): .*; worktree responde-solo eliminado \(rama responde-solo eliminada\); workspace (w\d+) \(la del repo\) conservada — un panel con algo en marcha \(\2:p1\), workspace \1 · responde-solo cerrado$/);
+		expect(err?.message.replace(/^herdr-tools: /, "")).toMatch(/^herdr_launch rollback \(workspace (w\d+) · responde-solo\) — herdr worktree\.create — malformed reply \(expected worktree_created\.workspace \+ tab \+ root_pane \+ worktree\): .*; worktree responde-solo removed \(branch responde-solo deleted\); workspace (w\d+) \(the repo's\) kept — a pane with something running \(\2:p1\), workspace \1 · responde-solo closed$/);
 		expect(methods(fake)).toEqual(["ping", "session.snapshot", "worktree.create", "session.snapshot", "worktree.remove", "session.snapshot"]);
 		expect(r.git.calls.at(-1)).toEqual(["branch", "-d", "responde-solo"]);
 		expect(r.launches.live()).toEqual([]);
@@ -1221,7 +1221,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		const r = worktreeRig(fake);
 		void scriptSetupInCreatedPane(fake, "FAIL", "❯ npm ci && printf '__HERDR_SETUP_%s__\\n' OK || printf '__HERDR_SETUP_%s__\\n' FAIL\nnpm error code E404\nnpm error 404 Not Found\n__HERDR_SETUP_FAIL__\n❯");
 		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo, worktree: true }));
-		expect(err?.message.replace(/^herdr-tools: /, "")).toMatch(/^herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_launch setup "npm ci" — falló \(FAIL en el panel \S+\); salida del panel:\n❯ npm ci && printf[\s\S]*npm error code E404\nnpm error 404 Not Found\n__HERDR_SETUP_FAIL__[\s\S]*; worktree responde-solo eliminado \(rama responde-solo eliminada\), workspace \1 · responde-solo cerrado$/);
+		expect(err?.message.replace(/^herdr-tools: /, "")).toMatch(/^herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_launch setup "npm ci" — failed \(FAIL in pane \S+\); pane output:\n❯ npm ci && printf[\s\S]*npm error code E404\nnpm error 404 Not Found\n__HERDR_SETUP_FAIL__[\s\S]*; worktree responde-solo removed \(branch responde-solo deleted\), workspace \1 · responde-solo closed$/);
 		expect(methods(fake)).not.toContain("agent.start");
 		expect(fake.requests.filter((q) => q.method === "worktree.remove").map((q) => q.params)).toEqual([{ workspace_id: expect.any(String), force: true }]);
 		expect(r.launches.live()).toEqual([]);
@@ -1234,7 +1234,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		const noise = Array.from({ length: 400 }, (_, i) => `línea ruidosa ${i} ${"x".repeat(100)}`).join("\n");
 		void scriptSetupInCreatedPane(fake, "FAIL", `${noise}\n__HERDR_SETUP_FAIL__`);
 		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo, worktree: true }));
-		const quoted = err?.message.split("salida del panel:\n")[1]?.split("; worktree responde-solo eliminado")[0] ?? "";
+		const quoted = err?.message.split("pane output:\n")[1]?.split("; worktree responde-solo removed")[0] ?? "";
 		expect(quoted.length).toBeLessThanOrEqual(SETUP_OUTPUT_TAIL_CHARS);
 		expect(quoted.endsWith("__HERDR_SETUP_FAIL__\n❯")).toBe(true);
 		expect(quoted.startsWith("línea ruidosa")).toBe(true);
@@ -1245,7 +1245,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		fake = await startFakeHerdr();
 		const r = worktreeRig(fake, { unmerged: ["responde-solo"] });
 		void scriptSetupInCreatedPane(fake, "FAIL", "__HERDR_SETUP_FAIL__");
-		await expect(r.run({ task: "responde solo OK", cwd: r.repo, worktree: true })).rejects.toThrow(/worktree responde-solo eliminado \(rama responde-solo conservada: error: the branch 'responde-solo' is not fully merged\), workspace \S+ · responde-solo cerrado$/);
+		await expect(r.run({ task: "responde solo OK", cwd: r.repo, worktree: true })).rejects.toThrow(/worktree responde-solo removed \(branch responde-solo kept: error: the branch 'responde-solo' is not fully merged\), workspace \S+ · responde-solo closed$/);
 		expect(fake.requests.filter((q) => q.method === "worktree.remove").map((q) => q.params)).toEqual([{ workspace_id: expect.any(String), force: true }]);
 	});
 
@@ -1254,7 +1254,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		const r = worktreeRig(fake);
 		void scriptSetupInCreatedPane(fake, "OK");
 		fake.failOnce("agent.start", { code: "agent_start_failed", message: "pi not found" });
-		await expect(r.run({ task: "responde solo OK", cwd: r.repo, worktree: true })).rejects.toThrow(/^herdr-tools: herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr agent\.start: agent_start_failed — pi not found; worktree responde-solo eliminado \(rama responde-solo eliminada\), workspace \1 · responde-solo cerrado$/);
+		await expect(r.run({ task: "responde solo OK", cwd: r.repo, worktree: true })).rejects.toThrow(/^herdr-tools: herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr agent\.start: agent_start_failed — pi not found; worktree responde-solo removed \(branch responde-solo deleted\), workspace \1 · responde-solo closed$/);
 		expect(fake.requests.filter((q) => q.method === "worktree.remove").map((q) => q.params)).toEqual([{ workspace_id: expect.any(String) }]);
 		expect(r.git.calls.at(-1)).toEqual(["branch", "-d", "responde-solo"]);
 	});
@@ -1266,7 +1266,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		void scriptSetupInCreatedPane(fake, "never").then((paneId) => fake?.removePane(paneId));
 		fake.failOnce("worktree.remove", { code: "workspace_not_found", message: "workspace w3 not found" });
 		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo, worktree: true }));
-		expect(err?.message).toMatch(/^herdr-tools: herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_run pane "\S+" — no existe[\s\S]*; workspace \1 ya no existía \(el checkout puede seguir: git worktree remove --force \S+\); rama responde-solo eliminada, workspace \1 · responde-solo cerrado$/);
+		expect(err?.message).toMatch(/^herdr-tools: herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_run pane "\S+" — does not exist[\s\S]*; workspace \1 no longer existed \(the checkout may remain: git worktree remove --force \S+\); branch responde-solo deleted, workspace \1 · responde-solo closed$/);
 		expect(methods(fake)).not.toContain("agent.start");
 		expect(r.git.calls.at(-1)).toEqual(["branch", "-d", "responde-solo"]);
 		expect(r.launches.live()).toEqual([]);
@@ -1280,8 +1280,8 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo, worktree: true }));
 		const workspaceId = r.launches.live()[0]?.workspaceId;
 		const text = err?.message.replace(/^herdr-tools: /, "") ?? "";
-		expect(text).toMatch(/^herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_launch setup "npm ci" — falló \(FAIL en el panel \S+\); salida del panel:\n❯ npm ci && printf[\s\S]*__HERDR_SETUP_FAIL__\n❯; workspace w\d+ · responde-solo TAMBIÉN/);
-		expect(text.endsWith(`; workspace ${workspaceId} · responde-solo TAMBIÉN falló al cerrar: herdr worktree.remove: internal_error — git died — sigue siendo de esta sesión; a mano: herdr worktree remove --force --workspace ${workspaceId} (o git worktree remove --force ${worktreesPath(basename(r.repo), "responde-solo")} si esa workspace ya no existe) y git branch -d responde-solo`)).toBe(true);
+		expect(text).toMatch(/^herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_launch setup "npm ci" — failed \(FAIL in pane \S+\); pane output:\n❯ npm ci && printf[\s\S]*__HERDR_SETUP_FAIL__\n❯; workspace w\d+ · responde-solo ALSO failed to close/);
+		expect(text.endsWith(`; workspace ${workspaceId} · responde-solo ALSO failed to close: herdr worktree.remove: internal_error — git died — it is still this session's; by hand: herdr worktree remove --force --workspace ${workspaceId} (or git worktree remove --force ${worktreesPath(basename(r.repo), "responde-solo")} if that workspace no longer exists) and git branch -d responde-solo`)).toBe(true);
 		expect(workspaceId).toMatch(/^w\d+$/);
 		expect(r.git.calls.some((c) => c[0] === "branch")).toBe(false);
 	});
@@ -1300,7 +1300,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 	it("cwd outside a repo with worktree: true → validation error before any effect (AC6)", async () => {
 		fake = await startFakeHerdr();
 		const outside = worktreeRig(fake, { repoRoot: undefined });
-		await expect(outside.run({ task: "x", cwd: "/tmp", worktree: true })).rejects.toThrow(/^herdr-tools: herdr_launch worktree — \/tmp no está en un repo git \(worktree:true lo requiere\); quita el flag para un lanzamiento normal$/);
+		await expect(outside.run({ task: "x", cwd: "/tmp", worktree: true })).rejects.toThrow(/^herdr-tools: herdr_launch worktree — \/tmp is not inside a git repo \(worktree:true requires one\); remove the flag for a normal launch$/);
 		expect(methods(fake)).toEqual([]);
 	});
 
@@ -1330,7 +1330,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		expect(fake.requests.filter((q) => q.method === "pane.send_text")).toHaveLength(0);
 		expect(methods(fake).slice(0, 5)).toEqual(["ping", "session.snapshot", "worktree.create", "session.snapshot", "agent.start"]);
 		expect(result.setup).toBe("none");
-		expect(result.text).toContain('Sin setup: "none" pedido.');
+		expect(result.text).toContain('No setup: "none" asked.');
 	});
 
 	it('setupCommand "auto" → the lockfile\'s command is detected, never the word "auto" typed into the shell', async () => {
@@ -1348,7 +1348,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		const result = await r.run({ task: "responde solo OK", cwd: r.repo, setupCommand: "auto", worktree: true });
 		expect(fake.requests.filter((q) => q.method === "pane.send_text")).toHaveLength(0);
 		expect(result.setup).toBe("none");
-		expect(result.text).toContain("Sin setup: sin lockfile conocido.");
+		expect(result.text).toContain("No setup: no known lockfile.");
 	});
 });
 
@@ -1367,7 +1367,7 @@ describe("herdr_launch: timeout, close and label (#92)", () => {
 		fake = await startFakeHerdr();
 		for (const bad of ["0", "later", " ", "1.5m"]) {
 			await expect(rig(fake).run({ task: "x", cwd: "/tmp", timeout: bad })).rejects.toThrow(
-				`herdr-tools: herdr_launch timeout — debe ser una duración: 30s, 45m o 2h (un número entero son segundos); recibido "${bad}"`,
+				`herdr-tools: herdr_launch timeout — must be a duration: 30s, 45m or 2h (a lone integer is seconds); received "${bad}"`,
 			);
 		}
 		expect(methods(fake).filter((m) => m === "workspace.create")).toHaveLength(0);
@@ -1483,7 +1483,7 @@ describe("herdr_launch: one workspace per feature (NUT-149)", () => {
 		r.launches.markCreated(owner, { paneId: "w1:p1", tabId: "w1:t2", workspaceId: "w1" });
 		return { ...r, linked, owner };
 	}
-	const WHERE = "en la workspace w1 de owner (su worktree, rama owner): un tab de esa workspace, sin worktree ni setup propios";
+	const WHERE = "in owner's workspace w1 (its worktree, branch owner): a tab of that workspace, without its own worktree or setup";
 	/** NUT-149: an owner as a real worktree launch leaves it — agent and branch both `key`, the record's cwd the convention path — for a launch from the MAIN checkout (`r.repo`, where git's toplevel is the main checkout). */
 	function byNameRig(server: FakeHerdr, key: string, gitState: { branches?: string[] } = {}) {
 		const r = worktreeRig(server, gitState, {}, { lockfile: false });
@@ -1491,7 +1491,7 @@ describe("herdr_launch: one workspace per feature (NUT-149)", () => {
 		r.launches.markCreated(owner, { paneId: "w1:p1", tabId: "w1:t2", workspaceId: "w1" });
 		return { ...r, owner, key };
 	}
-	const JOINED = "un tab de esa workspace, sin worktree ni setup propios";
+	const JOINED = "a tab of that workspace, without its own worktree or setup";
 
 	it("from the MAIN checkout, `name` equal to the branch of a LIVE owner → joins its worktree: one more tab in the owner's workspace, `sharedWith` + note; no worktree.create, no setup, git never asked (no `-2` on the branch); the owner's agent lives under that name, so the agent takes the next free one, said", async () => {
 		fake = await startFakeHerdr();
@@ -1503,8 +1503,8 @@ describe("herdr_launch: one workspace per feature (NUT-149)", () => {
 		expect(r.git.calls).toEqual([]);
 		expect(fake.requests.find((q) => q.method === "tab.create")?.params).toEqual({ cwd: r.owner.cwd, label: "nut-149-2", workspace_id: "w1", focus: false });
 		expect(fake.requests.find((q) => q.method === "agent.start")?.params).toMatchObject({ name: "nut-149-2", pane_id: result.paneId });
-		const where = `en la workspace w1 de nut-149 (su worktree, rama nut-149): ${JOINED}`;
-		expect(result).toMatchObject({ name: "nut-149-2", workspaceId: "w1", cwd: r.owner.cwd, note: `${where}; nombre nut-149-2: "nut-149" ya es un agente vivo` });
+		const where = `in nut-149's workspace w1 (its worktree, branch nut-149): ${JOINED}`;
+		expect(result).toMatchObject({ name: "nut-149-2", workspaceId: "w1", cwd: r.owner.cwd, note: `${where}; name nut-149-2: "nut-149" is already a live agent` });
 		expect(result).not.toHaveProperty("branch");
 		expect(result).not.toHaveProperty("setup");
 		expect(r.launches.live().find((x) => x.name === "nut-149-2")).toMatchObject({ topology: "tab", targetId: result.tabId, workspaceId: "w1", sharedWith: "nut-149", status: "live" });
@@ -1526,7 +1526,7 @@ describe("herdr_launch: one workspace per feature (NUT-149)", () => {
 		const r = byNameRig(fake, "nut-149", { branches: ["nut-149"] });
 		r.launches.markClosed(r.owner);
 		const err = await rejection(r.run({ task: "x", name: "nut-149", cwd: r.repo, worktree: true }));
-		expect(err?.message).toBe('herdr-tools: herdr_launch name "nut-149" — ya existe una rama o un directorio de worktree con ese nombre; prueba "nut-149-2"');
+		expect(err?.message).toBe('herdr-tools: herdr_launch name "nut-149" — a branch or a worktree directory with that name already exists; try "nut-149-2"');
 		expect(fake.requests.map((q) => q.method)).not.toContain("worktree.create");
 		expect(fake.requests.map((q) => q.method)).not.toContain("tab.create");
 	});
@@ -1535,7 +1535,7 @@ describe("herdr_launch: one workspace per feature (NUT-149)", () => {
 		fake = await startFakeHerdr();
 		const r = byNameRig(fake, "nut-149");
 		const err = await rejection(r.run({ task: "x", name: "nut-149", cwd: r.repo, worktree: false }));
-		expect(err?.message).toBe('herdr-tools: herdr_launch name "nut-149" — ya existe un agente vivo con ese nombre; prueba "nut-149-2"');
+		expect(err?.message).toBe('herdr-tools: herdr_launch name "nut-149" — a live agent with that name already exists; try "nut-149-2"');
 		expect(fake.requests.map((q) => q.method)).not.toContain("workspace.create");
 		expect(fake.requests.map((q) => q.method)).not.toContain("tab.create");
 	});
@@ -1558,7 +1558,7 @@ describe("herdr_launch: one workspace per feature (NUT-149)", () => {
 		expect(result).toMatchObject({ name: "x", workspaceId: "w1", tabId: result.tabId, paneId: result.paneId, cwd: r.linked, blocked: false, note: WHERE });
 		expect(result).not.toHaveProperty("branch");
 		expect(result).not.toHaveProperty("setup");
-		expect(result.text).toContain(`(tab ${result.tabId} en la workspace w1 · cwd ${r.linked}). ${WHERE}.`);
+		expect(result.text).toContain(`(tab ${result.tabId} in workspace w1 · cwd ${r.linked}). ${WHERE}.`);
 		const rec = r.launches.live().find((x) => x.name === "x");
 		expect(rec).toMatchObject({ topology: "tab", targetId: result.tabId, workspaceId: "w1", cwd: r.linked, sharedWith: "owner", note: WHERE, status: "live" });
 		expect(rec).not.toHaveProperty("branch");
@@ -1568,7 +1568,7 @@ describe("herdr_launch: one workspace per feature (NUT-149)", () => {
 		fake = await startFakeHerdr();
 		const r = sharedRig(fake);
 		const result = await r.run({ task: "x", name: "x", cwd: r.linked, topology: "workspace", worktree: true });
-		expect(result.note).toBe(`${WHERE}; topology se ignora: el agente vive en un tab de la workspace del worktree compartido`);
+		expect(result.note).toBe(`${WHERE}; topology is ignored: the agent lives in a tab of the shared worktree's workspace`);
 		expect(fake.requests.find((q) => q.method === "tab.create")?.params).toMatchObject({ workspace_id: "w1" });
 		expect(methods(fake)).not.toContain("worktree.create");
 		expect(methods(fake)).not.toContain("workspace.create");
@@ -1578,7 +1578,7 @@ describe("herdr_launch: one workspace per feature (NUT-149)", () => {
 		fake = await startFakeHerdr();
 		const r = sharedRig(fake);
 		const result = await r.run({ task: "x", name: "x", cwd: r.linked, setupCommand: "npm ci", worktree: true });
-		expect(result.note).toBe(`${WHERE}; setupCommand se ignora: el worktree compartido ya tiene su setup`);
+		expect(result.note).toBe(`${WHERE}; setupCommand is ignored: the shared worktree already has its setup`);
 		expect(methods(fake)).not.toContain("pane.send_text");
 		expect(result).not.toHaveProperty("setup");
 	});
@@ -1595,7 +1595,7 @@ describe("herdr_launch: one workspace per feature (NUT-149)", () => {
 		fake = await startFakeHerdr();
 		const r = sharedRig(fake);
 		const result = await r.run({ task: "x", name: "x", cwd: r.linked, worktree: true });
-		expect(await r.close({ targets: ["x"] })).toBe(`x cerrado (tab ${result.tabId})`);
+		expect(await r.close({ targets: ["x"] })).toBe(`x closed (tab ${result.tabId})`);
 		expect(methods(fake)).not.toContain("worktree.remove");
 		expect(methods(fake)).not.toContain("workspace.close");
 		expect(r.owner.status).toBe("live");
@@ -1606,7 +1606,19 @@ describe("herdr_launch: one workspace per feature (NUT-149)", () => {
 		const r = sharedRig(fake);
 		await r.run({ task: "x", name: "x", cwd: r.linked, worktree: true });
 		expect(await r.close({ targets: ["owner"] })).toBe(
-			"owner NO cerrado — worktree compartido con x (vive en su workspace w1 · owner) y herdr se lo llevaría con el worktree; ciérralos primero (herdr_close x); el worktree y su workspace siguen ahí y siguen siendo de esta sesión",
+			"owner NOT closed — worktree shared with x (living in its workspace w1 · owner) and herdr would take it with the worktree; close it first (herdr_close x); the worktree and its workspace stay there and are still this session's",
+		);
+		expect(methods(fake)).not.toContain("worktree.remove");
+		expect(r.owner.status).toBe("live");
+	});
+
+	it("herdr_close of the owner while TWO joined agents are live → the same refusal in the plural: both are named, «take them … close them first»", async () => {
+		fake = await startFakeHerdr();
+		const r = sharedRig(fake);
+		await r.run({ task: "x", name: "x", cwd: r.linked, worktree: true });
+		await r.run({ task: "y", name: "y", cwd: r.linked, worktree: true });
+		expect(await r.close({ targets: ["owner"] })).toBe(
+			"owner NOT closed — worktree shared with x, y (living in its workspace w1 · owner) and herdr would take them with the worktree; close them first (herdr_close x, y); the worktree and its workspace stay there and are still this session's",
 		);
 		expect(methods(fake)).not.toContain("worktree.remove");
 		expect(r.owner.status).toBe("live");
@@ -1636,7 +1648,7 @@ describe("herdr_launch: one workspace per feature (NUT-149)", () => {
 		await r.run({ task: "x", name: "x", cwd: r.linked, worktree: true });
 		await r.close({ targets: ["x"] });
 		const line = await r.close({ targets: ["owner"] });
-		expect(line).not.toContain("worktree compartido");
+		expect(line).not.toContain("worktree shared");
 	});
 });
 
@@ -1686,7 +1698,7 @@ describe("herdr_launch: beside the builder, by the cwd (NUT-178)", () => {
 		expect(result.paneId).toMatch(/^w9X:p\d+$/);
 		expect(result.paneId).not.toBe("w9X:p1");
 		expect(r.launches.live()).toEqual([expect.objectContaining({ name: "review", topology: "pane", targetId: result.paneId, paneId: result.paneId, tabId: "w9X:t1", workspaceId: "w9X", status: "live" })]);
-		expect(await r.close({ targets: ["review"] })).toBe(`review cerrado (pane ${result.paneId})`);
+		expect(await r.close({ targets: ["review"] })).toBe(`review closed (pane ${result.paneId})`);
 		expect(fake.requests.filter((q) => /\.(close|remove)$/.test(q.method)).map((q) => q.params)).toEqual([{ pane_id: result.paneId }]);
 		expect((await r.client.snapshot()).agents.some((a) => a.name === "nut-177")).toBe(true);
 	});
@@ -1702,7 +1714,7 @@ describe("herdr_launch: beside the builder, by the cwd (NUT-178)", () => {
 		expect(methods(fake)).not.toContain("pane.split");
 		expect(result.workspaceId).toBe("w1");
 		expect(r.launches.live()[0]).toMatchObject({ topology: "tab", targetId: result.tabId });
-		expect(result.text).toContain(`(tab ${result.tabId} en la workspace w1 · cwd ${dir})`);
+		expect(result.text).toContain(`(tab ${result.tabId} in workspace w1 · cwd ${dir})`);
 	});
 
 	it("only the LAUNCHER has the cwd → its own pane is never split: a tab of this session's workspace", async () => {
@@ -1726,7 +1738,7 @@ describe("herdr_launch: beside the builder, by the cwd (NUT-178)", () => {
 		expect(fake.requests.find((q) => q.method === "tab.create")?.params).toEqual({ cwd: dir, label: "review-nut-177", workspace_id: "w1", focus: false });
 		expect(methods(fake)).not.toContain("pane.split");
 		expect(r.launches.live()[0]).toMatchObject({ topology: "tab", workspaceId: "w1" });
-		expect(result.text).not.toContain("junto a");
+		expect(result.text).not.toContain("beside");
 	});
 
 	it("two agents on the same checkout (the builder and a first reviewer) → the first in PANE order, whatever the order herdr lists the agents in", async () => {
@@ -1760,7 +1772,7 @@ describe("herdr_launch: beside the builder, by the cwd (NUT-178)", () => {
 		expect(methods(fake)).toContain("worktree.create");
 		expect(methods(fake)).not.toContain("pane.split");
 		expect(methods(fake)).not.toContain("tab.create");
-		expect(result.text).not.toContain("junto a");
+		expect(result.text).not.toContain("beside");
 	});
 
 	it("the result text names the tab and the agent it landed beside, in the house Spanish", async () => {
@@ -1768,8 +1780,8 @@ describe("herdr_launch: beside the builder, by the cwd (NUT-178)", () => {
 		fake = await rigged(builders("w9X", dir, [{ paneId: "w9X:p1", name: "nut-177" }]));
 		const r = rig(fake);
 		const result = await r.run({ task: "review NUT-177", name: "review", cwd: dir, worktree: false });
-		expect(result.text.startsWith(`Lanzado review en ${result.paneId} (tab w9X:t1 de la workspace w9X, junto a nut-177 (w9X:p1) · cwd ${dir}). `)).toBe(true);
-		expect(result.text).not.toContain("junto al tuyo");
+		expect(result.text.startsWith(`Launched review in ${result.paneId} (tab w9X:t1 of workspace w9X, beside nut-177 (w9X:p1) · cwd ${dir}). `)).toBe(true);
+		expect(result.text).not.toContain("beside yours");
 	});
 });
 
@@ -1802,8 +1814,8 @@ describe("herdr_launch: the cap on a builder's tab (NUT-180)", () => {
 		fake = server;
 		const third = results[2];
 		expect(third).toMatchObject({ name: "rev-3", workspaceId: "w9X", tabId: "w9X:t2", cwd: results[0].cwd });
-		expect(third.text.startsWith(`Lanzado rev-3 en ${third.paneId} (tab nueva w9X:t2 en la workspace w9X de nut-177 (w9X:p1): su tab ya tenía 3 paneles · cwd ${results[0].cwd}). `)).toBe(true);
-		expect(third.text).not.toContain("junto a");
+		expect(third.text.startsWith(`Launched rev-3 in ${third.paneId} (new tab w9X:t2 in workspace w9X of nut-177 (w9X:p1): its tab already had 3 panes · cwd ${results[0].cwd}). `)).toBe(true);
+		expect(third.text).not.toContain("beside");
 	});
 
 	it("the third record is a tab's — topology tab, targetId the new tab — so herdr_close closes that tab alone: the builder's tab and its two neighbours stay", async () => {
@@ -1815,7 +1827,7 @@ describe("herdr_launch: the cap on a builder's tab (NUT-180)", () => {
 			["rev-2", "pane", second.paneId],
 			["rev-3", "tab", third.tabId],
 		]);
-		expect(await r.close({ targets: ["rev-3"] })).toBe("rev-3 cerrado (tab w9X:t2)");
+		expect(await r.close({ targets: ["rev-3"] })).toBe("rev-3 closed (tab w9X:t2)");
 		expect(fake.requests.filter((q) => /\.(close|remove)$/.test(q.method)).map((q) => q.params)).toEqual([{ tab_id: "w9X:t2" }]);
 		const after = await r.client.snapshot();
 		expect(after.tabs.map((t) => t.tab_id)).not.toContain("w9X:t2");

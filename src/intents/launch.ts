@@ -215,12 +215,12 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan 
 	const topologyGiven = args.topology !== undefined && args.topology.trim() !== "";
 	const topology = topologyGiven ? parseTopology(args.topology ?? "", tool) : LAUNCH_DEFAULT_TOPOLOGY;
 	if (topology === "tab" && !env.env.HERDR_WORKSPACE_ID) {
-		// The default is a tab (D28): the tab branch says `sin herdr` before the missing anchor — outside herdr the anchor is missing like everything else.
+		// The default is a tab (D28): the tab branch says `no herdr` before the missing anchor — outside herdr the anchor is missing like everything else.
 		assertHerdrEnv(env.env);
-		throw HerdrToolsError.validation(`${tool} topology tab`, "HERDR_WORKSPACE_ID ausente — no se puede anclar la tab a la workspace de esta sesión");
+		throw HerdrToolsError.validation(`${tool} topology tab`, "HERDR_WORKSPACE_ID absent — the tab cannot be anchored to this session's workspace");
 	}
 	if (topology === "pane" && !env.env.HERDR_PANE_ID) {
-		throw HerdrToolsError.validation(`${tool} topology pane`, "HERDR_PANE_ID ausente — no se sabe de qué panel hacer el split");
+		throw HerdrToolsError.validation(`${tool} topology pane`, "HERDR_PANE_ID absent — the pane to split is unknown");
 	}
 	const cwd = (args.cwd ?? "").trim() || env.cwd;
 	assertDirectory(cwd, tool);
@@ -256,7 +256,7 @@ function ensurePromptsDir(dir: string, tool: string): void {
 	try {
 		mkdirSync(dir, { recursive: true });
 	} catch (cause) {
-		throw HerdrToolsError.validation(`${tool} appendSystemPrompt`, `no se puede crear el directorio de prompts ${dir} (${cause instanceof Error && "code" in cause ? String(cause.code) : String(cause)})`);
+		throw HerdrToolsError.validation(`${tool} appendSystemPrompt`, `the prompts directory ${dir} cannot be created (${cause instanceof Error && "code" in cause ? String(cause.code) : String(cause)})`);
 	}
 }
 
@@ -270,7 +270,7 @@ function parseTimeout(raw: string, tool: string): number {
 /** The three topologies, named like every other refused value. */
 function parseTopology(value: string, tool: string): Topology {
 	const t = value.trim();
-	if (!isTopology(t)) throw HerdrToolsError.validation(`${tool} topology "${t}"`, `debe ser uno de ${TOPOLOGIES.join("|")}`);
+	if (!isTopology(t)) throw HerdrToolsError.validation(`${tool} topology "${t}"`, `must be one of ${TOPOLOGIES.join("|")}`);
 	return t as Topology;
 }
 
@@ -284,7 +284,7 @@ const PI_FLAG_KEYS = ["skills", "extensions", "contextFiles", "appendSystemPromp
 
 function parseKind(value: unknown, what: string): string {
 	if (value === undefined || value === "") return DEFAULT_KIND;
-	if (typeof value !== "string") throw HerdrToolsError.validation(`${what} kind`, `debe ser un nombre de agente (recibido ${JSON.stringify(value)})`);
+	if (typeof value !== "string") throw HerdrToolsError.validation(`${what} kind`, `must be an agent name (received ${JSON.stringify(value)})`);
 	return value.trim() || DEFAULT_KIND;
 }
 
@@ -294,7 +294,7 @@ function assertNoPiFlags(args: Partial<Record<(typeof PI_FLAG_KEYS)[number], unk
 	if (kind !== DEFAULT_KIND) {
 		throw HerdrToolsError.validation(
 			`${what} ${present.join("/")}`,
-			`solo aplican a kind "pi" (pedido: "${kind}"): son flags de la CLI de pi. Quita esos params o usa kind pi`,
+			`only apply to kind "pi" (asked: "${kind}"): they are flags of the pi CLI. Remove those params or use kind pi`,
 		);
 	}
 }
@@ -351,7 +351,7 @@ interface NameCommand {
 function resolveName({ plan, snapshot, env, tool }: NameCommand): string {
 	const taken = liveNames(snapshot.agents, env);
 	if (plan.name !== undefined) {
-		if (taken.has(plan.name)) throw HerdrToolsError.validation(`${tool} name "${plan.name}"`, `ya existe un agente vivo con ese nombre; prueba "${withSuffix(plan.name, "-2")}"`);
+		if (taken.has(plan.name)) throw HerdrToolsError.validation(`${tool} name "${plan.name}"`, `a live agent with that name already exists; try "${withSuffix(plan.name, "-2")}"`);
 		return plan.name;
 	}
 	const base = slugify(plan.task) || LAUNCH_DEFAULT_NAME;
@@ -372,15 +372,15 @@ async function resolveWorktreeName({ plan, snapshot, env, tool, wt }: WorktreeNa
 	const free = async (candidate: string): Promise<boolean> => !(await branchExists(env.git, wt.repo.root, candidate)) && !worktreeDirExists(conventionWorktreePathFor(wt.repo.name, candidate));
 	if (plan.name !== undefined) {
 		const what = `${tool} name "${plan.name}"`;
-		if (taken.has(plan.name)) throw HerdrToolsError.validation(what, `ya existe un agente vivo con ese nombre; prueba "${withSuffix(plan.name, "-2")}"`);
-		if (!(await free(plan.name))) throw HerdrToolsError.validation(what, `ya existe una rama o un directorio de worktree con ese nombre; prueba "${withSuffix(plan.name, "-2")}"`);
+		if (taken.has(plan.name)) throw HerdrToolsError.validation(what, `a live agent with that name already exists; try "${withSuffix(plan.name, "-2")}"`);
+		if (!(await free(plan.name))) throw HerdrToolsError.validation(what, `a branch or a worktree directory with that name already exists; try "${withSuffix(plan.name, "-2")}"`);
 		return plan.name;
 	}
 	const base = slugify(plan.task) || LAUNCH_DEFAULT_NAME;
 	for (const candidate of [base, ...suffixCandidates(base)]) {
 		if (!taken.has(candidate) && (await free(candidate))) return candidate;
 	}
-	throw HerdrToolsError.validation(`${tool} name "${base}"`, "sin nombre libre tras 98 colisiones (agentes, ramas o directorios); pasa un `name` explícito");
+	throw HerdrToolsError.validation(`${tool} name "${base}"`, "no free name left after 98 collisions (agents, branches or directories); pass an explicit `name`");
 }
 
 /**
@@ -398,7 +398,7 @@ async function resolveWorktreeName({ plan, snapshot, env, tool, wt }: WorktreeNa
 async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): Promise<{ worktree?: WorktreePlan; shared?: SharedWorktree }> {
 	if (plan.worktree !== true) {
 		if (plan.setupCommand !== undefined) {
-			throw HerdrToolsError.validation(`${tool} setupCommand ${JSON.stringify(plan.setupCommand)}`, "solo aplica con un worktree (pasa worktree:true para lanzar en uno)");
+			throw HerdrToolsError.validation(`${tool} setupCommand ${JSON.stringify(plan.setupCommand)}`, "only applies with a worktree (pass worktree:true to launch in one)");
 		}
 		return {};
 	}
@@ -408,14 +408,14 @@ async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): 
 	if (byName !== undefined) return { shared: { cwd: byName.cwd, owner: byName, key } };
 	const repo = await findRepoRoot(env.git, plan.cwd);
 	if (repo === undefined) {
-		throw HerdrToolsError.validation(`${tool} worktree`, `${plan.cwd} no está en un repo git (worktree:true lo requiere); quita el flag para un lanzamiento normal`);
+		throw HerdrToolsError.validation(`${tool} worktree`, `${plan.cwd} is not inside a git repo (worktree:true requires one); remove the flag for a normal launch`);
 	}
 	// herdr refuses to nest a worktree inside a linked one (`linked_worktree_source`, #94): said here, before anything is created.
 	if (repo.mainCheckout !== undefined && repo.mainCheckout !== repo.root) {
 		// NUT-149: a worktree this session launched and still holds is joined, not recreated — herdr itself refuses a second checkout of the same branch (probe 1).
 		const owner = env.launches.live().find((r) => r.branch !== undefined && r.targetId !== "" && sameCheckout(r.cwd, repo.root));
 		if (owner !== undefined) return { shared: { cwd: repo.root, owner } };
-		throw HerdrToolsError.validation(`${tool} worktree`, `${plan.cwd} es un worktree enlazado (${repo.root}) y herdr no crea un worktree desde otro (linked_worktree_source); lanza desde el checkout principal (${repo.mainCheckout}) o pasa worktree:false`);
+		throw HerdrToolsError.validation(`${tool} worktree`, `${plan.cwd} is a linked worktree (${repo.root}) and herdr does not create a worktree from another (linked_worktree_source); launch from the main checkout (${repo.mainCheckout}) or pass worktree:false`);
 	}
 	const base = await defaultBranch(env.git, repo.root);
 	return { worktree: { repo, base, setup: launchSetup(plan.setupCommand, repo.root) } };
@@ -480,7 +480,7 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 	// NUT-187: a prompt text needs its dir — the extension's, derived once in index.ts (`<cacheRoot>/herdr-tools/prompts`); without a cache root there is none, and the launch says so.
 	// Created before anything else, so a cache that cannot hold it fails the launch with nothing to undo.
 	const promptsDir = plan.promptText === undefined ? undefined : env.promptsDir;
-	if (plan.promptText !== undefined && promptsDir === undefined) throw HerdrToolsError.validation(`${tool} appendSystemPrompt`, "sin cache root (XDG_CACHE_HOME, si no HOME/.cache) — no hay dónde escribir el fichero del prompt");
+	if (plan.promptText !== undefined && promptsDir === undefined) throw HerdrToolsError.validation(`${tool} appendSystemPrompt`, "no cache root (XDG_CACHE_HOME, else HOME/.cache) — nowhere to write the prompt file");
 	if (promptsDir !== undefined) ensurePromptsDir(promptsDir, tool);
 	// The repo is detected first (R-59b), when the worktree is asked: a `worktree:true` outside one never reaches herdr.
 	const place = await resolveWorktree(plan, env, tool);
@@ -570,8 +570,8 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 /** NUT-149: where a shared-worktree agent went, as its record and its result say it — and the name it got, when the join's key was a live agent's. */
 function sharedNote(shared: SharedWorktree, name: string): string {
 	const { owner } = shared;
-	const where = `en la workspace ${owner.workspaceId} de ${owner.name} (su worktree, rama ${owner.branch}): un tab de esa workspace, sin worktree ni setup propios`;
-	return shared.key !== undefined && name !== shared.key ? `${where}; nombre ${name}: "${shared.key}" ya es un agente vivo` : where;
+	const where = `in ${owner.name}'s workspace ${owner.workspaceId} (its worktree, branch ${owner.branch}): a tab of that workspace, without its own worktree or setup`;
+	return shared.key !== undefined && name !== shared.key ? `${where}; name ${name}: "${shared.key}" is already a live agent` : where;
 }
 
 /** The result of a launch that came up: the record plus what the model reads. */
@@ -583,9 +583,9 @@ function launchResult(name: string, ctx: { record: LaunchRecord; plan: LaunchPla
 	// With a worktree the launch lives in a workspace of its own, labelled with the agent's name (#59): a topology or a label asked here is said to be ignored, in one note.
 	const shared = record.sharedWith !== undefined;
 	const ignored = wt
-		? [plan.topologyGiven ? "topology se ignora: el worktree vive en una workspace de herdr propia" : undefined, plan.label !== undefined ? "label se ignora: en un worktree el label es el nombre del agente" : undefined].filter((n): n is string => n !== undefined)
+		? [plan.topologyGiven ? "topology is ignored: the worktree lives in a herdr workspace of its own" : undefined, plan.label !== undefined ? "label is ignored: in a worktree the label is the agent's name" : undefined].filter((n): n is string => n !== undefined)
 		: shared
-			? [plan.topologyGiven ? "topology se ignora: el agente vive en un tab de la workspace del worktree compartido" : undefined, plan.setupCommand !== undefined ? "setupCommand se ignora: el worktree compartido ya tiene su setup" : undefined].filter((n): n is string => n !== undefined)
+			? [plan.topologyGiven ? "topology is ignored: the agent lives in a tab of the shared worktree's workspace" : undefined, plan.setupCommand !== undefined ? "setupCommand is ignored: the shared worktree already has its setup" : undefined].filter((n): n is string => n !== undefined)
 			: [];
 	const note = ignored.length > 0 ? [record.note ?? "", ...ignored].filter((n) => n !== "").join("; ") : record.note;
 	const setup = wt ? ("command" in wt.setup ? wt.setup.command : "none") : undefined;
@@ -609,8 +609,8 @@ async function runSetup(client: HerdrClient, env: LaunchEnv, ctx: { record: Laun
 		{ env: env.env, cwd: record.cwd, owned: new OwnedRegistry(), ...env.setupClock },
 	);
 	const outcome = lastSetupOutcome(result.output);
-	const output = `salida del panel:\n${setupOutputTail(result.output.join("\n"))}`;
-	const why = result.timedOut || outcome === undefined ? `no terminó en ${formatDuration(timeoutMs)} (panel ${record.paneId})` : outcome === "FAIL" ? `falló (FAIL en el panel ${record.paneId})` : undefined;
+	const output = `pane output:\n${setupOutputTail(result.output.join("\n"))}`;
+	const why = result.timedOut || outcome === undefined ? `did not finish within ${formatDuration(timeoutMs)} (pane ${record.paneId})` : outcome === "FAIL" ? `failed (FAIL in pane ${record.paneId})` : undefined;
 	if (why !== undefined) throw HerdrToolsError.validation(`${tool} setup ${JSON.stringify(command)}`, `${why}; ${output}`);
 }
 
@@ -642,7 +642,7 @@ interface RollbackCommand {
  * available locator when the answer carried it: the record takes it and the rollback closes by it like any
  * failed step. Without it nothing can be closed safely: the record stays live, without a location and with the
  * error in its note, so `herdr_close` resolves it by name. Either way the error names the step and what became of
- * the topology — the «TAMBIÉN falló al cerrar» wording when the close fails too.
+ * the topology — the «ALSO failed to close» wording when the close fails too.
  */
 async function undoMalformedCreate({ client, env, record, cause, repo, tool = "herdr_launch" }: { client: HerdrClient; env: LaunchEnv; record: LaunchRecord; cause: MalformedCreateError; repo?: { before: SessionSnapshot; exclude: string; repoName: string; root: string }; tool?: string }): Promise<never> {
 	const partial = (key: keyof CreatedTopology): string => cause.ids[key] ?? "";
@@ -660,8 +660,8 @@ async function undoMalformedCreate({ client, env, record, cause, repo, tool = "h
 	const why = withoutPrefix(cause);
 	env.launches.markUnlocated(record, why);
 	// m1: a workspace or tab carries the agent's name as its label (herdr_close resolves it; D24a: or the label asked); a split pane carries none — closed by hand, by its id.
-	const byHand = record.topology === "pane" ? "ciérralo a mano: herdr_status + herdr_close con force:true por su id" : "ciérralo con herdr_close";
-	throw HerdrToolsError.validation(`herdr_launch rollback (${where})`, `${why}; ${where} NO cerrado: la respuesta no trajo su id y puede seguir en herdr — sigue siendo de esta sesión; ${byHand}`);
+	const byHand = record.topology === "pane" ? "close it by hand: herdr_status + herdr_close with force:true by its id" : "close it with herdr_close";
+	throw HerdrToolsError.validation(`herdr_launch rollback (${where})`, `${why}; ${where} NOT closed: the answer carried no id and it may still be in herdr — it is still this session's; ${byHand}`);
 }
 
 /**
@@ -720,18 +720,18 @@ async function rollbackLaunch({ client, env, record, failure, tool = "herdr_laun
 				gone = record.workspaceId;
 			}
 			const branch = await deleteBranch(env.git, repoRoot ?? record.cwd, record.branch);
-			const branchNote = branch.deleted ? `rama ${record.branch} eliminada` : `rama ${record.branch} conservada: ${branch.reason}`;
+			const branchNote = branch.deleted ? `branch ${record.branch} deleted` : `branch ${record.branch} kept: ${branch.reason}`;
 			// D2 (NUT-151): the repo workspace, if herdr opened one — closed only while nothing lives in it (a note either way; never fails the undo).
 			const emptied = record.repoWorkspaceId !== undefined ? await closeEmptyWorkspace(client, record.repoWorkspaceId) : "";
-			undone = gone ? `workspace ${gone} ya no existía (el checkout puede seguir: git worktree remove --force ${record.cwd}); ${branchNote}${emptied}, ${where} cerrado` : `worktree ${record.name} eliminado (${branchNote})${emptied}, ${where} cerrado`;
+			undone = gone ? `workspace ${gone} no longer existed (the checkout may remain: git worktree remove --force ${record.cwd}); ${branchNote}${emptied}, ${where} closed` : `worktree ${record.name} removed (${branchNote})${emptied}, ${where} closed`;
 		} else {
 			await closeTopology(client, record);
-			undone = `${where} cerrado`;
+			undone = `${where} closed`;
 		}
 		env.launches.markClosed(record);
 	} catch (closeErr) {
-		const byHand = record.branch ? `a mano: herdr worktree remove --force --workspace ${record.workspaceId} (o git worktree remove --force ${record.cwd} si esa workspace ya no existe) y git branch -d ${record.branch}` : "ciérralo con herdr_close";
-		undone = `${where} TAMBIÉN falló al cerrar: ${withoutPrefix(closeErr)} — sigue siendo de esta sesión; ${byHand}`;
+		const byHand = record.branch ? `by hand: herdr worktree remove --force --workspace ${record.workspaceId} (or git worktree remove --force ${record.cwd} if that workspace no longer exists) and git branch -d ${record.branch}` : "close it with herdr_close";
+		undone = `${where} ALSO failed to close: ${withoutPrefix(closeErr)} — it is still this session's; ${byHand}`;
 	}
 	throw HerdrToolsError.validation(`${tool} rollback (${where})`, `${withoutPrefix(failure.cause)}; ${undone}`);
 }
@@ -744,32 +744,32 @@ function launchedText(
 	state: "none" | "prompted" | "blocked",
 ): string {
 	// NUT-178: beside another agent, the split names its tab and the agent (unnamed: its pane alone) — the record is a pane's, closed by its own id.
-	const beside = plan.beside ? `tab ${created.tabId} de la workspace ${created.workspaceId}, junto ${plan.beside.name ? `a ${plan.beside.name} (${plan.beside.paneId})` : `al agente de ${plan.beside.paneId}`}` : undefined;
+	const beside = plan.beside ? `tab ${created.tabId} of workspace ${created.workspaceId}, beside ${plan.beside.name ? `${plan.beside.name} (${plan.beside.paneId})` : `the agent of ${plan.beside.paneId}`}` : undefined;
 	// NUT-180: a full tab sends the launch to a new tab of the builder's workspace — the builder, and why.
 	let capped: string | undefined;
 	if (plan.capped) {
 		const { beside: builder, paneCount } = plan.capped;
-		capped = `tab nueva ${created.tabId} en la workspace ${created.workspaceId} ${builder.name ? `de ${builder.name} (${builder.paneId})` : `del agente de ${builder.paneId}`}: su tab ya tenía ${paneCount} paneles`;
+		capped = `new tab ${created.tabId} in workspace ${created.workspaceId} of ${builder.name ? `${builder.name} (${builder.paneId})` : `the agent of ${builder.paneId}`}: its tab already had ${paneCount} panes`;
 	}
-	const where = plan.topology === "workspace" ? `workspace ${created.workspaceId} "${name}" · tab ${created.tabId}` : capped ?? beside ?? (plan.topology === "tab" ? `tab ${created.tabId} en la workspace ${created.workspaceId}` : `panel ${created.paneId} junto al tuyo`);
+	const where = plan.topology === "workspace" ? `workspace ${created.workspaceId} "${name}" · tab ${created.tabId}` : capped ?? beside ?? (plan.topology === "tab" ? `tab ${created.tabId} in workspace ${created.workspaceId}` : `pane ${created.paneId} beside yours`);
 	const setup = setupText(plan.setup);
-	const head = `Lanzado ${name} en ${created.paneId} (${where} · cwd ${plan.cwd}).${setup ? ` ${setup}` : ""}${plan.note ? ` ${plan.note}.` : ""}`;
+	const head = `Launched ${name} in ${created.paneId} (${where} · cwd ${plan.cwd}).${setup ? ` ${setup}` : ""}${plan.note ? ` ${plan.note}.` : ""}`;
 	if (state === "blocked") {
-		return `${head} ATENCIÓN: el encargo NO se envió — herdr lo rechazó con agent_blocked: ${name} espera aprobación o input de un humano en ${created.paneId}. Decide ahí; cuando pase a idle, pásale el encargo con herdr_send.`;
+		return `${head} WARNING: the task was NOT sent — herdr refused it with agent_blocked: ${name} waits for a human's approval or input in ${created.paneId}. Decide there; once it is idle, pass it the task with herdr_send.`;
 	}
 	if (state === "none") {
 		// The clock and the close hang off the prompt: without one, neither can ever act.
-		const inert = plan.timeout !== undefined || plan.close ? " (timeout y close no hacen nada sin encargo: no hay reloj ni cierre)" : "";
-		return `${head} Sin encargo: queda idle, listo para que le escribas (herdr_send) o para un humano.${inert}`;
+		const inert = plan.timeout !== undefined || plan.close ? " (timeout and close do nothing without a task: no clock, no close)" : "";
+		return `${head} No task: it stays idle, ready for you to write to it (herdr_send) or for a human.${inert}`;
 	}
-	const timeout = plan.timeout === undefined ? "" : ` Timeout ${plan.timeout}: si no asienta antes, recibirás TIMEOUT y lo lanzado sigue en herdr.`;
-	const close = plan.close ? " close: al asentar (idle|done) se cierra solo lo lanzado (CLOSED); en BLOCKED, GONE o TIMEOUT nunca." : "";
-	return `${head} No espera nada aquí: el watcher te avisa en cuanto asiente (idle|done) — SETTLED <estado> ${name} ${created.paneId}, con sus últimas líneas — y también con BLOCKED, GONE o TIMEOUT.${timeout}${close} Mientras: herdr_status, herdr_read; ciérralo con herdr_close.`;
+	const timeout = plan.timeout === undefined ? "" : ` Timeout ${plan.timeout}: if it does not settle before, you get TIMEOUT and what was launched stays in herdr.`;
+	const close = plan.close ? " close: on a clean settle (idle|done) only what was launched is closed (CLOSED); never on BLOCKED, GONE or TIMEOUT." : "";
+	return `${head} Nothing waits here: the watcher tells you as soon as it settles (idle|done) — SETTLED <state> ${name} ${created.paneId}, with its last lines — and also with BLOCKED, GONE or TIMEOUT.${timeout}${close} Meanwhile: herdr_status, herdr_read; close it with herdr_close.`;
 }
 
 /** The setup's outcome in one sentence: ran OK, asked none, or nothing known to run (the union leaves no other case). */
 function setupText(setup: LaunchSetup | undefined): string {
 	if (setup === undefined) return "";
-	if ("command" in setup) return `Setup "${setup.command}" terminó OK antes de arrancar.`;
-	return setup.none === "none" ? 'Sin setup: "none" pedido.' : "Sin setup: sin lockfile conocido.";
+	if ("command" in setup) return `Setup "${setup.command}" finished OK before the start.`;
+	return setup.none === "none" ? 'No setup: "none" asked.' : "No setup: no known lockfile.";
 }

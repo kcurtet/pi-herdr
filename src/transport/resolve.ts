@@ -11,12 +11,12 @@ export function resolveSocketPath(env: Record<string, string | undefined>): stri
 
 /** Static reason why herdr cannot be used from this session, or undefined if the env looks right. */
 export function herdrUnavailableReason(env: Record<string, string | undefined>): string | undefined {
-	if (env.HERDR_ENV !== "1") return "HERDR_ENV ausente";
-	if (!env.HERDR_SOCKET_PATH) return "HERDR_SOCKET_PATH ausente";
+	if (env.HERDR_ENV !== "1") return "HERDR_ENV absent";
+	if (!env.HERDR_SOCKET_PATH) return "HERDR_SOCKET_PATH absent";
 	return undefined;
 }
 
-/** Throws `sin herdr (<reason>)` when the environment does not look like a herdr pane. */
+/** Throws `no herdr (<reason>)` when the environment does not look like a herdr pane. */
 export function assertHerdrEnv(env: Record<string, string | undefined>): void {
 	const reason = herdrUnavailableReason(env);
 	if (reason) throw new HerdrUnavailableError(reason);

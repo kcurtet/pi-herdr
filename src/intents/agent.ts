@@ -41,7 +41,7 @@ export type AgentLaunchArgs = LaunchArgs;
 
 export async function agent(client: HerdrClient, args: AgentArgs, env: AgentEnv): Promise<LaunchResult> {
 	const what = "herdr_agent preset";
-	if (typeof args.preset !== "string" || args.preset.trim() === "") throw HerdrToolsError.validation(what, `hace falta el nombre del preset (recibido ${peek(args.preset)})`);
+	if (typeof args.preset !== "string" || args.preset.trim() === "") throw HerdrToolsError.validation(what, `the preset name is required (received ${peek(args.preset)})`);
 	if (args.timeout !== undefined && parseDuration(args.timeout) === undefined) throw durationError("herdr_agent timeout", args.timeout);
 	const preset = resolvePreset(args.preset, loadPresets({ dir: env.presetsDir, userFile: userPresetsFile(env.agentDir) }), what);
 	return launch(client, launchArgs(preset, args, env.cwd), env, "herdr_agent");

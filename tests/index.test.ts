@@ -55,7 +55,7 @@ const tree = (dir: string): string[] => readdirSync(dir, { recursive: true }).ma
 /** The text of a tool's reply. */
 const text = (res: { content: { text: string }[] }): string => res.content[0]!.text;
 /** Every hint of «this session made it» that `herdr_status` can print. */
-const HINTS = /lanzado por esta sesión|abierto por esta sesión|run de esta sesión|vigilado/;
+const HINTS = /launched by this session|opened by this session|this session's run|watched/;
 
 /** A fresh pi agent dir with what v1 left behind: the config file at its old path, holding keys that would be warned about if anything read them (#65: nothing does). */
 function agentDirWithOldConfig(): string {
@@ -148,7 +148,7 @@ describe("the tool list (#65): stateless", () => {
 			expect(again.sent[0]?.options).toEqual({ triggerTurn: true });
 			// And the close is this session's: no force.
 			const closed = await again.tools.get("herdr_close")!.execute("c1", { targets: [name] });
-			expect(text(closed)).toBe(`${name} cerrado (workspace ${workspaceId})`);
+			expect(text(closed)).toBe(`${name} closed (workspace ${workspaceId})`);
 			expect(existsSync(launchFile(cacheRoot))).toBe(false);
 			expect(tree(agentDir)).toEqual(before);
 			await again.handlers.get("session_shutdown")!({ reason: "quit" }, undefined);
@@ -179,7 +179,7 @@ describe("the tool list (#65): stateless", () => {
 		expect(again.sendMessage).not.toHaveBeenCalled();
 		expect(fileRecord(cacheRoot, name)).toMatchObject({ name, status: "gone" });
 		const closed = await again.tools.get("herdr_close")!.execute("c1", { targets: [name] });
-		expect(text(closed)).toBe(`${name} cerrado (workspace ${workspaceId})`);
+		expect(text(closed)).toBe(`${name} closed (workspace ${workspaceId})`);
 		expect(fake.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: workspaceId }]);
 		expect(existsSync(launchFile(cacheRoot))).toBe(false);
 	});
@@ -207,7 +207,7 @@ describe("the tool list (#65): stateless", () => {
 			await until(() => fileRecord(cacheRoot, name)?.status === "gone");
 			expect([...again.handlers.keys()]).toEqual([]);
 			const closed = await again.tools.get("herdr_close")!.execute("c1", { targets: [name] });
-			expect(text(closed)).toMatch(new RegExp(`^worktree ${name} eliminado \\(rama ${name} [^)]*\\); ${name} cerrado \\(workspace ${workspaceId} · ${name}\\)$`));
+			expect(text(closed)).toMatch(new RegExp(`^worktree ${name} removed \\(branch ${name} [^)]*\\); ${name} closed \\(workspace ${workspaceId} · ${name}\\)$`));
 			expect(fake.requests.filter((q) => q.method === "worktree.remove").map((q) => q.params)).toEqual([{ workspace_id: workspaceId }]);
 			expect(existsSync(launchFile(cacheRoot))).toBe(false);
 		} finally {
@@ -273,7 +273,7 @@ describe("the tool list (#65): stateless", () => {
 		expect([...again.handlers.keys()]).toEqual([]);
 		// Nothing by id, everything by the label: the workspace carries the agent's name.
 		const closed = await again.tools.get("herdr_close")!.execute("c1", { targets: [name] });
-		expect(text(closed)).toBe(`${name} cerrado (workspace ${workspaceId})`);
+		expect(text(closed)).toBe(`${name} closed (workspace ${workspaceId})`);
 		expect(fake.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: workspaceId }]);
 		expect(existsSync(file)).toBe(false);
 	});
@@ -296,7 +296,7 @@ describe("extension glue: NUT-150, one pane of an opened workspace", () => {
 		const openings = (): { targetId: string; panes: { paneId: string; origin: string }[] }[] => JSON.parse(readFileSync(launchFile(cacheRoot), "utf8")).openings;
 		expect(openings()).toEqual([expect.objectContaining({ kind: "opening", targetId: "w3", panes: [{ paneId, origin: "open" }, { paneId: splitPane, origin: "split" }] })]);
 		// The pane alone, without force; the workspace stays with the other pane.
-		expect(text(await first.tools.get("herdr_close")!.execute("c1", { targets: [paneId] }))).toBe(`${paneId} cerrado (pane de workspace ${workspaceId})`);
+		expect(text(await first.tools.get("herdr_close")!.execute("c1", { targets: [paneId] }))).toBe(`${paneId} closed (pane of workspace ${workspaceId})`);
 		expect(fake!.snapshot().workspaces.map((w) => w.workspace_id)).toContain(workspaceId);
 		expect(openings()[0]?.panes).toEqual([{ paneId: splitPane, origin: "split" }]);
 		// The /reload: a new instance over the same file and the same herdr — the opening is re-adopted (the snapshot it asks is awaited on).
@@ -304,11 +304,11 @@ describe("extension glue: NUT-150, one pane of an opened workspace", () => {
 		extension(again.pi, { env, ...agent });
 		const before = fake!.requests.filter((r) => r.method === "session.snapshot").length;
 		await until(() => fake!.requests.filter((r) => r.method === "session.snapshot").length > before);
-		expect(text(await again.tools.get("herdr_close")!.execute("c2", { targets: [splitPane] }))).toBe(`${splitPane} cerrado (pane de workspace ${workspaceId}) · workspace ${workspaceId} cerrada (quedó vacía)`);
+		expect(text(await again.tools.get("herdr_close")!.execute("c2", { targets: [splitPane] }))).toBe(`${splitPane} closed (pane of workspace ${workspaceId}) · workspace ${workspaceId} closed (it was left empty)`);
 		expect(existsSync(launchFile(cacheRoot))).toBe(false);
 		expect(fake!.snapshot().workspaces.map((w) => w.workspace_id)).not.toContain(workspaceId);
 		// The rule is said once, where the model reads it.
-		expect(first.tools.get("herdr_close")!.description).toMatch(/se cierra solo por su pane_id, sin force/);
+		expect(first.tools.get("herdr_close")!.description).toMatch(/closes alone by its pane_id, without force/);
 	});
 
 	it("NUT-150: after a /reload an opened workspace is closable by its id without force, and a pane herdr no longer has is dropped at load", async () => {
@@ -329,7 +329,7 @@ describe("extension glue: NUT-150, one pane of an opened workspace", () => {
 		await until(() => fake!.requests.filter((r) => r.method === "session.snapshot").length > before);
 		const openings = JSON.parse(readFileSync(launchFile(cacheRoot), "utf8")).openings as { panes: { paneId: string }[] }[];
 		expect(openings[0]?.panes.map((p) => p.paneId)).toEqual(["w3:p2"]);
-		expect(text(await again.tools.get("herdr_close")!.execute("c2", { targets: [workspaceId] }))).toBe(`w3 cerrado (workspace ${workspaceId})`);
+		expect(text(await again.tools.get("herdr_close")!.execute("c2", { targets: [workspaceId] }))).toBe(`w3 closed (workspace ${workspaceId})`);
 		expect(existsSync(launchFile(cacheRoot))).toBe(false);
 	});
 });
@@ -353,20 +353,20 @@ describe("extension glue", () => {
 		const launch = f.tools.get("herdr_launch")!;
 		expect(launch.parameters.$id).toBe("HerdrLaunchParams");
 		expect(launch.parameters.required).toBeUndefined();
-		expect(launch.description).toMatch(/no persiste nada/);
+		expect(launch.description).toMatch(/persists nothing/);
 		const properties = launch.parameters.properties as Record<string, { description?: string; anyOf?: { const?: string; type?: string; items?: unknown; minItems?: number }[] }>;
 		expect(properties.tier?.anyOf?.map((v) => v.const)).toEqual(["frontier", "standard", "fast"]);
 		expect(properties.thinking?.anyOf?.map((v) => v.const)).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 		expect(properties.skills).toMatchObject({ anyOf: [{ type: "boolean" }, { type: "array" }] });
-		expect(properties.extensions?.description).toMatch(/integración de estado de herdr y esta misma extensión/);
+		expect(properties.extensions?.description).toMatch(/herdr's state integration and this very extension/);
 		// D1 (NUT-63): an explicit list owns the list — the consequence is said in the description, for the model that passes one.
-		expect(properties.extensions?.description).toMatch(/nada se inyecta detrás/);
-		expect(properties.extensions?.description).toMatch(/sin el trailer de buzones.*el watcher sigue avisando su asentamiento; ciérralo con herdr_close por su nombre/);
-		expect(properties.extensions?.description).not.toMatch(/force:true por su id|no reporta su estado/);
+		expect(properties.extensions?.description).toMatch(/nothing is injected behind/);
+		expect(properties.extensions?.description).toMatch(/without the mailbox trailer.*the watcher still reports its settling; close it with herdr_close by its name/);
+		expect(properties.extensions?.description).not.toMatch(/force:true by its id|does not report its state/);
 		// #65: no config file and no `/herdr` command left in the model-facing text.
 		expect(JSON.stringify(launch.parameters)).not.toMatch(/herdr-tools\.json|`\/herdr`/);
 		// NUT-183: the setup line refuses a background `&` — said by meaning (the `&`, a background command, no certification), never by wording. herdr_agent has no setupCommand parameter: its setup is the lockfile's.
-		expect(properties.setupCommand?.description).toMatch(/`&`[^.]*segundo plano[^.]*certifica/);
+		expect(properties.setupCommand?.description).toMatch(/`&`[^.]*background[^.]*certif/);
 		// herdr_agent (#93): the preset is the one required field; what it may pass on top is little.
 		const agentTool = f.tools.get("herdr_agent")!;
 		expect(agentTool.parameters.$id).toBe("HerdrAgentParams");
@@ -378,17 +378,17 @@ describe("extension glue", () => {
 		// It is herdr_launch's list arm exactly — the arm found by its shape, never by position, so its disappearance throws instead of comparing the wrong one.
 		const listArm = properties.skills?.anyOf?.find((arm) => arm.type === "array")!;
 		expect(agentProps.skills).toMatchObject({ type: "array", items: listArm.items, minItems: listArm.minItems });
-		expect(agentProps.skills?.description).toMatch(/se añaden a las skills del preset/i);
-		expect(agentProps.skills?.description).toMatch(/resuelven al lanzar/);
-		expect(agentTool.description).toMatch(/worktree, timeout\) gana; `skills` se añade a las del preset/);
+		expect(agentProps.skills?.description).toMatch(/added to the preset's skills/i);
+		expect(agentProps.skills?.description).toMatch(/resolved at launch/);
+		expect(agentTool.description).toMatch(/worktree, timeout\) wins; `skills` is added to the preset's/);
 		expect(agentTool.description).toMatch(/presets\.json/);
-		expect(agentTool.description).toMatch(/sin reload/);
+		expect(agentTool.description).toMatch(/no reload/);
 		expect(agentTool.description).toMatch(/idle/);
 		// NUT-148, NUT-179: the builder recipe is the rule, said once (BUILDER_RECIPE) wherever the model reads about the worktree — herdr_launch's parameter and description, herdr_agent's parameter and description. Its clauses are pinned here by meaning, never its wording copied.
 		const claims: [string, RegExp][] = [
-			["with the worker preset, from the main checkout", /preset `worker`[\s\S]*checkout principal/],
-			["its own worktree, nested workspace", /worktree propio[\s\S]*anidada/],
-			["never by hand", /nunca (\S+ )+worktrees a mano/],
+			["with the worker preset, from the main checkout", /`worker` preset[\s\S]*main checkout/],
+			["its own worktree, nested workspace", /own worktree[\s\S]*nested/],
+			["never by hand", /worktrees are never created by hand/],
 		];
 		for (const [claim, re] of claims) expect(BUILDER_RECIPE, claim).toMatch(re);
 		const said: [string, string | undefined][] = [
@@ -399,11 +399,11 @@ describe("extension glue", () => {
 		];
 		for (const [where, text] of said) expect(text, where).toContain(BUILDER_RECIPE);
 		// NUT-179: a raw launch creates no worktree unless asked — said where the model reads the flag, never as on by default.
-		expect(properties.worktree?.description).toMatch(/`false` por defecto — una tab de la workspace de esta sesión/);
-		expect(properties.worktree?.description).toMatch(/solo cuando la llamada dice `worktree: true`|`true` da al agente un worktree propio/);
-		expect(launch.description).toMatch(/la excepción, para un rol sin preset/);
-		expect(launch.description).toMatch(/solo cuando la llamada dice `worktree: true`/);
-		for (const [where, text] of said.filter(([where]) => where.startsWith("herdr_launch"))) expect(text, where).not.toMatch(/worktree[^.]*\(por defecto|por defecto cuando cwd|por defecto si cwd/);
+		expect(properties.worktree?.description).toMatch(/`false` by default — a tab of this session's workspace/);
+		expect(properties.worktree?.description).toMatch(/only when the call says `worktree: true`|`true` gives the agent its own worktree/);
+		expect(launch.description).toMatch(/the exception, for a role without a preset/);
+		expect(launch.description).toMatch(/only when the call says `worktree: true`/);
+		for (const [where, text] of said.filter(([where]) => where.startsWith("herdr_launch"))) expect(text, where).not.toMatch(/worktree[^.]*\(by default|by default when cwd|by default if cwd/);
 		expect(JSON.stringify([...f.tools.values()].map((t) => t.description))).not.toMatch(/herdr-tools\.json|`\/herdr`|herdr_dispatch|herdr_unwatch/);
 		// No model-facing text cites a ticket: the numbers mean nothing to the model (descriptions and every parameter's).
 		const modelFacing = [...f.tools.values()].flatMap((t) => [t.description, ...Object.values((t.parameters.properties ?? {}) as Record<string, { description?: string }>).map((p) => p.description ?? "")]);
@@ -412,16 +412,16 @@ describe("extension glue", () => {
 		const close = f.tools.get("herdr_close")!;
 		expect(close.parameters.$id).toBe("HerdrCloseParams");
 		expect(close.parameters.required).toEqual(["targets"]);
-		expect(close.description).toMatch(/lanzados con herdr_agent o herdr_launch/);
+		expect(close.description).toMatch(/launched with herdr_agent or herdr_launch/);
 		// The D7 rule is told to the model where it reads it: a dirty or unmerged worktree stays open, the record stays live.
-		expect(close.description).toMatch(/worktree solo si el checkout está limpio y la rama está en su base; si no, queda abierto con el motivo y el registro sigue vivo/);
-		expect((close.parameters.properties!.targets as { description: string }).description).toMatch(/NO cerrado — worktree conservado/);
+		expect(close.description).toMatch(/worktree only if the checkout is clean and the branch is at its base; otherwise it stays open with the reason and the record stays live/);
+		expect((close.parameters.properties!.targets as { description: string }).description).toMatch(/NOT closed — worktree kept/);
 		expect(close.description).toMatch(/force:true/);
 		expect(Object.keys(close.parameters.properties).sort()).toEqual(["force", "targets"]);
 		const open = f.tools.get("herdr_open")!;
 		expect(open.parameters.$id).toBe("HerdrOpenParams");
 		expect(open.parameters.required).toBeUndefined();
-		expect(open.description).toMatch(/sin robar el foco/);
+		expect(open.description).toMatch(/without stealing the focus/);
 		const layout = f.tools.get("herdr_layout")!;
 		expect(layout.parameters.$id).toBe("HerdrLayoutParams");
 		expect(layout.parameters.required).toEqual(["action"]);
@@ -434,16 +434,16 @@ describe("extension glue", () => {
 			"rename",
 			"focus",
 		]);
-		expect(layout.description).toMatch(/tal como los imprime herdr_status/);
-		expect(layout.description).toMatch(/Nunca cierra, reinicia ni interrumpe nada/);
+		expect(layout.description).toMatch(/as herdr_status prints them/);
+		expect(layout.description).toMatch(/Never closes, restarts or interrupts anything/);
 		const run = f.tools.get("herdr_run")!;
 		expect(run.parameters.$id).toBe("HerdrRunParams");
 		expect(run.parameters.required).toEqual(["command"]);
 		expect(run.description).toMatch(/TIMEOUT/);
 		// NUT-57: the wait matches the clean lines (herdr_read's cleaning), ends at the agent's settle, and points a longer wait at `monitor`.
-		expect(run.description).toMatch(/misma limpieza que herdr_read/);
-		expect(run.description).toMatch(/tras trabajar desde el comando, queda idle\|done\|blocked sin coincidir nada, la espera acaba ahí \(no coincidió; el agente quedó <estado>\)/);
-		expect(run.description).toMatch(/`monitor` sobre un agente lanzado/);
+		expect(run.description).toMatch(/the same cleaning as herdr_read/);
+		expect(run.description).toMatch(/after working since the command, it is idle\|done\|blocked with nothing matched, the wait ends there \(no match; the agent ended up <state>\)/);
+		expect(run.description).toMatch(/`monitor` over a launched agent/);
 		const keys = f.tools.get("herdr_keys")!;
 		expect(keys.parameters.$id).toBe("HerdrKeysParams");
 		expect(keys.parameters.required).toEqual(["target", "keys"]);
@@ -453,19 +453,19 @@ describe("extension glue", () => {
 		expect(send.parameters.required).toEqual(["to", "text"]);
 		expect(Object.keys(send.parameters.properties).sort()).toEqual(["text", "to"]);
 		// The honest contract, in the description: not RPC, what a working receiver does, what a blocked one gets (D27: an error, no queue).
-		expect(send.description).toMatch(/SIN esperar respuesta/);
-		expect(send.description).toMatch(/\[Mensaje de /);
-		expect(send.description).toMatch(/sustituye la consigna/);
-		expect(send.description).toMatch(/blocked o arrancando → error \(D27: no hay cola/);
-		expect(send.description).not.toMatch(/cola \(taskId|en cola|interrupt|pi-monitor/);
+		expect(send.description).toMatch(/WITHOUT waiting for an answer/);
+		expect(send.description).toMatch(/\[Message from /);
+		expect(send.description).toMatch(/replaces the instruction/);
+		expect(send.description).toMatch(/blocked or starting → error \(D27: no queue/);
+		expect(send.description).not.toMatch(/queue \(taskId|queued|interrupt|pi-monitor/);
 		const ask = f.tools.get("herdr_ask")!;
 		expect(ask.parameters.$id).toBe("HerdrAskParams");
 		expect(ask.parameters.required).toEqual(["to", "text"]);
 		expect(ask.parameters.properties.timeoutMs).toMatchObject({ minimum: 1, maximum: 300_000 });
-		expect(ask.description).toMatch(/NO es RPC/);
-		expect(ask.description).toMatch(/último turno/);
-		expect(ask.description).toMatch(/se aceptan ambas/);
-		expect(ask.description).toMatch(/corta cualquier interbloqueo/);
+		expect(ask.description).toMatch(/NOT RPC/);
+		expect(ask.description).toMatch(/last turn/);
+		expect(ask.description).toMatch(/both accepted/);
+		expect(ask.description).toMatch(/cuts any deadlock/);
 	});
 
 	it("herdr_run's details carry the settle (NUT-57): `settled` names the state the pane's agent ended in; `null` when a line matched", async () => {
@@ -503,12 +503,12 @@ describe("extension glue", () => {
 		expect([...f.handlers.keys()]).toEqual([]);
 		expect(f.sendMessage).not.toHaveBeenCalled();
 		expect(f.tools.size).toBe(TOOL_NAMES.length);
-		await expect(f.tools.get("herdr_status")!.execute("c1", {})).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
-		await expect(f.tools.get("herdr_read")!.execute("c2", { target: "alpha" })).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
-		await expect(f.tools.get("herdr_close")!.execute("c4", { targets: ["x"] })).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
-		await expect(f.tools.get("herdr_send")!.execute("c5", { to: "beta", text: "hola" })).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
-		await expect(f.tools.get("herdr_ask")!.execute("c6", { to: "beta", text: "¿?" })).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
-		await expect(f.tools.get("herdr_launch")!.execute("c7", { cwd: "/tmp" })).rejects.toThrow("herdr-tools: sin herdr (HERDR_ENV ausente)");
+		await expect(f.tools.get("herdr_status")!.execute("c1", {})).rejects.toThrow("herdr-tools: no herdr (HERDR_ENV absent)");
+		await expect(f.tools.get("herdr_read")!.execute("c2", { target: "alpha" })).rejects.toThrow("herdr-tools: no herdr (HERDR_ENV absent)");
+		await expect(f.tools.get("herdr_close")!.execute("c4", { targets: ["x"] })).rejects.toThrow("herdr-tools: no herdr (HERDR_ENV absent)");
+		await expect(f.tools.get("herdr_send")!.execute("c5", { to: "beta", text: "hola" })).rejects.toThrow("herdr-tools: no herdr (HERDR_ENV absent)");
+		await expect(f.tools.get("herdr_ask")!.execute("c6", { to: "beta", text: "¿?" })).rejects.toThrow("herdr-tools: no herdr (HERDR_ENV absent)");
+		await expect(f.tools.get("herdr_launch")!.execute("c7", { cwd: "/tmp" })).rejects.toThrow("herdr-tools: no herdr (HERDR_ENV absent)");
 		expect(f.sendMessage).not.toHaveBeenCalled();
 	});
 
@@ -517,23 +517,23 @@ describe("extension glue", () => {
 		const f = fakePi();
 		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, ...AGENT });
 		const sent = await f.tools.get("herdr_send")!.execute("s1", { to: "beta", text: "para cuando" });
-		expect(sent.content).toEqual([{ type: "text", text: "Enviado a beta (w2:p1, idle): entregado — lo procesa como turno nuevo." }]);
-		expect(sent.details).toMatchObject({ to: "beta", target: "beta", paneId: "w2:p1", sent: "[Mensaje de alpha w1:p1] para cuando" });
+		expect(sent.content).toEqual([{ type: "text", text: "Sent to beta (w2:p1, idle): delivered — it processes it as a new turn." }]);
+		expect(sent.details).toMatchObject({ to: "beta", target: "beta", paneId: "w2:p1", sent: "[Message from alpha w1:p1] para cuando" });
 		fake.setReads({
 			...fake.reads(),
-			"w2:p1": " [Pregunta de alpha w1:p1 — responde brevemente ahora; tu respuesta se entrega a alpha] ¿2+2?\n 4\n ~/dev/nyx (main)\n ↑44k ↓19k R655k CH98.3% $0.318 4.8%/1.0M (auto)   (zai) glm-5.4 •",
+			"w2:p1": " [Question from alpha w1:p1 — answer briefly now; your answer is delivered to alpha] ¿2+2?\n 4\n ~/dev/nyx (main)\n ↑44k ↓19k R655k CH98.3% $0.318 4.8%/1.0M (auto)   (zai) glm-5.4 •",
 		});
 		const asking = f.tools.get("herdr_ask")!.execute("a1", { to: "beta", text: "¿2+2?" });
 		await until(() => fake!.requests.some((r) => r.method === "agent.prompt" && r.params.wait !== undefined));
 		fake.setStatus("w2:p1", "working");
 		fake.setStatus("w2:p1", "done");
 		const answered = await asking;
-		expect(answered.content).toEqual([{ type: "text", text: "Respuesta de beta (w2:p1, done):\n\n4" }]);
+		expect(answered.content).toEqual([{ type: "text", text: "Answer from beta (w2:p1, done):\n\n4" }]);
 		expect(answered.details).toMatchObject({ to: "beta", outcome: "answered", state: "done", answer: "4" });
 		// D27: a blocked receiver is an error of the call — nothing typed, no job, no recipe.
 		fake.setStatus("w2:p1", "blocked");
 		const promptsBefore = fake.requests.filter((r) => r.method === "agent.prompt").length;
-		await expect(f.tools.get("herdr_send")!.execute("s2", { to: "beta", text: "cuando puedas" })).rejects.toThrow(/^herdr-tools: herdr_send to "beta" — beta \(w2:p1, blocked\) — está blocked .*nada tecleado \(D27/);
+		await expect(f.tools.get("herdr_send")!.execute("s2", { to: "beta", text: "cuando puedas" })).rejects.toThrow(/^herdr-tools: herdr_send to "beta" — beta \(w2:p1, blocked\) — is blocked .*nothing typed \(D27/);
 		expect(fake.requests.filter((r) => r.method === "agent.prompt").length).toBe(promptsBefore);
 	});
 
@@ -558,10 +558,10 @@ describe("extension glue", () => {
 		fake = await startFakeHerdr();
 		let down = true;
 		const real = socketTransport({ socketPath: fake.socketPath });
-		const transport: Transport = { request: (method, params) => (down ? Promise.reject(new HerdrUnavailableError("socket inaccesible — ENOENT")) : real.request(method, params)) };
+		const transport: Transport = { request: (method, params) => (down ? Promise.reject(new HerdrUnavailableError("socket unreachable — ENOENT")) : real.request(method, params)) };
 		const f = fakePi();
 		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/tmp", transport, ...AGENT });
-		await expect(f.tools.get("herdr_status")!.execute("c1", { lines: 0 })).rejects.toThrow(/^herdr-tools: sin herdr \(socket inaccesible — ENOENT\)/);
+		await expect(f.tools.get("herdr_status")!.execute("c1", { lines: 0 })).rejects.toThrow(/^herdr-tools: no herdr \(socket unreachable — ENOENT\)/);
 		down = false;
 		const st = await f.tools.get("herdr_status")!.execute("c2", { lines: 0 });
 		expect(st.content[0]?.text).toContain('workspace w1 "pi-herdr" (focused)');
@@ -577,7 +577,7 @@ describe("extension glue", () => {
 		fake = await startFakeHerdr();
 		const f = fakePi();
 		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, ...AGENT });
-		await expect(f.tools.get("herdr_read")!.execute("c1", { target: "ghost" })).rejects.toThrow(/^herdr-tools: herdr_read target "ghost" — no existe; agentes: alpha/);
+		await expect(f.tools.get("herdr_read")!.execute("c1", { target: "ghost" })).rejects.toThrow(/^herdr-tools: herdr_read target "ghost" — does not exist; agents: alpha/);
 	});
 });
 
@@ -589,10 +589,10 @@ describe("extension glue: herdr_launch through the tool", () => {
 		expect(tool.parameters.$id).toBe("HerdrLaunchParams");
 		expect(tool.parameters.required).toBeUndefined();
 		// The texts say the default: the description, and the schema's topology.
-		expect(tool.description).toMatch(/Default: tab nueva en la workspace de esta sesión/);
+		expect(tool.description).toMatch(/Default: a tab of this session's workspace — or beside another live agent that works in that cwd — with label = agent name/);
 		expect(JSON.stringify(tool.parameters.properties?.topology)).toMatch(/tab \(default/);
 		const result = await tool.execute("call-1", { task: "responde solo OK", cwd: "/tmp" });
-		expect(text(result)).toMatch(/^Lanzado responde-solo en w1:p\d+ \(tab w1:t\d+ en la workspace w1 · cwd \/tmp\)/);
+		expect(text(result)).toMatch(/^Launched responde-solo in w1:p\d+ \(tab w1:t\d+ in workspace w1 · cwd \/tmp\)/);
 		// #59 → NUT-179: /tmp is not a git repo, and without the key the real git runner is never asked: a plain launch, no note.
 		expect(result.details).toEqual({ name: "responde-solo", paneId: expect.stringMatching(/^w1:p\d+$/), tabId: expect.stringMatching(/^w1:t\d+$/), workspaceId: "w1", cwd: "/tmp", blocked: false });
 		expect(methods()).toContain("tab.create");
@@ -602,9 +602,9 @@ describe("extension glue: herdr_launch through the tool", () => {
 		expect(methods()).not.toContain("agent.wait");
 		expect(methods()).not.toContain("events.subscribe");
 		const status = await f.tools.get("herdr_status")!.execute("call-2", { scope: (result.details as { paneId: string }).paneId, lines: 0 });
-		expect(text(status)).toContain("(lanzado por esta sesión)");
+		expect(text(status)).toContain("(launched by this session)");
 		const closed = await f.tools.get("herdr_close")!.execute("call-3", { targets: [(result.details as { name: string }).name] });
-		expect(text(closed)).toBe(`responde-solo cerrado (tab ${(result.details as { tabId: string }).tabId})`);
+		expect(text(closed)).toBe(`responde-solo closed (tab ${(result.details as { tabId: string }).tabId})`);
 		expect(fake!.requests.filter((q) => q.method === "tab.close").map((q) => q.params)).toEqual([{ tab_id: (result.details as { tabId: string }).tabId }]);
 		expect(methods()).not.toContain("workspace.close");
 	});
@@ -614,14 +614,14 @@ describe("extension glue: herdr_launch through the tool", () => {
 		const f = inHerdr(fake);
 		const result = await f.tools.get("herdr_launch")!.execute("call-2", { task: "responde solo OK", cwd: "/tmp", topology: "workspace" });
 		const name = (result.details as { name: string }).name;
-		expect(text(result)).toMatch(/el watcher te avisa en cuanto asiente/);
+		expect(text(result)).toMatch(/the watcher tells you as soon as it settles/);
 		expect([...f.handlers.keys()]).toEqual(["session_shutdown"]);
 		expect(launchFileNames(cacheRootOf!)).toEqual([name]);
 		// pi has no unregister: the handler stays and its stop is idempotent (watcher.test.ts).
 		await f.handlers.get("session_shutdown")!({ reason: "quit" }, undefined);
 		// The dying instance's in-flight close: the topology closes, the record ends in memory — the file keeps what it had.
 		const closed = await f.tools.get("herdr_close")!.execute("c3", { targets: [name] });
-		expect(text(closed)).toMatch(/^\w[\w-]* cerrado \(workspace /);
+		expect(text(closed)).toMatch(/^\w[\w-]* closed \(workspace /);
 		expect(launchFileNames(cacheRootOf!)).toEqual([name]);
 	});
 
@@ -646,9 +646,9 @@ describe("extension glue: herdr_launch through the tool", () => {
 		await until(() => f.sent.length > 1);
 		expect(f.sent[1]).toMatchObject({ message: { customType: "herdr-tools", content: `MOVED ${name} ${paneId} ${movedTo}` }, options: { triggerTurn: true } });
 		expect(JSON.parse(readFileSync(launchFile(cacheRoot), "utf8")).records[0]).toMatchObject({ name, paneId: movedTo, tabId: expect.stringMatching(/^w2:t\d+$/), workspaceId: "w2", topology: "pane", targetId: movedTo, previousPaneId: paneId, status: "live" });
-		expect(text(await f.tools.get("herdr_status")!.execute("s1", { lines: 0 }))).toMatch(new RegExp(`^\\s*● ${name} pi ${movedTo} .*\\(lanzado por esta sesión\\)$`, "m"));
+		expect(text(await f.tools.get("herdr_status")!.execute("s1", { lines: 0 }))).toMatch(new RegExp(`^\\s*● ${name} pi ${movedTo} .*\\(launched by this session\\)$`, "m"));
 		const closed = await f.tools.get("herdr_close")!.execute("c1", { targets: [name] });
-		expect(text(closed)).toBe(`${name} cerrado (pane ${movedTo})`);
+		expect(text(closed)).toBe(`${name} closed (pane ${movedTo})`);
 		expect(fake.requests.filter((r) => r.method === "pane.close").map((r) => r.params)).toEqual([{ pane_id: movedTo }]);
 		expect(fake.snapshot().agents.some((a) => a.name === name)).toBe(false);
 		expect(existsSync(launchFile(cacheRoot))).toBe(false);

@@ -72,7 +72,7 @@ export async function createWorktree(transport: Transport, opts: CreateWorktreeO
 		...(opts.trustRepository ? { trust_repository: true } : {}),
 	});
 	if (!isRecord(result) || result.type !== "worktree_created" || !isRecord(result.workspace) || !isRecord(result.tab) || !isRecord(result.root_pane) || !isRecord(result.worktree)) {
-		throw malformed("worktree.create", `respuesta malformada (esperado worktree_created.workspace + tab + root_pane + worktree): ${peek(result)}`, result);
+		throw malformed("worktree.create", `malformed reply (expected worktree_created.workspace + tab + root_pane + worktree): ${peek(result)}`, result);
 	}
 	return {
 		paneId: createdId(result.root_pane, "pane_id", "worktree.create", result),
@@ -94,7 +94,7 @@ export interface RemoveWorktreeOptions {
 export async function removeWorktree(transport: Transport, workspaceId: string, opts: RemoveWorktreeOptions = {}): Promise<WorktreeRemoved> {
 	const result: unknown = await transport.request("worktree.remove", { workspace_id: workspaceId, ...(opts.force ? { force: true } : {}) });
 	if (!isRecord(result) || result.type !== "worktree_removed" || typeof result.workspace_id !== "string" || typeof result.path !== "string") {
-		throw HerdrToolsError.validation("herdr worktree.remove", `respuesta malformada (esperado worktree_removed): ${peek(result)}`);
+		throw HerdrToolsError.validation("herdr worktree.remove", `malformed reply (expected worktree_removed): ${peek(result)}`);
 	}
 	return { workspaceId: result.workspace_id, path: result.path, forced: result.forced === true };
 }
