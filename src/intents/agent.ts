@@ -4,6 +4,10 @@
  * The preset is the whole profile; the few fields the call passes explicitly (`worktree`, `timeout`) win.
  * `skills` is the exception (NUT-171): the call's list is ADDED to the preset's — the preset's first, then the call's,
  * a name already there not repeated; a preset that inherits (`true`) keeps inheriting.
+ * A role by name (NUT-199, NUT-196): with `profile` the preset keeps the launch shape — worktree, topology, label,
+ * timeout, contextFiles — and yields to the role's file what the role declares: skills, extensions, thinking, model
+ * and the prompt (the role's body is the prompt). The profile is then the base: the call's `skills` only narrows it,
+ * checked by the launch (`profiles.ts`).
  * Everything else — the task, `cwd`, `name`, the result, the rollback — is `herdr_launch`'s, untouched:
  * it is reached only through its argument object.
  */
@@ -27,8 +31,10 @@ export interface AgentArgs {
 	worktree?: boolean;
 	/** Wins over the preset's `timeout`: a duration string (#88). */
 	timeout?: string;
-	/** Added to the preset's `skills` (NUT-171): never a replacement. Resolved by the launch, as `herdr_launch`'s. */
+	/** Added to the preset's `skills` (NUT-171): never a replacement. With a `profile`, a narrowing of the role's (NUT-196). Resolved by the launch, as `herdr_launch`'s. */
 	skills?: string[];
+	/** NUT-199: a role by name — the preset keeps the launch shape and yields what the role declares to the role's file. */
+	profile?: string;
 }
 
 export interface AgentEnv extends LaunchEnv {
@@ -44,25 +50,35 @@ export async function agent(client: HerdrClient, args: AgentArgs, env: AgentEnv)
 	if (typeof args.preset !== "string" || args.preset.trim() === "") throw HerdrToolsError.validation(what, `the preset name is required (received ${peek(args.preset)})`);
 	if (args.timeout !== undefined && parseDuration(args.timeout) === undefined) throw durationError("herdr_agent timeout", args.timeout);
 	const preset = resolvePreset(args.preset, loadPresets({ dir: env.presetsDir, userFile: userPresetsFile(env.agentDir) }), what);
-	return launch(client, launchArgs(preset, args, env.cwd), env, "herdr_agent");
+	// A blank name is not "no profile": it travels trimmed and the launch refuses it, as herdr_launch does — never a silent launch without one.
+	const profile = args.profile === undefined ? undefined : args.profile.trim();
+	return launch(client, launchArgs(preset, args, env.cwd, profile), env, "herdr_agent");
 }
 
-/** The launch's argument object: the preset as defaults, the call's explicit fields on top — `skills` aside, which is added. `$project` resolves against the agent's cwd, as the launch takes it. */
-export function launchArgs(preset: Preset, args: AgentArgs, defaultCwd: string): AgentLaunchArgs {
+/**
+ * The launch's argument object: the preset as defaults, the call's explicit fields on top — `skills` aside, which is added.
+ * With a `profile` (NUT-196) the preset yields what the role declares — skills, extensions, thinking, model and
+ * prompt: the role's file is the base, read by the launch — and keeps the launch shape; the call's `skills` then
+ * travels as given, to narrow the role's. `$project` resolves against the agent's cwd, as the launch takes it.
+ */
+export function launchArgs(preset: Preset, args: AgentArgs, defaultCwd: string, profile?: string): AgentLaunchArgs {
 	const cwd = (args.cwd ?? "").trim() || defaultCwd;
 	const timeout = args.timeout ?? preset.timeout;
+	// What the role declares is the role file's: the preset's values do not reach the launch, so none wins over the profile.
+	const layer = profile === undefined ? preset : { ...preset, skills: [], extensions: undefined, model: undefined, thinking: undefined, appendSystemPrompt: undefined };
 	return {
 		task: args.task,
 		taskRef: args.taskRef,
 		cwd: args.cwd,
 		name: args.name,
+		...(profile !== undefined ? { profile } : {}),
 		// An omitted `extensions` is not a list: the launch's default (the injections, the trailer) applies.
-		...(preset.extensions === undefined ? {} : { extensions: preset.extensions }),
-		skills: unionSkills(preset.skills, args.skills),
+		...(layer.extensions === undefined ? {} : { extensions: layer.extensions }),
+		skills: profile === undefined ? unionSkills(preset.skills, args.skills) : args.skills,
 		contextFiles: preset.contextFiles,
-		...(preset.model !== undefined ? { model: preset.model } : {}),
-		...(preset.thinking !== undefined ? { thinking: preset.thinking } : {}),
-		...(preset.appendSystemPrompt !== undefined ? { appendSystemPrompt: preset.appendSystemPrompt } : {}),
+		...(layer.model !== undefined ? { model: layer.model } : {}),
+		...(layer.thinking !== undefined ? { thinking: layer.thinking } : {}),
+		...(layer.appendSystemPrompt !== undefined ? { appendSystemPrompt: layer.appendSystemPrompt } : {}),
 		topology: preset.topology,
 		worktree: args.worktree ?? preset.worktree,
 		...(preset.label === undefined ? {} : { label: resolveLabel(preset.label, resolve(cwd)) }),

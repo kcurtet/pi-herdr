@@ -4,6 +4,10 @@
  * and in its launch file since NUT-169, so it survives a `/reload` — so `herdr_close` can
  * close it by name without `force` and `herdr_status` can hint who launched it.
  *
+ * A role by name (NUT-199): `profile` reads the role's file under the agent directory on the call and makes it
+ * the base of the pi flags — thinking, tools, model, skills, extensions and the role's prompt — with the call's
+ * explicit lists only narrowing it (`src/profiles.ts`); the result says the profile was applied.
+ *
  * The steps are those of a launch, without a lifecycle (#65: the v1 dispatch is gone):
  * validate → detect the repo (R-59b, before anything is created; only when the worktree is asked — NUT-179) → snapshot → name →
  * create the worktree (when the call says `worktree: true`, or a preset carries it) or the topology → run the setup in
@@ -18,10 +22,11 @@ import { type CreatedTopology, MalformedCreateError, closeTopology, createTopolo
 import { hasWorktree } from "../client/worktree.ts";
 import { durationError, parseDuration } from "../duration.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
-import { isTopology, TOPOLOGIES, type AgentInfo, type SessionSnapshot, type Topology } from "../herdr-types.ts";
-import { mkdirSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { isTopology, peek, TOPOLOGIES, type AgentInfo, type SessionSnapshot, type Topology } from "../herdr-types.ts";
+import { mkdirSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { buildPiArgs, withPromptFile } from "../piargs.ts";
+import { buildPiArgs, type PiFlagsInput, withPromptFile } from "../piargs.ts";
+import { composeProfile, type ComposedProfile, INHERIT_ALL, profileSummary, readProfile } from "../profiles.ts";
 import { effectiveTiers } from "../tiers.ts";
 import { type LaunchRecord, LaunchRegistry, targetFor } from "../session/launches.ts";
 import { OwnedRegistry } from "../session/owned.ts";
@@ -80,6 +85,10 @@ export interface LaunchArgs {
 	tier?: string;
 	model?: string;
 	thinking?: string;
+	/** The tools allowlist for pi's `--tools`: names or patterns (`herdr_*`); absent = untouched. With a `profile`, it may only narrow the role's. */
+	tools?: string[];
+	/** NUT-199: a role by name — its file (`<agentDir>/profiles/<role>.md`) is read on the call and is the base of the pi flags; absent → the flags are the call's own. */
+	profile?: string;
 	/** #59: a worktree of the repo `cwd` is in — `true` only when the call says so (NUT-179: a preset may carry it); absent or `false` → a normal launch, git never asked. */
 	worktree?: boolean;
 	/** #59: the one line run in the worktree's pane before the agent starts; absent or `"auto"` → what the lockfile says; `"none"` → nothing. */
@@ -133,6 +142,8 @@ export interface LaunchResult {
 	branch?: string;
 	/** #59: the setup that ran before the agent, or "none" (asked, or no known lockfile). */
 	setup?: string;
+	/** NUT-199: the role applied at launch, when one was asked. */
+	profile?: string;
 	/** What was asked and did not apply: `topology` passed with a worktree, a `label` with one… */
 	note?: string;
 	text: string;
@@ -197,6 +208,8 @@ interface LaunchPlan {
 	setupCommand: string | undefined;
 	/** NUT-187: the appended system prompt as a text, to be written to a file the child reads; `undefined` without one, or when the user gave a path that exists (their own file, passed as it came). */
 	promptText: string | undefined;
+	/** NUT-199: the role applied — its name and the sentence the result says about it; `undefined` without one. */
+	profile: { name: string; summary: string } | undefined;
 }
 
 /**
@@ -224,17 +237,20 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan 
 	}
 	const cwd = (args.cwd ?? "").trim() || env.cwd;
 	assertDirectory(cwd, tool);
-	// The builtin defaults (#65: no config file) — `false` for the three switches.
+	// NUT-199: the role's file is read on this call — a blank name, a missing file or a malformed one is a refusal before anything else.
+	const profile = args.profile === undefined ? undefined : readProfile(parseProfileName(args.profile, tool), env.agentDir, tool);
+	// NUT-196: the profile is the base and the call's explicit fields sit on top — composed once, for the flags and for the result.
+	const composed = profile === undefined ? undefined : composeProfile(profile, profileCall(args, cwd), tool);
+	// The builtin defaults (#65: no config file) — `false` for the three switches; with a role, its profile is the base (profiles.ts).
+	const flags = piFlagsInput(args, composed);
 	const piFlags =
 		kind === DEFAULT_KIND
-			? buildPiArgs(
-					{ skills: args.skills ?? false, extensions: args.extensions ?? false, contextFiles: args.contextFiles ?? false, appendSystemPrompt: args.appendSystemPrompt, tier: args.tier, model: args.model, thinking: args.thinking, tiers: effectiveTiers() },
-					{ agentDir: env.agentDir, home: env.env.HOME, cwd: env.cwd, selfExtension: env.selfExtension, tool },
-				)
+			? buildPiArgs(flags, { agentDir: env.agentDir, home: env.env.HOME, cwd: env.cwd, selfExtension: env.selfExtension, tool })
 			: { args: [], carriesSelf: false };
 	const piArgs = piFlags.args;
 	// NUT-187: every prompt text goes through a file — herdr refuses a multi-line `--append-system-prompt` argument in a worktree pane ("cannot be encoded safely for the target shell"), and pi reads a path as the file's content. A path that exists is the user's own file: it travels as it came and is never touched.
-	const promptText = kind === DEFAULT_KIND && args.appendSystemPrompt !== undefined && !promptIsFile(args.appendSystemPrompt, cwd) ? args.appendSystemPrompt : undefined;
+	const appended = composed?.appendSystemPrompt ?? args.appendSystemPrompt;
+	const promptText = kind === DEFAULT_KIND && appended !== undefined && !promptIsFile(appended, cwd) ? appended : undefined;
 	// R1: with `extensions: true` nothing is injected, but the child inherits this package from the user's settings: it has the tools all the same.
 	// D1 (NUT-63): with an explicit list the list is the whole truth — nothing of ours is appended behind it; the child carries this extension
 	// only when the list names this very file, and only then does the task get the mailbox trailer (otherwise the child has no trailer to answer through).
@@ -243,7 +259,66 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan 
 	const name = args.name === undefined || args.name.trim() === "" ? undefined : assertValidName(args.name.trim(), `${tool} name "${args.name.trim()}"`);
 	const timeoutMs = args.timeout === undefined ? undefined : parseTimeout(args.timeout, tool);
 	const label = args.label === undefined || args.label.trim() === "" ? undefined : args.label.trim();
-	return { task, name, cwd, topology, topologyGiven, kind, piArgs, carriesSelf, worktree: args.worktree, setupCommand: args.setupCommand, timeoutMs, timeout: args.timeout, close: args.close === true, label, promptText };
+	return {
+		task,
+		name,
+		cwd,
+		topology,
+		topologyGiven,
+		kind,
+		piArgs,
+		carriesSelf,
+		worktree: args.worktree,
+		setupCommand: args.setupCommand,
+		timeoutMs,
+		timeout: args.timeout,
+		close: args.close === true,
+		label,
+		promptText,
+		profile: profile !== undefined && composed !== undefined ? { name: profile.name, summary: profileSummary(profile, composed) } : undefined,
+	};
+}
+
+/** `profile` as the tool receives it: a role name; blank or not a string is refused. */
+function parseProfileName(value: unknown, tool: string): string {
+	if (typeof value === "string" && value.trim() !== "") return value.trim();
+	throw HerdrToolsError.validation(`${tool} profile`, `a role name is expected (received ${peek(value)})`);
+}
+
+/**
+ * What a call passes on top of a role: the pi-flag fields `composeProfile` checks against the profile. An explicit
+ * `appendSystemPrompt` that is an existing file (pi's own rule for the flag, NUT-187) is read here: with a role the call's
+ * prompt goes AFTER the body and the flag travels once, so it is the file's text that goes there — not its path.
+ */
+function profileCall(args: LaunchArgs, cwd: string): Parameters<typeof composeProfile>[1] {
+	const explicit = args.appendSystemPrompt;
+	const fileText = explicit === undefined ? undefined : promptFileText(explicit, cwd);
+	return { skills: args.skills, extensions: args.extensions, tools: args.tools, tier: args.tier, thinking: args.thinking, model: args.model, appendSystemPrompt: fileText ?? explicit };
+}
+
+/** The text of an `appendSystemPrompt` that names an existing regular file (absolute, or from the child's cwd); undefined when it is text. */
+function promptFileText(value: string, cwd: string): string | undefined {
+	const path = isAbsolute(value) ? value : resolve(cwd, value);
+	try {
+		return statSync(path).isFile() ? readFileSync(path, "utf8") : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * The pi flags of the launch: the call's own (the builtin defaults for the three switches), or — with a role —
+ * the composed profile (NUT-196: the lists only narrow, the level is the profile's, the model overrides, the
+ * explicit prompt goes after the body). `contextFiles` is never the profile's: the call's, default false.
+ */
+function piFlagsInput(args: LaunchArgs, composed: ComposedProfile | undefined): PiFlagsInput {
+	const tiers = effectiveTiers();
+	if (composed === undefined) {
+		return { skills: args.skills ?? false, extensions: args.extensions ?? false, contextFiles: args.contextFiles ?? false, appendSystemPrompt: args.appendSystemPrompt, tier: args.tier, model: args.model, thinking: args.thinking, tools: args.tools, tiers };
+	}
+	// `all` is the inherit marker of a role file; the flag builder's is `true`.
+	const inherit = (v: typeof INHERIT_ALL | string[]): true | string[] => (v === INHERIT_ALL ? true : v);
+	return { ...composed, skills: inherit(composed.skills), extensions: inherit(composed.extensions), contextFiles: args.contextFiles ?? false, tiers };
 }
 
 /** NUT-187: pi's own rule for `--append-system-prompt` (its resource loader) — a path that exists is read as a file, judged from the CHILD's cwd: absolute, or relative to it. Anything else is text. */
@@ -280,7 +355,7 @@ function parseTopology(value: string, tool: string): Topology {
 const DEFAULT_KIND = "pi";
 
 /** Params that become flags of the pi CLI (spec §4.2, built in #39): refused with kind ≠ pi. */
-const PI_FLAG_KEYS = ["skills", "extensions", "contextFiles", "appendSystemPrompt", "tier", "model", "thinking"] as const;
+const PI_FLAG_KEYS = ["skills", "extensions", "contextFiles", "appendSystemPrompt", "tier", "model", "thinking", "tools", "profile"] as const;
 
 function parseKind(value: unknown, what: string): string {
 	if (value === undefined || value === "") return DEFAULT_KIND;
@@ -590,7 +665,8 @@ function launchResult(name: string, ctx: { record: LaunchRecord; plan: LaunchPla
 	const note = ignored.length > 0 ? [record.note ?? "", ...ignored].filter((n) => n !== "").join("; ") : record.note;
 	const setup = wt ? ("command" in wt.setup ? wt.setup.command : "none") : undefined;
 	const state = blocked ? "blocked" : plan.task ? "prompted" : "none";
-	return { name, ...created, cwd, blocked, ...(record.branch ? { branch: record.branch } : {}), ...(setup ? { setup } : {}), ...(note ? { note } : {}), text: launchedText(name, { cwd, topology: record.topology, setup: wt?.setup, note, timeout: plan.timeout, close: plan.close, beside: ctx.beside, capped: ctx.capped }, created, state) };
+	const { profile } = plan;
+	return { name, ...created, cwd, blocked, ...(record.branch ? { branch: record.branch } : {}), ...(setup ? { setup } : {}), ...(profile ? { profile: profile.name } : {}), ...(note ? { note } : {}), text: launchedText(name, { cwd, topology: record.topology, setup: wt?.setup, note, timeout: plan.timeout, close: plan.close, beside: ctx.beside, capped: ctx.capped, profile: profile?.summary }, created, state) };
 }
 
 /**
@@ -739,7 +815,7 @@ async function rollbackLaunch({ client, env, record, failure, tool = "herdr_laun
 /** What became of the launch: no task (idle), prompted (the watcher tells its settle, #92), or kept blocked (R2). */
 function launchedText(
 	name: string,
-	plan: { cwd: string; topology: Topology; setup: LaunchSetup | undefined; note: string | undefined; timeout: string | undefined; close: boolean; beside: Beside | undefined; capped: CappedTab | undefined },
+	plan: { cwd: string; topology: Topology; setup: LaunchSetup | undefined; note: string | undefined; timeout: string | undefined; close: boolean; beside: Beside | undefined; capped: CappedTab | undefined; profile: string | undefined },
 	created: CreatedTopology,
 	state: "none" | "prompted" | "blocked",
 ): string {
@@ -753,7 +829,8 @@ function launchedText(
 	}
 	const where = plan.topology === "workspace" ? `workspace ${created.workspaceId} "${name}" · tab ${created.tabId}` : capped ?? beside ?? (plan.topology === "tab" ? `tab ${created.tabId} in workspace ${created.workspaceId}` : `pane ${created.paneId} beside yours`);
 	const setup = setupText(plan.setup);
-	const head = `Launched ${name} in ${created.paneId} (${where} · cwd ${plan.cwd}).${setup ? ` ${setup}` : ""}${plan.note ? ` ${plan.note}.` : ""}`;
+	// NUT-199: a role applied at launch says so — what it fixed for the child.
+	const head = `Launched ${name} in ${created.paneId} (${where} · cwd ${plan.cwd}).${plan.profile ? ` ${plan.profile}` : ""}${setup ? ` ${setup}` : ""}${plan.note ? ` ${plan.note}.` : ""}`;
 	if (state === "blocked") {
 		return `${head} WARNING: the task was NOT sent — herdr refused it with agent_blocked: ${name} waits for a human's approval or input in ${created.paneId}. Decide there; once it is idle, pass it the task with herdr_send.`;
 	}
