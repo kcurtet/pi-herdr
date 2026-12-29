@@ -70,11 +70,11 @@ describe("parseRoleFile: keys, lists as sequences or comma strings, `all`, the b
 			model: "p/m",
 			body: BODY.trimEnd(),
 		});
-		expect(parseRoleFile("---\nname: a\ndescription: d\nthinking: high\nskills: []\nextensions: [\"q, r\", s]\n---\n", "/p/a.md")).toMatchObject({ skills: [], extensions: ["q, r", "s"], body: "" });
+		expect(parseRoleFile("---\nname: a\ndescription: d\nthinking: high\nskills: []\nextensions: [\"q, r\", s]\n---\nPrompt.\n", "/p/a.md")).toMatchObject({ skills: [], extensions: ["q, r", "s"], body: "Prompt." });
 	});
 
-	it("the minimal file: a thinking level and nothing else — no name, no description, no lists, no body", () => {
-		expect(parseRoleFile("---\nthinking: off\n---\n", "/p/min.md")).toEqual({ name: "min", description: "", thinking: "off", skills: [], extensions: [], body: "" });
+	it("the minimal file: a thinking level and a body — no name, no description, no lists", () => {
+		expect(parseRoleFile("---\nthinking: off\n---\nPrompt.\n", "/p/min.md")).toEqual({ name: "min", description: "", thinking: "off", skills: [], extensions: [], body: "Prompt." });
 	});
 
 	it("the body keeps its blank lines and its indentation; the blank lines around it go", () => {
@@ -83,6 +83,11 @@ describe("parseRoleFile: keys, lists as sequences or comma strings, `all`, the b
 });
 
 describe("parseRoleFile: refusals naming the file and the line", () => {
+	it("an empty body — the role's prompt is expected below the second ---", () => {
+		expect(error(() => parseRoleFile("---\nname: x\ndescription: d\nthinking: low\n---\n", "/p/x.md"))).toBe("/p/x.md:6 — the body is empty: the role's prompt is expected below the second ---");
+		expect(error(() => parseRoleFile("---\nname: x\ndescription: d\nthinking: low\n---\n\n  \n", "/p/x.md"))).toBe("/p/x.md:6 — the body is empty: the role's prompt is expected below the second ---");
+	});
+
 	it("no front matter", () => {
 		expect(error(() => parseRoleFile("thinking: high\n", "/p/x.md"))).toBe("/p/x.md:1 — no front matter: the file does not start with a `---` line");
 		expect(error(() => parseRoleFile("", "/p/x.md"))).toBe("/p/x.md:1 — no front matter: the file does not start with a `---` line");
@@ -111,11 +116,11 @@ describe("parseRoleFile: refusals naming the file and the line", () => {
 	});
 
 	it("a string key without a value, a list item outside a list, a line that is not a key, `all` for tools", () => {
-		expect(error(() => parseRoleFile("---\nname:\nthinking: low\n---\n", "/p/x.md"))).toBe("/p/x.md:2 — name: a value is expected");
-		expect(error(() => parseRoleFile("---\nthinking: low\n- a\n---\n", "/p/x.md"))).toBe("/p/x.md:3 — a list item outside a list");
-		expect(error(() => parseRoleFile("---\nthinking: low\nskills = [a]\n---\n", "/p/x.md"))).toBe('/p/x.md:3 — not understood: "skills = [a]"');
-		expect(error(() => parseRoleFile("---\nthinking: low\ntools: all\n---\n", "/p/x.md"))).toBe('/p/x.md:3 — tools "all": omit the key for every tool');
-		expect(error(() => parseRoleFile("---\nthinking: low\nextensions: all, x\n---\n", "/p/x.md"))).toBe('/p/x.md:3 — extensions "all, x": `all` stands alone');
+		expect(error(() => parseRoleFile("---\nname:\nthinking: low\n---\nPrompt.\n", "/p/x.md"))).toBe("/p/x.md:2 — name: a value is expected");
+		expect(error(() => parseRoleFile("---\nthinking: low\n- a\n---\nPrompt.\n", "/p/x.md"))).toBe("/p/x.md:3 — a list item outside a list");
+		expect(error(() => parseRoleFile("---\nthinking: low\nskills = [a]\n---\nPrompt.\n", "/p/x.md"))).toBe('/p/x.md:3 — not understood: "skills = [a]"');
+		expect(error(() => parseRoleFile("---\nthinking: low\ntools: all\n---\nPrompt.\n", "/p/x.md"))).toBe('/p/x.md:3 — tools "all": omit the key for every tool');
+		expect(error(() => parseRoleFile("---\nthinking: low\nextensions: all, x\n---\nPrompt.\n", "/p/x.md"))).toBe('/p/x.md:3 — extensions "all, x": `all` stands alone');
 	});
 });
 
@@ -123,8 +128,8 @@ describe("loadProfiles / resolveProfile / readProfile", () => {
 	it("every `*.md` of the directory, by file name; other files are not roles", () => {
 		const dir = mkdtempSync(join(tmpdir(), "herdr-profiles-"));
 		try {
-			writeFileSync(join(dir, "b.md"), "---\nname: b\ndescription: second\nthinking: high\n---\n");
-			writeFileSync(join(dir, "a.md"), "---\nname: a\ndescription: first\nthinking: low\n---\n");
+			writeFileSync(join(dir, "b.md"), "---\nname: b\ndescription: second\nthinking: high\n---\nB.\n");
+			writeFileSync(join(dir, "a.md"), "---\nname: a\ndescription: first\nthinking: low\n---\nA.\n");
 			writeFileSync(join(dir, "notes.txt"), "not a role");
 			mkdirSync(join(dir, "sub"));
 			expect([...loadProfiles(dir).keys()]).toEqual(["a", "b"]);
@@ -154,11 +159,11 @@ describe("loadProfiles / resolveProfile / readProfile", () => {
 		const agentDir = join(base, "agent");
 		try {
 			mkdirSync(join(agentDir, "profiles"), { recursive: true });
-			writeFileSync(join(agentDir, "profiles", "builder.md"), "---\nname: builder\ndescription: builds\nthinking: low\n---\n");
+			writeFileSync(join(agentDir, "profiles", "builder.md"), "---\nname: builder\ndescription: builds\nthinking: low\n---\nBuilds.\n");
 			expect(error(() => readProfile("worker", agentDir, "herdr_agent"))).toBe('herdr_agent profile "worker" — unknown; available:\n  builder — builds');
 			expect(readProfile("builder", agentDir, "herdr_agent")?.thinking).toBe("low");
 			// An edit between two calls is seen by the second.
-			writeFileSync(join(agentDir, "profiles", "builder.md"), "---\nname: builder\ndescription: builds fast\nthinking: high\n---\n");
+			writeFileSync(join(agentDir, "profiles", "builder.md"), "---\nname: builder\ndescription: builds fast\nthinking: high\n---\nBuilds fast.\n");
 			expect(readProfile("builder", agentDir, "herdr_agent")?.thinking).toBe("high");
 		} finally {
 			rmSync(base, { recursive: true, force: true });
@@ -218,6 +223,8 @@ describe("composeProfile: the profile is the base; explicit lists only narrow it
 		expect(composeProfile(builder, { model: "q/n" }, "herdr_launch").model).toBe("q/n");
 		expect(composeProfile({ ...builder, model: "p/m" }, { model: "q/n" }, "herdr_launch").model).toBe("q/n");
 		expect(composeProfile(builder, { appendSystemPrompt: "More rules." }, "herdr_launch").appendSystemPrompt).toBe(`${builder.body}\n\nMore rules.`);
-		expect(composeProfile({ ...builder, body: "" }, { appendSystemPrompt: "More rules." }, "herdr_launch").appendSystemPrompt).toBe("More rules.");
+		// A profile without a prompt is not a profile (the parse refuses an empty body; the composer does not let one through either).
+		expect(error(() => composeProfile({ ...builder, body: "" }, { appendSystemPrompt: "More rules." }, "herdr_launch"))).toBe("herdr_launch profile — builder: the role's prompt is empty — the body of its file");
+		expect(composeProfile(builder, {}, "herdr_launch").appendSystemPrompt).toBe(builder.body);
 	});
 });

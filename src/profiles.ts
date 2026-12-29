@@ -141,6 +141,9 @@ export function parseRoleFile(text: string, file: string): RoleProfile {
 	const declared = scalar("name");
 	if (declared !== undefined && declared !== name) throw errorAt("name", `name "${declared}": a role is named by its file, here "${name}"`);
 	const model = scalar("model");
+	// The body is the role's prompt: a role without one is not a role — refused like a missing key, where it was expected.
+	const body = lines.slice(end + 1).join("\n").trim();
+	if (body === "") throw error(end + 2, "the body is empty: the role's prompt is expected below the second ---");
 	return {
 		name,
 		description: scalar("description") ?? "",
@@ -149,7 +152,7 @@ export function parseRoleFile(text: string, file: string): RoleProfile {
 		extensions: inheritable("extensions"),
 		...(tools !== undefined ? { tools } : {}),
 		...(model !== undefined ? { model } : {}),
-		body: lines.slice(end + 1).join("\n").trim(),
+		body,
 	};
 }
 
@@ -220,7 +223,8 @@ export interface ComposedProfile {
 	tools?: string[];
 	thinking: ThinkingLevel;
 	model?: string;
-	appendSystemPrompt?: string;
+	/** Always there: the body, the call's explicit text after it. */
+	appendSystemPrompt: string;
 }
 
 const describe = (v: unknown): string => JSON.stringify(v) ?? String(v);
@@ -244,10 +248,10 @@ function narrow(key: (typeof LIST_KEYS)[number], base: typeof INHERIT_ALL | stri
 	return base.filter((name) => call.includes(name));
 }
 
-/** The role's prompt: the body, the call's explicit text after it (a blank line between); either may be absent. */
-function appended(body: string, call: unknown): string | undefined {
+/** The role's prompt: the body (never empty — the parse refuses that), the call's explicit text after it, a blank line between. */
+function appended(body: string, call: unknown): string {
 	const text = typeof call === "string" ? call.trim() : "";
-	return [body, text].filter((part) => part !== "").join("\n\n") || undefined;
+	return text === "" ? body : `${body}\n\n${text}`;
 }
 
 /**
@@ -257,6 +261,7 @@ function appended(body: string, call: unknown): string | undefined {
  * `appendSystemPrompt`: the call's goes after the body.
  */
 export function composeProfile(profile: RoleProfile, call: ProfileCall, what: string): ComposedProfile {
+	if (profile.body.trim() === "") throw HerdrToolsError.validation(`${what} profile`, `${profile.name}: the role's prompt is empty — the body of its file`);
 	if (call.tier !== undefined) throw HerdrToolsError.validation(`${what} tier`, `with a profile the level is the profile's (${profile.name}: ${profile.thinking}); drop the param`);
 	if (call.thinking !== undefined && call.thinking !== profile.thinking) {
 		throw HerdrToolsError.validation(`${what} thinking`, `"${String(call.thinking)}" is not the ${profile.name} profile's level (${profile.thinking}): the profile fixes it; drop the param or pass "${profile.thinking}"`);
@@ -265,14 +270,13 @@ export function composeProfile(profile: RoleProfile, call: ProfileCall, what: st
 	const extensions = narrow("extensions", profile.extensions, call.extensions, profile, what) as typeof INHERIT_ALL | string[];
 	const tools = narrow("tools", profile.tools, call.tools, profile, what) as string[] | undefined;
 	const model = typeof call.model === "string" && call.model.trim() !== "" ? call.model : profile.model;
-	const appendSystemPrompt = appended(profile.body, call.appendSystemPrompt);
 	return {
 		skills,
 		extensions,
 		...(tools !== undefined ? { tools } : {}),
 		thinking: profile.thinking,
 		...(model !== undefined ? { model } : {}),
-		...(appendSystemPrompt !== undefined ? { appendSystemPrompt } : {}),
+		appendSystemPrompt: appended(profile.body, call.appendSystemPrompt),
 	};
 }
 
