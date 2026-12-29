@@ -15,8 +15,6 @@ export interface Watched {
 	last: AgentStatus | undefined;
 	/** The timeout's deadline (ms since the epoch) while the agent works; `undefined` = no clock running. */
 	deadline: number | undefined;
-	/** herdr no longer knows the agent (GONE was delivered): never polled again. */
-	gone?: boolean;
 }
 
 export type Transition =

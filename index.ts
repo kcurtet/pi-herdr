@@ -9,15 +9,18 @@
  * Outside herdr the tools are registered all the same and fail with a clear
  * `sin herdr (…)` error.
  *
- * Stateless (#65): nothing is persisted, nothing is read from a config file and
- * nothing re-arms at `session_start`. The session keeps two in-memory registries
- * only — the panes without an agent that the model opened (#37: herdr_open,
- * herdr_run's own) and the agents it launched with herdr_launch (#56) — and both
- * are empty again on every start. The launches this session prompted are
- * followed by the extension's own watcher (#92: one timer over the live
- * records, started only while there is something to watch), whose notices
- * (SETTLED/BLOCKED/GONE/TIMEOUT) are messages that start this session's turn.
- * The extension starts no pi-monitor job (D28, #94): the mailbox is direct.
+ * Stateless (#65) as to config: nothing is read from a config file and no job
+ * re-arms at `session_start`. The session keeps two in-memory registries — the panes
+ * without an agent that the model opened (#37: herdr_open, herdr_run's own) and the
+ * agents it launched with herdr_launch (#56). The launches are the one thing that
+ * outlives the instance (NUT-169): their live records are written to the session's
+ * launch file (`~/.cache/herdr-tools/launches/<pane>.json`, launch-store.ts) and the
+ * instance that replaces this one after a `/reload` re-adopts all of them (readopt.ts):
+ * `herdr_close` still owns them, the agents still listed are watched again and the gone
+ * ones are kept `gone`; the watcher (#92: one timer over the live records, started only while
+ * there is something to watch) is re-armed on the remainder of their clocks. Its notices (SETTLED/BLOCKED/GONE/TIMEOUT) are messages that
+ * start this session's turn. The extension starts no pi-monitor job (D28, #94): the
+ * mailbox is direct.
  */
 import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -42,6 +45,8 @@ import { STATUS_DEFAULT_LINES, STATUS_MAX_AGENT_READS, status } from "./src/inte
 import { gitRunner } from "./src/git.ts";
 import { OwnedRegistry } from "./src/session/owned.ts";
 import { LaunchRegistry } from "./src/session/launches.ts";
+import { defaultCacheRoot, fileLaunchStore, launchFileFor } from "./src/session/launch-store.ts";
+import { readopt } from "./src/session/readopt.ts";
 import { createWatcher } from "./src/watcher/watcher.ts";
 
 const MACHINE_DESCRIPTION =
@@ -363,6 +368,10 @@ export interface HerdrToolsDeps {
 	selfExtension?: string;
 	/** The shipped presets (default: `presets/` next to this extension's entry file). */
 	presetsDir?: string;
+	/** NUT-169: the cache root the launch file lives under (default: `XDG_CACHE_HOME`, else `~/.cache`). Every test passes a temporary one: the real `~` is never read. */
+	cacheRoot?: string;
+	/** The watcher's poll period in ms (default: the watcher's 2 s); the tests' seam. */
+	watchPollMs?: number;
 	/** Wire seam (live demos, tests): default to the unix socket at `env.HERDR_SOCKET_PATH`. */
 	transport?: Transport;
 }
@@ -386,8 +395,9 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	const client: HerdrClient = createClient({ env, transport: inject.transport });
 	// Panes without an agent that this session opened (#37): herdr_open's and herdr_run's own. Memory only.
 	const owned = new OwnedRegistry();
-	// Agents this session launched with herdr_launch (#56): nothing waits for them, nothing is persisted. Memory only.
-	const launches = new LaunchRegistry();
+	// Agents this session launched with herdr_launch (#56). Memory, and — per pane, under the cache root (NUT-169) — the launch file: the records outlive the instance.
+	const launchFile = launchFileFor(inject.cacheRoot ?? defaultCacheRoot(env), env.HERDR_PANE_ID);
+	const launches = new LaunchRegistry(launchFile === undefined ? undefined : fileLaunchStore(launchFile));
 	// #92: the extension's own watcher — one timer over the live launches it prompted; a settle, a blocked, a gone or a timeout is a message that starts this session's turn.
 	const watcher = createWatcher({
 		client,
@@ -395,16 +405,26 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		deliver: (text) => void pi.sendMessage({ customType: "herdr-tools", content: text, display: true }, { triggerTurn: true }),
 		// Git from this process for the launch's worktree (#38, its rollback and the D7 rule).
 		git: { run: gitRunner },
+		...(inject.watchPollMs !== undefined ? { pollMs: inject.watchPollMs } : {}),
 	});
-	// #65 still holds at load: no handler, no timer. Both come with the first prompted launch, never before.
+	// #65 holds at load: no handler, no timer. Both come with the first prompted launch — or with what the previous instance left (NUT-169).
 	let armed = false;
-	/** Arms the watcher once anything this session prompted is live: the timer runs only while there is something to watch (started here, never at session_start). */
+	/** Arms the watcher once anything this session prompted is live and still being followed: the timer runs only while there is something to watch (started here, never at session_start). */
 	const armWatcher = () => {
-		if (armed || !launches.live().some((rec) => rec.prompted)) return;
+		if (armed || !launches.live().some((rec) => rec.prompted && rec.status === "live")) return;
 		armed = true;
-		pi.on("session_shutdown", () => watcher.stop());
+		// NUT-169: the store goes with the session first — a close the watcher still has in flight (close:true) must not rewrite the file after stop(); the next instance heals what that leaves through its own rules.
+		pi.on("session_shutdown", () => {
+			launches.detach();
+			watcher.stop();
+		});
 		watcher.start();
 	};
+	// NUT-169: what the previous instance of this pane launched is re-adopted at load, nothing dropped — the agents herdr still lists are watched again, on the remainder of their clock; the gone ones are kept gone for herdr_close. Without a file (no pane, nothing launched) nothing is asked (readopt.ts).
+	// A throw in there is swallowed, like a delivery that throws: at load nobody can be told, and an unhandled rejection would be worse than a session that simply did not re-adopt. There is nothing to log it to.
+	void readopt(launches, client)
+		.then(armWatcher)
+		.catch(() => {});
 
 	pi.registerTool({
 		name: "herdr_status",
@@ -505,13 +525,13 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		name: "herdr_launch",
 		label: "Herdr Launch",
 		description:
-			"Lanza un agente en herdr en UNA llamada y vuelve enseguida: no espera nada, no lo cierra luego (salvo `close: true`), no persiste nada. " +
+			"Lanza un agente en herdr en UNA llamada y vuelve enseguida: no espera nada, no lo cierra luego (salvo `close: true`), no persiste nada en la sesión. " +
 			"Sin encargo (ni task ni taskRef) el agente arranca idle. Default: tab nueva en la workspace de esta sesión (D28), con label = nombre del agente (slug de la task; sin task, pi); una workspace nueva solo si pides topology workspace; también pane (split a la derecha del tuyo). " +
 			"Devuelve sus ids (name, paneId, tabId, workspaceId, cwd) y `blocked`: true cuando herdr rechazó el encargo con agent_blocked — nada se envió y el agente se queda, esperando a un humano en su panel. Si un paso falla, se deshace lo creado y el error nombra el paso y el motivo de herdr. " +
 			"Cómo arranca el pi hijo se controla con skills, extensions, contextFiles, appendSystemPrompt y tier/model/thinking (con kind ≠ pi son error; tiers builtin solamente) y con worktree/setupCommand. " +
 			BUILDER_RECIPE + " — `worktree: false` es la excepción (un checkout existente que deba compartirse), no la regla. " +
 			"Con worktree (por defecto si cwd está en un repo git): worktree:true crea el worktree, corre el setup (setupCommand, lockfile o \"none\") ANTES de arrancar y su cwd es el worktree; la topology se ignora. " +
-			"Lo lanzado queda en memoria de esta sesión: herdr_close lo cierra por nombre sin force y herdr_status lo marca (lanzado por esta sesión). " +
+			"Lo lanzado queda registrado por esta sesión (en su memoria y en ~/.cache/herdr-tools/launches/<tu panel>.json: sobrevive un /reload): herdr_close lo cierra por nombre sin force y herdr_status lo marca (lanzado por esta sesión). " +
 			"Con encargo, el watcher de la extensión te avisa en cuanto asienta (SETTLED <estado> <nombre> <panel> + sus últimas líneas), y también con BLOCKED, GONE o TIMEOUT — no hace falta que esperes con un job; `timeout` pone reloj, `close` cierra al asentar limpio.",
 		promptSnippet: "lanzar un agente en herdr sin esperar (en un tab de esta workspace, sin encargo si quieres)",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
