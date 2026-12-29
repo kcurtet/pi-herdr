@@ -388,7 +388,8 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: { dep
 	const sharing = launches.sharingWith(rec);
 	if (sharing.length > 0) {
 		const names = sharing.map((r) => r.name).join(", ");
-		return `${rec.name} NOT closed — worktree shared with ${names} (living in its ${where}) and herdr would take them with the worktree; close them first (herdr_close ${names}); the worktree and its workspace stay there and are still this session's`;
+		const one = sharing.length === 1;
+		return `${rec.name} NOT closed — worktree shared with ${names} (living in its ${where}) and herdr would take ${one ? "it" : "them"} with the worktree; close ${one ? "it" : "them"} first (herdr_close ${names}); the worktree and its workspace stay there and are still this session's`;
 	}
 	try {
 		// The checkout can be gone already (closed by hand): nothing to judge then.

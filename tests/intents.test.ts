@@ -87,6 +87,26 @@ describe("herdr_status — sin scope: full tree", () => {
 		expect(out).toContain("● alpha pi w1:p1 working");
 	});
 
+	it("one workspace, one pane, one agent: every count is singular — the header (1 workspace · 1 pane · 1 agent), workspaceLine and tabLine (· 1 tab · 1 pane)", async () => {
+		fake = await startFakeHerdr();
+		const full = sampleSnapshot();
+		fake.setSnapshot({
+			...full,
+			workspaces: [{ ...full.workspaces[0]!, pane_count: 1 }],
+			tabs: [{ ...full.tabs[0]!, pane_count: 1 }],
+			panes: full.panes.filter((p) => p.pane_id === "w1:p1"),
+			agents: full.agents.filter((a) => a.pane_id === "w1:p1"),
+		});
+		const out = await st({ lines: 0 });
+		expect(out.split("\n")).toEqual([
+			"herdr 0.9.5 · 1 workspace · 1 pane · 1 agent · focus w1:p1",
+			"",
+			'workspace w1 "pi-herdr" (focused) · 1 tab · 1 pane · working',
+			'  tab w1:t1 "1" (focused) · 1 pane',
+			'    ● alpha pi w1:p1 working ~/dev/pi-herdr "ticket #33"',
+		]);
+	});
+
 	it("a working agent (agent.read → agent_not_idle) falls back to pane.read visible so its screen is still shown", async () => {
 		fake = await startFakeHerdr();
 		const notIdle = { error: { code: "agent_not_idle", message: "cannot read 65 lines while w1:p1 is working" } };
