@@ -1,4 +1,5 @@
 {
+	"profile": "general",
 	"description": "A bare pi with the user's whole profile (everything installed and their local extensions), no worktree and no task: «open a pi here to talk».",
 	"extensions": true,
 	"skills": true,

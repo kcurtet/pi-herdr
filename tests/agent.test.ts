@@ -55,6 +55,20 @@ function realGit(cwd: string): Git {
 	};
 }
 
+/** NUT-205: every shipped preset names its role, so the rig carries the fixture role files under its agent dir (`profiles/builder.md`, `reviewer.md`, `general.md`). */
+function writeProfiles(agentDir: string): void {
+	const dir = join(agentDir, "profiles");
+	mkdirSync(dir, { recursive: true });
+	for (const role of ["builder", "reviewer", "general"]) writeFileSync(join(dir, `${role}.md`), readFileSync(join(import.meta.dirname, "fixtures", "profiles", `${role}.md`)));
+}
+/** The preset without its role: a user's own, as before NUT-205. */
+function withoutRole(preset: Preset): Preset {
+	const { profile: _profile, ...rest } = preset;
+	return rest;
+}
+/** The body of a fixture role file: its prompt. */
+const roleBody = (role: string): string => readFileSync(join(import.meta.dirname, "fixtures", "profiles", `${role}.md`), "utf8").split("\n---\n").slice(1).join("\n---\n").trim();
+
 /** A temporary agent dir per rig, with this extension present (the child carries it) and the names the presets list resolvable: an extension dir and a skill dir per name. */
 function rig(server: FakeHerdr, names: { extensions?: string[]; skills?: string[] } = {}, git: Git = noRepo()): Rig {
 	const base = mkdtempSync(join(tmpdir(), "herdr-agent-"));
@@ -71,6 +85,11 @@ function rig(server: FakeHerdr, names: { extensions?: string[]; skills?: string[
 		mkdirSync(join(agentDir, "skills", skill), { recursive: true });
 		writeFileSync(join(agentDir, "skills", skill, "SKILL.md"), "---\nname: skill\n---\n");
 	}
+	writeProfiles(agentDir);
+	// A user preset WITHOUT a role: the launch as before NUT-205 (NUT-171's rule is pinned on it).
+	const userFile = userPresetsFile(agentDir);
+	mkdirSync(dirname(userFile), { recursive: true });
+	writeFileSync(userFile, JSON.stringify({ plain: { description: "no role", extensions: ["pi-herdr"], skills: PROCESS_SKILLS } }));
 	const env = { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath };
 	const client = createClient({ env });
 	const promptsDir = join(base, "prompts");
@@ -98,7 +117,7 @@ async function error(run: () => Promise<unknown>): Promise<string> {
 }
 
 describe("herdr_agent: the preset becomes the launch's argument object (#93)", () => {
-	it("reviewer + task → the child carries exactly the preset: pi-herdr (and this extension), its two skills, its short prompt, no context files; no topology of its own, so the cwd decides (NUT-178) — nobody in the cwd → a tab of the launcher's workspace; the result is herdr_launch's", async () => {
+	it("reviewer + task → the child carries the reviewer role (NUT-205): pi-herdr (and this extension), its two skills, the role's body as the prompt, its tools allowlist, thinking high, no context files; the preset's launch shape: no topology of its own, so the cwd decides (NUT-178) — nobody in the cwd → a tab of the launcher's workspace; the result is herdr_launch's", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { extensions: ["pi-herdr"], skills: REVIEW_SKILLS });
 		const result = await r.run({ preset: "reviewer", task: "revisa src/x.ts", name: "rev", cwd: "/tmp" });
@@ -108,13 +127,14 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 			name: "rev",
 			kind: "pi",
 			pane_id: result.paneId,
-			args: ["--no-skills", ...skills(r, REVIEW_SKILLS), "--no-extensions", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "--no-context-files", "--append-system-prompt", join(r.promptsDir, `${result.paneId}.txt`)],
+			args: ["--no-skills", ...skills(r, REVIEW_SKILLS), "--no-extensions", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "--no-context-files", "--append-system-prompt", join(r.promptsDir, `${result.paneId}.txt`), "--thinking", "high", "--tools", "read,bash,herdr_*"],
 			timeout_ms: 60_000,
 		});
-		// NUT-187: the preset's prompt reaches the child as a file, verbatim.
-		expect(readFileSync(join(r.promptsDir, `${result.paneId}.txt`), "utf8")).toBe(SHIPPED().get("reviewer")?.appendSystemPrompt);
+		// NUT-187: the prompt reaches the child as a file, verbatim — the ROLE's body, not a preset's (NUT-205).
+		expect(readFileSync(join(r.promptsDir, `${result.paneId}.txt`), "utf8")).toBe(roleBody("reviewer"));
+		expect(result.profile).toBe("reviewer");
 		expect(result).toMatchObject({ name: "rev", paneId: result.paneId, workspaceId: "w1", cwd: "/tmp", blocked: false });
-		expect(result.text).toMatch(/^Launched rev in w1:p\d+ \(tab w1:t\d+ in workspace w1 · cwd \/tmp\)\. /);
+		expect(result.text).toMatch(/^Launched rev in w1:p\d+ \(tab w1:t\d+ in workspace w1 · cwd \/tmp\)\. Profile reviewer applied \(thinking high; /);
 	});
 
 	// NUT-178: the preset is the role, not the placement — the reviewer lands beside the agent whose cwd it takes, in one call.
@@ -139,7 +159,7 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 		expect(result.text).toContain("beside nut-177 (w9X:p1)");
 	});
 
-	it("worker (a worktree by default) with worktree: false → the call wins: a normal launch in cwd, no worktree, the worker's profile — its three process skills and no other", async () => {
+	it("worker (a worktree by default) with worktree: false → the call wins: a normal launch in cwd, no worktree, the builder's role (NUT-205) — --thinking low, its three process skills and no other, the role's body as the prompt", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { extensions: ["pi-herdr"], skills: PROCESS_SKILLS });
 		const result = await r.run({ preset: "worker", task: "hazlo", name: "wk", cwd: "/tmp", worktree: false });
@@ -154,8 +174,11 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 			"--no-context-files",
 			"--append-system-prompt",
 			join(r.promptsDir, `${result.paneId}.txt`),
+			"--thinking",
+			"low",
 		]);
-		expect(readFileSync(join(r.promptsDir, `${result.paneId}.txt`), "utf8")).toBe(SHIPPED().get("worker")?.appendSystemPrompt);
+		expect(readFileSync(join(r.promptsDir, `${result.paneId}.txt`), "utf8")).toBe(roleBody("builder"));
+		expect(result.profile).toBe("builder");
 		// NUT-171: the process skills, each once, and nothing else.
 		expect(skillPaths(childArgs())).toEqual(PROCESS_SKILLS.map((n) => join(r.agentDir, "skills", n, "SKILL.md")));
 		// The flag was given, so the launch says nothing about repos.
@@ -185,7 +208,8 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 	it("unknown preset → an error listing every available preset with its description; nothing is created, nothing is even asked of herdr", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		const listed = [...SHIPPED()].map(([name, preset]) => `  ${name} — ${preset.description}`).join("\n");
+		// The rig's user file carries `plain` (a preset without a role): listed after the shipped ones.
+		const listed = [...SHIPPED()].map(([name, preset]) => `  ${name} — ${preset.description}`).join("\n") + "\n  plain — no role";
 		expect(await error(() => r.run({ preset: "boss", task: "t", cwd: "/tmp" }))).toBe(`herdr_agent preset "boss" — unknown; available:\n${listed}`);
 		expect(fake.requests).toEqual([]);
 	});
@@ -205,18 +229,19 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 	});
 });
 
-describe("herdr_agent: skills — the call's list is added to the preset's, never replaces it (NUT-171)", () => {
+describe("herdr_agent: skills without a role — the call's list is added to the preset's, never replaces it (NUT-171; on `plain`, a user preset without a role)", () => {
+	// NUT-205: the shipped presets name their role, and with a role the call's list only narrows it (above); the union is the rule of a preset WITHOUT a role.
 	it("worker + a skill the preset lacks → the child carries the preset's three first, then the call's, in that order", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { extensions: ["pi-herdr"], skills: [...PROCESS_SKILLS, "typescript-clean-code"] });
-		await r.run({ preset: "worker", task: "hazlo", name: "wk", cwd: "/tmp", worktree: false, skills: ["typescript-clean-code"] });
+		await r.run({ preset: "plain", task: "hazlo", name: "wk", cwd: "/tmp", worktree: false, skills: ["typescript-clean-code"] });
 		expect(skillPaths(childArgs())).toEqual([...PROCESS_SKILLS, "typescript-clean-code"].map((n) => join(r.agentDir, "skills", n, "SKILL.md")));
 	});
 
 	it("a name already in the preset is passed once: the preset's place is its place, the rest follow in the order given", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { extensions: ["pi-herdr"], skills: [...PROCESS_SKILLS, "typescript-clean-code"] });
-		await r.run({ preset: "worker", task: "hazlo", name: "wk", cwd: "/tmp", worktree: false, skills: ["verification-before-completion", "typescript-clean-code", "test-driven-development"] });
+		await r.run({ preset: "plain", task: "hazlo", name: "wk", cwd: "/tmp", worktree: false, skills: ["verification-before-completion", "typescript-clean-code", "test-driven-development"] });
 		expect(skillPaths(childArgs())).toEqual([...PROCESS_SKILLS, "typescript-clean-code"].map((n) => join(r.agentDir, "skills", n, "SKILL.md")));
 	});
 
@@ -224,7 +249,7 @@ describe("herdr_agent: skills — the call's list is added to the preset's, neve
 	it("a skill nobody has → the launch's error naming it and what is available; nothing is created, nothing is asked of herdr", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { extensions: ["pi-herdr"], skills: PROCESS_SKILLS });
-		expect(await error(() => r.run({ preset: "worker", task: "hazlo", name: "wk", cwd: "/tmp", worktree: false, skills: ["zzz"] }))).toMatch(
+		expect(await error(() => r.run({ preset: "plain", task: "hazlo", name: "wk", cwd: "/tmp", worktree: false, skills: ["zzz"] }))).toMatch(
 			/^herdr_agent skills — "zzz" not found \(looked up in .*\/agent\/skills, \/home\/u\/\.agents\/skills\) — available: systematic-debugging, test-driven-development, verification-before-completion; or pass a path$/,
 		);
 		expect(fake.requests).toEqual([]);
@@ -233,7 +258,7 @@ describe("herdr_agent: skills — the call's list is added to the preset's, neve
 	it("a non-string entry → the launch's error, the union it received shown; nothing is created", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { extensions: ["pi-herdr"], skills: PROCESS_SKILLS });
-		expect(await error(() => r.run({ preset: "worker", task: "hazlo", name: "wk", cwd: "/tmp", worktree: false, skills: [42] }))).toBe(
+		expect(await error(() => r.run({ preset: "plain", task: "hazlo", name: "wk", cwd: "/tmp", worktree: false, skills: [42] }))).toBe(
 			'herdr_agent skills — must be true, false or a list of names (received ["test-driven-development","verification-before-completion","systematic-debugging",42])',
 		);
 		expect(fake.requests).toEqual([]);
@@ -241,23 +266,15 @@ describe("herdr_agent: skills — the call's list is added to the preset's, neve
 });
 
 describe("herdr_agent: a role by name — the preset keeps the launch shape and yields to the profile (NUT-199)", () => {
-	/** The fixture role files (NUT-199) under the rig's agent dir: `profiles/builder.md`, `reviewer.md`, `general.md`. */
-	function withProfiles(r: Rig): void {
-		const dir = join(r.agentDir, "profiles");
-		mkdirSync(dir, { recursive: true });
-		for (const role of ["builder", "reviewer", "general"]) writeFileSync(join(dir, `${role}.md`), readFileSync(join(import.meta.dirname, "fixtures", "profiles", `${role}.md`)));
-	}
-	const builderBody = (): string => readFileSync(join(import.meta.dirname, "fixtures", "profiles", "builder.md"), "utf8").split("\n---\n").slice(1).join("\n---\n").trim();
 
 	it("worker + builder, worktree: false → the preset's topology (a workspace of its own) stays; the argv is the profile's: thinking low, its three skills, pi-herdr, and the ROLE's body as the prompt — not the preset's", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { extensions: ["pi-herdr"], skills: PROCESS_SKILLS });
-		withProfiles(r);
 		const result = await r.run({ preset: "worker", profile: "builder", task: "hazlo", name: "wk", cwd: "/tmp", worktree: false });
 		expect(methods().slice(0, 4)).toEqual(["ping", "session.snapshot", "workspace.create", "agent.start"]);
 		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "wk", focus: false });
 		expect(childArgs()).toEqual(["--no-skills", ...skills(r, PROCESS_SKILLS), "--no-extensions", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "--no-context-files", "--append-system-prompt", join(r.promptsDir, `${result.paneId}.txt`), "--thinking", "low"]);
-		expect(readFileSync(join(r.promptsDir, `${result.paneId}.txt`), "utf8")).toBe(builderBody());
+		expect(readFileSync(join(r.promptsDir, `${result.paneId}.txt`), "utf8")).toBe(roleBody("builder"));
 		expect(result.profile).toBe("builder");
 		expect(result.text).toMatch(/^Launched wk in w\d+:p\d+ \(workspace w\d+ "wk" · tab w\d+:t\d+ · cwd \/tmp\)\. Profile builder applied \(thinking low; /);
 	});
@@ -269,7 +286,6 @@ describe("herdr_agent: a role by name — the preset keeps the launch shape and 
 		execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
 		execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo });
 		const r = rig(fake, { extensions: ["pi-herdr"], skills: PROCESS_SKILLS }, realGit(repo));
-		withProfiles(r);
 		await r.run({ preset: "worker", profile: "builder", task: "hazlo", name: "wk", cwd: repo });
 		expect(methods()).toContain("worktree.create");
 		expect(childArgs().slice(-2)).toEqual(["--thinking", "low"]);
@@ -278,7 +294,6 @@ describe("herdr_agent: a role by name — the preset keeps the launch shape and 
 	it("worker + general → the preset yields everything it declares: nothing switched off, nothing injected, no preset prompt; thinking high, the body appended", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		withProfiles(r);
 		const result = await r.run({ preset: "worker", profile: "general", task: "lo que sea", name: "g", cwd: "/tmp", worktree: false });
 		expect(childArgs()).toEqual(["--no-context-files", "--append-system-prompt", join(r.promptsDir, `${result.paneId}.txt`), "--thinking", "high"]);
 		expect(result.text).toContain("Profile general applied (thinking high; skills all; extensions all).");
@@ -288,7 +303,6 @@ describe("herdr_agent: a role by name — the preset keeps the launch shape and 
 	it("worker + builder + a skill → it narrows the profile's; a name the profile does not carry is refused naming the profile's; nothing is created", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { extensions: ["pi-herdr"], skills: [...PROCESS_SKILLS, "typescript-clean-code"] });
-		withProfiles(r);
 		await r.run({ preset: "worker", profile: "builder", task: "hazlo", name: "wk", cwd: "/tmp", worktree: false, skills: ["systematic-debugging"] });
 		expect(skillPaths(childArgs())).toEqual([join(r.agentDir, "skills", "systematic-debugging", "SKILL.md")]);
 		expect(await error(() => r.run({ preset: "worker", profile: "builder", task: "hazlo", name: "wk2", cwd: "/tmp", worktree: false, skills: ["typescript-clean-code"] }))).toMatch(
@@ -306,22 +320,16 @@ describe("herdr_agent: a role by name — the preset keeps the launch shape and 
 
 	it("launchArgs: with a profile the preset keeps the launch shape (worktree, topology, label, timeout, contextFiles) and yields skills, extensions and prompt; the call's `skills` travels as given", () => {
 		const worker = { ...SHIPPED().get("worker")!, timeout: "1h" };
+		delete worker.profile;
 		const withProfile = launchArgs(worker, { task: "t", skills: ["code-review"] }, "/o", "builder");
 		expect(withProfile).toEqual({ task: "t", taskRef: undefined, cwd: undefined, name: undefined, profile: "builder", skills: ["code-review"], contextFiles: false, topology: "workspace", worktree: true, timeout: "1h" });
-		// Without a profile: as before (NUT-171).
-		expect(launchArgs(worker, { task: "t", skills: ["code-review"] }, "/o")).toMatchObject({ skills: [...PROCESS_SKILLS, "code-review"], appendSystemPrompt: expect.stringContaining("You are a worker") });
+		// Without a profile: as before (NUT-171) — the preset's lists travel; its prompt is the role file's now (NUT-205), so none is checked here.
+		expect(launchArgs(worker, { task: "t", skills: ["code-review"] }, "/o")).toMatchObject({ skills: [...PROCESS_SKILLS, "code-review"], extensions: ["pi-herdr"] });
 		expect(launchArgs(worker, { task: "t" }, "/o")).not.toHaveProperty("profile");
 	});
 });
 
 describe("herdr_agent: a preset carries its role — the preset's `profile` is the default, the call's wins (NUT-205)", () => {
-	/** The fixture role files under the rig's agent dir. */
-	function withProfiles(r: Rig): void {
-		const dir = join(r.agentDir, "profiles");
-		mkdirSync(dir, { recursive: true });
-		for (const role of ["builder", "reviewer", "general"]) writeFileSync(join(dir, `${role}.md`), readFileSync(join(import.meta.dirname, "fixtures", "profiles", `${role}.md`)));
-	}
-	const body = (role: string): string => readFileSync(join(import.meta.dirname, "fixtures", "profiles", `${role}.md`), "utf8").split("\n---\n").slice(1).join("\n---\n").trim();
 	/** The rig's user preset: the worker's launch shape, with a role and a prompt of its own. */
 	function userPreset(r: Rig, preset: Record<string, unknown>): void {
 		mkdirSync(dirname(userPresetsFile(r.agentDir)), { recursive: true });
@@ -330,6 +338,8 @@ describe("herdr_agent: a preset carries its role — the preset's `profile` is t
 
 	it("launchArgs: the preset's `profile` is the launch's by default; with a role the preset yields skills, extensions and prompt, and its `model`/`thinking` travel to the launch to be checked against the role", () => {
 		const mine = { ...SHIPPED().get("worker")!, profile: "builder", model: "p/m", thinking: "low" };
+		// The shipped worker names the builder: the same role, by default.
+		expect(launchArgs(SHIPPED().get("worker")!, { task: "t" }, "/o")).toMatchObject({ profile: "builder", worktree: true, topology: "workspace" });
 		expect(launchArgs(mine, { task: "t" }, "/o")).toMatchObject({ profile: "builder", model: "p/m", thinking: "low", worktree: true, topology: "workspace" });
 		expect(launchArgs(mine, { task: "t" }, "/o").skills).toBeUndefined(); // the call gave none: the role's, as the launch reads them
 		// The role's lists come from the role file, read by the launch: the preset's three do not travel.
@@ -338,38 +348,35 @@ describe("herdr_agent: a preset carries its role — the preset's `profile` is t
 		// The call's role reaches `launchArgs` resolved (agent() picks the call's over the preset's).
 		expect(launchArgs(mine, { task: "t" }, "/o", "reviewer")).toMatchObject({ profile: "reviewer" });
 		// A preset without a role launches as before: no profile, its prompt its own.
-		expect(launchArgs(SHIPPED().get("worker")!, { task: "t" }, "/o")).not.toHaveProperty("profile");
+		expect(launchArgs(withoutRole(SHIPPED().get("worker")!), { task: "t" }, "/o")).not.toHaveProperty("profile");
 	});
 
 	it("a user preset with `profile: builder` → the argv is the role's: --thinking low, the builder's skills and extensions, the ROLE's body as the prompt — never the preset's; the preset's worktree and topology stay", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { extensions: ["pi-herdr"], skills: PROCESS_SKILLS });
-		withProfiles(r);
 		userPreset(r, { description: "mine", profile: "builder", worktree: false, topology: "workspace", appendSystemPrompt: "MY PROMPT" });
 		const result = await r.run({ preset: "mine", task: "t", name: "m", cwd: "/tmp" });
 		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "m", focus: false });
 		expect(childArgs()).toEqual(["--no-skills", ...skills(r, PROCESS_SKILLS), "--no-extensions", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "--no-context-files", "--append-system-prompt", join(r.promptsDir, `${result.paneId}.txt`), "--thinking", "low"]);
-		expect(readFileSync(join(r.promptsDir, `${result.paneId}.txt`), "utf8")).toBe(body("builder"));
+		expect(readFileSync(join(r.promptsDir, `${result.paneId}.txt`), "utf8")).toBe(roleBody("builder"));
 		expect(result.profile).toBe("builder");
 	});
 
 	it("the call's `profile` wins over the preset's; one equal to it is a no-op", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { extensions: ["pi-herdr"], skills: [...REVIEW_SKILLS, ...PROCESS_SKILLS] });
-		withProfiles(r);
 		userPreset(r, { description: "mine", profile: "builder" });
 		const other = await r.run({ preset: "mine", profile: "reviewer", task: "t", name: "a", cwd: "/tmp" });
 		expect(other.profile).toBe("reviewer");
-		expect(readFileSync(join(r.promptsDir, `${other.paneId}.txt`), "utf8")).toBe(body("reviewer"));
+		expect(readFileSync(join(r.promptsDir, `${other.paneId}.txt`), "utf8")).toBe(roleBody("reviewer"));
 		const same = await r.run({ preset: "mine", profile: "builder", task: "t", name: "b", cwd: "/tmp" });
 		expect(same.profile).toBe("builder");
-		expect(readFileSync(join(r.promptsDir, `${same.paneId}.txt`), "utf8")).toBe(body("builder"));
+		expect(readFileSync(join(r.promptsDir, `${same.paneId}.txt`), "utf8")).toBe(roleBody("builder"));
 	});
 
 	it("an unknown role in a preset is refused listing the known roles — never a launch without a profile; nothing is created", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		withProfiles(r);
 		userPreset(r, { description: "mine", profile: "boss" });
 		expect(await error(() => r.run({ preset: "mine", task: "t", cwd: "/tmp" }))).toMatch(/^herdr_agent profile "boss" — unknown; available:\n  builder — .+\n  general — .+\n  reviewer — .+$/);
 		expect(fake.requests).toEqual([]);
@@ -379,7 +386,6 @@ describe("herdr_agent: a preset carries its role — the preset's `profile` is t
 	it("a preset's `thinking` other than the role's is refused naming both; its `model` overrides the role's", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { extensions: ["pi-herdr"], skills: PROCESS_SKILLS });
-		withProfiles(r);
 		userPreset(r, { description: "mine", profile: "builder", thinking: "high" });
 		expect(await error(() => r.run({ preset: "mine", task: "t", cwd: "/tmp" }))).toBe("herdr_agent thinking — \"high\" is not the builder profile's level (low): the profile fixes it; drop the param or pass \"low\"");
 		expect(fake.requests).toEqual([]);
@@ -461,25 +467,30 @@ describe("herdr_agent: the user's file, read on every call", () => {
 });
 
 describe("herdr_agent: scratch, and the two fields the launch is given (#93)", () => {
-	it("scratch: a tab in this session's workspace, the user's whole profile inherited (no flag at all), no task → the agent starts idle", async () => {
+	it("scratch: a tab in this session's workspace, the `general` role (NUT-205) — the user's whole profile inherited, nothing switched off, the role's body appended, thinking high — no task → the agent starts idle", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		const result = await r.run({ preset: "scratch", cwd: "/tmp" });
 		expect(methods()).toEqual(["ping", "session.snapshot", "tab.create", "agent.start", "agent.get"]);
-		expect(childArgs()).toEqual([]);
+		expect(childArgs()).toEqual(["--append-system-prompt", join(r.promptsDir, `${result.paneId}.txt`), "--thinking", "high"]);
+		expect(readFileSync(join(r.promptsDir, `${result.paneId}.txt`), "utf8")).toBe(roleBody("general"));
+		expect(result.profile).toBe("general");
 		expect(result).toMatchObject({ name: "pi", tabId: expect.stringMatching(/^w1:t\d+$/), cwd: "/tmp", blocked: false });
 		expect(result.text).toContain("No task");
 	});
 
-	it("launchArgs: the preset as defaults and the call on top; `$project` is the basename of the agent's cwd", () => {
+	it("launchArgs: the preset as defaults and the call on top; `$project` is the basename of the agent's cwd; a shipped preset's role is its profile and its lists and prompt do not travel (NUT-205)", () => {
 		const presets = SHIPPED();
 		const orchestrator = launchArgs(presets.get("orchestrator")!, { task: "t" }, "/home/u/dev/pi-herdr");
-		expect(orchestrator).toMatchObject({ topology: "workspace", worktree: false, label: "pi-herdr", extensions: ["pi-herdr", "pi-monitor"], skills: ["writing-for-agents", "code-review", "finishing-a-development-branch"], contextFiles: false, appendSystemPrompt: expect.stringContaining("You are the orchestrator") });
+		expect(orchestrator).toMatchObject({ topology: "workspace", worktree: false, label: "pi-herdr", profile: "orchestrator", contextFiles: false });
+		expect(orchestrator).not.toHaveProperty("extensions");
+		expect(orchestrator).not.toHaveProperty("appendSystemPrompt");
 		expect(launchArgs(presets.get("orchestrator")!, { taskRef: "docs/x.md", cwd: "/home/u/dev/foo" }, "/elsewhere")).toMatchObject({ task: undefined, taskRef: "docs/x.md", cwd: "/home/u/dev/foo", label: "foo" });
 	});
 
 	it("launchArgs: the preset's timeout travels to the launch, and the call's wins; a worker has no label", () => {
 		const worker = { ...SHIPPED().get("worker")!, timeout: "2h" };
+		delete worker.profile;
 		expect(launchArgs(worker, { task: "t", name: "n" }, "/o")).toMatchObject({ name: "n", worktree: true, topology: "workspace", timeout: "2h" });
 		expect(launchArgs(worker, { task: "t" }, "/o").label).toBeUndefined();
 		expect(launchArgs(worker, { task: "t", timeout: "45m", worktree: false }, "/o")).toMatchObject({ timeout: "45m", worktree: false });
@@ -491,17 +502,17 @@ describe("herdr_agent: scratch, and the two fields the launch is given (#93)", (
 		expect(launchArgs(parsePreset({ extensions: ["pi-herdr"] }, "f"), { task: "t" }, "/o").extensions).toEqual(["pi-herdr"]);
 	});
 
-	it("launchArgs: scratch inherits everything and opens a tab", () => {
-		expect(launchArgs(SHIPPED().get("scratch")!, {}, "/o")).toMatchObject({ extensions: true, skills: true, contextFiles: true, topology: "tab", worktree: false });
+	it("launchArgs: scratch opens a tab, reads its context files and names the `general` role; nothing else of it travels", () => {
+		expect(launchArgs(SHIPPED().get("scratch")!, {}, "/o")).toMatchObject({ profile: "general", contextFiles: true, topology: "tab", worktree: false });
 	});
 
-	// NUT-171: the call's `skills` is added to the preset's, never replaces it — `worktree` and `timeout` keep winning.
+	// NUT-171: the call's `skills` is added to the preset's, never replaces it — `worktree` and `timeout` keep winning. On presets WITHOUT a role (NUT-205: with one, the call's list narrows the role's).
 	it("launchArgs: a preset that inherits skills (`true`) plus a list stays `true`: everything installed already includes the named ones", () => {
-		expect(launchArgs(SHIPPED().get("scratch")!, { skills: ["code-review"] }, "/o").skills).toBe(true);
+		expect(launchArgs(withoutRole(SHIPPED().get("scratch")!), { skills: ["code-review"] }, "/o").skills).toBe(true);
 	});
 
 	it("launchArgs: a preset with a list plus the call's list → the preset's first, the call's after, none twice; without the call's, the preset's as given", () => {
-		const worker = SHIPPED().get("worker")!;
+		const worker = withoutRole(SHIPPED().get("worker")!);
 		expect(launchArgs(worker, { skills: ["verification-before-completion", "typescript-clean-code"] }, "/o").skills).toEqual([...PROCESS_SKILLS, "typescript-clean-code"]);
 		expect(launchArgs(worker, {}, "/o").skills).toEqual(PROCESS_SKILLS);
 	});
