@@ -303,17 +303,21 @@ describe("extension glue", () => {
 });
 
 describe("extension glue: herdr_launch through the tool", () => {
-	it("a workspace of its own, the agent working, details carry the ids; herdr_status hints it; herdr_close closes it by name", async () => {
+	it("a tab of this session's workspace (the default, D28), the agent working, details carry the ids; herdr_status hints it; herdr_close closes it by name — its tab, never the workspace", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
 		const tool = f.tools.get("herdr_launch")!;
 		expect(tool.parameters.$id).toBe("HerdrLaunchParams");
 		expect(tool.parameters.required).toBeUndefined();
-		expect(tool.description).toMatch(/workspace/);
+		// The texts say the default: the description, and the schema's topology.
+		expect(tool.description).toMatch(/Default: tab nueva en la workspace de esta sesión/);
+		expect(JSON.stringify(tool.parameters.properties?.topology)).toMatch(/tab \(default/);
 		const result = await tool.execute("call-1", { task: "responde solo OK", cwd: "/tmp" });
-		expect(text(result)).toMatch(/^Lanzado responde-solo en w\d+:p\d+ \(workspace \w+ "responde-solo"/);
+		expect(text(result)).toMatch(/^Lanzado responde-solo en w1:p\d+ \(tab w1:t\d+ en la workspace w1 · cwd \/tmp\)/);
 		// #59: /tmp is not a git repo (the real git runner says so through the glue) → a normal launch, said in the note.
-		expect(result.details).toEqual({ name: "responde-solo", paneId: expect.stringMatching(/^w\d+:p\d+$/), tabId: expect.stringMatching(/^w\d+:t\d+$/), workspaceId: expect.stringMatching(/^w\d+$/), cwd: "/tmp", blocked: false, note: "/tmp no está en un repo git: lanzamiento normal sin worktree" });
+		expect(result.details).toEqual({ name: "responde-solo", paneId: expect.stringMatching(/^w1:p\d+$/), tabId: expect.stringMatching(/^w1:t\d+$/), workspaceId: "w1", cwd: "/tmp", blocked: false, note: "/tmp no está en un repo git: lanzamiento normal sin worktree" });
+		expect(methods()).toContain("tab.create");
+		expect(methods()).not.toContain("workspace.create");
 		expect(methods()).toContain("agent.prompt");
 		// Nothing waits and nothing follows it: no agent.wait, no subscription for it.
 		expect(methods()).not.toContain("agent.wait");
@@ -321,8 +325,9 @@ describe("extension glue: herdr_launch through the tool", () => {
 		const status = await f.tools.get("herdr_status")!.execute("call-2", { scope: (result.details as { paneId: string }).paneId, lines: 0 });
 		expect(text(status)).toContain("(lanzado por esta sesión)");
 		const closed = await f.tools.get("herdr_close")!.execute("call-3", { targets: [(result.details as { name: string }).name] });
-		expect(text(closed)).toBe(`responde-solo cerrado (workspace ${(result.details as { workspaceId: string }).workspaceId})`);
-		expect(fake!.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: (result.details as { workspaceId: string }).workspaceId }]);
+		expect(text(closed)).toBe(`responde-solo cerrado (tab ${(result.details as { tabId: string }).tabId})`);
+		expect(fake!.requests.filter((q) => q.method === "tab.close").map((q) => q.params)).toEqual([{ tab_id: (result.details as { tabId: string }).tabId }]);
+		expect(methods()).not.toContain("workspace.close");
 	});
 
 	it("#92: a prompted launch arms the watcher — one handler, session_shutdown, which stops it", async () => {
