@@ -85,6 +85,8 @@ export async function openPanel(client: HerdrClient, args: OpenArgs, deps: OpenD
 		label: plan.label,
 		cwd: plan.cwd,
 		createdAt: Date.now(),
+		// NUT-150: the pane a tab / workspace opening leaves is this session's too — closable alone by its pane id (a pane opening is its own record).
+		...(plan.topology === "pane" ? {} : { panes: [{ paneId: ids.paneId, origin: "open" as const }] }),
 	});
 	return { topology: plan.topology, ...ids, label: plan.label, text: renderOpen(plan.topology, ids, plan, deps.env) };
 }

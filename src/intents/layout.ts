@@ -3,11 +3,18 @@
  * command per action. Targets come from the same snapshot (an agent name wherever a pane is expected); a
  * wrong-kind id gets the server's reason plus the ids of the expected kind. Nothing here closes, restarts or
  * interrupts anything: what herdr closes on its own (a tab emptied by a move) is reported, never asked for.
+ *
+ * NUT-150: the session's openings follow two of the actions. A `split` of a pane inside an opened workspace /
+ * tab of this session records the new pane with that opening (`herdr_close` closes it alone, without `force`);
+ * a split anywhere else records nothing — a launched agent's workspace is the launch record's, as today. A
+ * `move` of a recorded pane that herdr renumbers updates the record; a reply without the new id leaves it as it
+ * was and the line says so — nothing is guessed.
  */
 import type { HerdrClient } from "../client/herdr.ts";
 import type { PaneMoveDestination, PaneMoveResult, PaneZoomResult, TabMoveDestination, TargetKind } from "../client/layout.ts";
 import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
 import { looksLikePaneId, type SessionSnapshot } from "../herdr-types.ts";
+import type { OwnedRecord, OwnedRegistry } from "../session/owned.ts";
 
 export const LAYOUT_ACTIONS = ["move", "swap", "resize", "zoom", "split", "rename", "focus"] as const;
 export type LayoutAction = (typeof LAYOUT_ACTIONS)[number];
@@ -54,16 +61,20 @@ export interface LayoutResult {
 export interface LayoutContext {
 	client: HerdrClient;
 	snapshotOf: () => Promise<SessionSnapshot>;
+	/** NUT-150: absent (a test, a caller without a session) → nothing is recorded and nothing is followed. */
+	owned?: OwnedRegistry;
 }
 
 export interface LayoutDeps {
 	env: Record<string, string | undefined>;
+	/** NUT-150: the session's openings — a `split` inside one records the new pane, a `move` of a recorded pane updates it. */
+	owned?: OwnedRegistry;
 }
 
 export async function layout(client: HerdrClient, args: LayoutArgs, deps: LayoutDeps): Promise<LayoutResult> {
 	await client.ensureAvailable();
 	const action = parseAction(args.action);
-	const ctx: LayoutContext = { client, snapshotOf: lazySnapshot(client) };
+	const ctx: LayoutContext = { client, snapshotOf: lazySnapshot(client), owned: deps.owned };
 	try {
 		return { action, text: await run(action, ctx, args) };
 	} catch (err) {
@@ -159,7 +170,17 @@ async function move(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
 	else refuseBesides("tab", given({ workspace: args.workspace, label: args.label }));
 	const paneId = await paneTarget(args.pane, "move", ctx.snapshotOf);
 	const destination = args.newTab ? newTabDestination(args) : await tabDestination(args, ctx.snapshotOf);
-	return movedLine(await ctx.client.movePane({ paneId, destination }), destination);
+	const result = await ctx.client.movePane({ paneId, destination });
+	// NUT-150: a recorded pane that herdr renumbered is recorded under its new id; a reply without it keeps the old one, said here.
+	const followed = ctx.owned?.recordMove(paneId, { changed: result.changed, paneId: paneIdOf(result) });
+	const kept = followed?.kind === "kept" ? `registro de esta sesión conservado con su id anterior (${followed.oldPaneId}): la respuesta no trajo el nuevo id del pane` : undefined;
+	return movedLine(result, destination, kept);
+}
+
+/** The pane id the move answers with, when it carries one: the cast in the client hides a missing one. */
+function paneIdOf(result: PaneMoveResult): string | undefined {
+	const id = result.pane?.pane_id;
+	return typeof id === "string" && id !== "" ? id : undefined;
 }
 
 /** `--tab <id> --split <right|down>`: herdr 0.9.5 always splits inside the destination tab (right unless told otherwise). */
@@ -187,16 +208,20 @@ function newTabDestination(args: LayoutArgs): PaneMoveDestination {
 	return destination;
 }
 
-function movedLine(result: PaneMoveResult, destination: PaneMoveDestination): string {
+function movedLine(result: PaneMoveResult, destination: PaneMoveDestination, note?: string): string {
 	const { pane } = result;
-	if (!result.changed) return `pane ${pane.pane_id} no movido (${result.reason ?? "sin cambio"})`;
+	const now = paneIdOf(result) ?? "?";
+	if (!result.changed) return `pane ${now} no movido (${result.reason ?? "sin cambio"})`;
+	// A reply that carried no tab id says so, like a swap without its counterpart.
+	const tabId = pane.tab_id || "?";
 	const where = destination.type === "new_tab"
-		? `tab nueva ${pane.tab_id}${quoted(result.createdTab?.label)} (workspace ${pane.workspace_id})`
-		: `tab ${pane.tab_id}${beside(destination)}`;
-	const before = result.previousPaneId && result.previousPaneId !== pane.pane_id ? ` (antes ${result.previousPaneId})` : "";
-	const parts = [`pane ${pane.pane_id} movido a ${where}${before}`];
+		? `tab nueva ${tabId}${quoted(result.createdTab?.label)} (workspace ${pane.workspace_id ?? "?"})`
+		: `tab ${tabId}${beside(destination)}`;
+	const before = result.previousPaneId && result.previousPaneId !== now ? ` (antes ${result.previousPaneId})` : "";
+	const parts = [`pane ${now} movido a ${where}${before}`];
 	if (result.closedTabId) parts.push(closed("tab", result.closedTabId));
 	if (result.closedWorkspaceId) parts.push(closed("workspace", result.closedWorkspaceId));
+	if (note) parts.push(note);
 	return parts.join(" · ");
 }
 
@@ -256,8 +281,17 @@ async function split(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
 	const origin = await paneTarget(args.pane, "split", ctx.snapshotOf);
 	const way = oneOf(args.direction, SPLIT_DIRECTIONS, "split", "direction") ?? "right";
 	const size = ratio(args.ratio, "split");
+	// NUT-150: which opening, if any, holds the pane being split — asked of the snapshot only when this session has one.
+	const opening = ctx.owned?.hasOpenings() ? await openingOf(ctx, origin) : undefined;
 	const created = await ctx.client.splitPane({ targetPaneId: origin, direction: way, ratio: size, cwd: args.cwd });
+	if (opening) ctx.owned?.addPane(opening, { paneId: created.paneId, origin: "split" });
 	return `pane ${created.paneId} creado ${SIDE[way]} de ${origin}${size !== undefined ? ` (${size})` : ""} en tab ${created.tabId}, sin foco`;
+}
+
+/** NUT-150: the live workspace / tab opening of this session that holds `paneId` (by id, or by the agent named after it). */
+async function openingOf(ctx: LayoutContext, paneId: string): Promise<OwnedRecord | undefined> {
+	const pane = (await ctx.snapshotOf()).panes.find((p) => p.pane_id === paneId);
+	return pane && ctx.owned ? ctx.owned.openingContaining(pane) : undefined;
 }
 
 // ---- rename, focus ----

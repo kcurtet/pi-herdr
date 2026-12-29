@@ -21,6 +21,7 @@
  */
 import type { HerdrClient } from "../client/herdr.ts";
 import type { LaunchRegistry } from "./launches.ts";
+import type { OwnedRegistry } from "./owned.ts";
 
 /** The note of a record whose creation never answered: the instance died before it could. */
 const NEVER_ANSWERED = "the instance died before its creation answered";
@@ -38,4 +39,30 @@ export async function readopt(launches: LaunchRegistry, client: Pick<HerdrClient
 	}
 	const living = new Set(snapshot.agents.map((a) => a.name));
 	for (const rec of inherited) if (rec.targetId !== "" && rec.status === "live" && !living.has(rec.name)) launches.markGone(rec);
+}
+
+/**
+ * NUT-150: the openings the previous instance of this pane left in the launch file (the `openings` key, loaded by
+ * the owned registry when it was built) are re-adopted the same way — with the one difference a pane has: a
+ * recorded pane herdr no longer lists is DROPPED at load, and so is an opening whose workspace, tab or pane is
+ * gone. Nothing is left to clean for either, so nothing is kept for `herdr_close`: the file shrinks to what
+ * herdr still has. A refused snapshot decides nothing, as above: every opening stays as it was written.
+ */
+export async function readoptOpenings(owned: OwnedRegistry, client: Pick<HerdrClient, "snapshot">): Promise<void> {
+	// Captured before the await, as `readopt` captures its records: an opening that lands while the snapshot is in
+	// flight is not in it, and is nobody's to judge here — a stale snapshot must not close it.
+	const inherited = owned.live().map((rec) => ({ rec, panes: [...rec.panes] }));
+	if (inherited.length === 0) return;
+	let snapshot;
+	try {
+		snapshot = await client.snapshot();
+	} catch {
+		return;
+	}
+	for (const { rec, panes } of inherited) {
+		if (rec.status !== "live") continue;
+		for (const pane of panes) if (!snapshot.panes.some((p) => p.pane_id === pane.paneId)) owned.forgetPane(rec, pane.paneId);
+		const target = rec.topology === "pane" ? snapshot.panes.some((p) => p.pane_id === rec.targetId) : rec.topology === "tab" ? snapshot.tabs.some((t) => t.tab_id === rec.targetId) : snapshot.workspaces.some((w) => w.workspace_id === rec.targetId);
+		if (!target) owned.markClosed(rec);
+	}
 }

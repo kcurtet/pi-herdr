@@ -9,7 +9,8 @@
  *
  * Sibling of the owned registry (owned.ts): these records carry an agent without a
  * lifecycle of their own — the watcher (src/watcher) follows the prompted ones until they
- * settle. The owned registry is still memory only (#65).
+ * settle. The owned registry's openings share the same file since NUT-150 (its `openings`
+ * key, one loader); its run panes are still memory only (#65).
  */
 import type { Topology } from "../herdr-types.ts";
 import type { LaunchStore } from "./launch-store.ts";

@@ -7,6 +7,12 @@
  * unless `force:true`, and the refusal says what lives in there (agents, or a
  * bare shell). Idempotent, one line per target, never throws for one target's
  * failure (the line says what happened).
+ *
+ * NUT-150: a pane this session created inside an opened workspace / tab (the one `herdr_open` left, one of
+ * `herdr_layout split`) closes ALONE by its pane id — `closeOwnPane` — refused while an agent lives in it, like
+ * the whole. What herdr does with what the pane leaves empty is reported, never asked for: the emptied tab goes
+ * with its last pane, and the workspace too when that was its only tab (herdr 0.9.5, verified live) — then the
+ * record ends with it.
  */
 import { existsSync } from "node:fs";
 
@@ -16,7 +22,7 @@ import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { describeAgents, describeAvailable } from "./format.ts";
 import type { AgentInfo, PaneInfo, SessionSnapshot, Topology } from "../herdr-types.ts";
 import type { LaunchRecord, LaunchRegistry } from "../session/launches.ts";
-import type { OwnedRecord, OwnedRegistry } from "../session/owned.ts";
+import type { OwnedRecord, OwnedRegistry, PaneOfOpening } from "../session/owned.ts";
 import { checkoutState, deleteBranch, isMergedInto, mainCheckoutOf, type Git } from "./worktree.ts";
 
 export interface CloseArgs {
@@ -120,7 +126,13 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 	let snapshot: SessionSnapshot | undefined;
 	const snapshotOf = async (): Promise<SessionSnapshot> => (snapshot ??= await client.snapshot());
 	for (const target of raw) {
-		// 1. An opening / run pane of this session.
+		// 1. A pane this session created inside an opened workspace / tab (NUT-150): closed alone, by its pane id.
+		const recorded = owned.findPane(target);
+		if (recorded) {
+			lines.push(await closeOwnPane(client, owned, recorded, force, await snapshotOf(), deps.env?.HERDR_PANE_ID));
+			continue;
+		}
+		// 2. An opening / run pane of this session.
 		const mine = owned.find(target);
 		if (mine) {
 			lines.push(await closeOwn(client, owned, mine, force, await snapshotOf()));
@@ -222,6 +234,57 @@ async function closeOwn(client: HerdrClient, owned: OwnedRegistry, rec: OwnedRec
 	}
 	owned.markClosed(rec);
 	return `${rec.targetId} cerrado (${rec.topology} ${rec.targetId})`;
+}
+
+/**
+ * NUT-150: one recorded pane of an opened workspace / tab — closed alone without `force` unless an agent lives in
+ * it (the same rule as the whole: named, then closed with `force`). Herdr closes what the pane leaves empty by
+ * itself (verified live, herdr 0.9.5): the tab when the pane was its last, the workspace when that tab was its
+ * only — claimed in the line only when the snapshot before the close still had it (`emptiedWith`), the record
+ * ending with its target either way. A pane herdr no longer has ends its record like a gone opening does. Never
+ * throws for this one target.
+ */
+async function closeOwnPane(client: HerdrClient, owned: OwnedRegistry, { rec, pane }: PaneOfOpening, force: boolean, before: SessionSnapshot, ownPane: string | undefined): Promise<string> {
+	const { paneId } = pane;
+	const where = `pane de ${rec.topology} ${rec.targetId}`;
+	if (paneId === ownPane) return `${paneId} NO cerrado — es tu propio panel: no te cierres a ti mismo`;
+	const agents = before.agents.filter((a) => a.pane_id === paneId);
+	if (agents.length > 0 && !force) {
+		return `${paneId} NO cerrado — es de esta sesión (${where}) pero hay vivo ahí: ${describeAgents(agents)}; usa force:true para cerrarlo igual`;
+	}
+	try {
+		await client.closePane(paneId);
+	} catch (err) {
+		if (err instanceof HerdrMethodError && NOT_FOUND.has(err.code)) {
+			// Already gone from herdr (closed by hand): nothing to close, the record just forgets it.
+			owned.forgetPane(rec, paneId);
+			return `${paneId} ya no existe en herdr (¿cerrado a mano?) — olvidado${await emptiedWith(rec, client, owned, before)}`;
+		}
+		return `${paneId} NO cerrado — ${withoutPrefix(err)}; sigue siendo de esta sesión: reinténtalo`;
+	}
+	owned.forgetPane(rec, paneId);
+	return `${paneId} cerrado (${where})${await emptiedWith(rec, client, owned, before)}`;
+}
+
+/**
+ * What the closed pane left empty, judged against the snapshot taken BEFORE the close: the tab of a tab opening,
+ * the workspace of a workspace opening is claimed («quedó vací@») only when herdr had it before and no longer has
+ * it after — this close emptied it. Gone already before (a move had taken its last pane and herdr closed it then),
+ * nothing is claimed; either way, with no recorded pane left, the record ends with its target. "" while herdr
+ * still has it, when a recorded pane remains, or when it cannot be asked.
+ */
+async function emptiedWith(rec: OwnedRecord, client: HerdrClient, owned: OwnedRegistry, before: SessionSnapshot): Promise<string> {
+	const has = (s: SessionSnapshot): boolean => (rec.topology === "tab" ? s.tabs.some((t) => t.tab_id === rec.targetId) : s.workspaces.some((w) => w.workspace_id === rec.targetId));
+	let after: SessionSnapshot;
+	try {
+		after = await client.snapshot();
+	} catch {
+		return "";
+	}
+	if (has(after) || rec.panes.length > 0) return "";
+	const emptiedNow = has(before);
+	owned.markClosed(rec);
+	return emptiedNow ? (rec.topology === "tab" ? ` · tab ${rec.targetId} cerrado (quedó vacío)` : ` · workspace ${rec.targetId} cerrada (quedó vacía)`) : "";
 }
 
 /** What a close needs to judge and remove a worktree launch (D7): herdr and git. */

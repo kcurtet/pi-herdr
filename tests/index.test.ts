@@ -279,6 +279,61 @@ describe("the tool list (#65): stateless", () => {
 	});
 });
 
+describe("extension glue: NUT-150, one pane of an opened workspace", () => {
+	it("herdr_open workspace → herdr_close by the pane id closes that pane alone, without force, the workspace stays; a herdr_layout split inside it is this session's too; after a /reload both are still closable by pane id, and the file goes with the last close", async () => {
+		fake = await startFakeHerdr();
+		const cacheRoot = freshCache();
+		const env = { ...IN_HERDR, HERDR_SOCKET_PATH: fake!.socketPath };
+		const agent = { cwd: "/tmp", ...AGENT, cacheRoot };
+		const first = fakePi();
+		extension(first.pi, { env, ...agent });
+		const opened = await first.tools.get("herdr_open")!.execute("o1", { topology: "workspace", cwd: "/tmp", label: "scratch" });
+		const { workspaceId, paneId } = opened.details as { workspaceId: string; paneId: string };
+		expect(workspaceId).toBe("w3");
+		// A second pane through the tool: recorded with the opening (origin split).
+		await first.tools.get("herdr_layout")!.execute("l1", { action: "split", pane: paneId });
+		const splitPane = fake!.snapshot().panes.find((p) => p.workspace_id === workspaceId && p.pane_id !== paneId)!.pane_id;
+		const openings = (): { targetId: string; panes: { paneId: string; origin: string }[] }[] => JSON.parse(readFileSync(launchFile(cacheRoot), "utf8")).openings;
+		expect(openings()).toEqual([expect.objectContaining({ kind: "opening", targetId: "w3", panes: [{ paneId, origin: "open" }, { paneId: splitPane, origin: "split" }] })]);
+		// The pane alone, without force; the workspace stays with the other pane.
+		expect(text(await first.tools.get("herdr_close")!.execute("c1", { targets: [paneId] }))).toBe(`${paneId} cerrado (pane de workspace ${workspaceId})`);
+		expect(fake!.snapshot().workspaces.map((w) => w.workspace_id)).toContain(workspaceId);
+		expect(openings()[0]?.panes).toEqual([{ paneId: splitPane, origin: "split" }]);
+		// The /reload: a new instance over the same file and the same herdr — the opening is re-adopted (the snapshot it asks is awaited on).
+		const again = fakePi();
+		extension(again.pi, { env, ...agent });
+		const before = fake!.requests.filter((r) => r.method === "session.snapshot").length;
+		await until(() => fake!.requests.filter((r) => r.method === "session.snapshot").length > before);
+		expect(text(await again.tools.get("herdr_close")!.execute("c2", { targets: [splitPane] }))).toBe(`${splitPane} cerrado (pane de workspace ${workspaceId}) · workspace ${workspaceId} cerrada (quedó vacía)`);
+		expect(existsSync(launchFile(cacheRoot))).toBe(false);
+		expect(fake!.snapshot().workspaces.map((w) => w.workspace_id)).not.toContain(workspaceId);
+		// The rule is said once, where the model reads it.
+		expect(first.tools.get("herdr_close")!.description).toMatch(/se cierra solo por su pane_id, sin force/);
+	});
+
+	it("NUT-150: after a /reload an opened workspace is closable by its id without force, and a pane herdr no longer has is dropped at load", async () => {
+		fake = await startFakeHerdr();
+		const cacheRoot = freshCache();
+		const env = { ...IN_HERDR, HERDR_SOCKET_PATH: fake!.socketPath };
+		const agent = { cwd: "/tmp", ...AGENT, cacheRoot };
+		const first = fakePi();
+		extension(first.pi, { env, ...agent });
+		const opened = await first.tools.get("herdr_open")!.execute("o1", { topology: "workspace", cwd: "/tmp", label: "scratch" });
+		const { workspaceId, paneId } = opened.details as { workspaceId: string; paneId: string };
+		await first.tools.get("herdr_layout")!.execute("l1", { action: "split", pane: paneId });
+		// Closed by hand meanwhile.
+		fake!.removePane(paneId);
+		const again = fakePi();
+		extension(again.pi, { env, ...agent });
+		const before = fake!.requests.filter((r) => r.method === "session.snapshot").length;
+		await until(() => fake!.requests.filter((r) => r.method === "session.snapshot").length > before);
+		const openings = JSON.parse(readFileSync(launchFile(cacheRoot), "utf8")).openings as { panes: { paneId: string }[] }[];
+		expect(openings[0]?.panes.map((p) => p.paneId)).toEqual(["w3:p2"]);
+		expect(text(await again.tools.get("herdr_close")!.execute("c2", { targets: [workspaceId] }))).toBe(`w3 cerrado (workspace ${workspaceId})`);
+		expect(existsSync(launchFile(cacheRoot))).toBe(false);
+	});
+});
+
 describe("extension glue", () => {
 	it("registers the eleven tools with $id schemas and model-facing descriptions", () => {
 		const f = fakePi();
