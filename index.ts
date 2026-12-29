@@ -225,7 +225,7 @@ const LaunchParams = Type.Object(
 		topology: Type.Optional(
 			Type.Union([Type.Literal("workspace"), Type.Literal("tab"), Type.Literal("pane")], {
 				description:
-					"tab (default; tab nueva en la workspace de esta sesión — una workspace nueva solo si la pides; sin topology, si otro agente vivo trabaja en ese cwd el nuevo cae a su lado, split de su panel en su tab) | workspace (workspace nueva con label = nombre del agente) | pane (split a la derecha del panel de esta sesión). Un topology explícito gana siempre.",
+					"tab (default; tab nueva en la workspace de esta sesión — una workspace nueva solo si la pides; sin topology, si otro agente vivo trabaja en ese cwd el nuevo cae a su lado, split de su panel en su tab — si ese tab ya tiene tres paneles, tab nueva en la workspace de ese agente) | workspace (workspace nueva con label = nombre del agente) | pane (split a la derecha del panel de esta sesión). Un topology explícito gana siempre.",
 			}),
 		),
 		worktree: Type.Optional(
