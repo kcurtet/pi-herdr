@@ -10,9 +10,6 @@
  * directory or a bare `<name>.md`); extensions under `<agentDir>/extensions`,
  * as `owner/repo` packages installed under `<agentDir>/git`, or through the
  * `extensions` / `packages` lists of settings.json. A path is taken as is.
- * Two forms are pi's own and travel untouched: `builtin:<name>` and an npm
- * package source, `npm:<name>[@version]` (NUT-199: a role file's `extensions`
- * may carry one) — `pi -e npm:…` resolves and caches it (packages.md).
  *
  * Whatever the user asks for, with `extensions: false` two extensions are
  * always injected when they exist: herdr's state integration (exact states
@@ -226,8 +223,7 @@ function resolveSkill(item: string, ctx: PiArgsContext): string {
 }
 
 function resolveExtension(item: string, ctx: PiArgsContext): string {
-	// pi's own forms, travelled as they came: a built-in extension, or a package source pi installs and caches for this run.
-	if (item.startsWith("builtin:") || item.startsWith("npm:")) return item;
+	if (item.startsWith("builtin:")) return item;
 	const extensionsDir = join(ctx.agentDir, "extensions");
 	const asEntry = (path: string): string => entryFile(path) ?? invalidEntry(ctx, item, path);
 	const path = expandPath(item, ctx);

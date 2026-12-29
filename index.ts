@@ -144,7 +144,7 @@ const AGENT_PARAMS = {
 	extensions: Type.Optional(
 		Type.Union([Type.Boolean(), Type.Array(Type.String(), { minItems: 1 })], {
 			description:
-				"Solo kind pi. false (default): `--no-extensions` with herdr's state integration and this very extension injected: the child can use the herdr tools. true: pi inherits its extensions. A list of names, `owner/repo`, `npm:<name>[@version]` package sources or paths: only those, nothing is injected behind (the list rules, NUT-63): the child is left without the mailbox trailer unless the list names this very extension; the watcher still reports its settling; close it with herdr_close by its name. With a `profile`, a list may only narrow the role's.",
+				"Solo kind pi. false (default): `--no-extensions` with herdr's state integration and this very extension injected: the child can use the herdr tools. true: pi inherits its extensions. A list of names, `owner/repo` or paths: only those, nothing is injected behind (the list rules, NUT-63): the child is left without the mailbox trailer unless the list names this very extension; the watcher still reports its settling; close it with herdr_close by its name. With a `profile`, a list may only narrow the role's.",
 		}),
 	),
 	contextFiles: Type.Optional(

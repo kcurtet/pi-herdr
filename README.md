@@ -214,7 +214,7 @@ A role is one file under the agent directory the session runs from — `profiles
 | `thinking` (required) | `--thinking <level>` — one of pi's levels (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`); fixed at launch, nothing switches it in session |
 | `tools` | `--tools read,bash,herdr_*` — an allowlist of names or patterns; absent = every tool |
 | `model` | `--model provider/id`; absent = the session's default model |
-| `skills`, `extensions` | lists — `--skill <path>` / `-e <path>` each, resolved as the flags above resolve them; absent = none; `all` = inherit the user's profile (no `--no-skills` / `--no-extensions` at all). An extension entry may be an npm package source, `npm:<name>[@version]`: passed as `-e npm:…`, pi installs and caches it for the run |
+| `skills`, `extensions` | lists — `--skill <path>` / `-e <path>` each, resolved as the flags above resolve them; absent = none; `all` = inherit the user's profile (no `--no-skills` / `--no-extensions` at all) |
 | `name`, `description` | the role's name (its file's) and what it is for — what the refusal of an unknown role lists |
 | the body | the role's prompt, as `--append-system-prompt` (through the prompt file, as above); an explicit `appendSystemPrompt` goes after it |
 

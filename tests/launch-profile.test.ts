@@ -151,16 +151,6 @@ describe("herdr_launch: a role by name — the profile composes the child's argv
 		expect(childArgs().slice(-4)).toEqual(["--model", "q/n", "--thinking", "medium"]);
 	});
 
-	// Spec NUT-196, decision 6: an `extensions` entry may be an npm package source; it travels as `-e npm:…` like any other entry — pi resolves and caches it.
-	it("an `extensions` entry that is an npm package source → `-e npm:@fink-andreas/pi-linear-tools@0.8.2` as it came, beside the resolved pi-herdr", async () => {
-		fake = await startFakeHerdr();
-		const r = rig(fake);
-		roleFile(r, "packaged", "---\nname: packaged\ndescription: loads a package by its npm source\nthinking: high\nextensions: [npm:@fink-andreas/pi-linear-tools@0.8.2, pi-herdr]\n---\nPackaged.\n");
-		const result = await r.run({ profile: "packaged", task: "t", name: "pk", cwd: "/tmp" });
-		expect(childArgs()).toEqual(["--no-skills", "--no-extensions", "-e", "npm:@fink-andreas/pi-linear-tools@0.8.2", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "--no-context-files", "--append-system-prompt", join(r.promptsDir, `${result.paneId}.txt`), "--thinking", "high"]);
-		expect(result.text).toContain("Profile packaged applied (thinking high; skills none; extensions npm:@fink-andreas/pi-linear-tools@0.8.2, pi-herdr).");
-	});
-
 	it("the call's skills narrow the profile's (its order kept); a name the profile does not carry is refused naming the profile's — the same for extensions and tools; nothing is created", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
