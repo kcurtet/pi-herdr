@@ -372,8 +372,8 @@ workspace w6V "t57-scratch" · 2 tabs · 2 paneles · done
 Both ends must be pi agents carrying this extension (a launched pi does when its `extensions` says so). The bus is herdr itself: a message is **typed into the receiver's pane** (`agent.prompt`) with a frame that says who is talking, and the receiver's pi takes it as a new turn (idle/done) or as steering (working). Each pi knows its own pane through `HERDR_PANE_ID`; `herdr_status` lists everybody; the launch trailer tells a child who its orchestrator is. Any direction works: child → parent, siblings, parent → child. A receiver without a name is addressed by its pane_id.
 
 ```
-[Mensaje de <name> <pane>] <text>                                   (an unnamed sender: [Mensaje de <pane>])
-[Pregunta de <name> <pane> — responde brevemente ahora; tu respuesta se entrega a <name or pane>] <question>
+[Message from <name> <pane>] <text>                                   (an unnamed sender: [Message from <pane>])
+[Question from <name> <pane> — answer briefly now; your answer is delivered to <name or pane>] <question>
 ```
 
 **It is not RPC.** The answer is the other agent's last turn, approximated by its last clean lines after the echo of the question; it may include its reasoning, and the other agent decides what it does with a message. Timeouts only cut deadlocks.

@@ -454,7 +454,7 @@ describe("extension glue", () => {
 		expect(Object.keys(send.parameters.properties).sort()).toEqual(["text", "to"]);
 		// The honest contract, in the description: not RPC, what a working receiver does, what a blocked one gets (D27: an error, no queue).
 		expect(send.description).toMatch(/WITHOUT waiting for an answer/);
-		expect(send.description).toMatch(/\[Mensaje de /);
+		expect(send.description).toMatch(/\[Message from /);
 		expect(send.description).toMatch(/replaces the instruction/);
 		expect(send.description).toMatch(/blocked or starting → error \(D27: no queue/);
 		expect(send.description).not.toMatch(/queue \(taskId|queued|interrupt|pi-monitor/);
@@ -518,10 +518,10 @@ describe("extension glue", () => {
 		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, ...AGENT });
 		const sent = await f.tools.get("herdr_send")!.execute("s1", { to: "beta", text: "para cuando" });
 		expect(sent.content).toEqual([{ type: "text", text: "Sent to beta (w2:p1, idle): delivered — it processes it as a new turn." }]);
-		expect(sent.details).toMatchObject({ to: "beta", target: "beta", paneId: "w2:p1", sent: "[Mensaje de alpha w1:p1] para cuando" });
+		expect(sent.details).toMatchObject({ to: "beta", target: "beta", paneId: "w2:p1", sent: "[Message from alpha w1:p1] para cuando" });
 		fake.setReads({
 			...fake.reads(),
-			"w2:p1": " [Pregunta de alpha w1:p1 — responde brevemente ahora; tu respuesta se entrega a alpha] ¿2+2?\n 4\n ~/dev/nyx (main)\n ↑44k ↓19k R655k CH98.3% $0.318 4.8%/1.0M (auto)   (zai) glm-5.4 •",
+			"w2:p1": " [Question from alpha w1:p1 — answer briefly now; your answer is delivered to alpha] ¿2+2?\n 4\n ~/dev/nyx (main)\n ↑44k ↓19k R655k CH98.3% $0.318 4.8%/1.0M (auto)   (zai) glm-5.4 •",
 		});
 		const asking = f.tools.get("herdr_ask")!.execute("a1", { to: "beta", text: "¿2+2?" });
 		await until(() => fake!.requests.some((r) => r.method === "agent.prompt" && r.params.wait !== undefined));

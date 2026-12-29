@@ -70,14 +70,14 @@ describe("identidad y trama (puras)", () => {
 		expect(orchestratorIdentity(sampleSnapshot(), { ...IN_HERDR, HERDR_PANE_ID: "w9:p9" })).toEqual({ paneId: "w9:p9", name: undefined });
 	});
 
-	it("trama (§7): [Mensaje de <remitente> <pane>] y [Pregunta de <remitente> <pane> — responde brevemente ahora; tu respuesta se entrega a <remitente>], seguidos del texto", () => {
+	it("trama (§7): [Message from <sender> <pane>] y [Question from <sender> <pane> — answer briefly now; your answer is delivered to <sender>], seguidos del texto", () => {
 		const alpha = { paneId: "w1:p1", name: "alpha" };
-		expect(messageFrame(alpha, "para cuando")).toBe("[Mensaje de alpha w1:p1] para cuando");
-		expect(questionFrame(alpha, "¿2+2?")).toBe("[Pregunta de alpha w1:p1 — responde brevemente ahora; tu respuesta se entrega a alpha] ¿2+2?");
+		expect(messageFrame(alpha, "para cuando")).toBe("[Message from alpha w1:p1] para cuando");
+		expect(questionFrame(alpha, "¿2+2?")).toBe("[Question from alpha w1:p1 — answer briefly now; your answer is delivered to alpha] ¿2+2?");
 		// Sin nombre el remitente YA es el pane: no se repite, y la respuesta se dirige al pane_id (lo que `to` acepta).
 		const anon = { paneId: "w1:p1", name: undefined };
-		expect(messageFrame(anon, "hola")).toBe("[Mensaje de w1:p1] hola");
-		expect(questionFrame(anon, "¿2+2?")).toBe("[Pregunta de w1:p1 — responde brevemente ahora; tu respuesta se entrega a w1:p1] ¿2+2?");
+		expect(messageFrame(anon, "hola")).toBe("[Message from w1:p1] hola");
+		expect(questionFrame(anon, "¿2+2?")).toBe("[Question from w1:p1 — answer briefly now; your answer is delivered to w1:p1] ¿2+2?");
 	});
 
 	it("trailer del encargo (§5.5), tal cual, nombrando al orquestador por su nombre o por su pane", () => {
@@ -96,8 +96,8 @@ describe("herdr_send: the direct mailbox (D27)", () => {
 		fake = server;
 		const r = rig(server);
 		const out = await send(r.client, { to: "beta", text: "para cuando" }, { env: r.env });
-		expect(prompts(server)).toEqual([{ target: "beta", text: "[Mensaje de alpha w1:p1] para cuando", wait: undefined }]);
-		expect(out).toEqual({ target: "beta", paneId: "w2:p1", sent: "[Mensaje de alpha w1:p1] para cuando", text: "Sent to beta (w2:p1, idle): delivered — it processes it as a new turn." });
+		expect(prompts(server)).toEqual([{ target: "beta", text: "[Message from alpha w1:p1] para cuando", wait: undefined }]);
+		expect(out).toEqual({ target: "beta", paneId: "w2:p1", sent: "[Message from alpha w1:p1] para cuando", text: "Sent to beta (w2:p1, idle): delivered — it processes it as a new turn." });
 	});
 
 	it("receptor working → agent.prompt ahora, como steering (sin espera, sin job)", async () => {
@@ -106,7 +106,7 @@ describe("herdr_send: the direct mailbox (D27)", () => {
 		server.setStatus("w2:p1", "working");
 		const r = rig(server);
 		const out = await send(r.client, { to: "beta", text: "sí, sigue" }, { env: r.env });
-		expect(prompts(server)).toEqual([{ target: "beta", text: "[Mensaje de alpha w1:p1] sí, sigue", wait: undefined }]);
+		expect(prompts(server)).toEqual([{ target: "beta", text: "[Message from alpha w1:p1] sí, sigue", wait: undefined }]);
 		expect(out.text).toBe("Sent to beta (w2:p1, working): delivered — enters as steering: it processes it when the tool call in course ends, within that same turn (watch out, verified live: it replaces the instruction that turn was still holding).");
 	});
 
@@ -165,7 +165,7 @@ function paneAfterQuestion(echo: string, answer: string): string {
 	return [" turno anterior", ` ${echo}`, ...answer.split("\n").map((l) => ` ${l}`), ` ${"─".repeat(80)}`, " ~/dev/nyx (main)", " ↑44k ↓19k R655k CH98.3% $0.318 4.8%/1.0M (auto)   (zai) glm-5.4 •", " high"].join("\n");
 }
 
-const QUESTION = "[Pregunta de alpha w1:p1 — responde brevemente ahora; tu respuesta se entrega a alpha] ¿Capital de Portugal?";
+const QUESTION = "[Question from alpha w1:p1 — answer briefly now; your answer is delivered to alpha] ¿Capital de Portugal?";
 
 /** Waits until the fake received `count` requests of that method (an ask is in flight). */
 async function requested(server: FakeHerdr, method: string, count = 1): Promise<void> {
@@ -194,7 +194,7 @@ describe("herdr_ask", () => {
 	});
 
 	it("el eco plegado por el ancho del pane se reconstruye: la respuesta empieza tras la última línea del eco", async () => {
-		const wrapped = "[Pregunta de alpha w1:p1 — responde brevemente ahora; tu respuesta se entrega a alpha] ¿Cuál es la capital de\n Portugal? Responde solo con la palabra.";
+		const wrapped = "[Question from alpha w1:p1 — answer briefly now; your answer is delivered to alpha] ¿Cuál es la capital de\n Portugal? Responde solo con la palabra.";
 		const server = await startFakeHerdr();
 		fake = server;
 		server.setReads({ ...server.reads(), "w2:p1": paneAfterQuestion(wrapped, "The user asks…\n Lisboa") });
@@ -207,7 +207,7 @@ describe("herdr_ask", () => {
 	});
 
 	it("la respuesta conserva la indentación relativa de sus bloques de código (el mismo dedent que herdr_read): no se recorta línea a línea", async () => {
-		const echo = "[Pregunta de alpha w1:p1 — responde brevemente ahora; tu respuesta se entrega a alpha] ¿Cómo se escribe un bucle en Go?";
+		const echo = "[Question from alpha w1:p1 — answer briefly now; your answer is delivered to alpha] ¿Cómo se escribe un bucle en Go?";
 		const answer = "Así:\n\n    for i := range 10 {\n        fmt.Println(i)\n    }\n\nFin.";
 		const server = await startFakeHerdr();
 		fake = server;
@@ -241,7 +241,7 @@ describe("herdr_ask", () => {
 	it("un eco de OTRA pregunta anterior tampoco cuenta: mismo ⚠", async () => {
 		const server = await startFakeHerdr();
 		fake = server;
-		server.setReads({ ...server.reads(), "w2:p1": paneAfterQuestion("[Pregunta de alpha w1:p1 — responde brevemente ahora; tu respuesta se entrega a alpha] ¿Otra cosa?", "VIEJO") });
+		server.setReads({ ...server.reads(), "w2:p1": paneAfterQuestion("[Question from alpha w1:p1 — answer briefly now; your answer is delivered to alpha] ¿Otra cosa?", "VIEJO") });
 		const r = rig(server);
 		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?" }, { env: r.env });
 		await requested(server, "agent.prompt");

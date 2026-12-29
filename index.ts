@@ -332,7 +332,7 @@ const KeysParams = Type.Object(
 const SendParams = Type.Object(
 	{
 		to: Type.String({ description: "Agent name or pane_id (w1:p2) of the receiver, as herdr_status prints them." }),
-		text: Type.String({ description: "The message. It arrives with the frame `[Mensaje de <tú> <tu pane>]` in front: the receiver knows who is talking." }),
+		text: Type.String({ description: "The message. It arrives with the frame `[Message from <you> <your pane>]` in front: the receiver knows who is talking." }),
 	},
 	{ $id: "HerdrSendParams" },
 );
@@ -340,7 +340,7 @@ const SendParams = Type.Object(
 const AskParams = Type.Object(
 	{
 		to: Type.String({ description: "Agent name or pane_id (w1:p2) you ask, as herdr_status prints them." }),
-		text: Type.String({ description: "The question, brief. It arrives with the frame `[Pregunta de <tú> <tu pane> — responde brevemente ahora; tu respuesta se entrega a <tú>]` in front." }),
+		text: Type.String({ description: "The question, brief. It arrives with the frame `[Question from <you> <your pane> — answer briefly now; your answer is delivered to <you>]` in front." }),
 		timeoutMs: Type.Optional(
 			Type.Integer({
 				minimum: 1,
@@ -627,7 +627,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		name: "herdr_send",
 		label: "Herdr Send",
 		description:
-			"Leaves a message to another herdr agent, WITHOUT waiting for an answer: the text is typed into its pane with the frame `[Mensaje de <tú> <tu pane>]` in front. " +
+			"Leaves a message to another herdr agent, WITHOUT waiting for an answer: the text is typed into its pane with the frame `[Message from <you> <your pane>]` in front. " +
 			"`to` = agent name or pane_id (w1:p2), as herdr_status prints them; if it does not exist, the error lists the agents. " +
 			"The receiver's state is verified before typing: idle|done → a new turn; working → steering (it processes it when the tool call in course ends, within that same turn — verified live: it replaces the instruction that turn was still holding). " +
 			"blocked or starting → error (D27: no queue — the sender decides whether to retry or tell a human); the error says the receiver's state. " +
@@ -645,7 +645,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		name: "herdr_ask",
 		label: "Herdr Ask",
 		description:
-			"Asks another herdr agent and returns its answer: the question is typed into its pane with the frame `[Pregunta de <tú> <tu pane> — responde brevemente ahora; tu respuesta se entrega a <tú>]` in front. " +
+			"Asks another herdr agent and returns its answer: the question is typed into its pane with the frame `[Question from <you> <your pane> — answer briefly now; your answer is delivered to <you>]` in front. " +
 			"`to` = agent name or pane_id (w1:p2), as herdr_status prints them; if it does not exist, the error lists the agents. " +
 			"It is NOT RPC: the answer is the other one's last turn, approximated by its last `lines` clean lines after the echo of the question (it may include its reasoning); if the echo does not appear in the read or there is nothing after it, the output says so with ⚠ (it may be the previous turn, or an answer not yet painted). " +
 			"Receiver idle|done → prompt with a server-side wait; working → the question enters as steering and is answered at its next settle (verified: it replaces the instruction pending in that turn). " +

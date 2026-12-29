@@ -32,16 +32,16 @@ export function identityAddress(id: Identity): string {
 	return id.name ?? id.paneId;
 }
 
-/** `[Mensaje de <remitente> <pane>] <texto>`; the sender alone when it IS the pane. */
+/** `[Message from <sender> <pane>] <text>`; the sender alone when it IS the pane. */
 export function messageFrame(id: Identity, text: string): string {
-	return `[Mensaje de ${sender(id)}] ${text}`;
+	return `[Message from ${sender(id)}] ${text}`;
 }
 
-export const QUESTION_FRAME_PREFIX = "[Pregunta de ";
+export const QUESTION_FRAME_PREFIX = "[Question from ";
 
-/** `[Pregunta de <remitente> <pane> — responde brevemente ahora; tu respuesta se entrega a <remitente>] <texto>`. */
+/** `[Question from <sender> <pane> — answer briefly now; your answer is delivered to <sender>] <text>`. */
 export function questionFrame(id: Identity, text: string): string {
-	return `${QUESTION_FRAME_PREFIX}${sender(id)} — responde brevemente ahora; tu respuesta se entrega a ${identityAddress(id)}] ${text}`;
+	return `${QUESTION_FRAME_PREFIX}${sender(id)} — answer briefly now; your answer is delivered to ${identityAddress(id)}] ${text}`;
 }
 
 function sender(id: Identity): string {
