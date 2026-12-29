@@ -55,12 +55,12 @@ export function barePaneLine(pane: PaneInfo, home: string | undefined): string {
 }
 
 export function workspaceLine(ws: SessionSnapshot["workspaces"][number]): string {
-	return `workspace ${ws.workspace_id} "${ws.label}"${ws.focused ? " (focused)" : ""} · ${ws.tab_count} tab${ws.tab_count === 1 ? "" : "s"} · ${ws.pane_count} panes · ${ws.agent_status}`;
+	return `workspace ${ws.workspace_id} "${ws.label}"${ws.focused ? " (focused)" : ""} · ${ws.tab_count} tab${ws.tab_count === 1 ? "" : "s"} · ${ws.pane_count} pane${ws.pane_count === 1 ? "" : "s"} · ${ws.agent_status}`;
 }
 
 export function tabLine(tab: SessionSnapshot["tabs"][number], workspace?: SessionSnapshot["workspaces"][number]): string {
 	const ws = workspace ? ` · workspace ${workspace.workspace_id} "${workspace.label}"` : "";
-	return `tab ${tab.tab_id} "${tab.label}"${tab.focused ? " (focused)" : ""} · ${tab.pane_count} panes${ws}`;
+	return `tab ${tab.tab_id} "${tab.label}"${tab.focused ? " (focused)" : ""} · ${tab.pane_count} pane${tab.pane_count === 1 ? "" : "s"}${ws}`;
 }
 
 /** Extra facts for the scoped view of one agent (each line already indented by 2). */

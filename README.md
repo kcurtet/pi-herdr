@@ -7,17 +7,17 @@ A [pi](https://github.com/earendil-works/pi) extension to **operate [herdr](http
 - **Launch by preset**: `herdr_agent({ preset: "worker" | "reviewer" | "orchestrator" | "master" | "scratch", task })` builds the argument object for a layer (fewer extensions, fewer skills, a short system prompt), so the child's context starts smaller than the orchestrator's; the user's `~/.pi/agent/herdr-tools/presets.json` adds or replaces presets without a reload.
 - **A tab by default**: without a worktree a `herdr_launch` agent opens a tab of the launcher's workspace (NUT-175, D28 of the agent-home log) — or, when another live agent already works in that `cwd`, a split of **that agent's pane**, in its tab (NUT-178: a reviewer lands beside its builder; the cwd decides, nobody chooses the topology); a workspace of its own only when asked (`topology: "workspace"`), and a worktree always keeps herdr's own workspace for it.
 - **`timeout` and `close`**: a launch may carry its own clock (`timeout: "2m"` → a `TIMEOUT` message, the tab kept for `herdr_close`) and `close: true` (a clean settle closes what was launched).
-- **Native worktree, conservative cleanup**: `worktree` (the `worker` preset's — a raw `herdr_launch` only with `worktree: true`) gives the agent its own herdr workspace, nested under the launcher's, on branch `<name>`; the dependency install runs before the agent starts (detected by lockfile); `herdr_close` removes the worktree and the branch **only if** the checkout is clean and the branch is in its base (D7). On a repository herdr did not know, `worktree.create` also opens a workspace for the repository itself (label = repo name, one bare pane; its id is read from a snapshot diff around the creation): the rollback and `herdr_close` close it **only if nothing lives in it** — no agent, only bare panes (D2, judged on the snapshot); otherwise it stays and the line says why («workspace <id> (la del repo) conservada — <why>»), a failed close is a note, never a failure.
+- **Native worktree, conservative cleanup**: `worktree` (the `worker` preset's — a raw `herdr_launch` only with `worktree: true`) gives the agent its own herdr workspace, nested under the launcher's, on branch `<name>`; the dependency install runs before the agent starts (detected by lockfile); `herdr_close` removes the worktree and the branch **only if** the checkout is clean and the branch is in its base (D7). On a repository herdr did not know, `worktree.create` also opens a workspace for the repository itself (label = repo name, one bare pane; its id is read from a snapshot diff around the creation): the rollback and `herdr_close` close it **only if nothing lives in it** — no agent, only bare panes (D2, judged on the snapshot); otherwise it stays and the line says why («workspace <id> (the repo's) kept — <why>»), a failed close is a note, never a failure.
 - **Messaging between pi agents**: `herdr_send` (no wait) and `herdr_ask` (waits for the answer). The bus is herdr itself (`agent.prompt`); it is not RPC — see [the honest contract](#messaging-between-agents-the-honest-contract).
 - **No runtime dependencies**: the local tree goes over herdr's unix socket; a saved machine's tree goes through `herdr --machine <label>` (the only child process besides git); readiness and the setup wait are bounded probes; types of the protocol are hand-written; git runs from the process (no shell).
 
-Everything a tool returns is text for the model, and the examples below quote it **literally, in Spanish** — the tools answer in Spanish today, and herdr's own replies are Spanish too: none of them is translated here. Everything the extension writes to disk for a reader — this README, the docs, the presets, the CHANGELOG, the mailbox trailer and the watcher's notices — is English (NUT-185).
+Everything a tool returns is text for the model, and the examples below quote it **literally** — the tools answer in English (NUT-188). Everything the extension writes to disk for a reader — this README, the docs, the presets, the CHANGELOG, the mailbox trailer and the watcher's notices — is English too (NUT-185).
 
 ## Requirements
 
 | | |
 |---|---|
-| herdr | 0.9.5, socket protocol **22** (checked on every first call with `ping`; another protocol is `sin herdr (protocolo Y ≠ 22)`) |
+| herdr | 0.9.5, socket protocol **22** (checked on every first call with `ping`; another protocol is `no herdr (protocol Y ≠ 22)`) |
 | pi | verified with 1.12.0 (`@earendil-works/pi-coding-agent`) |
 | Where it runs | inside a herdr pane: `HERDR_ENV=1`, `HERDR_SOCKET_PATH`, `HERDR_PANE_ID`, `HERDR_WORKSPACE_ID` (every pane inherits them). Outside herdr the tools still register and fail with a clear error — see [Without herdr](#without-herdr). |
 | Node / git | git is run by the worktree creation and cleanup only; `herdr --machine` by the reads of a saved machine; no other external command |
@@ -45,17 +45,17 @@ A role is loaded with its **preset** — `herdr_agent({ preset, task, cwd })` �
 
 `herdr_launch` is the exception — a role **without a preset**, spelled out field by field: a tab of this session's workspace — or beside another live agent that works in that cwd — and a worktree only when the call says `worktree: true`. Never create worktrees by hand (`git worktree add`): with `worktree: true`, a `cwd` that is itself a linked worktree is refused before anything is created (`linked_worktree_source` — herdr does not nest a worktree inside another). The presets are listed under [`herdr_agent`](#herdr_agent-preset-task-taskref-cwd-name-worktree-timeout-skills---launch-by-preset-d26-93).
 
-The builder's launch answers `Lanzado t12-fix en w9H:p1 (workspace w9H "t12-fix" · tab w9H:t1 · cwd <home>/.local/share/herdr/worktrees/pi-herdr/t12-fix). Setup "npm ci" terminó OK antes de arrancar. …`: one name for the agent, its workspace, its branch (the `branch` of the result's details) and its directory. `herdr_status` (`lines: 0`) shows the same shape — the launcher in the main checkout, the builder in a workspace of its own, labelled with its name:
+The builder's launch answers `Launched t12-fix in w9H:p1 (workspace w9H "t12-fix" · tab w9H:t1 · cwd <home>/.local/share/herdr/worktrees/pi-herdr/t12-fix). Setup "npm ci" finished OK before the start. …`: one name for the agent, its workspace, its branch (the `branch` of the result's details) and its directory. `herdr_status` (`lines: 0`) shows the same shape — the launcher in the main checkout, the builder in a workspace of its own, labelled with its name:
 
 ```
-herdr 0.9.5 · 2 workspaces · 2 paneles · 2 agentes · foco w5Q:p1
+herdr 0.9.5 · 2 workspaces · 2 panes · 2 agents · focus w5Q:p1
 
-workspace w5Q "pi-herdr" (focused) · 1 tab · 1 paneles · working
-  tab w5Q:t1 "1" (focused) · 1 paneles
+workspace w5Q "pi-herdr" (focused) · 1 tab · 1 pane · working
+  tab w5Q:t1 "1" (focused) · 1 pane
     ● w5Q:p1 pi working ~/dev/pi-herdr
-workspace w9H "t12-fix" · 1 tab · 1 paneles · working
-  tab w9H:t1 "1" · 1 paneles
-    ● t12-fix pi w9H:p1 working ~/.local/share/herdr/worktrees/pi-herdr/t12-fix (lanzado por esta sesión)
+workspace w9H "t12-fix" · 1 tab · 1 pane · working
+  tab w9H:t1 "1" · 1 pane
+    ● t12-fix pi w9H:p1 working ~/.local/share/herdr/worktrees/pi-herdr/t12-fix (launched by this session)
 ```
 
 In herdr's own tree that workspace hangs under the launcher's — the connection the rule is after; the tree of `herdr_status` lists workspaces flat, so what it proves is the names and the two `cwd`s. A builder launched otherwise shows no such thing: with a `git worktree add` of the orchestrator's own, or with a raw `herdr_launch` (a tab by default, no worktree unless the call says so), herdr created no worktree — a plain launch in its `cwd`, nothing showing it connected and no worktree for `herdr_close` to clean up. The worktree itself — the setup and its lockfile detection, the cleanup at close — is in [Worktree](#worktree-worktree-true-or-the-worker-preset).
@@ -67,14 +67,14 @@ Every tool returns text meant to be read by the model and fails by **throwing** 
 ```
 herdr-tools: <what> — <why>                      our own validation or local failure
 herdr-tools: herdr <method>: <code> — <message>  herdr answered an error envelope (code kept literally)
-herdr-tools: sin herdr (<reason>)                HERDR_ENV ausente · HERDR_SOCKET_PATH ausente · socket <path> inaccesible — <ERRNO> · protocolo Y ≠ 22
+herdr-tools: no herdr (<reason>)                HERDR_ENV absent · HERDR_SOCKET_PATH absent · socket <path> unreachable — <ERRNO> · protocol Y ≠ 22
 ```
 
 `target` / `to` / `scope` / `targets` take an **agent name** or a **pane_id** (`w1:p2`), exactly as `herdr_status` prints them. An agent without a name is addressed by its pane_id. Nothing is ever decided on an unknown target: the error lists what exists.
 
 | Tool | Intent | Params | Returns | Main errors |
 |---|---|---|---|---|
-| `herdr_status` | How everything (or one branch) is going — locally or on a saved machine | `scope?`, `lines?` (15), `machine?` | workspaces → tabs → panes tree; per agent `● name kind pane state cwd "title"` + its clean last lines; a last line `máquinas guardadas: …` | unknown `scope` or `machine` (lists what exists) |
+| `herdr_status` | How everything (or one branch) is going — locally or on a saved machine | `scope?`, `lines?` (15), `machine?` | workspaces → tabs → panes tree; per agent `● name kind pane state cwd "title"` + its clean last lines; a last line `saved machines: …` | unknown `scope` or `machine` (lists what exists) |
 | `herdr_read` | Clean output of an agent or pane | `target`, `lines?` (200), `source?`, `machine?` | the last `lines` clean lines | unknown target; screen unreadable while working |
 | `herdr_launch` | Launch an agent (with an optional task), in one call; its settle arrives as a message | see [`herdr_launch`](#herdr_launch-task-taskref-name-cwd-worktree-setupcommand-topology-kind-timeout-close-label-pi-flags) | `{name, paneId, tabId, workspaceId, cwd, branch?, blocked, note?}`; a rollback on failure | everything is validated before any effect |
 | `herdr_agent` | Launch by preset: the argument object built for a layer (worker, reviewer, orchestrator, master, scratch) | `preset`, `task?`, `taskRef?`, `cwd?`, `name?`, `worktree?`, `timeout?`, `skills?` | `herdr_launch`'s | unknown preset (lists what exists) |
@@ -83,45 +83,45 @@ herdr-tools: sin herdr (<reason>)                HERDR_ENV ausente · HERDR_SOCK
 | `herdr_run` | Type a command in a pane, optionally wait for a line | `command`, `pane?`, `cwd?`, `waitOutput?`, `keep?` | the matched line + the last clean lines, or the agent's settle / TIMEOUT (not errors) | `match`+`regex` at once, invalid regex, unknown pane |
 | `herdr_keys` | Send key presses to a pane or agent | `target`, `keys: string[]` | `ok` | invalid key (lists the grammar), unknown target |
 | `herdr_close` | Close what this session created (anything with `force`) | `targets: string[]`, `force?` | one line per target | never throws per target; own pane is refused |
-| `herdr_send` | Leave a message to another agent, no wait | `to`, `text` | `Enviado a …`: new turn, or steering when the receiver works | empty `to`/`text`; unknown receiver; receiver `blocked` or still launching (nothing typed); own pane |
+| `herdr_send` | Leave a message to another agent, no wait | `to`, `text` | `Sent to …`: new turn, or steering when the receiver works | empty `to`/`text`; unknown receiver; receiver `blocked` or still launching (nothing typed); own pane |
 | `herdr_ask` | Ask another agent and get its answer | `to`, `text`, `timeoutMs?` (120000), `lines?` (40) | the answer, or `blocked` / `timeout` (not errors) | receiver already blocked |
 
 Read-only tools (`herdr_status`, `herdr_read`) carry `readOnlyHint`; `herdr_close` carries `destructiveHint`. Each result also carries a `details` object with the ids and outcomes (e.g. `herdr_launch` → `{name, paneId, tabId, workspaceId, cwd, branch?, blocked, note?}`; `herdr_ask` → `{to, outcome, target, paneId, state, answer, echoFound?}`) for whoever reads them programmatically.
 
 ### `herdr_status({ scope?, lines?, machine? })`
 
-One snapshot read, then one `agent.read` per listed agent (at most 20; beyond that `(+N agentes sin leer: … — usa scope)`). Without `scope`:
+One snapshot read, then one `agent.read` per listed agent (at most 20; beyond that `(+N agents not read: … — use scope)`). Without `scope`:
 
 ```
-herdr 0.9.5 · 2 workspaces · 4 paneles · 3 agentes · foco w1:p1
+herdr 0.9.5 · 2 workspaces · 4 panes · 3 agents · focus w1:p1
 
-workspace w1 "pi-herdr" (focused) · 1 tab · 2 paneles · working
-  tab w1:t1 "1" (focused) · 2 paneles
+workspace w1 "pi-herdr" (focused) · 1 tab · 2 panes · working
+  tab w1:t1 "1" (focused) · 2 panes
     ● alpha pi w1:p1 working ~/dev/pi-herdr "ticket #33"
       todo listo
       186 passed
-    ○ w1:p2 (sin agente) ~/dev/pi-herdr
-workspace w2 "nyx" · 1 tab · 2 paneles · idle
-  tab w2:t1 "nyx" · 2 paneles
+    ○ w1:p2 (no agent) ~/dev/pi-herdr
+workspace w2 "nyx" · 1 tab · 2 panes · idle
+  tab w2:t1 "nyx" · 2 panes
     ● beta pi w2:p1 idle ~/dev/nyx
       listo
     ● w2:p2 claude done ~/dev/nyx
       done
-máquinas guardadas: panther (panther-wifi, enabled)
+saved machines: panther (panther-wifi, enabled)
 ```
 
 - States: `idle | working | blocked | done | unknown`. `done` = finished and not yet seen; it is not collapsed into `idle`.
-- `lines: 0` = the tree only. A **working** agent is read through its visible screen (herdr refuses its history with `agent_not_idle`), marked `(agente working — pantalla visible)`.
+- `lines: 0` = the tree only. A **working** agent is read through its visible screen (herdr refuses its history with `agent_not_idle`), marked `(agent working — visible screen)`.
 - `scope` = workspace_id, tab_id, pane_id or agent name: that branch only, with the agent's details (`focused`, `interactive_ready`, `state_change_seq`, `state_labels`, session, terminal title).
 - `machine` = a saved machine's label or id (`herdr machine list`; the local tree ends with that line, without probing them): the same renderer, limits and absolute paths, read through `herdr --machine <label>` without touching the local tree. Unknown or disabled → an error with the saved ones; unreachable → an explicit error, never the local tree.
-- Marks: `(lanzado por esta sesión)` for the agents this session launched (`herdr_launch` / `herdr_agent`; `herdr_close` closes them by name without `force`); `(abierto por esta sesión)` / `(run de esta sesión)` for bare panes `herdr_open` / `herdr_run` created.
-- Unknown scope: `herdr-tools: herdr_status scope "x" — no existe; workspaces: …; tabs: …; agentes: …`.
+- Marks: `(launched by this session)` for the agents this session launched (`herdr_launch` / `herdr_agent`; `herdr_close` closes them by name without `force`); `(opened by this session)` / `(this session's run)` for bare panes `herdr_open` / `herdr_run` created.
+- Unknown scope: `herdr-tools: herdr_status scope "x" — does not exist; workspaces: …; tabs: …; agents: …`.
 
 ### `herdr_read({ target, lines?, source?, machine? })`
 
-`target` = agent name (`agent.read`) or pane_id (`pane.read`); `source` ∈ `visible | recent | recent_unwrapped | detection` (default `recent_unwrapped` = the agent's history; `visible` = its current screen). `lines` default 200, `0` returns an empty string. Always through `cleanAgentRead`: no box rules, statusline, spinners or padding of pi's TUI; the common indentation is removed (a code block keeps its relative indent). A working agent falls back to the visible screen behind the marker line, like `herdr_status`. An empty read is `(sin salida capturada)`. `machine` reads the agent or pane of that saved machine, with the same semantics.
+`target` = agent name (`agent.read`) or pane_id (`pane.read`); `source` ∈ `visible | recent | recent_unwrapped | detection` (default `recent_unwrapped` = the agent's history; `visible` = its current screen). `lines` default 200, `0` returns an empty string. Always through `cleanAgentRead`: no box rules, statusline, spinners or padding of pi's TUI; the common indentation is removed (a code block keeps its relative indent). A working agent falls back to the visible screen behind the marker line, like `herdr_status`. An empty read is `(no output captured)`. `machine` reads the agent or pane of that saved machine, with the same semantics.
 
-Unknown target: `herdr-tools: herdr_read target "x" — no existe; agentes: alpha (w1:p1, pi, working), …; paneles sin agente: w1:p2`.
+Unknown target: `herdr-tools: herdr_read target "x" — does not exist; agents: alpha (w1:p1, pi, working), …; panes without an agent: w1:p2`.
 
 ### `herdr_launch({ task?, taskRef?, name?, cwd?, worktree?, setupCommand?, topology?, kind?, timeout?, close?, label?, …pi flags })`
 
@@ -143,13 +143,13 @@ Starts an agent in herdr in one call and returns at once: nothing waits for it h
 | `label` | the agent's name | the label of the workspace (or tab) it creates. Not with a worktree (there the label is the agent's name). |
 | `skills`, `extensions`, `contextFiles`, `appendSystemPrompt`, `tier`, `model`, `thinking` | see [pi flags](#pi-flags-of-the-child-skills-extensions-contextfiles-appendsystemprompt-tiermodelthinking) | pi only. |
 
-A reviewer beside its builder reads `Lanzado review en w9X:p2 (tab w9X:t1 de la workspace w9X, junto a nut-177 (w9X:p1) · cwd ~/.local/share/herdr/worktrees/pi-herdr/nut-177). …` — the record is the pane's: `herdr_close` closes the split and never the builder's tab.
+A reviewer beside its builder reads `Launched review in w9X:p2 (tab w9X:t1 of workspace w9X, beside nut-177 (w9X:p1) · cwd ~/.local/share/herdr/worktrees/pi-herdr/nut-177). …` — the record is the pane's: `herdr_close` closes the split and never the builder's tab.
 
 **The watcher (#92).** A launch with a task is followed by the extension itself: one 2 s timer asks `agent get` for each live launch of this session and, when the agent settles (`working → idle | done`), a message starts your turn with `SETTLED <idle|done> <name> <pane>` and its last clean lines (≤ 12). The same timer tells `BLOCKED` (it waits for a human — never resolved from here), `GONE` (closed or vanished) and `TIMEOUT`. v1's anti-blip stays: an idle read right after `working` is read again before it counts. With `close: true` a clean settle closes what was launched — never on BLOCKED, GONE or TIMEOUT, those are yours to close. Nothing runs before the first prompted launch, or before what a `/reload` re-adopts (below) — see [Lifecycle and events](#lifecycle-and-events).
 
 **Surviving a `/reload`.** The records and the timers survive a `/reload` ([NUT-169](https://linear.app/issue/NUT-169)). Every change to the session's live launches is written atomically to `~/.cache/herdr-tools/launches/<your pane>.json` (`$XDG_CACHE_HOME` if set; one file per pane, so two sessions never mix records; nothing without a `HERDR_PANE_ID`), and the instance that loads after a `/reload` — a `/new`, a `/resume` — re-adopts every record: one whose agent herdr still lists by name is `herdr_close`'s without `force` again, `herdr_status` marks it again, and the watcher picks it up on the **remainder** of its clock (the deadline stays `promptedAt + timeout`; already passed → `TIMEOUT` once, at the first poll). One whose agent is gone keeps the in-session GONE shape — status `gone`: never polled again, still closable by name without `force`, so its worktree and workspace go through `herdr_close`. An unlocated one — its creation never answered — is kept for `herdr_close`'s label lookup, worktree rule included. Nothing is dropped at load; the file goes when the last record closes.
 
-**Rollback (without a worktree).** When `agent.start` or the initial prompt fails after the workspace / tab / pane was created, the launch closes it and the error names what became of it (`herdr_launch rollback (workspace w3 · pi) — <cause>; workspace w3 · pi cerrado`); if the close fails too, both failures are named and the record stays live so `herdr_close` can finish the job. A creation herdr ran but answered malformed (no id for what was asked, #69) is the odd case: an id the reply did carry closes it (`… cerrado`), and without one the record stays live, unlocated and with the error in its note — `herdr_close` then closes the workspace, or the tab of this session's workspace, that carries its label (a label on any other kind authorizes nothing), or says to look it up by hand and close it by id with `force: true` (`… NO cerrado: la respuesta no trajo su id y puede seguir en herdr — sigue siendo de esta sesión; ciérralo con herdr_close`; for a pane, which carries no label, `ciérralo a mano: herdr_status + herdr_close con force:true por su id`). That close by id ends the record with what it closed, and so does `herdr_close` with `force: true` on its name when nothing carries it — the name is free again.
+**Rollback (without a worktree).** When `agent.start` or the initial prompt fails after the workspace / tab / pane was created, the launch closes it and the error names what became of it (`herdr_launch rollback (workspace w3 · pi) — <cause>; workspace w3 · pi closed`); if the close fails too, both failures are named and the record stays live so `herdr_close` can finish the job. A creation herdr ran but answered malformed (no id for what was asked, #69) is the odd case: an id the reply did carry closes it (`… closed`), and without one the record stays live, unlocated and with the error in its note — `herdr_close` then closes the workspace, or the tab of this session's workspace, that carries its label (a label on any other kind authorizes nothing), or says to look it up by hand and close it by id with `force: true` (`… NOT closed: the answer carried no id and it may still be in herdr — it is still this session's; close it with herdr_close`; for a pane, which carries no label, `close it by hand: herdr_status + herdr_close with force:true by its id`). That close by id ends the record with what it closed, and so does `herdr_close` with `force: true` on its name when nothing carries it — the name is free again.
 
 #### Worktree (`worktree: true`, or the `worker` preset)
 
@@ -169,12 +169,12 @@ With `worktree: true` (what the `worker` preset passes; never by default, NUT-17
 
 `setupCommand` is one line typed into the worktree's pane (through the `herdr_run` path: the command's final line decides) **before** `agent.start`. Absent or `"auto"` → detected by the lockfile: `pnpm-lock.yaml` → `pnpm install --frozen-lockfile`, `bun.lock`/`bun.lockb` → `bun install`, `yarn.lock` → `yarn install --immutable`, `uv.lock` → `uv sync --locked`, `package-lock.json` → `npm ci`; no known lockfile → nothing (the result's `setup` says `none`). `"none"` → nothing. An empty string → a validation error. Not allowed in a literal: `;` (an earlier command could fail and still print OK), a background `&` — one that is not part of `&&`, `>&` or `&>` (the sentinel would print while the job still runs), a leading `#` (a comment: nothing would run), line breaks, a trailing connector, unclosed quotes. Cap: 10 minutes.
 
-A failed setup (FAIL, the 10-min cap, the pane gone) undoes everything — `worktree.remove` **with `force: true`** (the only place the launch forces: the pane may have left half an install behind; a dirty checkout would otherwise answer `dirty_worktree_requires_force`), then `git branch -d <name>` (refused when unmerged → `rama <name> conservada: <git's reason>`), the launch record — and **the agent is never started**: `herdr_launch rollback (workspace <id> · <name>) — herdr_launch setup "<cmd>" — <why>; <the END of the pane's output, ≤ 2000 chars>; worktree <name> eliminado (rama <name> eliminada), workspace <id> · <name> cerrado`. A pane that vanishes while the setup runs is one of these failures: the step fails as `herdr pane.read: pane_not_found — …` (or, before the line is typed, `herdr_run pane "<id>" — no existe`) and the same undo follows. If the undo itself fails the error ends with the by-hand commands (`herdr worktree remove --force --workspace <id>` … `y git branch -d <name>`) and the record stays, so `herdr_close` still knows the launch and closes it by the D7 rule ([`herdr_close`](#herdr_close-targets-string-force): the checkout only if it is clean and its branch is in its base, otherwise it stays with the reason); a workspace herdr no longer knows (`workspace_not_found` on `worktree.remove`) counts as closed instead: the branch is deleted, the record closed, and the error notes «el checkout puede seguir: `git worktree remove --force <path>`». A failed `worktree.create` creates nothing — except, on a repository herdr did not know, the workspace it opens for the repository first: that one is closed too when nothing lives in it (D2, judged on the snapshot) and the error becomes `herdr_launch rollback (workspace · <name>) — <herdr's error>; workspace <id> (la del repo) cerrada`, otherwise herdr's error travels as it came. A creation that ran but answered a shape we cannot parse (#69) is undone by the id the reply carried — the worktree removed without `force`, its branch deleted and the repository's workspace closed too when nothing lives in it — and without any id the record stays unlocated with its branch, closable by name (`herdr_close <name>` finds the worktree's workspace by its label and closes it by the D7 rule). When the agent fails to **start** after a good setup the same undo runs, but without `force`: the agent may already have written to the checkout, and a checkout the setup left dirty is refused — the error carries the by-hand commands.
+A failed setup (FAIL, the 10-min cap, the pane gone) undoes everything — `worktree.remove` **with `force: true`** (the only place the launch forces: the pane may have left half an install behind; a dirty checkout would otherwise answer `dirty_worktree_requires_force`), then `git branch -d <name>` (refused when unmerged → `rama <name> kept: <git's reason>`), the launch record — and **the agent is never started**: `herdr_launch rollback (workspace <id> · <name>) — herdr_launch setup "<cmd>" — <why>; <the END of the pane's output, ≤ 2000 chars>; worktree <name> removed (rama <name> deleted), workspace <id> · <name> closed`. A pane that vanishes while the setup runs is one of these failures: the step fails as `herdr pane.read: pane_not_found — …` (or, before the line is typed, `herdr_run pane "<id>" — does not exist`) and the same undo follows. If the undo itself fails the error ends with the by-hand commands (`herdr worktree remove --force --workspace <id>` … `y git branch -d <name>`) and the record stays, so `herdr_close` still knows the launch and closes it by the D7 rule ([`herdr_close`](#herdr_close-targets-string-force): the checkout only if it is clean and its branch is in its base, otherwise it stays with the reason); a workspace herdr no longer knows (`workspace_not_found` on `worktree.remove`) counts as closed instead: the branch is deleted, the record closed, and the error notes «el checkout puede seguir: `git worktree remove --force <path>`». A failed `worktree.create` creates nothing — except, on a repository herdr did not know, the workspace it opens for the repository first: that one is closed too when nothing lives in it (D2, judged on the snapshot) and the error becomes `herdr_launch rollback (workspace · <name>) — <herdr's error>; workspace <id> (the repo's) closed`, otherwise herdr's error travels as it came. A creation that ran but answered a shape we cannot parse (#69) is undone by the id the reply carried — the worktree removed without `force`, its branch deleted and the repository's workspace closed too when nothing lives in it — and without any id the record stays unlocated with its branch, closable by name (`herdr_close <name>` finds the worktree's workspace by its label and closes it by the D7 rule). When the agent fails to **start** after a good setup the same undo runs, but without `force`: the agent may already have written to the checkout, and a checkout the setup left dirty is refused — the error carries the by-hand commands.
 
 The result carries `cwd` (the worktree path), `branch`, `setup` and `note`; the agent's `cwd` is the worktree. Environments the setup creates (`.venv/`, `node_modules/`, …) must be in the repo's `.gitignore`: anything untracked makes the checkout **dirty**, and the cleanup keeps the worktree on every close.
 
 ```
-Lanzado responde-solo en w3:p1 (tab w3:t1 en la workspace w3 · cwd ~/.local/share/herdr/worktrees/pi-herdr/responde-solo · worktree, rama responde-solo). Setup OK (npm ci, 304 ms). No espera nada aquí: el watcher te avisa en cuanto asiente (idle|done) — SETTLED <estado> responde-solo w3:p1, con sus últimas líneas — y también con BLOCKED, GONE o TIMEOUT. Mientras: herdr_status, herdr_read; ciérralo con herdr_close.
+Launched responde-solo in w3:p1 (tab w3:t1 in workspace w3 · cwd ~/.local/share/herdr/worktrees/pi-herdr/responde-solo · worktree, branch responde-solo). Setup OK (npm ci, 304 ms). Nothing waits here: the watcher tells you as soon as it settles (idle|done) — SETTLED <state> responde-solo w3:p1, with its last lines — and also with BLOCKED, GONE or TIMEOUT. Meanwhile: herdr_status, herdr_read; close it with herdr_close.
 ```
 
 **Trailer.** A child pi that carries this extension gets the task followed by:
@@ -226,7 +226,7 @@ The exact lists are those of `presets/<name>.json`; the two top layers load one 
 Opens an **empty** workspace, tab or pane without stealing the focus. `tab` (default) in this session's workspace; `pane` = split of this session's pane, `direction` `right` (default) or `down`; `workspace` = new. `cwd` defaults to your cwd and must exist; `label` defaults to the basename of `cwd` (panes carry no label).
 
 ```
-Abierto tab w1:t2 "nyx" (pane w1:p3, workspace w1), sin foco, cwd /tmp/nyx. Está vacío (sin agente): ejecuta en él con herdr_run({pane:"w1:p3"}) o envía teclas con herdr_keys. Ciérralo con herdr_close.
+Opened tab w1:t2 "nyx" (pane w1:p3, workspace w1), without focus, cwd /tmp/nyx. It is empty (no agent): run in it with herdr_run({pane:"w1:p3"}) or send keys with herdr_keys. Close it with herdr_close.
 ```
 
 What it opens is registered as **this session's**: `herdr_close` closes it without `force`.
@@ -235,22 +235,22 @@ What it opens is registered as **this session's**: `herdr_close` closes it witho
 
 Types `command` + `enter` in a pane. Without `pane` it opens its own pane (split right of this session's pane, `cwd` defaults to yours) and closes it when the call is over, unless `keep: true`; a given `pane` must exist and is never closed. Your own pane is refused (it is a pi: the command would be a prompt to yourself).
 
-- Without `waitOutput`: fire-and-forget — `Ejecutado en w1:p3: npm test (fire-and-forget; usa waitOutput si necesitas su salida).` (an own pane stays open: close it with `herdr_close`).
+- Without `waitOutput`: fire-and-forget — `Ran in w1:p3: npm test (fire-and-forget; use waitOutput if you need its output).` (an own pane stays open: close it with `herdr_close`).
 - With `waitOutput` — exactly one of `match` (substring) or `regex` (Rust regex, anywhere-match on a line); `timeoutMs` default 600000 = 10 min, also the max; `lines` default 40, min 1:
 
 ```
-Ejecutado en w1:p3: npm test
-Coincidió en 7 ms (substring "3 passed"): 3 passed
+Ran in w1:p3: npm test
+Matched in 7 ms (substring "3 passed"): 3 passed
 
 $ npm test
 RUN v3.0
 ✓ tests/a.test.ts
 3 passed
 
-(pane propio w1:p3 cerrado)
+(own pane w1:p3 closed)
 ```
 
-The wait matches the last `lines` **clean** lines of the pane (the cleaning of `herdr_read`, `recent_unwrapped`; edge whitespace ignored), so an anchored `^…$` matches what the agent printed; while the pane has an agent its state is polled too, and once it has worked since the command was typed and is `idle`/`done`/`blocked` with nothing matched the wait ends there — `… Tras 500 ms esperando regex "^RESULT \S+": no coincidió; el agente quedó idle — salida hasta ese momento:` (a pane without agent waits to the deadline). When nothing matches before `timeoutMs` the tool answers a result, not a throw: `… TIMEOUT tras 1500 ms esperando substring "never appears" — salida hasta ese momento (el comando puede seguir corriendo; para una espera más larga: `monitor` sobre un agente lanzado con herdr_launch, no una espera síncrona):` followed by the pane's output.
+The wait matches the last `lines` **clean** lines of the pane (the cleaning of `herdr_read`, `recent_unwrapped`; edge whitespace ignored), so an anchored `^…$` matches what the agent printed; while the pane has an agent its state is polled too, and once it has worked since the command was typed and is `idle`/`done`/`blocked` with nothing matched the wait ends there — `… After 500 ms waiting for regex "^RESULT \S+": no match; the agent ended up idle — output until then:` (a pane without agent waits to the deadline). When nothing matches before `timeoutMs` the tool answers a result, not a throw: `… TIMEOUT after 1500 ms waiting for substring "never appears" — output until then (the command may still be running; for a longer wait: `monitor` over an agent launched with herdr_launch, not a synchronous wait):` followed by the pane's output.
 
 In a pane that has just opened, the shell's own greeting (a banner, the last login line…) is part of the recent output the `lines` come from: raise `lines`, or anchor what you wait for.
 
@@ -265,49 +265,49 @@ Key presses to a pane (by pane_id: `pane.send_keys`) or to an agent (by name: `a
 - `mod+…+base` with `ctrl|control|shift|alt|super|meta|cmd`: `ctrl+c`, `shift+tab`, `alt+x`; `C-c` = `ctrl+c`;
 - **no hyphens**: `ctrl-c` is invalid, it is `ctrl+c`; `home`, `end`, `insert`, `delete`, `pageup` do not exist; raw text is not a key (use `herdr_run`).
 
-`Teclas enviadas a w2:p1: ctrl+c, up, enter`. Your own pane is refused; an unknown target lists what exists.
+`Keys sent to w2:p1: ctrl+c, up, enter`. Your own pane is refused; an unknown target lists what exists.
 
 ### `herdr_close({ targets: string[], force? })`
 
-A **worktree launch** (one with a `branch`) is closed by the D7 rule, here and from the watcher's `close: true`: the checkout goes only when it is clean and its branch is in its base; otherwise the worktree stays with the reason (`rama … tiene commits sin fusionar en …` / `el checkout tiene cambios sin commitear (N entradas en …)`), its workspace stays open and the record stays live for a later `herdr_close`. Removal is `herdr worktree remove` (it closes the worktree's workspace), then `git branch -d` from the main checkout — never `-D`.
+A **worktree launch** (one with a `branch`) is closed by the D7 rule, here and from the watcher's `close: true`: the checkout goes only when it is clean and its branch is in its base; otherwise the worktree stays with the reason (`rama … has commits unmerged into …` / `the checkout has uncommitted changes (N entries in …)`), its workspace stays open and the record stays live for a later `herdr_close`. Removal is `herdr worktree remove` (it closes the worktree's workspace), then `git branch -d` from the main checkout — never `-D`.
 
 Closes, by name, id or label, **what this session created**: launched agents (`herdr_launch` / `herdr_agent`; a worktree launch is judged by the D7 rule first — the line carries its notes), `herdr_open`'s panes/tabs/workspaces, the kept panes of `herdr_run`. One line per target, idempotent, never throws for one target:
 
 ```
-keep-test cerrado (tab w1:t2)
-keep-test ya estaba cerrado
-w1:p3 cerrado (pane w1:p3)
-w1:p1 NO cerrado — no lo creó esta sesión (pane w1:p1) y hay vivo ahí: alpha (w1:p1, pi, working); usa force:true para cerrarlo igual
-nyx NO cerrado — no lo creó esta sesión (workspace w2 "nyx") y hay vivo ahí: beta (w2:p1, pi, idle), w2:p2 (claude, done, sin nombre); usa force:true para cerrarlo igual
-w1:p2 NO cerrado — es tu propio panel: no te cierres a ti mismo
-w1:t1 NO cerrado — contiene tu propio panel (w1:p2): cierra los demás pane_ids uno a uno
-nobody no existe — workspaces: w1 "pi-herdr"…; tabs: …; paneles sin agente: …; agentes: …
+keep-test closed (tab w1:t2)
+keep-test was already closed
+w1:p3 closed (pane w1:p3)
+w1:p1 NOT closed — this session did not create it (pane w1:p1) and something lives in there: alpha (w1:p1, pi, working); use force:true to close it anyway
+nyx NOT closed — this session did not create it (workspace w2 "nyx") and something lives in there: beta (w2:p1, pi, idle), w2:p2 (claude, done, unnamed); use force:true to close it anyway
+w1:p2 NOT closed — it is your own pane: do not close yourself
+w1:t1 NOT closed — it holds your own pane (w1:p2): close the other pane_ids one by one
+nobody does not exist — workspaces: w1 "pi-herdr"…; tabs: …; panes without an agent: …; agents: …
 ```
 
 Anything this session did **not** create (opened by hand, by another pi, another session's launch) needs `force: true`; without it nothing of theirs is closed and the response says what lives there. A blocked launched agent can be closed this way. Your own pane is never closed, not even with `force`. After a restart, the run panes opened before it are no longer "ours": closing them takes `force` — the `herdr_open` openings are re-adopted ([NUT-150](https://linear.app/issue/NUT-150)), their panes included.
 
 ### `herdr_layout({ action, pane?, tab?, workspace?, newTab?, targetPane?, direction?, ratio?, amount?, mode?, label?, cwd? })`
 
-One **action** per call over the ids exactly as `herdr_status` prints them — pane (`w6V:p2`), tab (`w6V:t2`), workspace (`w6V`) — or an **agent name wherever a pane is expected**. One herdr command per action; the answer is one line with the ids **as they are now** (a move between workspaces renumbers the pane: the line says the new id and `antes` the old one). Nothing here closes, restarts or interrupts a process — to close, `herdr_close`; the only exception is what herdr does by itself when a move empties a tab, and the line reports it (`tab w5Q:t3V cerrado (quedó vacío)`). The zoom focuses its pane: that is how herdr works, nothing else takes the focus.
+One **action** per call over the ids exactly as `herdr_status` prints them — pane (`w6V:p2`), tab (`w6V:t2`), workspace (`w6V`) — or an **agent name wherever a pane is expected**. One herdr command per action; the answer is one line with the ids **as they are now** (a move between workspaces renumbers the pane: the line says the new id and `antes` the old one). Nothing here closes, restarts or interrupts a process — to close, `herdr_close`; the only exception is what herdr does by itself when a move empties a tab, and the line reports it (`tab w5Q:t3V closed (it was left empty)`). The zoom focuses its pane: that is how herdr works, nothing else takes the focus.
 
 | `action` | Takes | Answer (verbatim) |
 |---|---|---|
-| `move` | `pane` + `tab` — it enters that tab as a split: `direction` `right` (default) / `down`, `targetPane` to anchor it beside one pane of that tab, `ratio` 0..1; **or** `pane` + `newTab: true` (+ `workspace`, `label`) | `pane w6V:p3 movido a tab w6V:t1 debajo de w6V:p1 (0.3)` · `pane w6V:p2 movido a tab nueva w6V:t2 "2" (workspace w6V)` |
-| `swap` | `pane` + `direction` (the neighbour that way: `left\|right\|up\|down`), **or** `pane` + `targetPane` (the explicit pair) | `pane w6V:p1 intercambiado con w6V:p3` |
-| `resize` | `pane` + `direction` (any), `amount?` | `pane w6V:p1 redimensionado hacia up (0.1)` |
+| `move` | `pane` + `tab` — it enters that tab as a split: `direction` `right` (default) / `down`, `targetPane` to anchor it beside one pane of that tab, `ratio` 0..1; **or** `pane` + `newTab: true` (+ `workspace`, `label`) | `pane w6V:p3 moved to tab w6V:t1 below w6V:p1 (0.3)` · `pane w6V:p2 moved to new tab w6V:t2 "2" (workspace w6V)` |
+| `swap` | `pane` + `direction` (the neighbour that way: `left\|right\|up\|down`), **or** `pane` + `targetPane` (the explicit pair) | `pane w6V:p1 swapped with w6V:p3` |
+| `resize` | `pane` + `direction` (any), `amount?` | `pane w6V:p1 resized up (0.1)` |
 | `zoom` | `pane`, `mode?` `toggle` (default) / `on` / `off` | `pane w6V:p1 zoom on` · `pane w6V:p1 zoom off` |
-| `split` | `pane`, `direction?` (right), `ratio?`, `cwd?` (the split pane's) | `pane w6V:p2 creado a la derecha de w6V:p1 (0.4) en tab w6V:t1, sin foco` |
-| `rename` | exactly one of `pane`, `tab`, `workspace`, + `label` | `tab w6V:t2 renombrado "second"` |
-| `focus` | exactly one of `pane`, `tab`, `workspace` | `foco en workspace w6V` |
+| `split` | `pane`, `direction?` (right), `ratio?`, `cwd?` (the split pane's) | `pane w6V:p2 created to the right of w6V:p1 (0.4) in tab w6V:t1, without focus` |
+| `rename` | exactly one of `pane`, `tab`, `workspace`, + `label` | `tab w6V:t2 renamed "second"` |
+| `focus` | exactly one of `pane`, `tab`, `workspace` | `focus on workspace w6V` |
 
-What herdr refuses **without** an error is a result, not a throw: `pane w6V:p3 no movido (same_tab)`, `pane w6V:p1 sin cambio (unchanged)`. An id of the wrong kind, or one that does not exist, is the server's reason, the id that was sent, plus the valid ids of the kind that was expected — nothing is decided locally (lists reduced here):
+What herdr refuses **without** an error is a result, not a throw: `pane w6V:p3 not moved (same_tab)`, `pane w6V:p1 no change (unchanged)`. An id of the wrong kind, or one that does not exist, is the server's reason, the id that was sent, plus the valid ids of the kind that was expected — nothing is decided locally (lists reduced here):
 
 ```
-herdr-tools: herdr_layout — pane.move: pane_not_found — pane w6V:t1: source pane not found; paneles válidos: w6V:p1, w6V:p2, w6V:p3; agentes: t57-probe (w6V:p2), …
-herdr-tools: herdr_layout — pane.move: workspace_not_found — workspace w9Z: workspace w9Z not found; workspaces válidos: w5Q "pi-herdr", w6V "t57-scratch"
+herdr-tools: herdr_layout — pane.move: pane_not_found — pane w6V:t1: source pane not found; valid panes: w6V:p1, w6V:p2, w6V:p3; agents: t57-probe (w6V:p2), …
+herdr-tools: herdr_layout — pane.move: workspace_not_found — workspace w9Z: workspace w9Z not found; valid workspaces: w5Q "pi-herdr", w6V "t57-scratch"
 ```
 
-Verified live on herdr 0.9.5: a move to a tab always splits inside it (right unless told otherwise, beside `targetPane` when given); a cross-workspace move renumbers the pane; a tab left empty by a move is closed by herdr and the line says so; a zoom `toggle` on a tab with a single pane is **not** an error — herdr answers `changed: true` with the pane simply focused and unzoomed, and the line reads `pane w6V:p1 zoom off · foco en el pane`. The behaviour on a **blocked** agent (every action works on its pane, nothing closes, stops or interrupts) is proven by the fake-server tests only: pi never reports `blocked`, so it was not verified live. See [Organizing herdr](#organizing-herdr).
+Verified live on herdr 0.9.5: a move to a tab always splits inside it (right unless told otherwise, beside `targetPane` when given); a cross-workspace move renumbers the pane; a tab left empty by a move is closed by herdr and the line says so; a zoom `toggle` on a tab with a single pane is **not** an error — herdr answers `changed: true` with the pane simply focused and unzoomed, and the line reads `pane w6V:p1 zoom off · focus on the pane`. The behaviour on a **blocked** agent (every action works on its pane, nothing closes, stops or interrupts) is proven by the fake-server tests only: pi never reports `blocked`, so it was not verified live. See [Organizing herdr](#organizing-herdr).
 
 ## Lifecycle and events
 
@@ -332,7 +332,7 @@ SETTLED done responde-solo w3:p1
 
 PROBE-READY
 
-(herdr-tools: ciérralo con herdr_close, o pásale otra ronda con herdr_send)
+(herdr-tools: close it with herdr_close, or pass it another round with herdr_send)
 ```
 
 **How the notice arrives.** `pi.sendMessage` with `display: true` and `triggerTurn: true` (custom type `herdr-tools`): it starts a turn of an idle launcher, and the TUI labels it with its type. Nothing else starts a turn; the tools themselves never wait for a settle (`herdr_ask` is the one call that waits, for its own answer). In print mode (`pi -p`) the process ends with the turn, so a notice cannot start a new one: a driver script waits with `herdr_status({ scope: "<name>" })` until the agent reads `idle | done`, and a settle that arrives meanwhile is read as steering.
@@ -347,15 +347,15 @@ Layout is one tool, `herdr_layout`, over the ids `herdr_status` prints. Two reci
 
 **Separate a workspace in two.** `w5Q` holds the agents of two concerns; the second one gets a workspace of its own. Open it empty and move each pane that belongs there; the pane the opening left stays, and the `herdr_status` that proves it says so:
 
-1. `herdr_open({ topology: "workspace", cwd: "/tmp", label: "t57-scratch" })` → `Abierto workspace w6V "t57-scratch" (tab w6V:t1, pane w6V:p1), sin foco, cwd /tmp. …`
-2. `herdr_layout({ action: "move", pane: "t57-probe", newTab: true, workspace: "w6V", label: "probe" })` — by name, from another workspace → `pane w6V:p2 movido a tab nueva w6V:t2 "probe" (workspace w6V) (antes w5Q:p4Q) · tab w5Q:t44 cerrado (quedó vacío)`. The process kept running: nothing was killed or restarted, only the pane id changed (the name did not).
+1. `herdr_open({ topology: "workspace", cwd: "/tmp", label: "t57-scratch" })` → `Opened workspace w6V "t57-scratch" (tab w6V:t1, pane w6V:p1), without focus, cwd /tmp. …`
+2. `herdr_layout({ action: "move", pane: "t57-probe", newTab: true, workspace: "w6V", label: "probe" })` — by name, from another workspace → `pane w6V:p2 moved to new tab w6V:t2 "probe" (workspace w6V) (before w5Q:p4Q) · tab w5Q:t44 closed (it was left empty)`. The process kept running: nothing was killed or restarted, only the pane id changed (the name did not).
 
 ```
 herdr_status({ scope: "w6V" })
-workspace w6V "t57-scratch" · 2 tabs · 2 paneles · done
-  tab w6V:t1 "1" · 1 paneles
-    ○ w6V:p1 (sin agente) /tmp (abierto por esta sesión)
-  tab w6V:t2 "probe" · 1 paneles
+workspace w6V "t57-scratch" · 2 tabs · 2 panes · done
+  tab w6V:t1 "1" · 1 pane
+    ○ w6V:p1 (no agent) /tmp (opened by this session)
+  tab w6V:t2 "probe" · 1 pane
     ● t57-probe pi w6V:p2 done ~/dev/.hd-worktrees/t57-layout
       …
       READY
@@ -363,9 +363,9 @@ workspace w6V "t57-scratch" · 2 tabs · 2 paneles · done
 
 `w6V:p1` is the pane `herdr_open` opened and nobody used: every pane this session creates inside an opened workspace or tab — the one `herdr_open` leaves, and those of `herdr_layout({ action: "split" })` there — is recorded with the opening ([NUT-150](https://linear.app/issue/NUT-150)), so `herdr_close` closes one of them **alone** by its pane id, without `force` (refused while an agent lives in it), and the workspace or tab still closes **whole** by its id or label; a cross-workspace `move` that renumbers a recorded pane updates the record.
 
-**Move an agent with its pane to another workspace.** The same move on its own, for one agent that has outgrown its workspace: `herdr_layout({ action: "move", pane: "t57-probe", newTab: true, workspace: "w6V", label: "probe" })` → the line above. Afterwards `herdr_status` shows the agent under the new workspace, and its name still resolves everywhere a pane is expected (`herdr_layout({ action: "rename", pane: "t57-probe", label: "probe-moved" })` → `pane w6V:p2 renombrado "probe-moved"`).
+**Move an agent with its pane to another workspace.** The same move on its own, for one agent that has outgrown its workspace: `herdr_layout({ action: "move", pane: "t57-probe", newTab: true, workspace: "w6V", label: "probe" })` → the line above. Afterwards `herdr_status` shows the agent under the new workspace, and its name still resolves everywhere a pane is expected (`herdr_layout({ action: "rename", pane: "t57-probe", label: "probe-moved" })` → `pane w6V:p2 renamed "probe-moved"`).
 
-**Gotcha (verified live):** an agent **launched** by this session and moved this way keeps its name — the watcher finds it by name — but the launch record still carries the pane id herdr renumbered ([NUT-146](https://linear.app/issue/NUT-146)), so `herdr_close` by name may answer «no existe» or close the wrong place: close it by its **new** pane id or workspace id, or check with `herdr_status({ scope: "<name>" })` first. Do not move a **worktree** launch across workspaces this way: its record points at the workspace the worktree lives in, and the D7 cleanup needs that.
+**Gotcha (verified live):** an agent **launched** by this session and moved this way keeps its name — the watcher finds it by name — but the launch record still carries the pane id herdr renumbered ([NUT-146](https://linear.app/issue/NUT-146)), so `herdr_close` by name may answer «does not exist» or close the wrong place: close it by its **new** pane id or workspace id, or check with `herdr_status({ scope: "<name>" })` first. Do not move a **worktree** launch across workspaces this way: its record points at the workspace the worktree lives in, and the D7 cleanup needs that.
 
 ## Messaging between agents: the honest contract
 
@@ -384,9 +384,9 @@ The receiver's state is **verified** (`agent.get`) before anything is typed:
 
 | Receiver (verified) | What happens | Response |
 |---|---|---|
-| `idle` \| `done` | prompt now → a new turn | `Enviado a beta (w2:p1, idle): entregado — lo procesa como turno nuevo.` |
-| `working` | prompt now → **steering**: processed when the tool call in course ends, inside that same turn (verified live: it **replaces** the instruction that turn was still holding) | `… entregado — entra como steering: …` |
-| `blocked` or still launching (`launch_pending`, not `interactive_ready`) | **nothing is typed** — the call is an error (D27: there is no queue) | `herdr-tools: herdr_send to "beta" — beta (w2:p1, blocked) — está blocked (espera aprobación o input de un humano); nada tecleado (D27: no hay cola): reinténtalo más tarde o avisa a un humano` |
+| `idle` \| `done` | prompt now → a new turn | `Sent to beta (w2:p1, idle): delivered — it processes it as a new turn.` |
+| `working` | prompt now → **steering**: processed when the tool call in course ends, inside that same turn (verified live: it **replaces** the instruction that turn was still holding) | `… delivered — entra como steering: …` |
+| `blocked` or still launching (`launch_pending`, not `interactive_ready`) | **nothing is typed** — the call is an error (D27: there is no queue) | `herdr-tools: herdr_send to "beta" — beta (w2:p1, blocked) — is blocked (waiting for a human's approval or input); nothing typed (D27: no queue): retry later or tell a human` |
 
 If herdr itself refuses the prompt (`agent_blocked`, `agent_not_ready` arrived after the verification), the agent is read again and the error says its current state. A receiver that vanished is an unknown target. There is no `interrupt`: aborting a tool call is a decision for a human at the pane, or `herdr_keys` with `esc` once the receiver was verified working.
 
@@ -394,12 +394,12 @@ If herdr itself refuses the prompt (`agent_blocked`, `agent_not_ready` arrived a
 
 | Receiver (verified) | What happens |
 |---|---|
-| `blocked` already | **error at once**, no queue (nobody would answer): `herdr-tools: herdr_ask to "beta" — está blocked (…): no se pregunta ni se encola. Sus últimas líneas: …` |
+| `blocked` already | **error at once**, no queue (nobody would answer): `herdr-tools: herdr_ask to "beta" — is blocked (…): no question is asked or queued. Its last lines: …` |
 | still launching | error: ask again in a few seconds |
 | `idle` \| `done` | `agent.prompt` with a server-side wait (`until: idle, done, blocked`) |
 | `working` | the question enters as steering (`agent.prompt` without wait) and `agent.wait` rides its settlement |
 
-Then one `agent.get` (the authority) and a clean read: `answered` (`Respuesta de beta (w2:p1, done):` + the lines after the echo of the question), `blocked` (it got blocked while waiting: its last lines) or `timeout` (`<timeoutMs>` elapsed: its current state and last lines; the question stays in its turn) — none of the last two is an error. `timeoutMs` defaults to 120000, max 300000 (herdr's cap); `lines` defaults to 40, min 1. Two questions to the same receiver are **both accepted** (since #63 the one-in-flight guard is gone: the second enters as steering behind the first).
+Then one `agent.get` (the authority) and a clean read: `answered` (`Answer from beta (w2:p1, done):` + the lines after the echo of the question), `blocked` (it got blocked while waiting: its last lines) or `timeout` (`<timeoutMs>` elapsed: its current state and last lines; the question stays in its turn) — none of the last two is an error. `timeoutMs` defaults to 120000, max 300000 (herdr's cap); `lines` defaults to 40, min 1. Two questions to the same receiver are **both accepted** (since #63 the one-in-flight guard is gone: the second enters as steering behind the first).
 
 The echo of the question is looked for in the read and the answer is what comes after it. If the echo is not found, or there is nothing after it (seen live once: the read at `done` did not carry the answer yet), the text says so with a `⚠` instead of selling you an empty answer — it may be the previous turn; read again with `herdr_read` or ask again.
 
@@ -410,10 +410,10 @@ The echo of the question is looked for in the read and the answer is what comes 
 Outside a herdr pane (a pi in a plain terminal), or when the socket is unreachable or the protocol is not 22, the **tools are registered all the same** and every call fails with one clear error before any other validation:
 
 ```
-herdr-tools: sin herdr (HERDR_ENV ausente)
-herdr-tools: sin herdr (HERDR_SOCKET_PATH ausente)
-herdr-tools: sin herdr (socket <socket path> inaccesible — ECONNREFUSED)
-herdr-tools: sin herdr (protocolo 23 ≠ 22)
+herdr-tools: no herdr (HERDR_ENV absent)
+herdr-tools: no herdr (HERDR_SOCKET_PATH absent)
+herdr-tools: no herdr (socket <socket path> unreachable — ECONNREFUSED)
+herdr-tools: no herdr (protocol 23 ≠ 22)
 ```
 
 No notice is sent at `session_start`: the extension registers no start or shutdown handler for it, and the first failing call is the notice. When herdr comes back mid-session the next call simply works. A saved machine that is unreachable is a different error, with its reason (`herdr-tools: machine <label> inalcanzable (…)`), never the local tree in its place.
@@ -499,7 +499,7 @@ src/client/                  the protocol, one wrapper per method: agent · pane
    │  uses
    ▼
 src/transport/               socket.ts (one connection per request) · envelope.ts (the JSON envelope, shared)
-                             cli.ts (`herdr --machine <label>`, one child per request) · ping.ts (protocol check) · resolve.ts (env → socket path, "sin herdr")
+                             cli.ts (`herdr --machine <label>`, one child per request) · ping.ts (protocol check) · resolve.ts (env → socket path, "no herdr")
 src/herdr-types.ts           hand-written subset of the schema
 ```
 

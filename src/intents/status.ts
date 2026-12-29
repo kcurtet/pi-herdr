@@ -55,7 +55,7 @@ export async function status(client: HerdrReadClient, args: StatusArgs, env: Sta
 	const out: string[] = [];
 	if (view.kind === "all") {
 		out.push(
-			`herdr ${snapshot.version} · ${snapshot.workspaces.length} workspaces · ${snapshot.panes.length} panes · ${snapshot.agents.length} agents · focus ${snapshot.focused_pane_id ?? "—"}`,
+			`herdr ${snapshot.version} · ${snapshot.workspaces.length} workspaces · ${snapshot.panes.length} pane${snapshot.panes.length === 1 ? "" : "s"} · ${snapshot.agents.length} agent${snapshot.agents.length === 1 ? "" : "s"} · focus ${snapshot.focused_pane_id ?? "—"}`,
 			"",
 		);
 		for (const ws of snapshot.workspaces) out.push(...renderWorkspace(snapshot, ws.workspace_id, reads, lines, env));
