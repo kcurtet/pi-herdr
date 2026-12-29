@@ -15,7 +15,8 @@
  *
  * A pane this call opened is closed when the call is over (success, timeout or a
  * failed wait), unless `keep:true`; a failed close is reported and the pane stays
- * registered as this session's so `herdr_close` can retry.
+ * registered as this session's so `herdr_close` can retry — a pane that is already
+ * gone is «ya estaba cerrado», never a failure.
  */
 import { basename } from "node:path";
 import type { HerdrClient } from "../client/herdr.ts";
@@ -73,6 +74,9 @@ interface Wait {
 	timeoutMs: number;
 	lines: number;
 }
+
+/** herdr's error code when the pane to close no longer exists (verified live): nothing left to close. */
+export const PANE_GONE_CODE = "pane_not_found";
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -221,7 +225,11 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 	};
 }
 
-/** Closes an own run pane; the record is closed only when the pane IS closed (a failure leaves it live for `herdr_close`). */
+/**
+ * Closes an own run pane; the record is closed only when the pane IS closed (a failure leaves it live for
+ * `herdr_close`). A pane herdr no longer knows was closed meanwhile (by hand, herdr cleaned it up): said as
+ * «ya estaba cerrado», the record closed — there is nothing left to retry (NUT-57).
+ */
 async function closeOwn(client: HerdrClient, owned: OwnedRegistry, record: ReturnType<OwnedRegistry["add"]> | undefined): Promise<{ ok: boolean; note: string }> {
 	const paneId = record?.targetId ?? "";
 	try {
@@ -229,6 +237,11 @@ async function closeOwn(client: HerdrClient, owned: OwnedRegistry, record: Retur
 		if (record) owned.markClosed(record);
 		return { ok: true, note: `pane propio ${paneId} cerrado` };
 	} catch (err) {
+		if (err instanceof HerdrMethodError && err.code === PANE_GONE_CODE) {
+			if (record) owned.markClosed(record);
+			return { ok: true, note: `pane propio ${paneId} ya estaba cerrado` };
+		}
 		return { ok: false, note: `⚠ el pane propio ${paneId} NO se cerró — ${withoutPrefix(err)}; sigue siendo de esta sesión: ciérralo con herdr_close` };
 	}
 }
+

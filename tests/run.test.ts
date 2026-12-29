@@ -252,4 +252,28 @@ describe("herdr_run", () => {
 		expect(calls(fake, "pane.close")).toEqual([{ pane_id: "w1:p3" }]);
 	});
 
+	it("NUT-57 D4: the own pane already gone at the cleanup is «ya estaba cerrado» — never a failed close: gone after the match (result), gone during the wait (the error carries it), the record closed", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		scriptSplitOutput(fake, "$ npm test\n3 passed");
+		// Closed by hand right after the read that matched: the cleanup finds nothing to close.
+		fake.after("pane.read", (req) => fake!.removePane(String(req.params.pane_id)));
+		const result = await r.run({ command: "npm test", waitOutput: { match: "3 passed" } });
+		expect(result).toMatchObject({ own: true, closed: true, timedOut: false, matchedLine: "3 passed" });
+		expect(result.text).toMatch(/\n\n\(pane propio w1:p3 ya estaba cerrado\)$/);
+		expect(calls(fake, "pane.close")).toEqual([{ pane_id: "w1:p3" }]);
+		expect(r.owned.find("w1:p3")).toBeUndefined();
+
+		// The incident: gone while the wait ran. The error travels, and says the pane was already gone.
+		fake = await startFakeHerdr();
+		const r2 = rig(fake);
+		r2.setClock(0);
+		scriptSplitOutput(fake, "$ npm test\nRUN v3.0");
+		let reads = 0;
+		fake.after("pane.read", (req) => {
+			if (++reads === 3) fake!.removePane(String(req.params.pane_id));
+		});
+		await expect(r2.run({ command: "npm test", waitOutput: { match: "never appears", timeoutMs: 10_000 } })).rejects.toThrow(/^herdr-tools: herdr pane\.read: pane_not_found — pane w1:p3 not found; pane propio w1:p3 ya estaba cerrado$/);
+		expect(r2.owned.find("w1:p3")).toBeUndefined();
+	});
 });
