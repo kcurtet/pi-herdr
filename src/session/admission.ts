@@ -117,7 +117,7 @@ function ownerOf(sessions: readonly SessionRecords[], target: ReachTarget): stri
 function holdRank(session: SessionRecords, target: ReachTarget): number | undefined {
 	if (session.records.some((r) => r.status !== "closed" && r.paneId === target.pane_id)) return HOLD_PANE;
 	if (session.openings.some((o) => o.status === "live" && (o.paneId === target.pane_id || o.panes.some((p) => p.paneId === target.pane_id)))) return HOLD_OPENING;
-	// By name alone only through the cwd too: a launch moved by hand keeps its cwd, a stale record of a reused name has another (or seats with a hand-launched agent of that name, which it must not reach).
+	// By name alone only through the cwd too: a launch moved by hand keeps its cwd. A stale record of a reused name in another cwd admits nobody; one in the same cwd is the launcher's relaunch (its worker back in its own worktree) — admitted as the single name holder, tolerable.
 	if (target.name && session.records.some((r) => r.status !== "closed" && r.name === target.name && seated(r.cwd, target.cwd))) return HOLD_NAME;
 	return undefined;
 }
