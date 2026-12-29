@@ -211,7 +211,7 @@ A role is one file under the agent directory the session runs from — `profiles
 
 | key | what the child gets |
 |---|---|
-| `thinking` (required) | `--thinking <level>` — one of pi's levels (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`); fixed at launch, nothing switches it in session |
+| `thinking` (required) | `--thinking <level>` — one of pi's levels (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`); fixed at launch — in session only a human `/thinking` changes it |
 | `tools` | `--tools read,bash,herdr_*` — an allowlist of names or patterns; absent = every tool |
 | `model` | `--model provider/id`; absent = the session's default model |
 | `skills`, `extensions` | lists — `--skill <path>` / `-e <path>` each, resolved as the flags above resolve them; absent = none; `all` = inherit the user's profile (no `--no-skills` / `--no-extensions` at all) |
