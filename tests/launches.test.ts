@@ -138,12 +138,29 @@ describe("the launch store (NUT-169): the file", () => {
 		]);
 	});
 
-	it("a write that cannot happen (an unwritable cache root) is swallowed: the registry still works", () => {
-		const blocked = fileLaunchStore("/nonexistent-root/herdr-launches/w1:p1.json");
+	it("a write that cannot happen (a FILE where the directory should be: ENOTDIR for every user, root included) is swallowed: the registry still works", () => {
+		// Not an unwritable path: as root (CI) `/nonexistent-root/…` is created with pleasure, and the test would write under /.
+		writeFileSync(join(cache, "herdr-tools"), "a file, not a directory");
+		const blocked = fileLaunchStore(launchFileFor(cache, PANE)!);
 		const launches = new LaunchRegistry(blocked);
 		const rec = launch(launches);
 		expect(() => launches.markClosed(rec)).not.toThrow();
 		expect(launches.live()).toEqual([]);
+		expect(readFileSync(join(cache, "herdr-tools"), "utf8")).toBe("a file, not a directory");
+		expect(tree()).toEqual(["herdr-tools"]);
+	});
+
+	it("after detach() nothing more is written: a close the dying instance still runs does not rewrite the file (NUT-169)", () => {
+		const launches = new LaunchRegistry(store());
+		const rec = launch(launches, { name: "worker", promptedAt: 100 });
+		launches.detach();
+		// The watcher's close in flight, after session_shutdown.
+		launches.markClosed(rec);
+		launch(launches, { name: "late", promptedAt: 200 });
+		expect(written().records.map((r) => r.name)).toEqual(["worker"]);
+		expect(existsSync(file())).toBe(true);
+		// The registry itself goes on in memory.
+		expect(launches.live().map((r) => r.name)).toEqual(["late"]);
 	});
 });
 
@@ -217,17 +234,30 @@ describe("re-adopt on load (NUT-169)", () => {
 		expect(existsSync(file())).toBe(false);
 	});
 
-	it("a record whose creation never completed (no location, no note) is dropped: nothing will ever finish it", async () => {
+	it("a record whose creation never answered (no location, no note) is kept, unlocated — what that creation made may exist: herdr_close resolves it by its label, D7 included from its branch", async () => {
 		const before = new LaunchRegistry(store());
-		before.add({ name: "pending", topology: "workspace", cwd: "/tmp", createdAt: 1 });
+		// The record as `add` wrote it: the worktree's fields are there from the start, only the creation's answer is missing.
+		before.add({ name: "pending", topology: "workspace", cwd: "/wt/pending", createdAt: 1, branch: "pending", base: "main", mainCheckout: "/repo" });
 		launch(before, { name: "worker", promptedAt: 100 });
-		const { launches } = await reload(herdr(["worker", "pending"]));
-		expect(launches.live().map((r) => r.name)).toEqual(["worker"]);
-		// An unlocated one (#69) stays: herdr_close resolves it by its label.
+		// No agent of that name — it was never started — and still kept: an unlocated record is not judged by its agent.
+		const h = herdr(["worker"]);
+		const { launches, notices } = await reload(h);
+		expect(launches.live().map((r) => r.name)).toEqual(["pending", "worker"]);
+		expect(launches.unlocated("pending")).toMatchObject({ name: "pending", note: "the instance died before its creation answered", targetId: "", branch: "pending", base: "main", mainCheckout: "/repo" });
+		expect(launches.pending("pending")).toBe(false);
+		expect(launches.find("pending")).toBeUndefined(); // nothing is closed by id: the label is herdr_close's to look up
+		// Never polled: it was never prompted.
+		await tick();
+		expect(h.getAgent).toHaveBeenCalledTimes(1);
+		expect(h.getAgent).toHaveBeenCalledWith("worker");
+		expect(notices).toEqual([]);
+		expect(written().records.map((r) => r.name)).toEqual(["pending", "worker"]);
+		// An unlocated one (#69) with no agent either stays too — on its own, from a clean file.
+		rmSync(file());
 		const before2 = new LaunchRegistry(store());
 		const unlocated = before2.add({ name: "unlocated", topology: "workspace", cwd: "/tmp", createdAt: 1 });
 		before2.markUnlocated(unlocated, "malformed");
-		await reload(herdr(["unlocated"]));
+		await reload(herdr([]));
 		expect(written().records.map((r) => r.name)).toEqual(["unlocated"]);
 	});
 

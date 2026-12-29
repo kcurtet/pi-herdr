@@ -54,7 +54,7 @@ export interface LaunchRecord {
 
 export class LaunchRegistry {
 	private readonly records: LaunchRecord[] = [];
-	private readonly store: LaunchStore | undefined;
+	private store: LaunchStore | undefined;
 
 	/** With a store (NUT-169) the live records it holds are the registry's from the start, and every change below is written through it. (No parameter property: Node's type stripping refuses them.) */
 	constructor(store?: LaunchStore) {
@@ -65,6 +65,16 @@ export class LaunchRegistry {
 	/** The live records to the store, if any: what survives this instance. */
 	private persist(): void {
 		this.store?.save(this.live());
+	}
+
+	/**
+	 * NUT-169: the session is ending (a `/reload`, a quit) — the store is let go. What this instance still runs
+	 * after that (a watcher's close in flight, `session_shutdown` being after `stop()` for it) must not write:
+	 * its rewrite would drop what the instance that replaces this one adds meanwhile, and that would be lost
+	 * at the NEXT reload. The registry goes on in memory; the file keeps what it had.
+	 */
+	detach(): void {
+		this.store = undefined;
 	}
 
 	/** Reserved before anything is created (the name is taken synchronously): its location arrives with `markCreated`. */
@@ -110,7 +120,8 @@ export class LaunchRegistry {
 		return this.live().filter((r) => r.topology === topology && this.isUnlocated(r));
 	}
 
-	private isUnlocated(r: LaunchRecord): boolean {
+	/** #69: no location and an error in its note — herdr_close resolves it by its label, never by an id. */
+	isUnlocated(r: LaunchRecord): boolean {
 		return r.targetId === "" && r.note !== undefined;
 	}
 

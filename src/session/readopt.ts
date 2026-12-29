@@ -3,20 +3,29 @@
  * registry loaded them when it was built) are re-adopted as the extension loads. Each one whose agent herdr
  * still lists — by name, through the snapshot — stays this session's: `herdr_close` closes it without `force`
  * and the watcher (src/watcher) follows it again, on the remainder of its original clock (the record keeps
- * `promptedAt` and `timeoutMs`, so the deadline is the prompt's, not the reload's). A record whose agent is
- * gone is marked closed — dropped from the file at load — and one whose creation never completed (no
- * location, no note: its instance died mid-launch) is dropped too: nothing will ever finish it. A refused
- * snapshot decides nothing, as a failed poll does: every record stays until herdr answers. Nothing is asked
- * when the file brought nothing.
+ * `promptedAt` and `timeoutMs`, so the deadline is the prompt's, not the reload's). A located record whose
+ * agent is gone is marked closed — dropped from the file at load.
+ *
+ * An unlocated record is never judged by its agent: it may well be a workspace nobody started an agent in,
+ * and its label is `herdr_close`'s to look up (#69's path, D7 included from the record's branch/base/mainCheckout).
+ * That covers the one still pending here — no location, no note: its instance died between the record and the
+ * creation's answer, and what that creation made (a bare workspace, a worktree) may exist — which becomes
+ * unlocated with the reason in its note, instead of being dropped and left owned by nobody.
+ *
+ * A refused snapshot decides nothing, as a failed poll does: every record stays until herdr answers. Nothing
+ * is asked when the file brought nothing.
  */
 import type { HerdrClient } from "../client/herdr.ts";
 import type { LaunchRegistry } from "./launches.ts";
+
+/** The note of a record whose creation never answered: the instance died before it could. */
+const NEVER_ANSWERED = "the instance died before its creation answered";
 
 /** Only the records the file brought are judged: one a launch adds while the snapshot is out is nobody's to drop. */
 export async function readopt(launches: LaunchRegistry, client: Pick<HerdrClient, "snapshot">): Promise<void> {
 	const inherited = launches.live();
 	if (inherited.length === 0) return;
-	for (const rec of inherited) if (launches.pending(rec.name)) launches.markClosed(rec);
+	for (const rec of inherited) if (launches.pending(rec.name)) launches.markUnlocated(rec, NEVER_ANSWERED);
 	let snapshot;
 	try {
 		snapshot = await client.snapshot();
@@ -24,5 +33,5 @@ export async function readopt(launches: LaunchRegistry, client: Pick<HerdrClient
 		return;
 	}
 	const living = new Set(snapshot.agents.map((a) => a.name));
-	for (const rec of inherited) if (!living.has(rec.name)) launches.markClosed(rec);
+	for (const rec of inherited) if (!launches.isUnlocated(rec) && !living.has(rec.name)) launches.markClosed(rec);
 }

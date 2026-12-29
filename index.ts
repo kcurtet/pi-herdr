@@ -405,11 +405,18 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	const armWatcher = () => {
 		if (armed || !launches.live().some((rec) => rec.prompted)) return;
 		armed = true;
-		pi.on("session_shutdown", () => watcher.stop());
+		// NUT-169: the store goes with the session first — a close the watcher still has in flight (close:true) must not rewrite the file after stop(); the next instance heals what that leaves through its own rules.
+		pi.on("session_shutdown", () => {
+			launches.detach();
+			watcher.stop();
+		});
 		watcher.start();
 	};
 	// NUT-169: what the previous instance of this pane launched is re-adopted at load — the agents herdr still lists stay ours, the others are dropped — and what is prompted is watched again, on the remainder of its clock. Without a file (no pane, nothing launched) nothing is asked (readopt.ts).
-	void readopt(launches, client).then(armWatcher);
+	// A throw in there is swallowed, like a delivery that throws: at load nobody can be told, and an unhandled rejection would be worse than a session that simply did not re-adopt. There is nothing to log it to.
+	void readopt(launches, client)
+		.then(armWatcher)
+		.catch(() => {});
 
 	pi.registerTool({
 		name: "herdr_status",
