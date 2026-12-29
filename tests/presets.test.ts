@@ -39,12 +39,14 @@ describe("the shipped presets (#93)", () => {
 		expect([...loadPresets(SHIPPED).keys()]).toEqual(["master", "orchestrator", "reviewer", "scratch", "worker"]);
 	});
 
-	it("the ruling: the four roles in a workspace of their own; only the worker gets a worktree; master and orchestrator carry the project's name", () => {
+	it("the ruling: three roles in a workspace of their own and the reviewer with no topology of its own (the cwd decides, NUT-178); only the worker gets a worktree; master and orchestrator carry the project's name", () => {
 		const presets = loadPresets(SHIPPED);
-		for (const name of ["master", "orchestrator", "worker", "reviewer"]) expect(presets.get(name)?.topology, name).toBe("workspace");
+		for (const name of ["master", "orchestrator", "worker"]) expect(presets.get(name)?.topology, name).toBe("workspace");
 		expect(presets.get("worker")).toMatchObject({ worktree: true, extensions: ["pi-herdr"], skills: ["test-driven-development", "verification-before-completion", "systematic-debugging"], contextFiles: false });
 		expect(presets.get("worker")?.label).toBeUndefined();
-		expect(presets.get("reviewer")).toMatchObject({ worktree: false, topology: "workspace" });
+		// NUT-178: the preset is the role, not the placement — no topology of its own: beside the agent whose cwd it takes, else a tab (D28).
+		expect(presets.get("reviewer")).toMatchObject({ worktree: false });
+		expect(presets.get("reviewer")?.topology).toBeUndefined();
 		expect(presets.get("reviewer")?.label).toBeUndefined();
 		for (const name of ["master", "orchestrator"]) {
 			expect(presets.get(name), name).toMatchObject({ worktree: false, topology: "workspace", label: PROJECT_LABEL, contextFiles: false });
@@ -92,10 +94,10 @@ describe("the shipped presets (#93)", () => {
 });
 
 describe("the schema: one for the shipped files and the user's", () => {
-	it("defaults: nothing given is an empty, closed (but for extensions: absent, not a list), non-worktree preset in a workspace of its own (D24)", () => {
-		expect(parsePreset({}, "f", "x")).toEqual({ description: "", skills: [], contextFiles: false, worktree: false, topology: "workspace" });
+	it("defaults: nothing given is an empty, closed (but for extensions: absent, not a list), non-worktree preset with no topology of its own (NUT-178: the launch decides — a tab, or beside the agent whose cwd it takes)", () => {
+		expect(parsePreset({}, "f", "x")).toEqual({ description: "", skills: [], contextFiles: false, worktree: false });
 		// An omitted `extensions` is not `[]`: the launch's default applies (NUT-63).
-		expect(parsePreset({ extensions: [] }, "f", "x")).toEqual({ description: "", extensions: [], skills: [], contextFiles: false, worktree: false, topology: "workspace" });
+		expect(parsePreset({ extensions: [] }, "f", "x")).toEqual({ description: "", extensions: [], skills: [], contextFiles: false, worktree: false });
 	});
 
 	it("every field, with true for inherit and a duration for timeout; optional fields appear only when given", () => {
@@ -154,7 +156,7 @@ describe("the user's file: read on every call, replaced by name, added by name",
 		const presets = loadPresets(s);
 		expect([...presets.keys()]).toEqual(["a", "b", "mine"]);
 		// Replaced whole: nothing of the shipped one survives.
-		expect(presets.get("b")).toEqual({ description: "", skills: [], contextFiles: false, worktree: true, topology: "workspace", label: "lit" });
+		expect(presets.get("b")).toEqual({ description: "", skills: [], contextFiles: false, worktree: true, label: "lit" });
 		expect(presets.get("mine")).toMatchObject({ extensions: true });
 		expect(presets.get("a")).toMatchObject({ skills: ["a"], worktree: true });
 	});

@@ -1,9 +1,8 @@
 {
-	"description": "Revisa código: bugs, riesgos, file:line. Sin worktree ni label: su workspace lleva el nombre del agente.",
+	"description": "Revisa código: bugs, riesgos, file:line. Sin worktree, ni topology propia: cae junto al agente cuyo cwd toma (su builder) y, si nadie vive en ese cwd, en un tab de la workspace del lanzador.",
 	"extensions": ["pi-herdr"],
 	"skills": ["code-review", "verification-before-completion"],
 	"contextFiles": false,
 	"worktree": false,
-	"topology": "workspace",
 	"appendSystemPrompt": "Eres el reviewer: revisas lo que te piden y respondes con bugs y riesgos con file:line, nada más."
 }

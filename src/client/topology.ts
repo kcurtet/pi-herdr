@@ -126,18 +126,26 @@ export async function createWorkspace(transport: Transport, opts: CreateWorkspac
 	return { ...idsOf("workspace.create", result.root_pane, result.tab, result), workspaceId: createdId(result.workspace, "workspace_id", "workspace.create", result) };
 }
 
+/** A pane split of another pane than this session's own: NUT-178, beside the agent that works in the launch's cwd. */
+export interface BesideOptions {
+	/** The pane the split comes from (default: this session's own, `HERDR_PANE_ID`). */
+	targetPaneId?: string;
+	/** Size of the new pane, 0..1 (herdr's default when omitted). */
+	ratio?: number;
+}
+
 /**
- * tab → in THIS session's workspace; pane → split of THIS session's pane; workspace → a new one
- * labelled with the agent's name. What `herdr_launch` (#56) creates without a worktree.
+ * tab → in THIS session's workspace; pane → split of THIS session's pane (or of `targetPaneId`, NUT-178);
+ * workspace → a new one labelled with the agent's name. What `herdr_launch` (#56) creates without a worktree.
  */
 export async function createTopology(
 	client: Pick<HerdrClient, "splitPane" | "createTab" | "createWorkspace">,
 	plan: { cwd: string; topology: Topology },
-	opts: { name: string; env: Record<string, string | undefined>; label?: string },
+	opts: { name: string; env: Record<string, string | undefined>; label?: string } & BesideOptions,
 ): Promise<CreatedTopology> {
 	// m1 / D24a: the label asked, or the agent's name.
 	const label = opts.label ?? opts.name;
-	if (plan.topology === "pane") return client.splitPane({ cwd: plan.cwd, targetPaneId: opts.env.HERDR_PANE_ID ?? "" });
+	if (plan.topology === "pane") return client.splitPane({ cwd: plan.cwd, targetPaneId: opts.targetPaneId ?? opts.env.HERDR_PANE_ID ?? "", ratio: opts.ratio });
 	if (plan.topology === "workspace") return client.createWorkspace({ cwd: plan.cwd, label });
 	return client.createTab({ cwd: plan.cwd, label, workspaceId: opts.env.HERDR_WORKSPACE_ID ?? "" });
 }

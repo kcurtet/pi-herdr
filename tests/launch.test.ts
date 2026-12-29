@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
-import type { AgentStatus, SessionSnapshot } from "../src/herdr-types.ts";
+import type { AgentStatus, AgentInfo, PaneInfo, SessionSnapshot } from "../src/herdr-types.ts";
 import { HerdrToolsError } from "../src/errors.ts";
 import { gitRunner } from "../src/git.ts";
 import { closeTargets } from "../src/intents/close.ts";
@@ -11,7 +11,7 @@ import { launch, type LaunchEnv } from "../src/intents/launch.ts";
 import { status } from "../src/intents/status.ts";
 import { LaunchRegistry } from "../src/session/launches.ts";
 import { OwnedRegistry } from "../src/session/owned.ts";
-import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 import { basename } from "node:path";
 import { SETUP_LINES, SETUP_OUTPUT_TAIL_CHARS, type Git } from "../src/intents/worktree.ts";
 import { rawWindowFor } from "../src/readclean.ts";
@@ -210,8 +210,10 @@ describe("herdr_launch: names", () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		const first = await r.run({ task: "responde solo OK", cwd: "/tmp" });
-		// A second launch with the same task: the first agent is live → suffix.
-		const second = await r.run({ task: "responde solo OK", cwd: "/tmp" });
+		// A second launch with the same task, in a cwd no agent lives in (NUT-178 would put it beside the first otherwise): the first agent is live → suffix.
+		const other = mkdtempSync(join(tmpdir(), "herdr-launch-cwd-"));
+		tmpDirs.push(other);
+		const second = await r.run({ task: "responde solo OK", cwd: other });
 		expect(first.name).toBe("responde-solo");
 		expect(second.name).toBe("responde-solo-2");
 		expect(fake.requests.filter((q) => q.method === "tab.create").map((q) => q.params.label)).toEqual(["responde-solo", "responde-solo-2"]);
@@ -1251,8 +1253,10 @@ describe("herdr_launch: timeout, close and label (#92)", () => {
 		expect(fake.requests.find((q) => q.method === "tab.create")?.params).toEqual({ cwd: "/tmp", label: "revision 1", workspace_id: "w1", focus: false });
 		await r.run({ task: "responde solo OK", cwd: "/tmp", label: "revision 2", topology: "workspace" });
 		expect(fake.requests.find((q) => q.method === "workspace.create")?.params).toEqual({ cwd: "/tmp", label: "revision 2", focus: false });
-		// Without a label the agent's name: the third launch takes -3 (the first two are live, whatever their labels).
-		await r.run({ task: "responde solo OK", cwd: "/tmp" });
+		// Without a label the agent's name: the third launch takes -3 (the first two are live, whatever their labels), in a cwd no agent lives in (NUT-178).
+		const other = mkdtempSync(join(tmpdir(), "herdr-launch-cwd-"));
+		tmpDirs.push(other);
+		await r.run({ task: "responde solo OK", cwd: other });
 		expect(fake.requests.filter((q) => q.method === "tab.create").map((q) => q.params.label)).toEqual(["revision 1", "responde-solo-3"]);
 	});
 
@@ -1488,5 +1492,137 @@ describe("herdr_launch: one workspace per feature (NUT-149)", () => {
 		await r.close({ targets: ["x"] });
 		const line = await r.close({ targets: ["owner"] });
 		expect(line).not.toContain("worktree compartido");
+	});
+});
+
+// ---- NUT-178: a reviewer lands beside its builder — the launch's cwd decides, nobody chooses the topology
+
+describe("herdr_launch: beside the builder, by the cwd (NUT-178)", () => {
+	/** A builder's checkout: a real directory (the launch's `cwd` must exist). */
+	const checkout = (): string => {
+		const dir = mkdtempSync(join(tmpdir(), "herdr-launch-checkout-"));
+		tmpDirs.push(dir);
+		return dir;
+	};
+	/** The sample snapshot plus a workspace `ws` of one tab whose panes, in this order, carry the named agents working in `cwd` (`agentsReversed`: herdr lists the agents in another order than the panes). */
+	const builders = (ws: string, cwd: string, panes: { paneId: string; name: string | null }[], agentsReversed = false): SessionSnapshot => {
+		const tabId = `${ws}:t1`;
+		const paneOf = ({ paneId, name }: { paneId: string; name: string | null }): PaneInfo => ({ pane_id: paneId, terminal_id: `term_${paneId}`, workspace_id: ws, tab_id: tabId, focused: false, cwd, agent: name === null ? null : "pi", agent_status: name === null ? "unknown" : "working", revision: 3 });
+		const agentOf = ({ paneId, name }: { paneId: string; name: string | null }): AgentInfo | undefined => (name === null ? undefined : { ...paneOf({ paneId, name }), name, interactive_ready: true, state_change_seq: 12 });
+		const newPanes = panes.map(paneOf);
+		const newAgents = panes.map(agentOf).filter((a): a is AgentInfo => a !== undefined);
+		const sample = sampleSnapshot();
+		return {
+			...sample,
+			workspaces: [...sample.workspaces, { workspace_id: ws, number: 9, label: ws, focused: false, pane_count: newPanes.length, tab_count: 1, active_tab_id: tabId, agent_status: "working" }],
+			tabs: [...sample.tabs, { tab_id: tabId, workspace_id: ws, number: 1, label: "nut-177", focused: false, pane_count: newPanes.length, agent_status: "working" }],
+			panes: [...sample.panes, ...newPanes],
+			agents: [...sample.agents, ...(agentsReversed ? newAgents.reverse() : newAgents)],
+		};
+	};
+	/** A fake serving the given snapshot: assigned to `fake` by the test (so it is narrowed there, as everywhere in this file). */
+	const rigged = async (snapshot: SessionSnapshot): Promise<FakeHerdr> => {
+		const server = await startFakeHerdr();
+		server.setSnapshot(snapshot);
+		return server;
+	};
+
+	it("worktree: false with the cwd of another live agent → a split of ITS pane (right, 0.45) in its tab, no tab.create; the record is a pane's, so herdr_close closes the split and never the builder's tab", async () => {
+		const dir = checkout();
+		// The builder's cwd as herdr reports it carries a trailing slash: normalized on both sides.
+		fake = await rigged(builders("w9X", `${dir}/`, [{ paneId: "w9X:p1", name: "nut-177" }]));
+		const r = rig(fake);
+		const result = await r.run({ task: "review NUT-177", name: "review", cwd: dir, worktree: false });
+		expect(methods(fake).slice(0, 4)).toEqual(["ping", "session.snapshot", "pane.split", "agent.start"]);
+		expect(fake.requests[2]?.params).toEqual({ direction: "right", cwd: dir, target_pane_id: "w9X:p1", focus: false, ratio: 0.45 });
+		expect(methods(fake)).not.toContain("tab.create");
+		expect(result).toMatchObject({ name: "review", workspaceId: "w9X", tabId: "w9X:t1", cwd: dir, blocked: false });
+		expect(result.paneId).toMatch(/^w9X:p\d+$/);
+		expect(result.paneId).not.toBe("w9X:p1");
+		expect(r.launches.live()).toEqual([expect.objectContaining({ name: "review", topology: "pane", targetId: result.paneId, paneId: result.paneId, tabId: "w9X:t1", workspaceId: "w9X", status: "live" })]);
+		expect(await r.close({ targets: ["review"] })).toBe(`review cerrado (pane ${result.paneId})`);
+		expect(fake.requests.filter((q) => /\.(close|remove)$/.test(q.method)).map((q) => q.params)).toEqual([{ pane_id: result.paneId }]);
+		expect((await r.client.snapshot()).agents.some((a) => a.name === "nut-177")).toBe(true);
+	});
+
+	it("no other agent has the cwd → a tab of this session's workspace, exactly as before (D28)", async () => {
+		const dir = checkout();
+		const other = checkout();
+		fake = await rigged(builders("w9X", other, [{ paneId: "w9X:p1", name: "nut-177" }]));
+		const r = rig(fake);
+		const result = await r.run({ task: "review NUT-177", cwd: dir, worktree: false });
+		expect(methods(fake).slice(0, 3)).toEqual(["ping", "session.snapshot", "tab.create"]);
+		expect(fake.requests[2]?.params).toEqual({ cwd: dir, label: "review-nut-177", workspace_id: "w1", focus: false });
+		expect(methods(fake)).not.toContain("pane.split");
+		expect(result.workspaceId).toBe("w1");
+		expect(r.launches.live()[0]).toMatchObject({ topology: "tab", targetId: result.tabId });
+		expect(result.text).toContain(`(tab ${result.tabId} en la workspace w1 · cwd ${dir})`);
+	});
+
+	it("only the LAUNCHER has the cwd → its own pane is never split: a tab of this session's workspace", async () => {
+		const dir = checkout();
+		// alpha lives in this session's own pane (w1:p1): its cwd is the launch's, and it is not a target.
+		fake = await rigged(builders("w9X", "/elsewhere", [{ paneId: "w9X:p1", name: "nut-177" }]));
+		const r = rig(fake);
+		const snapshot = await r.client.snapshot();
+		fake.setSnapshot({ ...snapshot, agents: snapshot.agents.map((a) => (a.pane_id === "w1:p1" ? { ...a, cwd: dir } : a)), panes: snapshot.panes.map((p) => (p.pane_id === "w1:p1" ? { ...p, cwd: dir } : p)) });
+		const result = await r.run({ task: "en mi propio repo", cwd: dir, worktree: false });
+		expect(methods(fake).filter((m) => m === "tab.create" || m === "pane.split")).toEqual(["tab.create"]);
+		expect(fake.requests.find((q) => q.method === "tab.create")?.params).toMatchObject({ cwd: dir, workspace_id: "w1" });
+		expect(result.workspaceId).toBe("w1");
+	});
+
+	it("an explicit topology wins over a match: topology tab → tab.create in this session's workspace, no split", async () => {
+		const dir = checkout();
+		fake = await rigged(builders("w9X", dir, [{ paneId: "w9X:p1", name: "nut-177" }]));
+		const r = rig(fake);
+		const result = await r.run({ task: "review NUT-177", cwd: dir, worktree: false, topology: "tab" });
+		expect(fake.requests.find((q) => q.method === "tab.create")?.params).toEqual({ cwd: dir, label: "review-nut-177", workspace_id: "w1", focus: false });
+		expect(methods(fake)).not.toContain("pane.split");
+		expect(r.launches.live()[0]).toMatchObject({ topology: "tab", workspaceId: "w1" });
+		expect(result.text).not.toContain("junto a");
+	});
+
+	it("two agents on the same checkout (the builder and a first reviewer) → the first in PANE order, whatever the order herdr lists the agents in", async () => {
+		const dir = checkout();
+		// Panes: nut-177 in w9X:p1, rev-1 in w9X:p2; agents listed the other way round.
+		fake = await rigged(
+			builders(
+				"w9X",
+				dir,
+				[
+					{ paneId: "w9X:p1", name: "nut-177" },
+					{ paneId: "w9X:p2", name: "rev-1" },
+				],
+				true,
+			),
+		);
+		const r = rig(fake);
+		const result = await r.run({ task: "review NUT-177", name: "rev-2", cwd: dir, worktree: false });
+		expect(fake.requests.find((q) => q.method === "pane.split")?.params).toMatchObject({ target_pane_id: "w9X:p1" });
+	});
+
+	it("a worktree launch ignores it: an agent lives in the cwd and the flag is on → worktree.create, never a split of that agent", async () => {
+		fake = await startFakeHerdr();
+		const r = worktreeRig(fake);
+		void scriptSetupInCreatedPane(fake, "OK");
+		// A builder works in the main checkout itself: irrelevant to a launch that creates a worktree of its own.
+		const snapshot = await r.client.snapshot();
+		const paneId = "w9X:p1";
+		fake.setSnapshot({ ...snapshot, panes: [...snapshot.panes, { pane_id: paneId, terminal_id: `term_${paneId}`, workspace_id: "w9X", tab_id: "w9X:t1", focused: false, cwd: r.repo, agent: "pi", agent_status: "working", revision: 3 }], agents: [...snapshot.agents, { ...snapshot.agents[0]!, pane_id: paneId, workspace_id: "w9X", tab_id: "w9X:t1", name: "nut-177", cwd: r.repo }] });
+		const result = await r.run({ task: "x", cwd: r.repo });
+		expect(methods(fake)).toContain("worktree.create");
+		expect(methods(fake)).not.toContain("pane.split");
+		expect(methods(fake)).not.toContain("tab.create");
+		expect(result.text).not.toContain("junto a");
+	});
+
+	it("the result text names the tab and the agent it landed beside, in the house Spanish", async () => {
+		const dir = checkout();
+		fake = await rigged(builders("w9X", dir, [{ paneId: "w9X:p1", name: "nut-177" }]));
+		const r = rig(fake);
+		const result = await r.run({ task: "review NUT-177", name: "review", cwd: dir, worktree: false });
+		expect(result.text.startsWith(`Lanzado review en ${result.paneId} (tab w9X:t1 de la workspace w9X, junto a nut-177 (w9X:p1) · cwd ${dir}). `)).toBe(true);
+		expect(result.text).not.toContain("junto al tuyo");
 	});
 });

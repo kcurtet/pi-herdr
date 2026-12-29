@@ -101,6 +101,7 @@ export const BUILDER_RECIPE =
  * file, where the agent works, and the pi CLI flags (#39) with their tiers. The tiers are the builtin three
  * (R3): nothing is read from a config file (#65).
  */
+const CWD_TEXT = "Directorio de trabajo del agente (default: tu cwd).";
 const AGENT_PARAMS = {
 	task: Type.Optional(
 		Type.String({
@@ -111,7 +112,7 @@ const AGENT_PARAMS = {
 	taskRef: Type.Optional(
 		Type.String({ description: "Path a un fichero de encargo reutilizable (~/… se expande; relativo a TU cwd). Su contenido ES el encargo; opcionalmente task añade notas." }),
 	),
-	cwd: Type.Optional(Type.String({ description: "Directorio de trabajo del agente (default: tu cwd)." })),
+	cwd: Type.Optional(Type.String({ description: CWD_TEXT })),
 	kind: Type.Optional(Type.String({ description: "Tipo de agente (default pi). Con kind ≠ pi, los flags de la CLI de pi son error." })),
 	skills: Type.Optional(
 		Type.Union([Type.Boolean(), Type.Array(Type.String(), { minItems: 1 })], {
@@ -207,6 +208,8 @@ function launchDetails(result: LaunchResult) {
 const LaunchParams = Type.Object(
 	{
 		...AGENT_PARAMS,
+		// NUT-178: the shared `cwd` text plus the one clause of this tool — without a `topology`, the cwd of another live agent lands beside it.
+		cwd: Type.Optional(Type.String({ description: `${CWD_TEXT} Sin topology y sin worktree, si otro agente vivo ya trabaja en ese cwd, el nuevo cae a su lado (split de su panel, en su tab).` })),
 		task: Type.Optional(
 			Type.String({
 				description:
@@ -222,7 +225,7 @@ const LaunchParams = Type.Object(
 		topology: Type.Optional(
 			Type.Union([Type.Literal("workspace"), Type.Literal("tab"), Type.Literal("pane")], {
 				description:
-					"tab (default; tab nueva en la workspace de esta sesión — una workspace nueva solo si la pides) | workspace (workspace nueva con label = nombre del agente) | pane (split a la derecha del panel de esta sesión).",
+					"tab (default; tab nueva en la workspace de esta sesión — una workspace nueva solo si la pides; sin topology, si otro agente vivo trabaja en ese cwd el nuevo cae a su lado, split de su panel en su tab) | workspace (workspace nueva con label = nombre del agente) | pane (split a la derecha del panel de esta sesión). Un topology explícito gana siempre.",
 			}),
 		),
 		worktree: Type.Optional(
@@ -268,7 +271,7 @@ const AgentParams = Type.Object(
 		taskRef: AGENT_PARAMS.taskRef,
 		cwd: AGENT_PARAMS.cwd,
 		name: LaunchParams.properties.name,
-		worktree: Type.Optional(Type.Boolean({ description: "Gana al del preset: true → worktree propio (como en herdr_launch), false → lanzamiento normal con la topology del preset. " + BUILDER_RECIPE + " (el preset worker lo trae activado)." })),
+		worktree: Type.Optional(Type.Boolean({ description: "Gana al del preset: true → worktree propio (como en herdr_launch), false → lanzamiento normal (la topology la decide el lanzamiento: tab o junto al agente de ese cwd). " + BUILDER_RECIPE + " (el preset worker lo trae activado)." })),
 		timeout: Type.Optional(Type.String({ description: `Gana al del preset. Una duración: ${DURATION_FORMS} (un número entero son segundos).` })),
 		skills: Type.Optional(
 			Type.Array(Type.String(), {
@@ -548,7 +551,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		label: "Herdr Agent",
 		description:
 			"Lanza un agente con un preset (D26) y vuelve enseguida, como herdr_launch: `preset` obligatorio — master, orchestrator, worker, reviewer o scratch, o uno del fichero del usuario ~/.pi/agent/herdr-tools/presets.json (leído en cada llamada: sin reload; uno desconocido es error con los disponibles y no se lanza nada). " +
-			"El preset fija extensions y skills (listas cerradas; scratch hereda el perfil completo), contextFiles, model/thinking y un system prompt corto, y los defaults de worktree, topology, label y timeout; lo que pases explícito (worktree, timeout) gana; `skills` se añade a las del preset, no las sustituye. " +
+			"El preset fija extensions y skills (listas cerradas; scratch hereda el perfil completo), contextFiles, model/thinking y un system prompt corto, y los defaults de worktree, label y timeout, y topology si lo trae; lo que pases explícito (worktree, timeout) gana; `skills` se añade a las del preset, no las sustituye. " +
 			BUILDER_RECIPE + " (el preset worker lo trae activado). " +
 			"Sin encargo (ni task ni taskRef) el agente arranca idle. cwd y name como en herdr_launch; el resultado es el de herdr_launch (ids, blocked, rollback) y lo lanzado queda en memoria de esta sesión: herdr_close lo cierra por nombre sin force.",
 		promptSnippet: "lanzar un agente con un preset (master, orchestrator, worker, reviewer, scratch) sin esperar",
