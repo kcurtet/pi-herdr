@@ -100,6 +100,16 @@ describe("launch setup (pure)", () => {
 		expect(() => assertSetupLiteral("npm ci &", "herdr_launch")).not.toThrow(/segundo plano/);
 	});
 
+	it("a redirect's `&` is not a background one: `2>&1` and `&>` are accepted (a foreground redirect is certifiable); a background `&` beside a redirect is still refused", () => {
+		expect(assertSetupLiteral("npm ci > setup.log 2>&1", "herdr_launch")).toBe("npm ci > setup.log 2>&1");
+		expect(assertSetupLiteral("npm ci &> setup.log", "herdr_launch")).toBe("npm ci &> setup.log");
+		expect(assertSetupLiteral("npm ci > setup.log 2>&1 && npm run build", "herdr_launch")).toBe("npm ci > setup.log 2>&1 && npm run build");
+		// The redirect is stripped, never the whole line: the background `&` after it still counts.
+		expect(() => assertSetupLiteral("npm ci > setup.log 2>&1 & echo started", "herdr_launch")).toThrow(/segundo plano/);
+		// A trailing `&` after a redirect keeps the incomplete-command message.
+		expect(() => assertSetupLiteral("npm ci > setup.log 2>&1 &", "herdr_launch")).toThrow(/termina en "&"/);
+	});
+
 	it("the LAST sentinel of the pane decides; the typed line's %s form never counts", () => {
 		expect(lastSetupOutcome([])).toBeUndefined();
 		expect(lastSetupOutcome(["❯ npm ci && printf '__HERDR_SETUP_%s__\\n' OK || printf '__HERDR_SETUP_%s__\\n' FAIL"])).toBeUndefined();
