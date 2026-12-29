@@ -26,19 +26,27 @@ import type { OwnedRegistry } from "./owned.ts";
 /** The note of a record whose creation never answered: the instance died before it could. */
 const NEVER_ANSWERED = "the instance died before its creation answered";
 
-/** Only the records the file brought are judged: one a launch adds while the snapshot is out is nobody's to mark. */
-export async function readopt(launches: LaunchRegistry, client: Pick<HerdrClient, "snapshot">): Promise<void> {
+/**
+ * NUT-204: a record the file found `closing` (a `/reload` mid-close) is live again — nothing of that close is re-run
+ * here; the load's report names it so `herdr_close` finishes it (the gone-marking applies to it like to any other).
+ *
+ * Returns that report: "" when no record was found closing. Only the records the file brought are judged: one a
+ * launch adds while the snapshot is out is nobody's to mark.
+ */
+export async function readopt(launches: LaunchRegistry, client: Pick<HerdrClient, "snapshot">): Promise<string> {
+	const report = launches.closingAtLoad.map((name) => `herdr-tools: ${name} was being closed when the session reloaded — it is live again; herdr_close ${name} finishes it`).join("\n");
 	const inherited = launches.live();
-	if (inherited.length === 0) return;
+	if (inherited.length === 0) return report;
 	for (const rec of inherited) if (launches.pending(rec.name)) launches.markUnlocated(rec, NEVER_ANSWERED);
 	let snapshot;
 	try {
 		snapshot = await client.snapshot();
 	} catch {
-		return;
+		return report;
 	}
 	const living = new Set(snapshot.agents.map((a) => a.name));
 	for (const rec of inherited) if (rec.targetId !== "" && rec.status === "live" && !living.has(rec.name)) launches.markGone(rec);
+	return report;
 }
 
 /**

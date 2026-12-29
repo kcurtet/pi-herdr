@@ -56,7 +56,7 @@ export interface LaunchRecord {
 	/** #92: `close` on the launch — a clean settle closes what was launched. */
 	close?: boolean;
 	createdAt: number;
-	/** `live`: followed by the watcher and closable. `gone` (NUT-169): herdr no longer has the agent — the watcher never polls it again, but it stays this session's, closable by name without `force`, so its worktree and workspace go through `herdr_close`. `closing` (NUT-204): `herdr_close`'s removal step is out — never polled, never told GONE (the pane is going away on purpose), a second close waits for the first; written as such but never loaded (a `/reload` mid-close finds it `live`, for `herdr_close` to finish). `closed`: ended. */
+	/** `live`: followed by the watcher and closable. `gone` (NUT-169): herdr no longer has the agent — the watcher never polls it again, but it stays this session's, closable by name without `force`, so its worktree and workspace go through `herdr_close`. `closing` (NUT-204): `herdr_close`'s removal step is out — never polled, never told GONE (the pane is going away on purpose), a second close waits for the first; written as such but never launched: the load makes it `live` again and names it in its report (`closingAtLoad`), for `herdr_close` to finish. `closed`: ended. */
 	status: "live" | "closing" | "gone" | "closed";
 }
 
@@ -65,9 +65,19 @@ export class LaunchRegistry {
 	private store: LaunchStore | undefined;
 
 	/** With a store (NUT-169) the live records it holds are the registry's from the start, and every change below is written through it. (No parameter property: Node's type stripping refuses them.) */
+	/** NUT-204: the records the file found `closing` (a `/reload` mid-close) — live again here, named by the load's report so `herdr_close` finishes them. */
+	readonly closingAtLoad: string[] = [];
+
 	constructor(store?: LaunchStore) {
 		this.store = store;
-		this.records.push(...(store?.load() ?? []));
+		const loaded = store?.load() ?? [];
+		// NUT-204: `closing` is a session status, never launchable — the step that was out died with the previous instance; the record is live (or gone, readopt judges) and closable again.
+		for (const rec of loaded) {
+			if (rec.status !== "closing") continue;
+			rec.status = "live";
+			this.closingAtLoad.push(rec.name);
+		}
+		this.records.push(...loaded);
 	}
 
 	/** The live records to the store, if any: what survives this instance. */

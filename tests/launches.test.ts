@@ -274,6 +274,24 @@ describe("re-adopt on load (NUT-169)", () => {
 		expect(written().records.map((r) => r.name)).toEqual(["worker"]);
 	});
 
+	it("a record found closing at load (a /reload mid-close) is live again and named in the load's report: herdr_close finishes it; one whose agent is gone is marked gone like any other (NUT-204)", async () => {
+		const before = new LaunchRegistry(store());
+		const rec = launch(before, { name: "worker", promptedAt: 100 });
+		before.markClosing(rec);
+		expect(written().records.map((r) => [r.name, r.status])).toEqual([["worker", "closing"]]);
+		launch(before, { name: "alpha", promptedAt: 100 });
+		const h = herdr(["worker"]);
+		const launches = new LaunchRegistry(store());
+		expect(launches.find("worker")).toMatchObject({ name: "worker", status: "live", targetId: "w9" });
+		expect(await readopt(launches, { snapshot: h.snapshot })).toBe(
+			"herdr-tools: worker was being closed when the session reloaded — it is live again; herdr_close worker finishes it",
+		);
+		expect(launches.find("alpha")).toMatchObject({ name: "alpha", status: "gone" });
+		// Nothing to report without such a record.
+		const again = new LaunchRegistry(store());
+		expect(await readopt(again, { snapshot: h.snapshot })).toBe("");
+	});
+
 	it("a located record whose agent is gone keeps the in-session GONE shape: status gone, never polled, still closable by name, and still in the file", async () => {
 		const before = new LaunchRegistry(store());
 		launch(before, { name: "worker", promptedAt: 100 });
