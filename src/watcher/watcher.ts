@@ -25,7 +25,7 @@ export type WatcherClient = Pick<HerdrClient, "getAgent" | "readAgent" | "readPa
 
 export interface WatcherDependencies {
 	client: WatcherClient;
-	launches: Pick<LaunchRegistry, "live" | "pending" | "markClosed" | "markGone" | "markMoved" | "sharingWith">;
+	launches: Pick<LaunchRegistry, "live" | "pending" | "markClosed" | "markClosing" | "markNotClosed" | "markGone" | "markMoved" | "sharingWith">;
 	/** Gets each notice: the session delivers it as a message that starts the launcher's turn. */
 	deliver: (text: string) => void;
 	/** #94: a worktree launch is judged with git when it closes (D7). */
@@ -98,7 +98,7 @@ async function poll(ctx: PollContext, watched: Map<LaunchRecord, Watched>): Prom
 	}
 }
 
-/** Only what this session prompted is followed: an un-prompted launch is the user's, never told; a `gone` one (NUT-169) was told already — the in-session GONE, or the load finding nobody by that name. */
+/** Only what this session prompted is followed: an un-prompted launch is the user's, never told; a `gone` one (NUT-169) was told already — the in-session GONE, or the load finding nobody by that name; a `closing` one (NUT-204) is going away on purpose — never polled, never told GONE. */
 function followable(ctx: PollContext, rec: LaunchRecord): boolean {
 	return rec.prompted === true && rec.status === "live" && !ctx.launches.pending(rec.name);
 }
@@ -139,11 +139,12 @@ async function watchOne(ctx: PollContext, state: Watched, rec: LaunchRecord): Pr
 		}
 	};
 	let status = await read();
-	if (status === undefined || !ctx.active()) return;
+	// NUT-204: the record began closing while the read was out — nothing more is told for it, whatever the read answered.
+	if (status === undefined || !ctx.active() || rec.status !== "live") return;
 	// §6.3 anti-blip: the settle candidate is re-read before it is told; the re-read is the reading.
 	if (state.last === "working" && (status === "idle" || status === "done")) {
 		status = await read();
-		if (status === undefined || !ctx.active()) return;
+		if (status === undefined || !ctx.active() || rec.status !== "live") return;
 	}
 	const transition = advance(state, status, Date.now());
 	if (transition.kind === "none") return;

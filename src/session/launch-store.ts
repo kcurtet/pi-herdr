@@ -140,6 +140,7 @@ function parseRecords(rawRecords: unknown): LaunchRecord[] {
 	for (const raw of rawRecords) {
 		if (!isRecord(raw) || typeof raw.name !== "string" || !isTopology(raw.topology)) continue;
 		// The store never writes a closed record, but a file that says so is believed: it ended, it is nobody's.
+		// NUT-204: a `closing` record is read as such — the registry decides (launches.ts: live again, named in the load's report).
 		if (raw.status === "closed") continue;
 		const text = (v: unknown): string => (typeof v === "string" ? v : "");
 		const optional = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -154,7 +155,7 @@ function parseRecords(rawRecords: unknown): LaunchRecord[] {
 			workspaceId: text(raw.workspaceId),
 			cwd: text(raw.cwd),
 			createdAt: number(raw.createdAt) ?? 0,
-			status: raw.status === "gone" ? "gone" : "live",			...defined({
+			status: raw.status === "gone" ? "gone" : raw.status === "closing" ? "closing" : "live",			...defined({
 				branch: optional(raw.branch),
 				repoWorkspaceId: optional(raw.repoWorkspaceId),
 				sharedWith: optional(raw.sharedWith),

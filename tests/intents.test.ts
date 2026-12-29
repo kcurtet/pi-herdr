@@ -138,6 +138,15 @@ describe("herdr_status — sin scope: full tree", () => {
 		expect(out).toContain("(+3 agents not read: herdr_status reads at most 20 — use scope)");
 		expect(fake.requests.filter((r) => r.method === "agent.read")).toHaveLength(20);
 	});
+
+	it("an agent whose record is `closing` (herdr_close's removal is out) is shown as `closing`, like working, with its last lines (NUT-204)", async () => {
+		fake = await startFakeHerdr();
+		const out = await status(client(), { lines: 2 }, { home: "/home/kx", launched: [{ paneId: "w1:p1", status: "closing" }] });
+		expect(out.split("\n").slice(4, 7)).toEqual(["    ● alpha pi w1:p1 closing ~/dev/pi-herdr \"ticket #33\" (launched by this session)", "      todo listo", "      186 passed"]);
+		// A live record changes nothing: herdr's state is printed as it is.
+		const live = await status(client(), { lines: 0 }, { home: "/home/kx", launched: [{ paneId: "w1:p1", status: "live" }] });
+		expect(live).toContain("    ● alpha pi w1:p1 working ~/dev/pi-herdr \"ticket #33\" (launched by this session)");
+	});
 });
 
 describe("herdr_status — con scope", () => {

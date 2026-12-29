@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { gitRunner } from "../src/git.ts";
 import { HerdrMethodError } from "../src/errors.ts";
-import { closeWorktree, type CloseDeps } from "../src/intents/close.ts";
+import { closeLaunch, closeWorktree, type CloseDeps } from "../src/intents/close.ts";
 import type { Git } from "../src/intents/worktree.ts";
 import { LaunchRegistry } from "../src/session/launches.ts";
 
@@ -141,5 +141,87 @@ describe("herdr_close of a worktree launch: the D7 rule (#94)", () => {
 		expect(existsSync(path)).toBe(true);
 		expect(branchExists(repo)).toBe("wk");
 		expect(rec.status).toBe("live");
+	});
+});
+
+/** Lets the close's awaits run (git runs for real here) until `reached` is true — bounded at 5 s; `flush(() => true)` is one turn of the event loop. */
+const flush = async (reached: () => boolean): Promise<void> => {
+	const until = Date.now() + 5_000;
+	while (!reached() && Date.now() < until) await new Promise<void>((resolve) => setTimeout(resolve, 1));
+	expect(reached()).toBe(true);
+};
+
+describe("the `closing` status of a close (NUT-204)", () => {
+	it("the record is `closing` from the first removal step until markClosed: written as closing while the removal is out, closed after it", async () => {
+		const { repo, path } = repoWithWorktree();
+		const { launches, rec } = launched(path);
+		let release: () => void = () => {};
+		const during: string[] = [];
+		const client = herdrWith(async (workspaceId) => {
+			during.push(rec.status);
+			await new Promise<void>((resolve) => (release = resolve));
+			return herdrRemovingForReal(repo, path).removeWorktree(workspaceId);
+		});
+		const closing = closeLaunch({ deps: { client, git: gitReal }, launches, rec });
+		await flush(() => during.length > 0);
+		expect(during).toEqual(["closing"]);
+		expect(rec.status).toBe("closing");
+		expect(launches.find("wk")).toBe(rec);
+		release();
+		expect(await closing).toBe("worktree wk removed (branch wk deleted); wk closed (workspace w9 · wk)");
+		expect(rec.status).toBe("closed");
+	});
+
+	it("a failed removal leaves the record closable again — `live`, the reason in the line — never stuck in `closing`; a later close goes through", async () => {
+		const { repo, path } = repoWithWorktree();
+		const { launches, rec } = launched(path);
+		let refuse = true;
+		const client = herdrWith(async (workspaceId) => {
+			if (refuse) throw new HerdrMethodError("worktree.remove", "agent_running", "an agent still runs there");
+			return herdrRemovingForReal(repo, path).removeWorktree(workspaceId);
+		});
+		const args = { deps: { client, git: gitReal }, launches, rec };
+		expect(await closeLaunch(args)).toBe("wk NOT closed — herdr worktree.remove: agent_running — an agent still runs there; it is still this session's; if it persists: by hand: herdr worktree remove --force --workspace w9 and git branch -d wk");
+		expect(rec.status).toBe("live");
+		refuse = false;
+		expect(await closeLaunch(args)).toBe("worktree wk removed (branch wk deleted); wk closed (workspace w9 · wk)");
+		expect(rec.status).toBe("closed");
+	});
+
+	it("a gone record goes back to `gone` when its close is refused", async () => {
+		const { repo, path } = repoWithWorktree();
+		const { launches, rec } = launched(path);
+		launches.markGone(rec);
+		const client = herdrWith(async () => {
+			throw new HerdrMethodError("worktree.remove", "agent_running", "an agent still runs there");
+		});
+		await closeLaunch({ deps: { client, git: gitReal }, launches, rec });
+		expect(rec.status).toBe("gone");
+	});
+
+	it("herdr_close on a record already `closing` is idempotent: it waits for the first close and answers with its result; the removal runs once", async () => {
+		const { repo, path } = repoWithWorktree();
+		const { launches, rec } = launched(path);
+		let release: () => void = () => {};
+		let removals = 0;
+		const client = herdrWith(async (workspaceId) => {
+			removals += 1;
+			await new Promise<void>((resolve) => (release = resolve));
+			return herdrRemovingForReal(repo, path).removeWorktree(workspaceId);
+		});
+		const args = { deps: { client, git: gitReal }, launches, rec };
+		const first = closeLaunch(args);
+		await flush(() => removals > 0);
+		const second = closeLaunch(args);
+		let secondDone = false;
+		void second.then(() => (secondDone = true));
+		await flush(() => true);
+		expect(secondDone).toBe(false);
+		release();
+		const line = "worktree wk removed (branch wk deleted); wk closed (workspace w9 · wk)";
+		expect(await first).toBe(line);
+		expect(await second).toBe(line);
+		expect(removals).toBe(1);
+		expect(rec.status).toBe("closed");
 	});
 });

@@ -31,8 +31,8 @@ export interface StatusEnv {
 	home?: string;
 	/** Panes this session opened without an agent (#37): marked `(opened by this session)` / `(this session's run)`. */
 	owned?: readonly { paneId: string; kind: "opening" | "run" }[];
-	/** Agents this session launched (#56): marked `(launched by this session)`. */
-	launched?: readonly { paneId: string }[];
+	/** Agents this session launched (#56): marked `(launched by this session)`; one whose record is `closing` (NUT-204) is shown in that state instead of herdr's. */
+	launched?: readonly { paneId: string; status: string }[];
 	/** The saved machines for the last line of the full tree (#58); absent → no such line (a machine's own tree). */
 	machines?: MachineLister;
 }
@@ -163,9 +163,11 @@ function renderPane(
 		const head = `${pad}${barePaneLine(pane, env.home)}${own ? (own.kind === "run" ? " (this session's run)" : " (opened by this session)") : ""}`;
 		return detail ? [head, `${pad}  ${locationLine(snapshot, pane)} · focused: ${pane.focused ? "yes" : "no"}`] : [head];
 	}
-	const launched = env.launched?.some((l) => l.paneId === pane.pane_id);
+	const launched = env.launched?.find((l) => l.paneId === pane.pane_id);
 	const mark = launched ? "(launched by this session)" : undefined;
-	const out = [`${pad}${agentLine(agent, env.home, mark)}`, ...(detail ? agentDetailLines(agent, locationLine(snapshot, pane), env.home).map((l) => `${pad}${l}`) : [])];
+	// NUT-204: `herdr_close` is removing it — said in place of herdr's state; the lines are read as for any agent.
+	const state = launched?.status === "closing" ? "closing" : undefined;
+	const out = [`${pad}${agentLine(agent, env.home, mark, state)}`, ...(detail ? agentDetailLines(agent, locationLine(snapshot, pane), env.home).map((l) => `${pad}${l}`) : [])];
 	if (lines === 0) return out;
 	const read = reads.get(pane.pane_id);
 	if (!read) return out;
