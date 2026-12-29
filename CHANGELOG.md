@@ -23,6 +23,7 @@ Consolidates the 2.0.0 draft (never released: the v1 state layer deleted, #65) a
 - **`machine` on `herdr_status` and `herdr_read`** (#58): the tree, an agent or a pane of a saved machine, read through `herdr --machine <label>` with the same renderer and limits and absolute paths; an unreachable machine is its own error, never the local tree in its place.
 - **`herdr_launch` / `herdr_agent` validate everything before any effect**, and roll back what they created when the start or the first prompt fails (#69): the error names what became of the workspace, tab or pane.
 - **`herdr_close` applies the D7 rule to a worktree launch** (#94) and `herdr_agent` is one of its creators; a close never throws per target and says what lives in what it refused to close.
+- **`herdr_close` closes one pane of an opened workspace** ([NUT-150](https://linear.app/issue/NUT-150)): the pane `herdr_open` leaves in a new workspace or tab, and those `herdr_layout split` creates inside it, are recorded with the opening and close alone by pane id, without `force` (refused while an agent lives there); a cross-workspace move updates the record; the openings live in the launch file next to the launches (`openings`) and are re-adopted after a `/reload`, the panes herdr no longer has dropped at load.
 
 ### Tooling
 

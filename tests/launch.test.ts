@@ -7,7 +7,7 @@ import type { AgentStatus, AgentInfo, PaneInfo, SessionSnapshot } from "../src/h
 import { HerdrToolsError } from "../src/errors.ts";
 import { gitRunner } from "../src/git.ts";
 import { closeTargets } from "../src/intents/close.ts";
-import { launch, type LaunchEnv } from "../src/intents/launch.ts";
+import { launch, type LaunchEnv, type LaunchResult } from "../src/intents/launch.ts";
 import { status } from "../src/intents/status.ts";
 import { LaunchRegistry } from "../src/session/launches.ts";
 import { OwnedRegistry } from "../src/session/owned.ts";
@@ -1525,37 +1525,38 @@ describe("herdr_launch: one workspace per feature (NUT-149)", () => {
 });
 
 // ---- NUT-178: a reviewer lands beside its builder — the launch's cwd decides, nobody chooses the topology
+// The rig of the beside tests, NUT-178's and NUT-180's: a builder's checkout, a snapshot with its workspace, a fake serving it.
+
+/** A builder's checkout: a real directory (the launch's `cwd` must exist). */
+const checkout = (): string => {
+	const dir = mkdtempSync(join(tmpdir(), "herdr-launch-checkout-"));
+	tmpDirs.push(dir);
+	return dir;
+};
+/** The sample snapshot plus a workspace `ws` of one tab whose panes, in this order, carry the named agents working in `cwd` (`agentsReversed`: herdr lists the agents in another order than the panes). */
+const builders = (ws: string, cwd: string, panes: { paneId: string; name: string | null }[], agentsReversed = false): SessionSnapshot => {
+	const tabId = `${ws}:t1`;
+	const paneOf = ({ paneId, name }: { paneId: string; name: string | null }): PaneInfo => ({ pane_id: paneId, terminal_id: `term_${paneId}`, workspace_id: ws, tab_id: tabId, focused: false, cwd, agent: name === null ? null : "pi", agent_status: name === null ? "unknown" : "working", revision: 3 });
+	const agentOf = ({ paneId, name }: { paneId: string; name: string | null }): AgentInfo | undefined => (name === null ? undefined : { ...paneOf({ paneId, name }), name, interactive_ready: true, state_change_seq: 12 });
+	const newPanes = panes.map(paneOf);
+	const newAgents = panes.map(agentOf).filter((a): a is AgentInfo => a !== undefined);
+	const sample = sampleSnapshot();
+	return {
+		...sample,
+		workspaces: [...sample.workspaces, { workspace_id: ws, number: 9, label: ws, focused: false, pane_count: newPanes.length, tab_count: 1, active_tab_id: tabId, agent_status: "working" }],
+		tabs: [...sample.tabs, { tab_id: tabId, workspace_id: ws, number: 1, label: "nut-177", focused: false, pane_count: newPanes.length, agent_status: "working" }],
+		panes: [...sample.panes, ...newPanes],
+		agents: [...sample.agents, ...(agentsReversed ? newAgents.reverse() : newAgents)],
+	};
+};
+/** A fake serving the given snapshot: assigned to `fake` by the test (so it is narrowed there, as everywhere in this file). */
+const rigged = async (snapshot: SessionSnapshot): Promise<FakeHerdr> => {
+	const server = await startFakeHerdr();
+	server.setSnapshot(snapshot);
+	return server;
+};
 
 describe("herdr_launch: beside the builder, by the cwd (NUT-178)", () => {
-	/** A builder's checkout: a real directory (the launch's `cwd` must exist). */
-	const checkout = (): string => {
-		const dir = mkdtempSync(join(tmpdir(), "herdr-launch-checkout-"));
-		tmpDirs.push(dir);
-		return dir;
-	};
-	/** The sample snapshot plus a workspace `ws` of one tab whose panes, in this order, carry the named agents working in `cwd` (`agentsReversed`: herdr lists the agents in another order than the panes). */
-	const builders = (ws: string, cwd: string, panes: { paneId: string; name: string | null }[], agentsReversed = false): SessionSnapshot => {
-		const tabId = `${ws}:t1`;
-		const paneOf = ({ paneId, name }: { paneId: string; name: string | null }): PaneInfo => ({ pane_id: paneId, terminal_id: `term_${paneId}`, workspace_id: ws, tab_id: tabId, focused: false, cwd, agent: name === null ? null : "pi", agent_status: name === null ? "unknown" : "working", revision: 3 });
-		const agentOf = ({ paneId, name }: { paneId: string; name: string | null }): AgentInfo | undefined => (name === null ? undefined : { ...paneOf({ paneId, name }), name, interactive_ready: true, state_change_seq: 12 });
-		const newPanes = panes.map(paneOf);
-		const newAgents = panes.map(agentOf).filter((a): a is AgentInfo => a !== undefined);
-		const sample = sampleSnapshot();
-		return {
-			...sample,
-			workspaces: [...sample.workspaces, { workspace_id: ws, number: 9, label: ws, focused: false, pane_count: newPanes.length, tab_count: 1, active_tab_id: tabId, agent_status: "working" }],
-			tabs: [...sample.tabs, { tab_id: tabId, workspace_id: ws, number: 1, label: "nut-177", focused: false, pane_count: newPanes.length, agent_status: "working" }],
-			panes: [...sample.panes, ...newPanes],
-			agents: [...sample.agents, ...(agentsReversed ? newAgents.reverse() : newAgents)],
-		};
-	};
-	/** A fake serving the given snapshot: assigned to `fake` by the test (so it is narrowed there, as everywhere in this file). */
-	const rigged = async (snapshot: SessionSnapshot): Promise<FakeHerdr> => {
-		const server = await startFakeHerdr();
-		server.setSnapshot(snapshot);
-		return server;
-	};
-
 	it("worktree: false with the cwd of another live agent → a split of ITS pane (right, 0.45) in its tab, no tab.create; the record is a pane's, so herdr_close closes the split and never the builder's tab", async () => {
 		const dir = checkout();
 		// The builder's cwd as herdr reports it carries a trailing slash: normalized on both sides.
@@ -1653,5 +1654,71 @@ describe("herdr_launch: beside the builder, by the cwd (NUT-178)", () => {
 		const result = await r.run({ task: "review NUT-177", name: "review", cwd: dir, worktree: false });
 		expect(result.text.startsWith(`Lanzado review en ${result.paneId} (tab w9X:t1 de la workspace w9X, junto a nut-177 (w9X:p1) · cwd ${dir}). `)).toBe(true);
 		expect(result.text).not.toContain("junto al tuyo");
+	});
+});
+
+// ---- NUT-180: a tab holds at most three panes from this session's launches — the builder and two neighbours
+
+describe("herdr_launch: the cap on a builder's tab (NUT-180)", () => {
+	/** Three reviewers on one builder, in order: the fake's `pane.split` and `agent.start` grow its snapshot, so each launch sees the panes the previous ones left. The server comes back for `fake` to be narrowed in the test, as everywhere in this file. */
+	const threeOn = async (): Promise<{ server: FakeHerdr; r: Rig; results: [LaunchResult, LaunchResult, LaunchResult]; dir: string }> => {
+		const dir = checkout();
+		const server = await rigged(builders("w9X", dir, [{ paneId: "w9X:p1", name: "nut-177" }]));
+		const r = rig(server);
+		const one = async (name: string): Promise<LaunchResult> => r.run({ task: "review NUT-177", name, cwd: dir, worktree: false });
+		return { server, r, dir, results: [await one("rev-1"), await one("rev-2"), await one("rev-3")] };
+	};
+	const splitParams = (server: FakeHerdr) => server.requests.filter((q) => q.method === "pane.split").map((q) => q.params);
+	const tabParams = (server: FakeHerdr) => server.requests.filter((q) => q.method === "tab.create").map((q) => q.params);
+
+	it("three launches on one checkout → two splits of the builder's pane at 0.45, then tab.create with the builder's workspace_id and no third pane.split", async () => {
+		const { server, dir } = await threeOn();
+		fake = server;
+		expect(splitParams(fake)).toEqual([
+			{ direction: "right", cwd: dir, target_pane_id: "w9X:p1", focus: false, ratio: 0.45 },
+			{ direction: "right", cwd: dir, target_pane_id: "w9X:p1", focus: false, ratio: 0.45 },
+		]);
+		expect(tabParams(fake)).toEqual([{ cwd: dir, label: "rev-3", workspace_id: "w9X", focus: false }]);
+	});
+
+	it("the third result says where it went and why: a new tab of the builder's workspace, whose tab already held three panes", async () => {
+		const { server, results } = await threeOn();
+		fake = server;
+		const third = results[2];
+		expect(third).toMatchObject({ name: "rev-3", workspaceId: "w9X", tabId: "w9X:t2", cwd: results[0].cwd });
+		expect(third.text.startsWith(`Lanzado rev-3 en ${third.paneId} (tab nueva w9X:t2 en la workspace w9X de nut-177 (w9X:p1): su tab ya tenía 3 paneles · cwd ${results[0].cwd}). `)).toBe(true);
+		expect(third.text).not.toContain("junto a");
+	});
+
+	it("the third record is a tab's — topology tab, targetId the new tab — so herdr_close closes that tab alone: the builder's tab and its two neighbours stay", async () => {
+		const { server, r, results } = await threeOn();
+		fake = server;
+		const [first, second, third] = results;
+		expect(r.launches.live().map((l) => [l.name, l.topology, l.targetId])).toEqual([
+			["rev-1", "pane", first.paneId],
+			["rev-2", "pane", second.paneId],
+			["rev-3", "tab", third.tabId],
+		]);
+		expect(await r.close({ targets: ["rev-3"] })).toBe("rev-3 cerrado (tab w9X:t2)");
+		expect(fake.requests.filter((q) => /\.(close|remove)$/.test(q.method)).map((q) => q.params)).toEqual([{ tab_id: "w9X:t2" }]);
+		const after = await r.client.snapshot();
+		expect(after.tabs.map((t) => t.tab_id)).not.toContain("w9X:t2");
+		expect(after.panes.filter((p) => p.tab_id === "w9X:t1").map((p) => p.pane_id)).toEqual(["w9X:p1", "w9X:p2", "w9X:p3"]);
+	});
+
+	it("a tab with two panes (the builder and one neighbour) still takes the split, at 0.45, and no tab.create", async () => {
+		const dir = checkout();
+		fake = await rigged(
+			builders("w9X", dir, [
+				{ paneId: "w9X:p1", name: "nut-177" },
+				{ paneId: "w9X:p2", name: "rev-1" },
+			]),
+		);
+		const r = rig(fake);
+		const result = await r.run({ task: "review NUT-177", name: "rev-2", cwd: dir, worktree: false });
+		expect(splitParams(fake)).toEqual([{ direction: "right", cwd: dir, target_pane_id: "w9X:p1", focus: false, ratio: 0.45 }]);
+		expect(methods(fake)).not.toContain("tab.create");
+		expect(result.tabId).toBe("w9X:t1");
+		expect(r.launches.live()[0]).toMatchObject({ topology: "pane", targetId: result.paneId, tabId: "w9X:t1" });
 	});
 });

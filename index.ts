@@ -10,15 +10,18 @@
  * `sin herdr (…)` error.
  *
  * Stateless (#65) as to config: nothing is read from a config file and no job
- * re-arms at `session_start`. The session keeps two in-memory registries — the panes
- * without an agent that the model opened (#37: herdr_open, herdr_run's own) and the
- * agents it launched with herdr_launch (#56). The launches are the one thing that
- * outlives the instance (NUT-169): their live records are written to the session's
- * launch file (`~/.cache/herdr-tools/launches/<pane>.json`, launch-store.ts) and the
- * instance that replaces this one after a `/reload` re-adopts all of them (readopt.ts):
- * `herdr_close` still owns them, the agents still listed are watched again and the gone
- * ones are kept `gone`; the watcher (#92: one timer over the live records, started only while
- * there is something to watch) is re-armed on the remainder of their clocks. Its notices (SETTLED/BLOCKED/GONE/TIMEOUT) are messages that
+ * re-arms at `session_start`. The session keeps two registries — the panes without an
+ * agent that the model opened (#37: herdr_open, herdr_run's own) and the agents it
+ * launched with herdr_launch (#56). Both outlive the instance (NUT-169, NUT-150): their
+ * live records are written to the session's launch file
+ * (`~/.cache/herdr-tools/launches/<pane>.json`, launch-store.ts — the launches under
+ * `records`, the openings with the panes this session created inside them under
+ * `openings`; the run panes stay in memory only) and the instance that replaces this
+ * one after a `/reload` re-adopts them (readopt.ts): `herdr_close` still owns them —
+ * an opened workspace by its id, one of its panes by its pane id — the agents still
+ * listed are watched again and the gone ones are kept `gone`; the watcher (#92: one timer
+ * over the live records, started only while there is something to watch) is re-armed on
+ * the remainder of their clocks. Its notices (SETTLED/BLOCKED/GONE/TIMEOUT) are messages that
  * start this session's turn. The extension starts no pi-monitor job (D28, #94): the
  * mailbox is direct.
  */
@@ -46,7 +49,7 @@ import { gitRunner } from "./src/git.ts";
 import { OwnedRegistry } from "./src/session/owned.ts";
 import { LaunchRegistry } from "./src/session/launches.ts";
 import { defaultCacheRoot, fileLaunchStore, launchFileFor } from "./src/session/launch-store.ts";
-import { readopt } from "./src/session/readopt.ts";
+import { readopt, readoptOpenings } from "./src/session/readopt.ts";
 import { createWatcher } from "./src/watcher/watcher.ts";
 
 const MACHINE_DESCRIPTION =
@@ -226,7 +229,7 @@ const LaunchParams = Type.Object(
 		topology: Type.Optional(
 			Type.Union([Type.Literal("workspace"), Type.Literal("tab"), Type.Literal("pane")], {
 				description:
-					"tab (default; tab nueva en la workspace de esta sesión — una workspace nueva solo si la pides; sin topology, si otro agente vivo trabaja en ese cwd el nuevo cae a su lado, split de su panel en su tab) | workspace (workspace nueva con label = nombre del agente) | pane (split a la derecha del panel de esta sesión). Un topology explícito gana siempre.",
+					"tab (default; tab nueva en la workspace de esta sesión — una workspace nueva solo si la pides; sin topology, si otro agente vivo trabaja en ese cwd el nuevo cae a su lado, split de su panel en su tab — si ese tab ya tiene tres paneles, tab nueva en la workspace de ese agente) | workspace (workspace nueva con label = nombre del agente) | pane (split a la derecha del panel de esta sesión). Un topology explícito gana siempre.",
 			}),
 		),
 		worktree: Type.Optional(
@@ -242,7 +245,7 @@ const LaunchParams = Type.Object(
 		setupCommand: Type.Optional(
 			Type.String({
 				description:
-					"Solo con worktree. Comando de preparación de UNA línea que corre en el panel del worktree antes de arrancar el agente (el shell interactivo del usuario lo teclea tal cual). Ausente o \"auto\": se detecta por el lockfile (pnpm-lock.yaml → pnpm install --frozen-lockfile, bun.lock/bun.lockb → bun install, yarn.lock → yarn install --immutable, uv.lock → uv sync --locked, package-lock.json → npm ci; sin lockfile conocido, nada — el resultado lo dice). \"none\": sin setup. Sin `;` (un comando anterior podría fallar y dar OK igual), sin empezar por `#` (comentario). Máximo 10 min y sin comillas sin cerrar; si falla o no termina, todo se deshace y el agente no arranca.",
+					"Solo con worktree. Comando de preparación de UNA línea que corre en el panel del worktree antes de arrancar el agente (el shell interactivo del usuario lo teclea tal cual). Ausente o \"auto\": se detecta por el lockfile (pnpm-lock.yaml → pnpm install --frozen-lockfile, bun.lock/bun.lockb → bun install, yarn.lock → yarn install --immutable, uv.lock → uv sync --locked, package-lock.json → npm ci; sin lockfile conocido, nada — el resultado lo dice). \"none\": sin setup. Sin `;` (un comando anterior podría fallar y dar OK igual), sin empezar por `#` (comentario), y sin `&` en segundo plano: un comando en segundo plano no se puede certificar (`&&`, `>&` y `&>` sí valen). Máximo 10 min y sin comillas sin cerrar; si falla o no termina, todo se deshace y el agente no arranca.",
 			}),
 		),
 		timeout: Type.Optional(
@@ -400,11 +403,14 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	const selfExtension = inject.selfExtension ?? import.meta.filename;
 	const presetsDir = inject.presetsDir ?? presetsDirFor(selfExtension);
 	const client: HerdrClient = createClient({ env, transport: inject.transport });
-	// Panes without an agent that this session opened (#37): herdr_open's and herdr_run's own. Memory only.
-	const owned = new OwnedRegistry();
-	// Agents this session launched with herdr_launch (#56). Memory, and — per pane, under the cache root (NUT-169) — the launch file: the records outlive the instance.
+	// The launch file, per pane, under the cache root (NUT-169): both registries write through the ONE store over it —
+	// the launches under `records`, the openings under `openings` (NUT-150) — so neither's write drops the other's.
 	const launchFile = launchFileFor(inject.cacheRoot ?? defaultCacheRoot(env), env.HERDR_PANE_ID);
-	const launches = new LaunchRegistry(launchFile === undefined ? undefined : fileLaunchStore(launchFile));
+	const store = launchFile === undefined ? undefined : fileLaunchStore(launchFile);
+	// Panes without an agent that this session opened (#37): herdr_open's and herdr_run's own. The openings outlive the instance (NUT-150); the run panes are memory only.
+	const owned = new OwnedRegistry(store);
+	// Agents this session launched with herdr_launch (#56). Memory, and the launch file: the records outlive the instance.
+	const launches = new LaunchRegistry(store);
 	// #92: the extension's own watcher — one timer over the live launches it prompted; a settle, a blocked, a gone or a timeout is a message that starts this session's turn.
 	const watcher = createWatcher({
 		client,
@@ -423,6 +429,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		// NUT-169: the store goes with the session first — a close the watcher still has in flight (close:true) must not rewrite the file after stop(); the next instance heals what that leaves through its own rules.
 		pi.on("session_shutdown", () => {
 			launches.detach();
+			owned.detach();
 			watcher.stop();
 		});
 		watcher.start();
@@ -432,6 +439,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	void readopt(launches, client)
 		.then(armWatcher)
 		.catch(() => {});
+	// NUT-150: what the previous instance of this pane opened is re-adopted the same way — the panes herdr no longer has are dropped (nothing to clean), the rest closable by pane id without force.
+	void readoptOpenings(owned, client).catch(() => {});
 
 	pi.registerTool({
 		name: "herdr_status",
@@ -481,6 +490,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		label: "Herdr Close",
 		description:
 			"Cierra lo que esta sesión creó — agentes lanzados con herdr_agent o herdr_launch (nombre o pane_id), paneles/tabs/workspaces de herdr_open y los panes propios conservados de herdr_run — por id o label, sin más. " +
+			"Un pane de una workspace abierta o un tab abierto por esta sesión (el que dejó herdr_open, o uno creado con herdr_layout split dentro) se cierra solo por su pane_id, sin force; la workspace se cierra entera por su id o label. " +
 			"Un lanzamiento con branch pierde su worktree solo si el checkout está limpio y la rama está en su base; si no, queda abierto con el motivo y el registro sigue vivo (… NO cerrado — worktree conservado: …). " +
 			"Cualquier otra cosa (abierta a mano, por otro pi, lanzamiento de otra sesión) solo con force:true: sin force la respuesta NO la cierra y te dice qué hay vivo ahí (agentes o un shell sin agente). " +
 			"Un agente blocked se puede cerrar así. Tu propio panel nunca se cierra. Idempotente, una línea por objetivo (cerrado / NO cerrado con el motivo / no existe con lo disponible).",
@@ -523,7 +533,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: LayoutParams,
 		async execute(_id, params) {
-			const result = await layout(client, params, { env });
+			const result = await layout(client, params, { env, owned });
 			return { content: [{ type: "text", text: result.text }], details: { action: result.action } };
 		},
 	});

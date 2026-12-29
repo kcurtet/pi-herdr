@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { HerdrToolsError } from "../src/errors.ts";
 import { formatDuration } from "../src/intents/format.ts";
-import { type Git, branchExists, conventionWorktreePathFor, defaultBranch, deleteBranch, findRepoRoot, launchSetup, lastSetupOutcome, SENTINEL_FAIL, SENTINEL_FAIL_RE, SETUP_OUTPUT_TAIL_CHARS, setupOutputTail, worktreesHome } from "../src/intents/worktree.ts";
+import { assertSetupLiteral, type Git, branchExists, conventionWorktreePathFor, defaultBranch, deleteBranch, findRepoRoot, launchSetup, lastSetupOutcome, SENTINEL_FAIL, SENTINEL_FAIL_RE, SETUP_OUTPUT_TAIL_CHARS, setupOutputTail, worktreesHome } from "../src/intents/worktree.ts";
 import { gitRunner } from "../src/git.ts";
 
 /** The real git behind the interface the launch uses. */
@@ -82,6 +82,32 @@ describe("launch setup (pure)", () => {
 		}
 		// A trailing `;` is dropped, not refused: `cmd ;` types fine once trimmed.
 		expect(launchSetup("npm ci ;", dir)).toEqual({ command: "npm ci" });
+	});
+
+	it("a background `&` (NUT-183) → a validation error that names it and says why; `&&` stays a connector; a trailing `&` keeps the trailing-connector error", () => {
+		// Typed as `npm ci & echo started && printf … OK`: the shell backgrounds npm ci and the sentinel prints without waiting for it.
+		const call = (): string => assertSetupLiteral("npm ci & echo started", "herdr_launch");
+		expect(call).toThrow(HerdrToolsError);
+		expect(call).toThrow(/^herdr-tools: herdr_launch setupCommand "npm ci & echo started" — /);
+		// Names the `&`, and says why: a background job cannot be certified.
+		expect(call).toThrow(/"&"/);
+		expect(call).toThrow(/segundo plano/);
+		expect(call).toThrow(/certifica/);
+		// `&&` is not a background `&`.
+		expect(assertSetupLiteral("npm ci && npm run build", "herdr_launch")).toBe("npm ci && npm run build");
+		// A line ENDING in `&` keeps today's message: the incomplete-command error, not the background one.
+		expect(() => assertSetupLiteral("npm ci &", "herdr_launch")).toThrow(/termina en "&"/);
+		expect(() => assertSetupLiteral("npm ci &", "herdr_launch")).not.toThrow(/segundo plano/);
+	});
+
+	it("a redirect's `&` is not a background one: `2>&1` and `&>` are accepted (a foreground redirect is certifiable); a background `&` beside a redirect is still refused", () => {
+		expect(assertSetupLiteral("npm ci > setup.log 2>&1", "herdr_launch")).toBe("npm ci > setup.log 2>&1");
+		expect(assertSetupLiteral("npm ci &> setup.log", "herdr_launch")).toBe("npm ci &> setup.log");
+		expect(assertSetupLiteral("npm ci > setup.log 2>&1 && npm run build", "herdr_launch")).toBe("npm ci > setup.log 2>&1 && npm run build");
+		// The redirect is stripped, never the whole line: the background `&` after it still counts.
+		expect(() => assertSetupLiteral("npm ci > setup.log 2>&1 & echo started", "herdr_launch")).toThrow(/segundo plano/);
+		// A trailing `&` after a redirect keeps the incomplete-command message.
+		expect(() => assertSetupLiteral("npm ci > setup.log 2>&1 &", "herdr_launch")).toThrow(/termina en "&"/);
 	});
 
 	it("the LAST sentinel of the pane decides; the typed line's %s form never counts", () => {
