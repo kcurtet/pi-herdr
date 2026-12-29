@@ -549,7 +549,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		label: "Herdr Launch",
 		description:
 			"Launches an agent in herdr in ONE call and returns at once: it waits for nothing, closes nothing later (except with `close: true`), persists nothing in the session. " +
-			"Without a task (neither task nor taskRef) the agent starts idle. Default: a new tab in this session's workspace (D28), with label = agent name (a slug of the task; without a task, pi); a new workspace only if you ask for topology workspace; also pane (split to the right of yours). " +
+			"Without a task (neither task nor taskRef) the agent starts idle. Default: a tab of this session's workspace — or beside another live agent that works in that cwd — with label = agent name (a slug of the task; without a task, pi); a new workspace only if you ask for topology workspace; also pane (split to the right of yours). " +
 			"Returns its ids (name, paneId, tabId, workspaceId, cwd) and `blocked`: true when herdr refused the task with agent_blocked — nothing was sent and the agent stays, waiting for a human in its pane. If a step fails, what was created is undone and the error names the step and herdr's reason. " +
 			"How the child pi starts is controlled with skills, extensions, contextFiles, appendSystemPrompt and tier/model/thinking (with kind ≠ pi they are errors; builtin tiers only) and with worktree/setupCommand. " +
 			BUILDER_RECIPE + " — `herdr_launch` is the exception, for a role without a preset: a tab of this session's workspace, and a worktree only when the call says `worktree: true`. " +

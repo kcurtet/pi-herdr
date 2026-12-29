@@ -589,7 +589,7 @@ describe("extension glue: herdr_launch through the tool", () => {
 		expect(tool.parameters.$id).toBe("HerdrLaunchParams");
 		expect(tool.parameters.required).toBeUndefined();
 		// The texts say the default: the description, and the schema's topology.
-		expect(tool.description).toMatch(/Default: a new tab in this session's workspace/);
+		expect(tool.description).toMatch(/Default: a tab of this session's workspace — or beside another live agent that works in that cwd — with label = agent name/);
 		expect(JSON.stringify(tool.parameters.properties?.topology)).toMatch(/tab \(default/);
 		const result = await tool.execute("call-1", { task: "responde solo OK", cwd: "/tmp" });
 		expect(text(result)).toMatch(/^Launched responde-solo in w1:p\d+ \(tab w1:t\d+ in workspace w1 · cwd \/tmp\)/);
