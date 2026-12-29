@@ -144,7 +144,7 @@ async function watchOne(ctx: PollContext, state: Watched, rec: LaunchRecord): Pr
 	// §6.3 anti-blip: the settle candidate is re-read before it is told; the re-read is the reading.
 	if (state.last === "working" && (status === "idle" || status === "done")) {
 		status = await read();
-		if (status === undefined || !ctx.active()) return;
+		if (status === undefined || !ctx.active() || rec.status !== "live") return;
 	}
 	const transition = advance(state, status, Date.now());
 	if (transition.kind === "none") return;
