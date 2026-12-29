@@ -43,7 +43,7 @@ A role is loaded with its **preset** — `herdr_agent({ preset, task, cwd })` �
 | **orchestrator**, **master** | `herdr_agent({ preset: "orchestrator" \| "master", task })` | a workspace of their own, named after the project — no worktree |
 | **scratch** | `herdr_agent({ preset: "scratch" })` | a tab of this session's workspace, to talk |
 
-`herdr_launch` is the exception — a role **without a preset**, spelled out field by field: a tab of this session's workspace — or beside the agent that works in that cwd — and a worktree only when the call says `worktree: true`. Never create worktrees by hand (`git worktree add`): with `worktree: true`, a `cwd` that is itself a linked worktree is refused before anything is created (`linked_worktree_source` — herdr does not nest a worktree inside another). The presets are listed under [`herdr_agent`](#herdr_agent-preset-task-taskref-cwd-name-worktree-timeout-skills---launch-by-preset-d26-93).
+`herdr_launch` is the exception — a role **without a preset**, spelled out field by field: a tab of this session's workspace — or beside another live agent that works in that cwd — and a worktree only when the call says `worktree: true`. Never create worktrees by hand (`git worktree add`): with `worktree: true`, a `cwd` that is itself a linked worktree is refused before anything is created (`linked_worktree_source` — herdr does not nest a worktree inside another). The presets are listed under [`herdr_agent`](#herdr_agent-preset-task-taskref-cwd-name-worktree-timeout-skills---launch-by-preset-d26-93).
 
 The builder's launch answers `Lanzado t12-fix en w9H:p1 (workspace w9H "t12-fix" · tab w9H:t1 · cwd <home>/.local/share/herdr/worktrees/pi-herdr/t12-fix). Setup "npm ci" terminó OK antes de arrancar. …`: one name for the agent, its workspace, its branch (the `branch` of the result's details) and its directory. `herdr_status` (`lines: 0`) shows the same shape — the launcher in the main checkout, the builder in a workspace of its own, labelled with its name:
 
@@ -58,7 +58,7 @@ workspace w9H "t12-fix" · 1 tab · 1 paneles · working
     ● t12-fix pi w9H:p1 working ~/.local/share/herdr/worktrees/pi-herdr/t12-fix (lanzado por esta sesión)
 ```
 
-In herdr's own tree that workspace hangs under the launcher's — the connection the rule is after; the tree of `herdr_status` lists workspaces flat, so what it proves is the names and the two `cwd`s. A builder launched otherwise shows no such thing: with a `git worktree add` of the orchestrator's own, or with a raw `herdr_launch` (a tab by default, no worktree unless the call says so), herdr created no worktree — a plain launch in its `cwd` (beside the orchestrator when it works there, NUT-178), nothing showing it connected and no worktree for `herdr_close` to clean up. The worktree itself — the setup and its lockfile detection, the cleanup at close — is in [Worktree](#worktree-worktree-true-or-the-worker-preset).
+In herdr's own tree that workspace hangs under the launcher's — the connection the rule is after; the tree of `herdr_status` lists workspaces flat, so what it proves is the names and the two `cwd`s. A builder launched otherwise shows no such thing: with a `git worktree add` of the orchestrator's own, or with a raw `herdr_launch` (a tab by default, no worktree unless the call says so), herdr created no worktree — a plain launch in its `cwd`, nothing showing it connected and no worktree for `herdr_close` to clean up. The worktree itself — the setup and its lockfile detection, the cleanup at close — is in [Worktree](#worktree-worktree-true-or-the-worker-preset).
 
 ## The tools
 
@@ -293,7 +293,7 @@ One **action** per call over the ids exactly as `herdr_status` prints them — p
 | `action` | Takes | Answer (verbatim) |
 |---|---|---|
 | `move` | `pane` + `tab` — it enters that tab as a split: `direction` `right` (default) / `down`, `targetPane` to anchor it beside one pane of that tab, `ratio` 0..1; **or** `pane` + `newTab: true` (+ `workspace`, `label`) | `pane w6V:p3 movido a tab w6V:t1 debajo de w6V:p1 (0.3)` · `pane w6V:p2 movido a tab nueva w6V:t2 "2" (workspace w6V)` |
-| `swap` | `pane` + `direction` (the neighbour that way: `left|right|up|down`), **or** `pane` + `targetPane` (the explicit pair) | `pane w6V:p1 intercambiado con w6V:p3` |
+| `swap` | `pane` + `direction` (the neighbour that way: `left\|right\|up\|down`), **or** `pane` + `targetPane` (the explicit pair) | `pane w6V:p1 intercambiado con w6V:p3` |
 | `resize` | `pane` + `direction` (any), `amount?` | `pane w6V:p1 redimensionado hacia up (0.1)` |
 | `zoom` | `pane`, `mode?` `toggle` (default) / `on` / `off` | `pane w6V:p1 zoom on` · `pane w6V:p1 zoom off` |
 | `split` | `pane`, `direction?` (right), `ratio?`, `cwd?` (the split pane's) | `pane w6V:p2 creado a la derecha de w6V:p1 (0.4) en tab w6V:t1, sin foco` |
