@@ -75,12 +75,12 @@ function readJson(path: string, what: string): unknown {
 	try {
 		text = readFileSync(path, "utf8");
 	} catch (err) {
-		throw invalid(what, undefined, `no se puede leer (${errno(err)})`);
+		throw invalid(what, undefined, `cannot be read (${errno(err)})`);
 	}
 	try {
 		return JSON.parse(text);
 	} catch (err) {
-		throw invalid(what, undefined, `no es JSON: ${err instanceof Error ? err.message : String(err)}`);
+		throw invalid(what, undefined, `not JSON: ${err instanceof Error ? err.message : String(err)}`);
 	}
 }
 
@@ -98,7 +98,7 @@ class PresetFields {
 	/** Refuses a key the schema does not have — a typo is never a silent default. */
 	knownKeys(): void {
 		for (const key of Object.keys(this.raw)) {
-			if (!KEYS.includes(key)) throw this.invalid(key, `clave desconocida (válidas: ${KEYS.join(", ")})`);
+			if (!KEYS.includes(key)) throw this.invalid(key, `unknown key (valid: ${KEYS.join(", ")})`);
 		}
 	}
 
@@ -106,7 +106,7 @@ class PresetFields {
 	string(key: string): string | undefined {
 		const value = this.raw[key];
 		if (value === undefined) return undefined;
-		if (typeof value !== "string" || value.trim() === "") throw this.invalid(key, `debe ser un texto no vacío (recibido ${peek(value)})`);
+		if (typeof value !== "string" || value.trim() === "") throw this.invalid(key, `must be a non-empty string (received ${peek(value)})`);
 		return value;
 	}
 
@@ -115,9 +115,9 @@ class PresetFields {
 		const value = this.raw[key];
 		if (value === undefined) return undefined;
 		if (value === true) return true;
-		if (!Array.isArray(value)) throw this.invalid(key, `debe ser true (heredar) o una lista de nombres (recibido ${peek(value)})`);
+		if (!Array.isArray(value)) throw this.invalid(key, `must be true (inherit) or a list of names (received ${peek(value)})`);
 		return value.map((item, i) => {
-			if (typeof item !== "string" || item.trim() === "") throw this.invalid(`${key}[${i}]`, `debe ser un nombre no vacío (recibido ${peek(item)})`);
+			if (typeof item !== "string" || item.trim() === "") throw this.invalid(`${key}[${i}]`, `must be a non-empty name (received ${peek(item)})`);
 			return item;
 		});
 	}
@@ -126,14 +126,14 @@ class PresetFields {
 	boolean(key: string): boolean | undefined {
 		const value = this.raw[key];
 		if (value === undefined) return undefined;
-		if (typeof value !== "boolean") throw this.invalid(key, `debe ser true o false (recibido ${peek(value)})`);
+		if (typeof value !== "boolean") throw this.invalid(key, `must be true or false (received ${peek(value)})`);
 		return value;
 	}
 
 	/** An optional thinking level: `undefined` when absent. */
 	thinking(): string | undefined {
 		const value = this.raw.thinking;
-		if (value !== undefined && !isThinkingLevel(value)) throw this.invalid("thinking", `debe ser un nivel de thinking (recibido ${peek(value)})`);
+		if (value !== undefined && !isThinkingLevel(value)) throw this.invalid("thinking", `must be a thinking level (received ${peek(value)})`);
 		return value;
 	}
 
@@ -141,7 +141,7 @@ class PresetFields {
 	topology(): Topology | undefined {
 		const value = this.raw.topology;
 		if (value === undefined) return undefined;
-		if (!isTopology(value)) throw this.invalid("topology", `debe ser tab, pane o workspace (recibido ${peek(value)})`);
+		if (!isTopology(value)) throw this.invalid("topology", `must be tab, pane or workspace (received ${peek(value)})`);
 		return value;
 	}
 
@@ -163,7 +163,7 @@ class PresetFields {
 
 /** The one schema: a preset as JSON (a shipped file, or one entry of the user's file). `where` is the path inside the file already seen (`worker` in the user's). */
 export function parsePreset(raw: unknown, what: string, where?: string): Preset {
-	if (!isRecord(raw)) throw invalid(what, where, `debe ser un objeto (recibido ${peek(raw)})`);
+	if (!isRecord(raw)) throw invalid(what, where, `must be an object (received ${peek(raw)})`);
 	const fields = new PresetFields(raw, what, where);
 	fields.knownKeys();
 	const description = fields.string("description");
@@ -203,7 +203,7 @@ export function loadPresets(source: PresetsSource): Map<string, Preset> {
 	try {
 		files = readdirSync(source.dir).filter((file) => file.endsWith(".json")).sort();
 	} catch (err) {
-		throw invalid("presets", undefined, `no se puede leer ${source.dir} (${errno(err)})`);
+		throw invalid("presets", undefined, `cannot read ${source.dir} (${errno(err)})`);
 	}
 	for (const file of files) {
 		const path = join(source.dir, file);
@@ -212,9 +212,9 @@ export function loadPresets(source: PresetsSource): Map<string, Preset> {
 	if (!existsSync(source.userFile)) return presets;
 	const what = source.userFile;
 	const parsed = readJson(what, what);
-	if (!isRecord(parsed)) throw invalid(what, undefined, `debe ser un objeto: un preset por nombre (recibido ${peek(parsed)})`);
+	if (!isRecord(parsed)) throw invalid(what, undefined, `must be an object: one preset per name (received ${peek(parsed)})`);
 	for (const [name, raw] of Object.entries(parsed)) {
-		if (!AGENT_NAME_RE.test(name)) throw invalid(what, name, `nombre de preset inválido (${AGENT_NAME_RE})`);
+		if (!AGENT_NAME_RE.test(name)) throw invalid(what, name, `invalid preset name (${AGENT_NAME_RE})`);
 		presets.set(name, parsePreset(raw, what, name));
 	}
 	return presets;
@@ -228,5 +228,5 @@ export function resolvePreset(name: string, presets: Map<string, Preset>, what: 
 	const preset = presets.get(name);
 	if (preset !== undefined) return preset;
 	const available = [...presets].map(([presetName, { description }]) => `  ${presetName} — ${description}`);
-	throw HerdrToolsError.validation(`${what} "${name}"`, `desconocido; disponibles:\n${available.join("\n")}`);
+	throw HerdrToolsError.validation(`${what} "${name}"`, `unknown; available:\n${available.join("\n")}`);
 }

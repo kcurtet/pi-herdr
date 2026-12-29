@@ -52,8 +52,8 @@ describe("the shipped presets (#93)", () => {
 			expect(presets.get(name), name).toMatchObject({ worktree: false, topology: "workspace", label: PROJECT_LABEL, contextFiles: false });
 			expect(presets.get(name)?.extensions, name).toEqual(["pi-herdr", "pi-monitor"]);
 		}
-		// D26b: a preset cuts context, it does not restrict — no field of the schema can restrict anything, and every role keeps its own prompt. Master and orchestrator are Spanish; the worker's and the reviewer's were born in English (NUT-187 — NUT-185 translates them).
-		for (const name of ["master", "orchestrator"]) expect(presets.get(name)?.appendSystemPrompt, name).toMatch(/^Eres el (master|orquestador):/);
+		// D26b: a preset cuts context, it does not restrict — no field of the schema can restrict anything, and every role keeps its own prompt, in English (the worker's and the reviewer's were born in English, NUT-187; NUT-185 translated the master's and the orchestrator's).
+		for (const name of ["master", "orchestrator"]) expect(presets.get(name)?.appendSystemPrompt, name).toMatch(/^You are the (master|orchestrator):/);
 		expect(presets.get("worker")?.appendSystemPrompt).toMatch(/^You are a worker:/);
 		expect(presets.get("reviewer")?.appendSystemPrompt).toMatch(/^You are the reviewer:/);
 	});
@@ -131,28 +131,28 @@ describe("the schema: one for the shipped files and the user's", () => {
 	});
 
 	it("an unknown key is refused with the path inside the file and the valid keys", () => {
-		expect(why(() => parsePreset({ extensions: [], readOnly: true }, "presets/x.json"))).toBe("presets/x.json: readOnly — clave desconocida (válidas: description, extensions, skills, contextFiles, model, thinking, appendSystemPrompt, worktree, topology, label, timeout)");
+		expect(why(() => parsePreset({ extensions: [], readOnly: true }, "presets/x.json"))).toBe("presets/x.json: readOnly — unknown key (valid: description, extensions, skills, contextFiles, model, thinking, appendSystemPrompt, worktree, topology, label, timeout)");
 	});
 
 	it("a wrong value names the field (and the entry, the index) and shows what came", () => {
 		const cases: [unknown, string][] = [
-			[[], "f — debe ser un objeto (recibido [])"],
-			[{ description: "" }, "f: description — debe ser un texto no vacío (recibido \"\")"],
-			[{ extensions: false }, "f: extensions — debe ser true (heredar) o una lista de nombres (recibido false)"],
-			[{ extensions: ["a", 42] }, "f: extensions[1] — debe ser un nombre no vacío (recibido 42)"],
-			[{ skills: "a" }, "f: skills — debe ser true (heredar) o una lista de nombres (recibido \"a\")"],
-			[{ contextFiles: "yes" }, "f: contextFiles — debe ser true o false (recibido \"yes\")"],
-			[{ worktree: 1 }, "f: worktree — debe ser true o false (recibido 1)"],
-			[{ model: "" }, "f: model — debe ser un texto no vacío (recibido \"\")"],
-			[{ thinking: "high " }, "f: thinking — debe ser un nivel de thinking (recibido \"high \")"],
-			[{ topology: "split" }, "f: topology — debe ser tab, pane o workspace (recibido \"split\")"],
+			[[], "f — must be an object (received [])"],
+			[{ description: "" }, "f: description — must be a non-empty string (received \"\")"],
+			[{ extensions: false }, "f: extensions — must be true (inherit) or a list of names (received false)"],
+			[{ extensions: ["a", 42] }, "f: extensions[1] — must be a non-empty name (received 42)"],
+			[{ skills: "a" }, "f: skills — must be true (inherit) or a list of names (received \"a\")"],
+			[{ contextFiles: "yes" }, "f: contextFiles — must be true or false (received \"yes\")"],
+			[{ worktree: 1 }, "f: worktree — must be true or false (received 1)"],
+			[{ model: "" }, "f: model — must be a non-empty string (received \"\")"],
+			[{ thinking: "high " }, "f: thinking — must be a thinking level (received \"high \")"],
+			[{ topology: "split" }, "f: topology — must be tab, pane or workspace (received \"split\")"],
 			[{ timeout: 45 }, "f: timeout — debe ser una duración: 30s, 45m o 2h (un número entero son segundos); recibido 45"],
 			[{ timeout: "1h30" }, "f: timeout — debe ser una duración: 30s, 45m o 2h (un número entero son segundos); recibido \"1h30\""],
-			[{ label: "  " }, "f: label — debe ser un texto no vacío (recibido \"  \")"],
+			[{ label: "  " }, "f: label — must be a non-empty string (received \"  \")"],
 		];
 		for (const [raw, expected] of cases) expect(why(() => parsePreset(raw, "f")), JSON.stringify(raw)).toBe(expected);
 		// Inside the user's file the entry's name prefixes the field.
-		expect(why(() => parsePreset({ worktree: 1 }, "f", "worker"))).toBe("f: worker.worktree — debe ser true o false (recibido 1)");
+		expect(why(() => parsePreset({ worktree: 1 }, "f", "worker"))).toBe("f: worker.worktree — must be true or false (received 1)");
 	});
 
 	it("$project is the basename of cwd — with or without a trailing slash, the root has none", () => {
@@ -199,39 +199,39 @@ describe("the user's file: read on every call, replaced by name, added by name",
 	it("malformed: the error names the file; nothing falls back to a shipped value", () => {
 		const s = source();
 		s.write("{ not json");
-		expect(why(() => loadPresets(s))).toMatch(/^.* — no es JSON: /);
+		expect(why(() => loadPresets(s))).toMatch(/^.* — not JSON: /);
 		s.write("[]");
-		expect(why(() => loadPresets(s))).toBe(`${s.userFile} — debe ser un objeto: un preset por nombre (recibido [])`);
+		expect(why(() => loadPresets(s))).toBe(`${s.userFile} — must be an object: one preset per name (received [])`);
 	});
 
 	it("malformed: the error names the entry and the field inside the file", () => {
 		const s = source();
 		s.write(JSON.stringify({ "Bad Name": {} }));
-		expect(why(() => loadPresets(s))).toBe(`${s.userFile}: Bad Name — nombre de preset inválido (/^[a-z][a-z0-9_-]{0,31}$/)`);
+		expect(why(() => loadPresets(s))).toBe(`${s.userFile}: Bad Name — invalid preset name (/^[a-z][a-z0-9_-]{0,31}$/)`);
 		s.write(JSON.stringify({ a: { worktree: "yes" } }));
-		expect(why(() => loadPresets(s))).toBe(`${s.userFile}: a.worktree — debe ser true o false (recibido "yes")`);
+		expect(why(() => loadPresets(s))).toBe(`${s.userFile}: a.worktree — must be true or false (received "yes")`);
 	});
 
 	it("a shipped file that does not pass the schema is an error naming it", () => {
 		const s = source();
 		writeFileSync(join(s.dir, "a.json"), JSON.stringify({ topology: "everywhere" }));
-		expect(why(() => loadPresets(s))).toBe(`${join(s.dir, "a.json")}: topology — debe ser tab, pane o workspace (recibido "everywhere")`);
+		expect(why(() => loadPresets(s))).toBe(`${join(s.dir, "a.json")}: topology — must be tab, pane or workspace (received "everywhere")`);
 	});
 
 	it("a presets dir that cannot be read is an error, never an empty list", () => {
 		const base = mkdtempSync(join(tmpdir(), "herdr-presets-"));
 		tmpDirs.push(base);
-		expect(why(() => loadPresets({ dir: join(base, "nowhere"), userFile: "/nonexistent/presets.json" }))).toMatch(/^presets — no se puede leer .*nowhere \(ENOENT\)$/);
+		expect(why(() => loadPresets({ dir: join(base, "nowhere"), userFile: "/nonexistent/presets.json" }))).toMatch(/^presets — cannot read .*nowhere \(ENOENT\)$/);
 	});
 });
 
 describe("resolvePreset", () => {
 	it("unknown → an error listing every available preset, one per line with its description, shipped first then the user's", () => {
 		const presets = new Map<string, ReturnType<typeof parsePreset>>([
-			["master", parsePreset({ description: "el pi del usuario" }, "f")],
-			["mine", parsePreset({ description: "lo mío" }, "f")],
+			["master", parsePreset({ description: "the user's pi" }, "f")],
+			["mine", parsePreset({ description: "my own" }, "f")],
 		]);
-		expect(why(() => resolvePreset("worker", presets, "herdr_agent preset"))).toBe('herdr_agent preset "worker" — desconocido; disponibles:\n  master — el pi del usuario\n  mine — lo mío');
+		expect(why(() => resolvePreset("worker", presets, "herdr_agent preset"))).toBe('herdr_agent preset "worker" — unknown; available:\n  master — the user\'s pi\n  mine — my own');
 		expect(resolvePreset("mine", presets, "herdr_agent preset")).toBe(presets.get("mine"));
 	});
 });
