@@ -81,12 +81,12 @@ function carriedIds(result: unknown): Partial<CreatedTopology> {
 	return ids;
 }
 
-function malformed(method: string, why: string, result: unknown): MalformedCreateError {
+export function malformed(method: string, why: string, result: unknown): MalformedCreateError {
 	return new MalformedCreateError(method, why, carriedIds(result));
 }
 
 /** A non-empty string field of a creation answer, or a `MalformedCreateError` naming the method and carrying what the reply did have (#69). */
-function createdId(holder: Record<string, unknown>, key: IdKey, method: string, result: unknown): string {
+export function createdId(holder: Record<string, unknown>, key: string, method: string, result: unknown): string {
 	const value = holder[key];
 	if (typeof value !== "string" || value.length === 0) throw malformed(method, `respuesta malformada (${key} ausente): ${peek(holder)}`, result);
 	return value;
@@ -178,11 +178,3 @@ export async function closeTarget(transport: Transport, target: { topology: "tab
 	}
 }
 
-/** A non-empty string field of a creation answer, or a §10 error naming the method (`worktree.create` still: its rollback is not the launch's, #69 leaves it). */
-export function requiredString(record: Record<string, unknown>, key: string, method: string): string {
-	const value = record[key];
-	if (typeof value !== "string" || value.length === 0) {
-		throw HerdrToolsError.validation(`herdr ${method}`, `respuesta malformada (${key} ausente): ${peek(record)}`);
-	}
-	return value;
-}

@@ -295,10 +295,10 @@ describe("machine read client", () => {
 	});
 });
 
-/** The pi surface the extension needs to register its tools; nothing of the feed runs. */
+/** The pi surface the extension needs to register its tools; nothing of the feed runs. NUT-169: a cache root under no real `~` — nothing is launched here, so nothing is written. */
 function registerTools(env: Record<string, string | undefined>): Map<string, Registered> {
 	const fake = fakePi();
-	extension(fake.pi, { env, cwd: "/tmp", agentDir: "/nonexistent", selfExtension: "/nonexistent/index.ts" });
+	extension(fake.pi, { env, cwd: "/tmp", agentDir: "/nonexistent", selfExtension: "/nonexistent/index.ts", cacheRoot: "/nonexistent" });
 	return fake.tools;
 }
 const run = (tool: Registered | undefined, params: Record<string, unknown>) => tool!.execute("call", params);

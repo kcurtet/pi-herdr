@@ -3,8 +3,10 @@
  * for every live launch of this session and a state transition (v1's rules, transitions.ts)
  * delivers a message that starts the launcher's turn — the protocol line (`SETTLED <idle|done>
  * <name> <pane>` · `BLOCKED` · `GONE` · `TIMEOUT`) and at most `WATCHER_LINES` clean lines.
- * Nothing waits inside a tool, nothing is persisted: a resumed session has nothing to watch.
- * §6.3 anti-blip stays: a settle candidate is confirmed with a second read before it is told.
+ * Nothing waits inside a tool, nothing is persisted here: what the watcher needs to resume — the
+ * record with its prompt's stamp and its timeout — is the registry's to keep (NUT-169), and a reloaded
+ * session re-arms on what it re-adopts. §6.3 anti-blip stays: a settle candidate is confirmed with a
+ * second read before it is told.
  */
 import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
 import { closeLaunch } from "../intents/close.ts";
@@ -23,7 +25,7 @@ export type WatcherClient = Pick<HerdrClient, "getAgent" | "readAgent" | "readPa
 
 export interface WatcherDependencies {
 	client: WatcherClient;
-	launches: Pick<LaunchRegistry, "live" | "pending" | "markClosed" | "sharingWith">;
+	launches: Pick<LaunchRegistry, "live" | "pending" | "markClosed" | "markGone" | "sharingWith">;
 	/** Gets each notice: the session delivers it as a message that starts the launcher's turn. */
 	deliver: (text: string) => void;
 	/** #94: a worktree launch is judged with git when it closes (D7). */
@@ -91,15 +93,14 @@ async function poll(ctx: PollContext, watched: Map<LaunchRecord, Watched>): Prom
 		if (!ctx.active()) return;
 		if (!followable(ctx, rec)) continue;
 		const state = watched.get(rec) ?? seed(rec);
-		if (state.gone) continue;
 		watched.set(rec, state);
 		await watchOne(ctx, state, rec);
 	}
 }
 
-/** Only what this session prompted is followed: an un-prompted launch is the user's, never told. */
+/** Only what this session prompted is followed: an un-prompted launch is the user's, never told; a `gone` one (NUT-169) was told already — the in-session GONE, or the load finding nobody by that name. */
 function followable(ctx: PollContext, rec: LaunchRecord): boolean {
-	return rec.prompted === true && !ctx.launches.pending(rec.name);
+	return rec.prompted === true && rec.status === "live" && !ctx.launches.pending(rec.name);
 }
 
 /**
@@ -121,7 +122,8 @@ async function watchOne(ctx: PollContext, state: Watched, rec: LaunchRecord): Pr
 			return (await ctx.client.getAgent(rec.name)).agent_status;
 		} catch (err) {
 			if (!isGone(err)) return undefined;
-			state.gone = true;
+			// NUT-169: the record says gone — written, so it is never polled again (followable says no), by this instance or the next, and still closable by name.
+			ctx.launches.markGone(rec);
 			if (ctx.active()) ctx.deliver(`GONE ${rec.name} ${rec.paneId}`);
 			return undefined;
 		}

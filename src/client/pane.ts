@@ -1,16 +1,12 @@
 /**
  * `pane.read` / `agent.read` — both answer the same `pane_read` shape; this is the
- * single place that turns it into a typed `PaneReadResult`.
+ * single place that turns it into a typed `PaneReadResult` — and the output wait of
+ * `herdr_run` (`waitForOutput`, NUT-57), which reads through it.
  */
 import { HerdrToolsError } from "../errors.ts";
-import { isReadSource, isRecord, peek, type OutputMatch, type OutputMatched, type PaneReadResult, type ReadFormat, type ReadSource } from "../herdr-types.ts";
+import { isReadSource, isRecord, peek, type AgentStatus, type OutputMatch, type PaneReadResult, type ReadFormat, type ReadSource, type SessionSnapshot } from "../herdr-types.ts";
 import type { Transport } from "../transport/socket.ts";
-
-export interface WaitOutputOptions {
-	match: OutputMatch;
-	timeoutMs: number;
-	lines: number;
-}
+import { lastCleanLines, rawWindowFor } from "../readclean.ts";
 
 export interface PaneReadOptions {
 	/** Raw terminal lines to ask herdr for (before cleaning). */
@@ -46,31 +42,90 @@ export async function sendKeys(transport: Transport, paneId: string, keys: strin
 	await expectOk(transport, "pane.send_keys", { pane_id: paneId, keys });
 }
 
+/** Pause between two polls of the output wait: low enough that a short command's line is not waited for longer than it takes. */
+export const RUN_POLL_MS = 250;
+
+/** What herdr knows of a pane's agent: no agent (a bare shell), or its status and change counter when it reports one. */
+export type PaneAgent = "none" | "gone" | { status: AgentStatus; seq: number | undefined };
+
+/** The pane's agent in a snapshot, as the wait sees it. */
+export function paneAgentOf(snapshot: SessionSnapshot, paneId: string): PaneAgent {
+	if (!snapshot.panes.some((p) => p.pane_id === paneId)) return "gone";
+	const agent = snapshot.agents.find((a) => a.pane_id === paneId);
+	if (!agent) return "none";
+	return { status: agent.agent_status, seq: agent.state_change_seq };
+}
+
+/** The states in which an agent that was working is through: nothing more will print until a human or a prompt moves it. */
+export type SettledStatus = Extract<AgentStatus, "idle" | "done" | "blocked">;
+const SETTLED: readonly AgentStatus[] = ["idle", "done", "blocked"];
+
+function isSettled(agent: PaneAgent): agent is { status: SettledStatus; seq: number | undefined } {
+	return agent !== "none" && agent !== "gone" && SETTLED.includes(agent.status);
+}
+
+export interface WaitOutputOptions {
+	match: OutputMatch;
+	timeoutMs: number;
+	lines: number;
+	/** The pane's agent when the command was typed: the settle is judged against it (see `waitForOutput`). */
+	baseline: PaneAgent;
+	pollMs: number;
+	now: () => number;
+	sleep: (ms: number) => Promise<void>;
+}
+
+/** How the wait ended. `lines` are the pane's last clean lines (cleaned here, once); `matchedLine` is one of them, as it stands. */
+export type WaitOutcome =
+	| { kind: "matched"; matchedLine: string; lines: string[] }
+	| { kind: "settled"; status: SettledStatus; lines: string[] }
+	| { kind: "timeout"; lines: string[] };
+
+export interface WaitDeps {
+	/** The pane's output as herdr serves it (the history; the visible screen while its agent works). */
+	read(paneId: string, opts: PaneReadOptions): Promise<string>;
+	/** The pane's agent now. */
+	agentOf(paneId: string): Promise<PaneAgent>;
+}
+
 /**
- * `pane.wait_for_output {pane_id, source:"recent", match, timeout_ms, lines, strip_ansi:true}` → `output_matched`.
- * Verified live (herdr 0.9.5): when nothing matches before `timeout_ms` the server answers the error
- * envelope `code:"timeout"` — it travels as `HerdrMethodError` for the caller to branch on. Goes through
- * a transport whose deadline outlives the wait (the control one is 15 s).
+ * The output wait of `herdr_run` (NUT-57): polls the pane's output and matches the last `lines` CLEAN lines
+ * (the cleaning of `herdr_read`, `recent_unwrapped`) — an anchored `^…$` works on what the agent printed,
+ * where herdr's own `pane.wait_for_output` matches raw screen rows (gutter, padding, wrapping) and never
+ * matched one. The typed command line is output like any other.
+ *
+ * While the pane has an agent its state is polled too: once it has WORKED since the command was typed —
+ * seen `working`, or its change counter moved from a baseline that had one — and it is `idle`, `done` or
+ * `blocked` with nothing matched, the wait ends there (`settled`) instead of running to the deadline. An
+ * agent never seen working never settles the wait: one the command itself started may still be booting
+ * when herdr first reports it `idle`. A pane without agent keeps waiting to the deadline. A pane that
+ * vanishes makes the read fail with herdr's own `pane_not_found`.
  */
-export async function waitForOutput(transport: Transport, paneId: string, opts: WaitOutputOptions): Promise<OutputMatched> {
-	const result: unknown = await transport.request("pane.wait_for_output", {
-		pane_id: paneId,
-		source: "recent",
-		match: opts.match,
-		timeout_ms: opts.timeoutMs,
-		lines: opts.lines,
-		strip_ansi: true,
-	});
-	if (!isRecord(result) || result.type !== "output_matched" || !isRecord(result.read) || typeof result.pane_id !== "string") {
-		throw HerdrToolsError.validation("herdr pane.wait_for_output", `respuesta malformada (esperado output_matched con read): ${peek(result)}`);
+export async function waitForOutput(deps: WaitDeps, paneId: string, opts: WaitOutputOptions): Promise<WaitOutcome> {
+	const deadline = opts.now() + opts.timeoutMs;
+	const baselineSeq = opts.baseline !== "none" && opts.baseline !== "gone" ? opts.baseline.seq : undefined;
+	let sawWorking = false;
+	for (;;) {
+		const agent = await deps.agentOf(paneId);
+		// State first, read second: a settle seen here is followed by a history read (the agent no longer works).
+		const text = await deps.read(paneId, { rawLines: rawWindowFor(opts.lines), source: "recent_unwrapped" });
+		const lines = lastCleanLines(text, opts.lines);
+		const matchedLine = findCleanMatch(lines, opts.match);
+		if (matchedLine !== null) return { kind: "matched", matchedLine, lines };
+		if (isSettled(agent) && sawWorking) return { kind: "settled", status: agent.status, lines };
+		if (agent !== "none" && agent !== "gone") {
+			sawWorking ||= agent.status === "working" || (baselineSeq !== undefined && agent.seq !== undefined && agent.seq !== baselineSeq);
+		}
+		const remaining = deadline - opts.now();
+		if (remaining <= 0) return { kind: "timeout", lines };
+		await opts.sleep(Math.min(opts.pollMs, remaining));
 	}
-	return {
-		type: "output_matched",
-		pane_id: result.pane_id,
-		revision: typeof result.revision === "number" ? result.revision : 0,
-		matched_line: typeof result.matched_line === "string" ? result.matched_line : null,
-		read: parseRead(result.read, "pane.wait_for_output"),
-	};
+}
+
+/** The first clean line that matches once its edge whitespace (the box gutter, the padding) is ignored; null when none does. */
+export function findCleanMatch(lines: string[], match: OutputMatch): string | null {
+	const re = match.type === "regex" ? new RegExp(match.value) : undefined;
+	return lines.find((line) => (re !== undefined ? re.test(line.trim()) : line.trim().includes(match.value))) ?? null;
 }
 
 async function expectOk(transport: Transport, method: string, params: Record<string, unknown>): Promise<void> {

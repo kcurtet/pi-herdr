@@ -1,8 +1,8 @@
 /**
  * `herdr_launch` (#56; spec D2, D8, D16): start an agent in herdr and return at once.
- * Nothing waits for it, nothing closes it later, nothing is persisted: the session
- * remembers it in memory only, so `herdr_close` can close it by name without `force`
- * and `herdr_status` can hint who launched it.
+ * Nothing waits for it, nothing closes it later: the session remembers it — in memory,
+ * and in its launch file since NUT-169, so it survives a `/reload` — so `herdr_close` can
+ * close it by name without `force` and `herdr_status` can hint who launched it.
  *
  * The steps are those of a launch, without a lifecycle (#65: the v1 dispatch is gone):
  * validate → detect the repo (R-59b, before anything is created) → snapshot → name → create
@@ -29,7 +29,7 @@ import { closeEmptyWorkspace } from "./close.ts";
 import { formatDuration } from "./format.ts";
 import { launchTrailer, orchestratorIdentity } from "./identity.ts";
 import { assertValidName, freeName, slugify, suffixCandidates, withSuffix } from "./names.ts";
-import { runCommand } from "./run.ts";
+import { runCommand, type RunDeps } from "./run.ts";
 import { assertDirectory, effectiveTask } from "./task.ts";
 import {
 	branchExists,
@@ -111,6 +111,8 @@ export interface LaunchEnv {
 	git: Git;
 	/** How long the setup may take before everything is undone (R-59d; tests shorten it). */
 	setupTimeoutMs?: number;
+	/** The clock the setup's output wait runs on (NUT-57: it polls); tests inject one so nothing really sleeps. */
+	setupClock?: Pick<RunDeps, "now" | "sleep" | "pollMs">;
 }
 
 export interface LaunchResult {
@@ -389,8 +391,7 @@ export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchE
 		}
 	}
 	// #92: what the watcher seeds from — prompted means working from the start, its clock counting from the prompt; a kept blocked launch is not taken for working.
-	record.prompted = text !== "" && !blocked;
-	if (record.prompted) record.promptedAt = Date.now();
+	env.launches.markPrompted(record, text !== "" && !blocked ? Date.now() : undefined);
 	return launchResult(name, { record, plan, wt, created, blocked, note, beside });
 }
 
@@ -460,7 +461,7 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 				: await createTopology(client, { cwd: plan.cwd, topology }, { name, env: env.env, label: plan.label, ...(beside ? { targetPaneId: beside.paneId, ratio: BESIDE_RATIO } : {}) });
 	} catch (cause) {
 		// #69: the creation RAN but its answer cannot be parsed — a workspace / tab / pane may exist. Undo what the answer lets us locate.
-		if (cause instanceof MalformedCreateError) await undoMalformedCreate({ client, env, record, cause, repo: wt ? { before: snapshot, exclude: cause.ids.workspaceId ?? "", repoName: wt.repo.name } : undefined }); // always throws
+		if (cause instanceof MalformedCreateError) await undoMalformedCreate({ client, env, record, cause, tool, repo: wt ? { before: snapshot, exclude: cause.ids.workspaceId ?? "", repoName: wt.repo.name, root: wt.repo.root } : undefined }); // always throws
 		// Otherwise nothing was created — except (NUT-151) the workspace herdr opens for a repository it did not know, before the worktree's.
 		// The record ends here whatever follows (nothing of the worktree exists).
 		env.launches.markClosed(record);
@@ -471,7 +472,7 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 	}
 	env.launches.markCreated(record, created);
 	// NUT-151 (D2): the workspace herdr opened for the repository, if any, for the cleanup to close while nothing lives in it.
-	if (wt) await rememberRepoWorkspace({ client, record, before: snapshot, exclude: created.workspaceId, repoName: wt.repo.name });
+	if (wt) await rememberRepoWorkspace({ client, launches: env.launches, record, before: snapshot, exclude: created.workspaceId, repoName: wt.repo.name });
 	// D7: the dependency is installed in the checkout before any agent runs there (R-59a: a failed setup undoes everything and the agent never starts).
 	const setup = wt?.setup;
 	if (setup && "command" in setup) {
@@ -529,7 +530,11 @@ async function runSetup(client: HerdrClient, env: LaunchEnv, ctx: { record: Laun
 	const timeoutMs = env.setupTimeoutMs ?? SETUP_TIMEOUT_MS;
 	// A throwaway registry: `runCommand` writes to it only when it splits a pane of its own (run.ts), and the
 	// setup always names the worktree's pane — so nothing is ever recorded, nothing needs closing by it.
-	const result = await runCommand(client, { command: setupCommandLine(command), pane: record.paneId, waitOutput: { regex: SETUP_SENTINEL_RE, timeoutMs, lines: SETUP_LINES } }, { env: env.env, cwd: record.cwd, owned: new OwnedRegistry() });
+	const result = await runCommand(
+		client,
+		{ command: setupCommandLine(command), pane: record.paneId, waitOutput: { regex: SETUP_SENTINEL_RE, timeoutMs, lines: SETUP_LINES } },
+		{ env: env.env, cwd: record.cwd, owned: new OwnedRegistry(), ...env.setupClock },
+	);
 	const outcome = lastSetupOutcome(result.output);
 	const output = `salida del panel:\n${setupOutputTail(result.output.join("\n"))}`;
 	const why = result.timedOut || outcome === undefined ? `no terminó en ${formatDuration(timeoutMs)} (panel ${record.paneId})` : outcome === "FAIL" ? `falló (FAIL en el panel ${record.paneId})` : undefined;
@@ -566,17 +571,18 @@ interface RollbackCommand {
  * error in its note, so `herdr_close` resolves it by name. Either way the error names the step and what became of
  * the topology — the «TAMBIÉN falló al cerrar» wording when the close fails too.
  */
-async function undoMalformedCreate({ client, env, record, cause, repo }: { client: HerdrClient; env: LaunchEnv; record: LaunchRecord; cause: MalformedCreateError; repo?: { before: SessionSnapshot; exclude: string; repoName: string } }): Promise<never> {
+async function undoMalformedCreate({ client, env, record, cause, repo, tool = "herdr_launch" }: { client: HerdrClient; env: LaunchEnv; record: LaunchRecord; cause: MalformedCreateError; repo?: { before: SessionSnapshot; exclude: string; repoName: string; root: string }; tool?: string }): Promise<never> {
 	const partial = (key: keyof CreatedTopology): string => cause.ids[key] ?? "";
 	const ids = { paneId: partial("paneId"), tabId: partial("tabId"), workspaceId: partial("workspaceId") };
 	const targetId = targetFor(record.topology, ids);
 	if (targetId !== "") {
 		env.launches.markCreated(record, ids);
 		// NUT-151: a worktree's rollback closes the repository's workspace too — its id is learned here like after a parsed creation.
-		if (repo) await rememberRepoWorkspace({ client, record, ...repo });
-		return rollbackLaunch({ client, env, record, failure: { kind: "start", cause } }); // always throws: the error says what was undone
+		if (repo) await rememberRepoWorkspace({ client, launches: env.launches, record, ...repo });
+		// The worktree's rollback deletes its branch from the repository's root (the checkout goes first, as in any worktree rollback).
+		return rollbackLaunch({ client, env, record, failure: { kind: "start", cause }, repoRoot: repo?.root, tool }); // always throws: the error says what was undone
 	}
-	// NUT-151: unlocated — the repository's workspace (if herdr opened one) stays: nothing tells its id, and herdr_close resolves this record by the AGENT's label, never the repo's. A human closes it.
+	// NUT-151: unlocated — the repository's workspace (if herdr opened one) stays: herdr_close resolves by the AGENT's label, never the repo's, and without the agent's record nothing finds that workspace again. A human closes it.
 	const where = `${record.topology} · ${record.name}`;
 	const why = withoutPrefix(cause);
 	env.launches.markUnlocated(record, why);
@@ -597,7 +603,7 @@ function repoWorkspaceOf(ctx: { before: SessionSnapshot; after: SessionSnapshot;
 }
 
 /** NUT-151: after a worktree was created, the repo workspace (if herdr opened one) goes on the record; a refused snapshot leaves it undefined and nothing else happens. */
-async function rememberRepoWorkspace(ctx: { client: HerdrClient; record: LaunchRecord; before: SessionSnapshot; exclude: string; repoName: string }): Promise<void> {
+async function rememberRepoWorkspace(ctx: { client: HerdrClient; launches: Pick<LaunchRegistry, "markRepoWorkspace">; record: LaunchRecord; before: SessionSnapshot; exclude: string; repoName: string }): Promise<void> {
 	let after: SessionSnapshot;
 	try {
 		after = await ctx.client.snapshot();
@@ -605,7 +611,7 @@ async function rememberRepoWorkspace(ctx: { client: HerdrClient; record: LaunchR
 		return;
 	}
 	const id = repoWorkspaceOf({ ...ctx, after });
-	if (id !== undefined) ctx.record.repoWorkspaceId = id;
+	if (id !== undefined) ctx.launches.markRepoWorkspace(ctx.record, id);
 }
 
 /**

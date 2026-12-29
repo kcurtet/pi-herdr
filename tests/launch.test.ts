@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
-import type { AgentInfo, PaneInfo, SessionSnapshot } from "../src/herdr-types.ts";
+import type { AgentStatus, AgentInfo, PaneInfo, SessionSnapshot } from "../src/herdr-types.ts";
 import { HerdrToolsError } from "../src/errors.ts";
 import { gitRunner } from "../src/git.ts";
 import { closeTargets } from "../src/intents/close.ts";
@@ -13,7 +13,8 @@ import { LaunchRegistry } from "../src/session/launches.ts";
 import { OwnedRegistry } from "../src/session/owned.ts";
 import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 import { basename } from "node:path";
-import { SETUP_OUTPUT_TAIL_CHARS, type Git } from "../src/intents/worktree.ts";
+import { SETUP_LINES, SETUP_OUTPUT_TAIL_CHARS, type Git } from "../src/intents/worktree.ts";
+import { rawWindowFor } from "../src/readclean.ts";
 import { createWatcher } from "../src/watcher/watcher.ts";
 import { slugify } from "../src/intents/names.ts";
 
@@ -46,7 +47,7 @@ function tmpAgentDir(): { agentDir: string; selfExtension: string } {
 	return { agentDir: join(base, "agent"), selfExtension: join(base, "self", "index.ts") };
 }
 
-function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: Partial<Pick<LaunchEnv, "paneReadyWaitMs" | "readyWaitMs" | "promptWaitMs" | "paneReadyRetryMs" | "readyPollMs" | "promptRetryMs" | "git" | "setupTimeoutMs">> = {}): Rig {
+function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: Partial<Pick<LaunchEnv, "paneReadyWaitMs" | "readyWaitMs" | "promptWaitMs" | "paneReadyRetryMs" | "readyPollMs" | "promptRetryMs" | "git" | "setupTimeoutMs" | "setupClock">> = {}): Rig {
 	const herdrEnv = { ...IN_HERDR, ...env, HERDR_SOCKET_PATH: server.socketPath };
 	const pi = tmpAgentDir();
 	const client = createClient({ env: herdrEnv });
@@ -738,7 +739,10 @@ function fakeGit(state: { repoRoot?: string; linked?: string; commonDir?: string
 		if (args[0] === "rev-parse" && args[1] === "--path-format=absolute") return state.repoRoot ? ok(`${state.commonDir ?? `${state.repoRoot}/.git`}\n`) : fail(128);
 		if (args[0] === "symbolic-ref") return state.base ? ok(`refs/remotes/origin/${state.base}\n`) : fail(1, "fatal: ref refs/remotes/origin/HEAD is not a symbolic ref");
 		if (args[0] === "show-ref") return state.branches?.includes(String(args.at(-1)).replace("refs/heads/", "")) ? ok() : fail(1);
+		// `branch -d` runs where the extension runs it, in the repository (its main checkout). From anywhere else — in practice the
+		// checkout `worktree.remove` just took — git never starts: 127 «directorio inexistente», as `gitRunner` reports it.
 		if (args[0] === "branch" && args[1] === "-d") {
+			if (!state.repoRoot || !opts.cwd.startsWith(state.repoRoot)) return fail(127, `directorio inexistente: ${opts.cwd}`);
 			const branch = String(args[2]);
 			return state.unmerged?.includes(branch) ? fail(1, `error: the branch '${branch}' is not fully merged\nhint: If you are sure you want to delete it, run 'git branch -D ${branch}'\n`) : ok(`Eliminada la rama ${branch} (era 202e828).\n`);
 		}
@@ -762,13 +766,15 @@ function worktreeRig(server: FakeHerdr, gitState: Parameters<typeof fakeGit>[0] 
 	tmpDirs.push(repo);
 	if (opts.lockfile !== false) writeFileSync(join(repo, "package-lock.json"), "{}\n");
 	const git = fakeGit({ repoRoot: repo, base: "main", ...gitState });
-	const r = rig(server, env, { git, setupTimeoutMs: 5_000 });
+	// The setup's wait polls on a clock that only `sleep` advances: the 5 s cap costs the test nothing.
+	const clock = { t: 0 };
+	const r = rig(server, env, { git, setupTimeoutMs: 5_000, setupClock: { now: () => clock.t, sleep: async (ms) => void (clock.t += ms), pollMs: 250 } });
 	return { ...r, git, repo };
 }
 
-/** The setup typed into the worktree's pane and its wait: send_text → enter → wait_for_output, in that pane. */
+/** The setup typed into the worktree's pane and the first poll of its wait (NUT-57: the clean lines are read, the server is not asked to match): send_text → enter → pane.read, in that pane. */
 function setupRequests(server: FakeHerdr, paneId: string) {
-	return server.requests.filter((q) => (q.method === "pane.send_text" || q.method === "pane.wait_for_output") && q.params.pane_id === paneId);
+	return server.requests.filter((q) => (q.method === "pane.send_text" || q.method === "pane.read") && q.params.pane_id === paneId);
 }
 
 /** The error a launch rejected with (undefined when it did not), to read its message. */
@@ -804,8 +810,8 @@ describe("herdr_launch: worktree by default (#59)", () => {
 		expect(result).not.toHaveProperty("note");
 		expect(result.text).toContain('Setup "npm ci" terminó OK antes de arrancar.');
 		expect(result.text).not.toContain("topology se ignora");
-		const order = methods(fake).filter((m) => ["worktree.create", "pane.send_text", "pane.wait_for_output", "agent.start"].includes(m));
-		expect(order).toEqual(["worktree.create", "pane.send_text", "pane.wait_for_output", "agent.start"]);
+		const order = methods(fake).filter((m) => ["worktree.create", "pane.send_text", "pane.read", "agent.start"].includes(m));
+		expect(order).toEqual(["worktree.create", "pane.send_text", "pane.read", "agent.start"]);
 		expect(fake.requests.find((q) => q.method === "worktree.create")?.params).toEqual({
 			cwd: r.repo,
 			branch: "responde-solo",
@@ -818,7 +824,7 @@ describe("herdr_launch: worktree by default (#59)", () => {
 		expect(await pane).toBe(result.paneId);
 		const setup = setupRequests(fake, result.paneId);
 		expect(setup[0]?.params).toEqual({ pane_id: result.paneId, text: "npm ci && printf '__HERDR_SETUP_%s__\\n' OK || printf '__HERDR_SETUP_%s__\\n' FAIL" });
-		expect(setup[1]?.params).toMatchObject({ pane_id: result.paneId, match: { type: "regex", value: "^__HERDR_SETUP_(OK|FAIL)__\\s*$" }, timeout_ms: 5_000 });
+		expect(setup[1]?.params).toEqual({ pane_id: result.paneId, source: "recent_unwrapped", lines: rawWindowFor(SETUP_LINES), strip_ansi: true, format: "text" });
 		expect(methods(fake)).not.toContain("workspace.create");
 		expect(r.git.calls.map((c) => c.join(" "))).toEqual(["rev-parse --show-toplevel", "rev-parse --path-format=absolute --git-common-dir", "symbolic-ref refs/remotes/origin/HEAD", "show-ref --verify --quiet refs/heads/responde-solo"]);
 		expect(r.launches.live()[0]).toMatchObject({ name: "responde-solo", topology: "workspace", targetId: result.workspaceId, cwd: path, branch: "responde-solo" });
@@ -941,9 +947,9 @@ describe("herdr_launch: worktree by default (#59)", () => {
 	it("the snapshot is refused at the undo → the repository's workspace stays, the error says why, no workspace.close (NUT-151)", async () => {
 		fake = await startFakeHerdr(REPO_WS_OPENED);
 		const r = worktreeRig(fake);
-		// The fourth snapshot is the undo's: the launch's, the one after the creation, the setup's (herdr_run), then this one.
+		// The fifth snapshot is the undo's: the launch's, the one after the creation, the setup's (herdr_run: the pane, then its first poll), then this one.
 		let snapshots = 0;
-		fake.after("session.snapshot", () => (++snapshots === 4 ? { error: { code: "internal_error", message: "boom" } } : undefined));
+		fake.after("session.snapshot", () => (++snapshots === 5 ? { error: { code: "internal_error", message: "boom" } } : undefined));
 		void scriptSetupInCreatedPane(fake, "FAIL", "__HERDR_SETUP_FAIL__");
 		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo }));
 		expect(err?.message.replace(/^herdr-tools: /, "")).toMatch(/^herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_launch setup "npm ci" — falló[\s\S]*; worktree responde-solo eliminado \(rama responde-solo eliminada\); workspace (\S+) \(la del repo\) conservada — herdr session\.snapshot: internal_error — boom, workspace \1 · responde-solo cerrado$/);
@@ -995,6 +1001,62 @@ describe("herdr_launch: worktree by default (#59)", () => {
 		expect(fake.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: repoWs }]);
 		expect(methods(fake)).not.toContain("worktree.remove");
 		expect(r.launches.live()).toEqual([]);
+	});
+
+	// NUT-177 (#69 through `worktree.create`): the creation RAN — the worktree's workspace, the branch and the repository's workspace all exist — but its
+	// answer cannot be parsed. The undo locates the worktree by the id the reply carried, removes it (its branch from the repository's root), and
+	// learns the repository's workspace like after a parsed creation: closed when nothing lives in it, kept when something does. One pair.
+	/** The reply loses its type — every id still in place: the shape check fails, the ids are carried (#69). */
+	const untypeTheWorktreeReply = (server: FakeHerdr): void => {
+		server.after("worktree.create", (_req, reply) => {
+			const { result } = reply as unknown as { result: Record<string, unknown> };
+			return { result: { ...result, type: "workspace_created" } };
+		});
+	};
+	/** From the moment the repository's workspace exists, its pane is not bare: `status` is what herdr reports once something runs there. */
+	const repoPaneReports = (server: FakeHerdr, repoName: string, status: AgentStatus): void => {
+		server.after("session.snapshot", (_req, reply) => {
+			const result = reply.result as { snapshot: SessionSnapshot };
+			const repoWs = result.snapshot.workspaces.find((w) => w.label === repoName)?.workspace_id;
+			if (repoWs === undefined) return;
+			const panes = result.snapshot.panes.map((p) => (p.workspace_id === repoWs ? { ...p, agent_status: status } : p));
+			return { result: { ...result, snapshot: { ...result.snapshot, panes } } };
+		});
+	};
+
+	it("`worktree.create` answers malformed, the repository's workspace bare → the worktree is removed (its branch from the repo's root) and the repository's workspace closed; the error names both, nothing stays (NUT-177)", async () => {
+		fake = await startFakeHerdr(REPO_WS_OPENED);
+		const r = worktreeRig(fake);
+		untypeTheWorktreeReply(fake);
+		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo }));
+		const m = err?.message.replace(/^herdr-tools: /, "").match(/^herdr_launch rollback \(workspace (w\d+) · responde-solo\) — herdr worktree\.create — respuesta malformada \(esperado worktree_created\.workspace \+ tab \+ root_pane \+ worktree\): .*; worktree responde-solo eliminado \(rama responde-solo eliminada\); workspace (w\d+) \(la del repo\) cerrada, workspace \1 · responde-solo cerrado$/);
+		expect(m).not.toBeNull();
+		const [, wtWs, repoWs] = m!;
+		expect(repoWs).not.toBe(wtWs);
+		// The undo's order: the snapshot that learns the repository's workspace, the worktree's removal, the one that judges it bare, its close.
+		expect(methods(fake)).toEqual(["ping", "session.snapshot", "worktree.create", "session.snapshot", "worktree.remove", "session.snapshot", "workspace.close"]);
+		expect(fake.requests.filter((q) => q.method === "worktree.remove").map((q) => q.params)).toEqual([{ workspace_id: wtWs }]);
+		expect(fake.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: repoWs }]);
+		expect(r.git.calls.at(-1)).toEqual(["branch", "-d", "responde-solo"]);
+		expect(r.launches.live()).toEqual([]);
+		const labels = (await r.client.snapshot()).workspaces.map((w) => w.label);
+		expect(labels).not.toContain(basename(r.repo));
+		expect(labels).not.toContain("responde-solo");
+	});
+
+	it("…and with something living in the repository's workspace → the worktree is removed all the same, that workspace stays and the error says why; no workspace.close (NUT-177)", async () => {
+		fake = await startFakeHerdr(REPO_WS_OPENED);
+		const r = worktreeRig(fake);
+		untypeTheWorktreeReply(fake);
+		repoPaneReports(fake, basename(r.repo), "working");
+		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo }));
+		expect(err?.message.replace(/^herdr-tools: /, "")).toMatch(/^herdr_launch rollback \(workspace (w\d+) · responde-solo\) — herdr worktree\.create — respuesta malformada \(esperado worktree_created\.workspace \+ tab \+ root_pane \+ worktree\): .*; worktree responde-solo eliminado \(rama responde-solo eliminada\); workspace (w\d+) \(la del repo\) conservada — un panel con algo en marcha \(\2:p1\), workspace \1 · responde-solo cerrado$/);
+		expect(methods(fake)).toEqual(["ping", "session.snapshot", "worktree.create", "session.snapshot", "worktree.remove", "session.snapshot"]);
+		expect(r.git.calls.at(-1)).toEqual(["branch", "-d", "responde-solo"]);
+		expect(r.launches.live()).toEqual([]);
+		const labels = (await r.client.snapshot()).workspaces.map((w) => w.label);
+		expect(labels).toContain(basename(r.repo)); // it stays, under its label
+		expect(labels).not.toContain("responde-solo");
 	});
 
 	it("the snapshot after the creation is refused → no repo workspace on the record, nothing else happens; the launch goes on (NUT-151)", async () => {
