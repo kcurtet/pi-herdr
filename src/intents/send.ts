@@ -9,12 +9,18 @@
  *   - `blocked`, or still launching → an error of this call, nothing typed (D27: «the sender decides»
  *     — retry later, or tell a human). The same when herdr answers `agent_blocked` / `agent_not_ready`
  *     because the state changed under the call: the message is NOT sent, and the error says so.
+ *
+ * NUT-191 (spec NUT-61): before any of that, one admission question — *may this caller reach this target?*
+ * (src/session/admission.ts) — answered live from the session files under the cache root and the tree: admitted
+ * when the receiver's record is in this session's file (it launched or opened it) or the receiver is seated in
+ * this session's cwd; nobody else, and there is no `force`. A refusal is one line naming the legitimate path.
  */
 import { type HerdrClient } from "../client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
 import type { AgentInfo, AgentStatus } from "../herdr-types.ts";
+import { mayReach, readSessionRecords } from "../session/admission.ts";
 import { describeState, resolveReceiver, type Receiver } from "./receiver.ts";
-import { messageFrame, orchestratorIdentity, type Identity } from "./identity.ts";
+import { messageFrame, orchestratorIdentity } from "./identity.ts";
 
 /** herdr's codes for "nothing was typed": the receiver stopped taking prompts between the check and the prompt. */
 const NOT_FREE = new Set(["agent_blocked", "agent_not_ready"]);
@@ -27,6 +33,15 @@ export interface SendArgs {
 export interface SendEnv {
 	/** This pi's environment: `HERDR_PANE_ID` is who sends. */
 	env: Record<string, string | undefined>;
+	/** NUT-191: this session's cwd — the admission's rule (2) compares it with the receiver's (default: the process cwd). */
+	cwd?: string;
+	/**
+	 * NUT-191: the cache root the session files live under (`XDG_CACHE_HOME`, else `~/.cache`). Absent → no file is read: no record admits anybody — a
+	 * launcher's records are then memory only (an unwritable cache) and do not admit it; only its `ownPanes` and the cwd rule do.
+	 */
+	cacheRoot?: string;
+	/** NUT-191: the panes this session created that no file holds by design (its run panes, memory only): its own, by rule (1). */
+	ownPanes?: readonly string[];
 }
 
 export interface SendResult {
@@ -47,7 +62,11 @@ export async function send(client: HerdrClient, args: SendArgs, env: SendEnv): P
 	if (typeof args.text !== "string" || args.text.trim() === "") throw HerdrToolsError.validation("herdr_send text", "empty — pass the message");
 	const snapshot = await client.snapshot();
 	const receiver = resolveReceiver(snapshot, { to, tool: "herdr_send", env: env.env });
-	const sent = messageFrame(senderOf(snapshot, env.env, what), args.text.trim());
+	// NUT-191: who may reach whom, asked before anything else — nothing typed, nothing asked of the receiver.
+	const admission = mayReach({ paneId: (env.env.HERDR_PANE_ID ?? "").trim(), cwd: env.cwd ?? process.cwd(), ownPanes: env.ownPanes }, receiver.agent, readSessionRecords(env.cacheRoot), snapshot);
+	if (!admission.admitted) throw HerdrToolsError.validation(what, admission.refusal);
+	// NUT-191: the admission refused a caller without a pane already — the identity here always has one.
+	const sent = messageFrame(orchestratorIdentity(snapshot, env.env), args.text.trim());
 	const identity = { target: receiver.target, paneId: receiver.agent.pane_id, sent };
 	const state = await client.getAgent(receiver.target);
 	if (!promptable(state)) throw notFree({ what, receiver, state: state.agent_status, detail: whyDetail(state) });
@@ -75,13 +94,6 @@ function whyDetail(state: AgentInfo, code?: string): string {
 	if (state.agent_status === "blocked") return "is blocked (waiting for a human's approval or input)";
 	// The third of `promptable`'s three causes: still launching.
 	return "is starting (does not take prompts yet)";
-}
-
-/** The sender: this pi's identity; without a pane there is nobody to answer to. */
-export function senderOf(snapshot: Parameters<typeof orchestratorIdentity>[0], env: Record<string, string | undefined>, what: string): Identity {
-	const identity = orchestratorIdentity(snapshot, env);
-	if (!identity.paneId) throw HerdrToolsError.validation(what, "HERDR_PANE_ID absent — this pi does not know which pane it speaks from; the message cannot be signed");
-	return identity;
 }
 
 /** Whether `agent.prompt` would type now: an agent that is not blocked and finished launching. */

@@ -338,7 +338,7 @@ PROBE-READY
 
 **How the notice arrives.** `pi.sendMessage` with `display: true` and `triggerTurn: true` (custom type `herdr-tools`): it starts a turn of an idle launcher, and the TUI labels it with its type. Nothing else starts a turn; the tools themselves never wait for a settle (`herdr_ask` is the one call that waits, for its own answer). In print mode (`pi -p`) the process ends with the turn, so a notice cannot start a new one: a driver script waits with `herdr_status({ scope: "<name>" })` until the agent reads `idle | done`, and a settle that arrives meanwhile is read as steering.
 
-**What a restart means.** The run panes of `herdr_run` are in memory only and gone on every start; the `herdr_open` openings are not ([NUT-150](https://linear.app/issue/NUT-150)): like the agents it **launched** ([NUT-169](https://linear.app/issue/NUT-169)), their records — the panes this session created inside them included — live in the pane's launch file and the next instance in the same pane — after a `/reload`, a `/new` or a `/resume` — re-adopts them all, watcher and clock included for the agents still listed, the gone ones kept for `herdr_close` (above); an opening or a pane herdr no longer has is dropped at load (nothing to clean). Only from **another** pane is a launch no longer «ours»: then closing it takes `herdr_close` with `force: true`. To pick up where it was: `herdr_status({ scope: "<name>" })`, `herdr_read({ target: "<name>" })`, then `herdr_send` / `herdr_ask` for another round, and `herdr_close` when it is done. A worktree launched before the restart is on disk at `~/.local/share/herdr/worktrees/<repo>/<name>`: `herdr_close` with `force` applies the D7 rule to it as to any worktree launch whose workspace herdr still knows.
+**What a restart means.** The run panes of `herdr_run` are in memory only and gone on every start; the `herdr_open` openings are not ([NUT-150](https://linear.app/issue/NUT-150)): like the agents it **launched** ([NUT-169](https://linear.app/issue/NUT-169)), their records — the panes this session created inside them included — live in the pane's launch file and the next instance in the same pane — after a `/reload`, a `/new` or a `/resume` — re-adopts them all, watcher and clock included for the agents still listed, the gone ones kept for `herdr_close` (above); an opening or a pane herdr no longer has is dropped at load (nothing to clean). Only from **another** pane is a launch no longer «ours»: then closing it takes `herdr_close` with `force: true`. To pick up where it was: `herdr_status({ scope: "<name>" })`, `herdr_read({ target: "<name>" })`, then `herdr_send` / `herdr_ask` for another round, and `herdr_close` when it is done — from that other pane the round is admitted only while you sit in the agent's cwd ([Who may reach whom](#who-may-reach-whom), D-E). A worktree launched before the restart is on disk at `~/.local/share/herdr/worktrees/<repo>/<name>`: `herdr_close` with `force` applies the D7 rule to it as to any worktree launch whose workspace herdr still knows.
 
 **Shutdown.** `session_shutdown` stops the watcher and lets the launch file go, nothing else: nothing is closed on `quit` / `new`, and nothing is written to the session. What was launched stays in herdr (and a worktree stays on disk) — the next session in this pane still owns it through the launch file; from anywhere else, close it with `force`.
 
@@ -381,7 +381,7 @@ Both ends must be pi agents carrying this extension (a launched pi does when its
 
 ### `herdr_send({ to, text })`
 
-The receiver's state is **verified** (`agent.get`) before anything is typed:
+The receiver's state is **verified** (`agent.get`) before anything is typed — and before that, since [NUT-191](https://linear.app/issue/NUT-191), the admission question of [Who may reach whom](#who-may-reach-whom): a receiver of another session is refused, nothing is typed, and there is no `force`:
 
 | Receiver (verified) | What happens | Response |
 |---|---|---|
@@ -405,6 +405,29 @@ Then one `agent.get` (the authority) and a clean read: `answered` (`Answer from 
 The echo of the question is looked for in the read and the answer is what comes after it. If the echo is not found, or there is nothing after it (seen live once: the read at `done` did not carry the answer yet), the text says so with a `⚠` instead of selling you an empty answer — it may be the previous turn; read again with `herdr_read` or ask again.
 
 **What is not observable with pi on herdr 0.9.5 (ruling D-b):** a pi never reports `blocked` (its state manifest only has `working` rules), so the `blocked` path of `herdr_send` (an error of the call, D27: nothing is typed, nothing is queued) and of `herdr_ask` (immediate error) are covered by the tests against the fake server and kept by contract (`agent_blocked` is what herdr answers); they cannot be exercised live. Other agent kinds may report `blocked`.
+
+## Who may reach whom
+
+Every mutating tool asks one question before anything is typed or moved: *may this caller reach this target?* ([NUT-191](https://linear.app/issue/NUT-191), a slice of the spec [NUT-61](https://linear.app/issue/NUT-61); `src/session/admission.ts`). The caller is the session's pane (`HERDR_PANE_ID`), never an argument; the target is resolved first, by name for an agent and by pane id otherwise; the answer is **read live at every call** from two sources — the session files under the cache root and the herdr tree — and never cached. Admitted when either holds:
+
+1. **this session launched it or opened it** — the target's record is in this session's file (`~/.cache/herdr-tools/launches/<your pane>.json`: a `herdr_launch` / `herdr_agent` record, an opening of `herdr_open` with the panes created inside it, a run pane of `herdr_run` (while it lives); live or `gone`);
+2. **the target is seated in this session's cwd** — the cwd `herdr_status` reports for it is this pi's own cwd, compared as real paths (a builder and its reviewer, [NUT-178](https://linear.app/issue/NUT-178), correct each other without the orchestrator).
+
+Nobody else: a worker never reaches another session's worker. There is **no `force`** on `herdr_send` — and none will come on `herdr_ask`, `herdr_keys`, `herdr_run` or `herdr_layout` (NUT-192/193/194, where the same question lands next): a refusal is final for the caller and names the legitimate path. `herdr_close` keeps its rule of today (its own records without `force`, anything else with it). Reads stay open: `herdr_status` and `herdr_read` answer every session.
+
+A refusal is one line, as the code prints it (here with `herdr_send`'s own prefix):
+
+```
+herdr-tools: herdr_send to "beta" — NOT admitted — beta (w2:p1) was launched by w5Q:p1; ask it to relay, or its orchestrator
+herdr-tools: herdr_send to "beta" — NOT admitted — beta (w2:p1) was launched by hand; ask the user
+herdr-tools: herdr_send to "beta" — NOT admitted — beta (w2:p1) was launched by w5Q:p1, which is gone; ask the user
+```
+
+- the **first** when the target's record sits in another session's file: its pane is named — ask that session to relay, or its orchestrator;
+- the **second** when no file holds the target (the user typed it by hand, or a shell): only rule 2 reaches it;
+- the **third** when the record's session has no live agent in the tree (it quit, or moved to another pane): ask the user.
+
+A session without `HERDR_PANE_ID` has no file, so **nothing is admitted to it** — not even by the cwd rule: every mutating call that names a target is refused with the line above for that target's owner (or «launched by hand»); the tools that open their own pane (`herdr_open`, `herdr_run` without `pane`) keep working. **Known limit (D-E):** a restarted orchestrator is another session — admission is by the pane the record names, so an orchestrator that restarts in another pane loses admission over what it launched before (only its cwd pair may reach those); inheriting by cwd is not an identity. An agent whose record is still `pending` (its creation in flight) exists for nobody but its launcher: for the others it is «does not exist», as today.
 
 ## Without herdr
 
@@ -457,7 +480,7 @@ fake.holdLaunch({ readyAfterMs: 3000 });                     // agent.start answ
 
 **Testing the glue.** `tests/index.test.ts` has `fakePi()`, a structural stand-in of the `ExtensionAPI` surface the extension uses (`registerTool`, `on`, `sendMessage`): it records the tools and the sent messages, and `emit("session_shutdown")` runs the handlers. The extension takes seams as its second argument: `extension(pi, { env, cwd, agentDir, selfExtension, transport, cacheRoot, watchPollMs })` — every test passes a temporary `agentDir` so the real user's presets are never read, and a temporary `cacheRoot` so the real `~/.cache` is never touched. The watcher is tested with an injected clock and a poll shortened through its seam (`tests/watcher.test.ts`).
 
-**Test layout:** unit tests per module (`readclean` with the real TUI fixtures in `tests/fixtures/`, `duration`, `piargs`, `presets`, `tiers`, `transport`, `machine` (against `tests/fake-herdr-cli.ts`, a fake `herdr --machine`), `worktree-helpers` (the launch's pure git helpers against real git), `watcher` (the pure diff and the timer), `launches` (the launch file, the re-adoption at load and the watcher re-armed after a `/reload`), `client` and `client-mutations` over the socket) and intention tests against the fake (`launch`, `agent`, `close-worktree`, `layout`, `open-run-keys`, `send-ask`, `intents`, `index`). Tests inject clocks and shorten the production waits through the `*WaitMs` / `*RetryMs` / `*Ms` seams of each module; a few poll with short `setTimeout`s.
+**Test layout:** unit tests per module (`readclean` with the real TUI fixtures in `tests/fixtures/`, `duration`, `piargs`, `presets`, `tiers`, `transport`, `machine` (against `tests/fake-herdr-cli.ts`, a fake `herdr --machine`), `worktree-helpers` (the launch's pure git helpers against real git), `watcher` (the pure diff and the timer), `launches` (the launch file, the re-adoption at load and the watcher re-armed after a `/reload`), `admission` (who may reach whom, from files on disk and a snapshot), `client` and `client-mutations` over the socket) and intention tests against the fake (`launch`, `agent`, `close-worktree`, `layout`, `open-run-keys`, `send-ask`, `intents`, `index`). Tests inject clocks and shorten the production waits through the `*WaitMs` / `*RetryMs` / `*Ms` seams of each module; a few poll with short `setTimeout`s.
 
 ### Limits of the code (kept on purpose, checked in review)
 
@@ -489,6 +512,7 @@ src/session/                 what the session remembers
    launches.ts     this session's `herdr_launch` / `herdr_agent` records (name, ids, branch, promptedAt, deadline), written through the store on every change
    launch-store.ts the launch file: <cacheRoot>/herdr-tools/launches/<pane>.json, atomic (NUT-169)   readopt.ts  re-adopted at load: found by name stays live, else `gone` (kept for herdr_close); pending → unlocated
    owned.ts        openings of `herdr_open` with the panes created inside them (NUT-150, in the same file) / run panes of `herdr_run` (memory only)
+   admission.ts    who may reach whom (NUT-61): the one admission question, read live from every session's file and the tree — `herdr_send` since NUT-191
    src/presets.ts  the shipped and the user's presets, the schema     src/machine.ts  the saved machines
    src/duration.ts the one parser of `timeout`                         src/piargs.ts   the child's argv (flags, names → paths)
    src/tiers.ts    frontier / standard / fast                         src/git.ts       the only git runner (behind a `Git` interface)

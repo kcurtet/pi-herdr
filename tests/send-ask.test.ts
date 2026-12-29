@@ -4,13 +4,15 @@
  * direct (#94): a receiver that cannot take the message is an error, never a queue.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClient, ASK_WIRE_TIMEOUT_MS, type HerdrClient } from "../src/client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError } from "../src/errors.ts";
 import { ask, ASK_LINES, ASK_TIMEOUT_MAX_MS, ASK_TIMEOUT_MS } from "../src/intents/ask.ts";
 import { identityAddress, identityLabel, messageFrame, orchestratorIdentity, questionFrame, taskTrailer } from "../src/intents/identity.ts";
 import { send, type SendEnv } from "../src/intents/send.ts";
-import type { AgentInfo, SessionSnapshot } from "../src/herdr-types.ts";
+import type { AgentInfo, PaneInfo, SessionSnapshot } from "../src/herdr-types.ts";
 import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 /** Polls `check` every 10 ms for up to 2 s (was tests/feed-harness.ts; the feed itself is gone since #65). */
 async function waitUntil(check: () => boolean, what = "condition"): Promise<void> {
@@ -39,11 +41,20 @@ function launching(snapshot: SessionSnapshot, paneId: string): SessionSnapshot {
 interface Rig {
 	client: HerdrClient;
 	env: Record<string, string | undefined>;
+	/** NUT-191: this pi's cwd — the admission's rule (2) compares it with the receiver's. The default is beta's: this pi sits beside it. */
+	cwd: string;
+	/** NUT-191: the cache root the session files live under; undefined = no file anywhere (every agent is «by hand»). */
+	cacheRoot: string | undefined;
 }
 
-function rig(server: FakeHerdr, opts: { env?: Record<string, string | undefined> } = {}): Rig {
+function rig(server: FakeHerdr, opts: { env?: Record<string, string | undefined>; cwd?: string; cacheRoot?: string } = {}): Rig {
 	const env = { ...IN_HERDR, ...opts.env, HERDR_SOCKET_PATH: server.socketPath };
-	return { client: createClient({ env }), env };
+	return { client: createClient({ env }), env, cwd: opts.cwd ?? "/home/kx/dev/nyx", cacheRoot: opts.cacheRoot };
+}
+
+/** What `send` is given beyond the client: the environment and the admission's two sources (NUT-191). */
+function sendDeps(r: Rig): SendEnv {
+	return { env: r.env, cwd: r.cwd, cacheRoot: r.cacheRoot };
 }
 
 
@@ -95,7 +106,7 @@ describe("herdr_send: the direct mailbox (D27)", () => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);
-		const out = await send(r.client, { to: "beta", text: "para cuando" }, { env: r.env });
+		const out = await send(r.client, { to: "beta", text: "para cuando" }, sendDeps(r));
 		expect(prompts(server)).toEqual([{ target: "beta", text: "[Message from alpha w1:p1] para cuando", wait: undefined }]);
 		expect(out).toEqual({ target: "beta", paneId: "w2:p1", sent: "[Message from alpha w1:p1] para cuando", text: "Sent to beta (w2:p1, idle): delivered — it processes it as a new turn." });
 	});
@@ -105,7 +116,7 @@ describe("herdr_send: the direct mailbox (D27)", () => {
 		fake = server;
 		server.setStatus("w2:p1", "working");
 		const r = rig(server);
-		const out = await send(r.client, { to: "beta", text: "sí, sigue" }, { env: r.env });
+		const out = await send(r.client, { to: "beta", text: "sí, sigue" }, sendDeps(r));
 		expect(prompts(server)).toEqual([{ target: "beta", text: "[Message from alpha w1:p1] sí, sigue", wait: undefined }]);
 		expect(out.text).toBe("Sent to beta (w2:p1, working): delivered — enters as steering: it processes it when the tool call in course ends, within that same turn (watch out, verified live: it replaces the instruction that turn was still holding).");
 	});
@@ -115,7 +126,7 @@ describe("herdr_send: the direct mailbox (D27)", () => {
 		fake = server;
 		server.setStatus("w2:p1", "blocked");
 		const r = rig(server);
-		const err = await send(r.client, { to: "beta", text: "apúrate" }, { env: r.env }).catch((e: unknown) => e);
+		const err = await send(r.client, { to: "beta", text: "apúrate" }, sendDeps(r)).catch((e: unknown) => e);
 		expect((err as HerdrToolsError).message).toBe(
 			"herdr-tools: herdr_send to \"beta\" — beta (w2:p1, blocked) — is blocked (waiting for a human's approval or input); nothing typed (D27: no queue): retry later or tell a human",
 		);
@@ -127,7 +138,7 @@ describe("herdr_send: the direct mailbox (D27)", () => {
 		fake = server;
 		server.setSnapshot(launching(sampleSnapshot(), "w2:p1"));
 		const r = rig(server);
-		const err = await send(r.client, { to: "beta", text: "hola" }, { env: r.env }).catch((e: unknown) => e);
+		const err = await send(r.client, { to: "beta", text: "hola" }, sendDeps(r)).catch((e: unknown) => e);
 		expect((err as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_send to "beta" — beta \(w2:p1, idle\) — is starting \(does not take prompts yet\); nothing typed \(D27/);
 		expect(prompts(server)).toEqual([]);
 	});
@@ -137,7 +148,7 @@ describe("herdr_send: the direct mailbox (D27)", () => {
 		fake = server;
 		server.failOnce("agent.prompt", { code: "agent_blocked", message: "blocked now" });
 		const r = rig(server);
-		const err = await send(r.client, { to: "beta", text: "va?" }, { env: r.env }).catch((e: unknown) => e);
+		const err = await send(r.client, { to: "beta", text: "va?" }, sendDeps(r)).catch((e: unknown) => e);
 		expect((err as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_send to "beta" — beta \(w2:p1, idle\) — herdr typed nothing \(agent_blocked\); nothing typed \(D27/);
 		expect(prompts(server).length).toBe(1);
 	});
@@ -147,7 +158,7 @@ describe("herdr_send: the direct mailbox (D27)", () => {
 		fake = server;
 		server.failOnce("agent.prompt", { code: "socket_error", message: "boom" });
 		const r = rig(server);
-		const err = await send(r.client, { to: "beta", text: "va?" }, { env: r.env }).catch((e: unknown) => e);
+		const err = await send(r.client, { to: "beta", text: "va?" }, sendDeps(r)).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrMethodError);
 	});
 
@@ -155,8 +166,8 @@ describe("herdr_send: the direct mailbox (D27)", () => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);
-		expect(((await send(r.client, { text: "x" }, { env: r.env }).catch((e: unknown) => e)) as Error).message).toMatch(/^herdr-tools: herdr_send to — empty/);
-		expect(((await send(r.client, { to: "beta", text: "  " }, { env: r.env }).catch((e: unknown) => e)) as Error).message).toMatch(/^herdr-tools: herdr_send text — empty/);
+		expect(((await send(r.client, { text: "x" }, sendDeps(r)).catch((e: unknown) => e)) as Error).message).toMatch(/^herdr-tools: herdr_send to — empty/);
+		expect(((await send(r.client, { to: "beta", text: "  " }, sendDeps(r)).catch((e: unknown) => e)) as Error).message).toMatch(/^herdr-tools: herdr_send text — empty/);
 		expect(server.requests.filter((q) => q.method === "agent.prompt")).toEqual([]);
 	});
 });
@@ -369,11 +380,157 @@ describe("errores de mensajería", () => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);
-		const err = await send(r.client, { to: "nadie", text: "hola" }, { env: r.env }).catch((e: unknown) => e);
+		const err = await send(r.client, { to: "nadie", text: "hola" }, sendDeps(r)).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrToolsError);
 		expect((err as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_send to "nadie" — does not exist; agents: alpha \(w1:p1, pi, working\), beta \(w2:p1, pi, idle\), w2:p2 \(claude, done, unnamed\)/);
 		const err2 = await ask(r.client, { to: "nadie", text: "¿?" }, { env: r.env }).catch((e: unknown) => e);
 		expect(err2).toBeInstanceOf(HerdrToolsError);
 		expect((err2 as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_ask to "nadie" — does not exist; agents: /);
+	});
+});
+
+// ---- NUT-191: who may reach whom — the admission question, asked by herdr_send before anything is typed ----
+
+/** `orch` (w5Q:p1, the launching session, in /home/kx/dev/main), `gamma` (w3:p1, what it launched, in /home/kx/dev/gamma) and `reviewer` (w7B:p1, a third session) seated in the sample tree. */
+function seated(
+	snapshot: SessionSnapshot,
+	agents: { name: string; paneId: string; cwd: string; kind?: string; status?: AgentInfo["agent_status"] }[],
+): SessionSnapshot {
+	const pane = (a: { paneId: string; cwd: string; kind?: string; status?: AgentInfo["agent_status"] }): PaneInfo => ({
+		pane_id: a.paneId,
+		terminal_id: `term_${a.paneId}`,
+		workspace_id: a.paneId.split(":")[0]!,
+		tab_id: `${a.paneId.split(":")[0]}:t1`,
+		focused: false,
+		cwd: a.cwd,
+		agent: a.kind ?? "pi",
+		terminal_title: `${a.kind ?? "pi"} - ${a.cwd.split("/").pop() ?? ""}`,
+		terminal_title_stripped: `${a.kind ?? "pi"} - ${a.cwd.split("/").pop() ?? ""}`,
+		agent_status: a.status ?? "idle",
+		revision: 3,
+	});
+	return {
+		...snapshot,
+		panes: [...snapshot.panes, ...agents.map(pane)],
+		agents: [
+			...snapshot.agents,
+			...agents.map((a): AgentInfo => {
+				const { name, ...rest } = a;
+				const info: AgentInfo = { ...pane(rest), name, state_change_seq: 1 };
+				return info;
+			}),
+		],
+	};
+}
+const ORCH = { name: "orch", paneId: "w5Q:p1", cwd: "/home/kx/dev/main" };
+const GAMMA = { name: "gamma", paneId: "w3:p1", cwd: "/home/kx/dev/gamma" };
+const REVIEWER = { name: "reviewer", paneId: "w7B:p1", cwd: "/home/kx/dev/gamma" };
+/** The sample tree plus orch and gamma (the reviewer only where a test seats it). */
+const gammaTree = (withOrch = true): SessionSnapshot => seated(sampleSnapshot(), [...(withOrch ? [ORCH] : []), GAMMA]);
+
+/** A temporary cache root whose only session file is `pane`'s, holding `gamma`'s launch record. */
+const caches: string[] = [];
+afterEach(() => {
+	for (const dir of caches.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+function cacheWithGammaLaunchedBy(pane: string): string {
+	const root = mkdtempSync(join(tmpdir(), "herdr-admission-send-"));
+	caches.push(root);
+	mkdirSync(join(root, "herdr-tools", "launches"), { recursive: true });
+	writeFileSync(
+		join(root, "herdr-tools", "launches", `${pane}.json`),
+		JSON.stringify({ version: 1, records: [{ name: "gamma", topology: "tab", targetId: "w3:p1", paneId: "w3:p1", tabId: "w3:t1", workspaceId: "w3", cwd: GAMMA.cwd, createdAt: 1, status: "live" }], openings: [] }),
+	);
+	return root;
+}
+/** What a refusal must leave behind: no `agent.get`, no `agent.prompt` — nothing was typed, nothing was asked of the receiver. */
+const touched = (server: FakeHerdr): string[] => server.requests.filter((r) => r.method === "agent.get" || r.method === "agent.prompt").map((r) => r.method);
+/** A third session: pane w7B:p1 in another cwd, neither gamma's launcher nor seated with it. */
+const STRANGER = { env: { HERDR_PANE_ID: "w7B:p1" }, cwd: "/home/kx/dev/other" };
+
+describe("herdr_send asks who may reach whom (NUT-191, spec NUT-61)", () => {
+	it("the record in another session's file, a third session in another cwd → nothing typed, the refusal names that session's pane", async () => {
+		const server = await startFakeHerdr({ snapshot: gammaTree() });
+		fake = server;
+		const r = rig(server, { ...STRANGER, cacheRoot: cacheWithGammaLaunchedBy("w5Q:p1") });
+		const err = await send(r.client, { to: "gamma", text: "hola" }, sendDeps(r)).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(HerdrToolsError);
+		expect((err as HerdrToolsError).message).toBe('herdr-tools: herdr_send to "gamma" — NOT admitted — gamma (w3:p1) was launched by w5Q:p1; ask it to relay, or its orchestrator');
+		// By pane id too: the same target, the same line.
+		expect(((await send(r.client, { to: "w3:p1", text: "hola" }, sendDeps(r)).catch((e: unknown) => e)) as Error).message).toBe('herdr-tools: herdr_send to "w3:p1" — NOT admitted — gamma (w3:p1) was launched by w5Q:p1; ask it to relay, or its orchestrator');
+		expect(touched(server)).toEqual([]);
+		expect(prompts(server)).toEqual([]);
+	});
+
+	it("the session that launched it sends → delivered as today, with its own frame", async () => {
+		const server = await startFakeHerdr({ snapshot: gammaTree() });
+		fake = server;
+		const r = rig(server, { env: { HERDR_PANE_ID: "w5Q:p1" }, cwd: ORCH.cwd, cacheRoot: cacheWithGammaLaunchedBy("w5Q:p1") });
+		const out = await send(r.client, { to: "gamma", text: "sigue" }, sendDeps(r));
+		expect(out).toEqual({ target: "gamma", paneId: "w3:p1", sent: "[Message from orch w5Q:p1] sigue", text: "Sent to gamma (w3:p1, idle): delivered — it processes it as a new turn." });
+		expect(prompts(server)).toEqual([{ target: "gamma", text: "[Message from orch w5Q:p1] sigue", wait: undefined }]);
+	});
+
+	it("two agents seated in the same cwd (a builder and its reviewer, NUT-178) → delivered, either way, with no record anywhere", async () => {
+		const server = await startFakeHerdr({ snapshot: seated(sampleSnapshot(), [GAMMA, REVIEWER]) });
+		fake = server;
+		// The reviewer (w7B:p1, in gamma's cwd) → gamma: no file holds gamma, the cwd admits it.
+		const reviewer = rig(server, { env: { HERDR_PANE_ID: "w7B:p1" }, cwd: GAMMA.cwd });
+		expect((await send(reviewer.client, { to: "gamma", text: "tu test falla" }, sendDeps(reviewer))).text).toBe("Sent to gamma (w3:p1, idle): delivered — it processes it as a new turn.");
+		// And gamma → the reviewer: the cwd again, the other way round.
+		const gamma = rig(server, { env: { HERDR_PANE_ID: "w3:p1" }, cwd: GAMMA.cwd });
+		expect((await send(gamma.client, { to: "reviewer", text: "arreglado" }, sendDeps(gamma))).text).toBe("Sent to reviewer (w7B:p1, idle): delivered — it processes it as a new turn.");
+		expect(prompts(server)).toEqual([
+			{ target: "gamma", text: "[Message from reviewer w7B:p1] tu test falla", wait: undefined },
+			{ target: "reviewer", text: "[Message from gamma w3:p1] arreglado", wait: undefined },
+		]);
+	});
+
+	it("an agent typed by hand (no record anywhere) and a session in another cwd → `launched by hand; ask the user`, nothing typed", async () => {
+		const server = await startFakeHerdr({ snapshot: gammaTree(false) });
+		fake = server;
+		const r = rig(server, { ...STRANGER });
+		const err = await send(r.client, { to: "gamma", text: "hola" }, sendDeps(r)).catch((e: unknown) => e);
+		expect((err as HerdrToolsError).message).toBe('herdr-tools: herdr_send to "gamma" — NOT admitted — gamma (w3:p1) was launched by hand; ask the user');
+		// beta of the sample tree is in the same case from a pi that sits elsewhere.
+		const elsewhere = rig(server, { env: { HERDR_PANE_ID: "w1:p1" }, cwd: "/home/kx/dev/pi-herdr" });
+		expect(((await send(elsewhere.client, { to: "beta", text: "hola" }, sendDeps(elsewhere)).catch((e: unknown) => e)) as Error).message).toBe('herdr-tools: herdr_send to "beta" — NOT admitted — beta (w2:p1) was launched by hand; ask the user');
+		expect(touched(server)).toEqual([]);
+	});
+
+	it("a record whose session has no live agent in the tree → `which is gone; ask the user`", async () => {
+		const server = await startFakeHerdr({ snapshot: gammaTree(false) });
+		fake = server;
+		const r = rig(server, { ...STRANGER, cacheRoot: cacheWithGammaLaunchedBy("w5Q:p1") });
+		const err = await send(r.client, { to: "gamma", text: "hola" }, sendDeps(r)).catch((e: unknown) => e);
+		expect((err as HerdrToolsError).message).toBe('herdr-tools: herdr_send to "gamma" — NOT admitted — gamma (w3:p1) was launched by w5Q:p1, which is gone; ask the user');
+		expect(touched(server)).toEqual([]);
+	});
+
+	it("a session without HERDR_PANE_ID has no file: nothing is admitted to it — not even seated in the target's cwd — and the refusal is the one for the target's owner", async () => {
+		const server = await startFakeHerdr({ snapshot: gammaTree() });
+		fake = server;
+		// Rule (2) would admit it (same cwd as gamma): without a pane it does not.
+		const stranger = rig(server, { env: { HERDR_PANE_ID: undefined }, cwd: GAMMA.cwd, cacheRoot: cacheWithGammaLaunchedBy("w5Q:p1") });
+		const err = await send(stranger.client, { to: "gamma", text: "hola" }, sendDeps(stranger)).catch((e: unknown) => e);
+		expect((err as HerdrToolsError).message).toBe('herdr-tools: herdr_send to "gamma" — NOT admitted — gamma (w3:p1) was launched by w5Q:p1; ask it to relay, or its orchestrator');
+		// Without any record: «launched by hand».
+		const byHand = rig(server, { env: { HERDR_PANE_ID: "" }, cwd: GAMMA.cwd });
+		expect(((await send(byHand.client, { to: "gamma", text: "hola" }, sendDeps(byHand)).catch((e: unknown) => e)) as Error).message).toBe('herdr-tools: herdr_send to "gamma" — NOT admitted — gamma (w3:p1) was launched by hand; ask the user');
+		expect(touched(server)).toEqual([]);
+	});
+
+	it("the answer is read live: the same caller, refused while the record sits in another file, is admitted once its own file holds the target", async () => {
+		const server = await startFakeHerdr({ snapshot: gammaTree() });
+		fake = server;
+		const root = mkdtempSync(join(tmpdir(), "herdr-admission-live-"));
+		caches.push(root);
+		const r = rig(server, { env: { HERDR_PANE_ID: "w5Q:p1" }, cwd: ORCH.cwd, cacheRoot: root });
+		// No file yet: gamma is «by hand».
+		expect(((await send(r.client, { to: "gamma", text: "hola" }, sendDeps(r)).catch((e: unknown) => e)) as Error).message).toMatch(/NOT admitted — gamma \(w3:p1\) was launched by hand; ask the user$/);
+		// The launch's record lands under this session's pane: the next call is admitted, nothing restarted.
+		mkdirSync(join(root, "herdr-tools", "launches"), { recursive: true });
+		writeFileSync(join(root, "herdr-tools", "launches", "w5Q:p1.json"), JSON.stringify({ version: 1, records: [{ name: "gamma", topology: "tab", targetId: "w3:p1", paneId: "w3:p1", tabId: "w3:t1", workspaceId: "w3", cwd: GAMMA.cwd, createdAt: 1, status: "live" }], openings: [] }));
+		expect((await send(r.client, { to: "gamma", text: "hola" }, sendDeps(r))).text).toBe("Sent to gamma (w3:p1, idle): delivered — it processes it as a new turn.");
 	});
 });
