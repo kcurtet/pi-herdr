@@ -24,7 +24,7 @@ import {
 	type StartAgentOptions,
 	type WaitAgentOptions,
 } from "./agent.ts";
-import { readPane, sendKeys, sendText, waitForOutput, type PaneReadOptions, type WaitOutputOptions } from "./pane.ts";
+import { paneAgentOf, readPane, sendKeys, sendText, waitForOutput, type PaneAgent, type PaneReadOptions, type WaitOutcome, type WaitOutputOptions } from "./pane.ts";
 import { fetchSnapshot } from "./session.ts";
 import {
 	focusTarget,
@@ -46,7 +46,7 @@ import {
 import { closeTarget, createTab, createWorkspace, splitPane, type CreateTabOptions, type CreateWorkspaceOptions, type CreatedTopology, type SplitPaneOptions } from "./topology.ts";
 import { createWorktree, removeWorktree, type CreateWorktreeOptions, type CreatedWorktree, type RemoveWorktreeOptions, type WorktreeRemoved } from "./worktree.ts";
 import { HerdrMethodError, HerdrScreenUnreadableError, HerdrUnavailableError, withoutPrefix } from "../errors.ts";
-import type { AgentInfo, EventEnvelope, OutputMatched, PaneReadResult, Pong, SessionSnapshot } from "../herdr-types.ts";
+import type { AgentInfo, EventEnvelope, PaneReadResult, Pong, SessionSnapshot } from "../herdr-types.ts";
 
 export interface HerdrClient {
 	/** Resolves with the pong, or throws `HerdrUnavailableError` (HERDR_ENV ausente · socket inaccesible · protocolo ≠ 22). */
@@ -82,8 +82,11 @@ export interface HerdrClient {
 	sendKeys(paneId: string, keys: string[]): Promise<void>;
 	/** Key presses to a named agent (`agent.send_keys`). */
 	sendAgentKeys(target: string, keys: string[]): Promise<void>;
-	/** Waits ≤ `timeoutMs` for a line; rejects with `HerdrMethodError` code `timeout` when none matched. */
-	waitForOutput(paneId: string, opts: WaitOutputOptions): Promise<OutputMatched>;
+	/**
+	 * The output wait of `herdr_run` (NUT-57): polls the pane's clean lines for a match, ≤ `timeoutMs`, and ends early
+	 * when the pane's agent settles with nothing matched (`pane.ts`).
+	 */
+	waitForOutput(paneId: string, opts: WaitOutputOptions): Promise<WaitOutcome>;
 	/**
 	 * Launches the agent. `timeoutMs` travels as `timeout_ms` for compatibility only: the live
 	 * server (0.9.5) answers at once with `launch_pending: true` and never waits; readiness is
@@ -123,8 +126,6 @@ export const SLOW_REQUEST_TIMEOUT_MS = 300_000;
 export const RUN_WAIT_MAX_MS = 600_000;
 /** Default wait of `herdr_run` when `waitOutput.timeoutMs` is omitted. */
 export const RUN_WAIT_DEFAULT_MS = 600_000;
-/** Wire deadline of `pane.wait_for_output`: the longest wait plus a control command's margin. */
-export const RUN_WAIT_WIRE_TIMEOUT_MS = RUN_WAIT_MAX_MS + 15_000;
 /**
  * Wire deadline of the waits `herdr_ask` asks herdr for (`agent.prompt {wait}`, `agent.wait`): the longest wait a
  * caller may ask for is the schema's maximum (= `SLOW_REQUEST_TIMEOUT_MS`), and the wire must outlive it — at the
@@ -132,8 +133,8 @@ export const RUN_WAIT_WIRE_TIMEOUT_MS = RUN_WAIT_MAX_MS + 15_000;
  */
 export const ASK_WIRE_TIMEOUT_MS = SLOW_REQUEST_TIMEOUT_MS + 15_000;
 
-/** The wire deadline of each kind of request: control commands, agent launch, output waits, the asks' waits. */
-export const WIRE_TIMEOUTS = { control: CONTROL_TIMEOUT_MS, slow: SLOW_REQUEST_TIMEOUT_MS, wait: RUN_WAIT_WIRE_TIMEOUT_MS, ask: ASK_WIRE_TIMEOUT_MS } as const;
+/** The wire deadline of each kind of request: control commands (the output wait of `herdr_run` polls through them), agent launch, the asks' waits. */
+export const WIRE_TIMEOUTS = { control: CONTROL_TIMEOUT_MS, slow: SLOW_REQUEST_TIMEOUT_MS, ask: ASK_WIRE_TIMEOUT_MS } as const;
 export type WireTimeouts = { [K in keyof typeof WIRE_TIMEOUTS]: number };
 
 export function createClient(deps: HerdrClientDeps): HerdrClient {
@@ -143,8 +144,6 @@ export function createClient(deps: HerdrClientDeps): HerdrClient {
 	const transport = wire(timeouts.control);
 	// Same socket, longer deadline: the agent launch calls (`agent.start`, `agent.wait`) go through it.
 	const slowTransport = wire(timeouts.slow);
-	// Same socket, the longest deadline: `pane.wait_for_output` holds the connection until a line matches or the wait is over.
-	const waitTransport = wire(timeouts.wait);
 	// Same socket, longer than any wait `herdr_ask` asks for: the server's `timeout` answers before the wire does.
 	const askTransport = wire(timeouts.ask);
 	let pong: Pong | undefined;
@@ -192,7 +191,23 @@ export function createClient(deps: HerdrClientDeps): HerdrClient {
 		sendText: (paneId, text) => guarded(() => sendText(transport, paneId, text)),
 		sendKeys: (paneId, keys) => guarded(() => sendKeys(transport, paneId, keys)),
 		sendAgentKeys: (target, keys) => guarded(() => sendAgentKeys(transport, target, keys)),
-		waitForOutput: (paneId, opts) => guarded(() => waitForOutput(waitTransport, paneId, opts)),
+		// Each poll is a control command: the history read (the visible screen while the agent works) and a snapshot for the agent's state.
+		waitForOutput: (paneId, opts) =>
+			guarded(() =>
+				waitForOutput(
+					{
+						read: async (id, o) =>
+							(
+								await readWithWorkingFallback({ readPane: (pid, po) => readPane(transport, pid, po) }, { rawLines: o.rawLines, paneId: id }, () =>
+									readPane(transport, id, o),
+								)
+							).text,
+						agentOf: async (id) => paneAgentOf(await fetchSnapshot(transport), id),
+					},
+					paneId,
+					opts,
+				),
+			),
 		startAgent: (opts) => guarded(() => startAgent(slowTransport, opts)),
 		// A prompt without `wait` is a control command; with it, the request is held like `agent.wait` (#40).
 		promptAgent: (opts) => guarded(() => promptAgent(opts.wait ? askTransport : transport, opts)),

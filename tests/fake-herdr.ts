@@ -88,6 +88,8 @@ export interface FakeHerdr {
 	setResponder(responder: FakeResponder): void;
 	/** Swap the snapshot served by `session.snapshot`. */
 	setSnapshot(snapshot: SessionSnapshot): void;
+	/** The snapshot served right now (the live object: a test may change an agent's state in place). */
+	snapshot(): SessionSnapshot;
 	/** Swap the texts served by `agent.read` / `pane.read` (keyed by target / pane_id). */
 	setReads(reads: Record<string, string>): void;
 	/** The texts served right now by `agent.read` / `pane.read` (to extend them without losing the defaults). */
@@ -933,6 +935,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		on: (method, handler) => void handlers.set(method, handler),
 		setResponder: (r) => void (responder = r),
 		setSnapshot: (snapshot) => void (state.snapshot = snapshot),
+		snapshot: () => state.snapshot,
 		setReads: (reads) => void (state.reads = reads),
 		reads: () => state.reads,
 		after: (method, hook) => void afters.set(method, hook),

@@ -1,0 +1,255 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { createClient, type HerdrClient } from "../src/client/herdr.ts";
+import { runCommand, type RunResult } from "../src/intents/run.ts";
+import { OwnedRegistry } from "../src/session/owned.ts";
+import { isRecord, type AgentInfo, type AgentStatus, type SessionSnapshot } from "../src/herdr-types.ts";
+import { rawWindowFor } from "../src/readclean.ts";
+import { CHROME_READ, sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+
+let fake: FakeHerdr | undefined;
+afterEach(async () => {
+	await fake?.close();
+	fake = undefined;
+});
+
+const IN_HERDR = { HERDR_ENV: "1", HERDR_SOCKET_PATH: "x", HERDR_PANE_ID: "w1:p2", HERDR_WORKSPACE_ID: "w1", HOME: "/home/kx" };
+
+/** Poll pause of the wait in tests: the fake clock advances by it, nothing really sleeps. */
+const POLL_MS = 250;
+
+interface Rig {
+	client: HerdrClient;
+	owned: OwnedRegistry;
+	env: Record<string, string | undefined>;
+	run(args: Record<string, unknown>): Promise<RunResult>;
+	/** The clock the wait runs on: `sleep` advances it by what it was asked to wait. */
+	setClock(startMs: number): void;
+}
+
+function rig(server: FakeHerdr): Rig {
+	const herdrEnv = { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath };
+	const client = createClient({ env: herdrEnv });
+	const owned = new OwnedRegistry();
+	const clock = { now: 0 };
+	return {
+		client,
+		owned,
+		env: herdrEnv,
+		run: (args) =>
+			runCommand(client, args, {
+				env: herdrEnv,
+				cwd: "/tmp",
+				owned,
+				now: () => clock.now,
+				sleep: async (ms) => {
+					clock.now += ms;
+				},
+				pollMs: POLL_MS,
+			}),
+		setClock: (startMs) => {
+			clock.now = startMs;
+		},
+	};
+}
+
+const calls = (server: FakeHerdr, method: string) => server.requests.filter((r) => r.method === method).map((r) => r.params);
+
+/** What the pane `pane.split` is about to create will "print": scripted as soon as the fake answers with its id. */
+function scriptSplitOutput(server: FakeHerdr, output: string): void {
+	server.after("pane.split", (_req, reply) => {
+		const result = "result" in reply ? reply.result : undefined;
+		const pane = isRecord(result) && isRecord(result.pane) ? result.pane.pane_id : undefined;
+		if (typeof pane === "string") server.setReads({ ...server.reads(), [pane]: output });
+	});
+}
+
+/** The pane's read as the live server serves it (fixture-shaped): the typed line at column 0, the agent's lines in pi's box. */
+const GUTTERED_READ = ["❯ echo FIN", ` ${"─".repeat(80)}`, " RESULT ok-1 detalles" + " ".repeat(40), " ~/dev/pi-herdr (main)", " ↑44k ↓19k R655k CH98.3% $0.318 4.8%/1.0M (auto)   (zai) glm-5.4 •", " high"].join("\n");
+
+/** A pi agent for the fake's snapshot, as herdr reports one it just detected in that pane. */
+function detectedAgent(paneId: string, status: AgentStatus): AgentInfo {
+	const alpha = sampleSnapshot().agents.find((a) => a.name === "alpha");
+	if (!alpha) throw new Error("sample snapshot has no alpha");
+	const { name: _name, title: _title, ...record } = alpha;
+	return { ...record, pane_id: paneId, workspace_id: paneId.split(":")[0], agent_status: status };
+}
+
+/** The pane of a snapshot with that agent in it (what herdr reports once it detects one there). */
+function withAgent(snapshot: SessionSnapshot, paneId: string, status: AgentStatus): SessionSnapshot {
+	const agent = detectedAgent(paneId, status);
+	const agents = snapshot.agents.filter((a) => a.pane_id !== paneId);
+	return { ...snapshot, panes: snapshot.panes.map((p) => (p.pane_id === paneId ? { ...p, agent: "pi", agent_status: status } : p)), agents: [...agents, agent] };
+}
+
+describe("herdr_run", () => {
+	it("sin waitOutput: abre un pane propio (split right de ESTE panel), send_text + send_keys enter, fire-and-forget; el pane queda abierto y registrado como run", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ command: "npm test" });
+		expect(result).toMatchObject({ paneId: "w1:p3", own: true, closed: false, timedOut: false, matchedLine: null });
+		expect(calls(fake, "pane.split")).toEqual([{ direction: "right", cwd: "/tmp", target_pane_id: "w1:p2", focus: false }]);
+		expect(calls(fake, "pane.send_text")).toEqual([{ pane_id: "w1:p3", text: "npm test" }]);
+		expect(calls(fake, "pane.send_keys")).toEqual([{ pane_id: "w1:p3", keys: ["enter"] }]);
+		expect(calls(fake, "pane.read")).toEqual([]);
+		expect(result.text).toBe('Ejecutado en w1:p3: npm test (fire-and-forget; usa waitOutput si necesitas su salida). Pane propio w1:p3: queda abierto — ciérralo con herdr_close.');
+		expect(r.owned.find("w1:p3")).toMatchObject({ kind: "run", topology: "pane", targetId: "w1:p3", status: "live" });
+	});
+
+	it("con waitOutput.match cumplida: la línea y la salida limpia; el pane propio se cierra solo", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		scriptSplitOutput(fake, CHROME_READ + "\n$ npm test\n3 passed");
+		const result = await r.run({ command: "npm test", waitOutput: { match: "3 passed" } });
+		expect(result).toMatchObject({ paneId: "w1:p3", own: true, closed: true, timedOut: false, matchedLine: "3 passed", waitedMs: 0, settled: null });
+		// Clean output: the pi TUI chrome (rules, statusline) is gone.
+		expect(result.output).toEqual([" todo listo", " 186 passed", "$ npm test", "3 passed"]);
+		expect(result.text).toBe('Ejecutado en w1:p3: npm test\nCoincidió en 0 ms (substring "3 passed"): 3 passed\n\n todo listo\n 186 passed\n$ npm test\n3 passed\n\n(pane propio w1:p3 cerrado)');
+		expect(calls(fake, "pane.close")).toEqual([{ pane_id: "w1:p3" }]);
+		expect(r.owned.find("w1:p3")).toBeUndefined();
+	});
+
+	it("con waitOutput.regex: match type regex", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		scriptSplitOutput(fake, "$ cargo build\nFinished dev [unoptimized] in 2.1s");
+		const result = await r.run({ command: "cargo build", waitOutput: { regex: "^Finished .* in [0-9.]+s$", timeoutMs: 5000, lines: 10 } });
+		expect(result).toMatchObject({ timedOut: false, matchedLine: "Finished dev [unoptimized] in 2.1s", output: ["$ cargo build", "Finished dev [unoptimized] in 2.1s"] });
+	});
+
+	it("NUT-57 D1: an anchored regex matches the agent's line as it arrives on the raw screen (gutter, padding, statusline around it); the read is herdr_read's and the typed line is still seen", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		scriptSplitOutput(fake, GUTTERED_READ);
+		const result = await r.run({ command: "echo FIN", waitOutput: { regex: "^RESULT \\S+ .*$", timeoutMs: 5000 } });
+		// One poll: the read herdr_read makes (recent_unwrapped, a window wide enough for the clean lines), then the match on the cleaned line.
+		expect(calls(fake, "pane.read")).toEqual([{ pane_id: "w1:p3", source: "recent_unwrapped", lines: rawWindowFor(40), strip_ansi: true, format: "text" }]);
+		expect(calls(fake, "pane.wait_for_output")).toEqual([]);
+		expect(result).toMatchObject({ timedOut: false, matchedLine: "RESULT ok-1 detalles", waitedMs: 0 });
+		expect(result.output).toEqual(["❯ echo FIN", " RESULT ok-1 detalles"]);
+		// The typed command line counts as output: a match that is in the command itself coincides at once (the tool text warns about it).
+		fake = await startFakeHerdr();
+		const r2 = rig(fake);
+		scriptSplitOutput(fake, GUTTERED_READ);
+		const again = await r2.run({ command: "echo FIN", waitOutput: { match: "echo FIN" } });
+		expect(again).toMatchObject({ timedOut: false, matchedLine: "❯ echo FIN" });
+	});
+
+	it("NUT-57 D1: the search window is the last `lines` clean lines", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		scriptSplitOutput(fake, "$ npm test\nold line\nRUN v3.0\n3 passed");
+		const result = await r.run({ command: "npm test", waitOutput: { match: "old line", lines: 2, timeoutMs: 750 } });
+		expect(result).toMatchObject({ timedOut: true, matchedLine: null, waitedMs: 750 });
+		expect(result.output).toEqual(["RUN v3.0", "3 passed"]);
+	});
+
+	it("NUT-57 D2 + D3: a shell pane without agent keeps today's behaviour — the wait runs to the deadline (TIMEOUT, not an error), whose message points a longer wait at `monitor`", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		r.setClock(5000);
+		scriptSplitOutput(fake, "$ npm test\nRUN v3.0\n✓ tests/a.test.ts");
+		const result = await r.run({ command: "npm test", waitOutput: { match: "never appears", timeoutMs: 1500 } });
+		expect(result).toMatchObject({ paneId: "w1:p3", own: true, closed: true, timedOut: true, waitedMs: 1500, matchedLine: null, settled: null });
+		expect(result.output).toEqual(["$ npm test", "RUN v3.0", "✓ tests/a.test.ts"]);
+		expect(result.text).toBe(
+			'Ejecutado en w1:p3: npm test\nTIMEOUT tras 1500 ms esperando substring "never appears" — salida hasta ese momento (el comando puede seguir corriendo; para una espera más larga: `monitor` sobre un agente lanzado con herdr_launch, no una espera síncrona):\n\n$ npm test\nRUN v3.0\n✓ tests/a.test.ts\n\n(pane propio w1:p3 cerrado)',
+		);
+		// The state was polled all along: the pane stayed bare, so nothing ended the wait early.
+		expect(calls(fake, "session.snapshot").length).toBeGreaterThanOrEqual(6);
+		expect(calls(fake, "pane.close")).toEqual([{ pane_id: "w1:p3" }]);
+	});
+
+	it("NUT-57 D2: the agent the command started in the own pane settles without the line → the wait ends there: «no coincidió; el agente quedó <estado>» with the tail, no TIMEOUT, no throw; the pane is closed", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		r.setClock(1000);
+		scriptSplitOutput(fake, "❯ pi -p \"resume el ticket\"\n (pensando)\n hecho, sin la línea esperada");
+		let reads = 0;
+		fake.after("pane.read", (req) => {
+			reads++;
+			if (reads === 1) fake!.setSnapshot(withAgent(fake!.snapshot(), String(req.params.pane_id), "working"));
+			if (reads === 2) fake!.setSnapshot(withAgent(fake!.snapshot(), String(req.params.pane_id), "idle"));
+		});
+		const result = await r.run({ command: 'pi -p "resume el ticket"', waitOutput: { regex: "^RESULT \\S+", timeoutMs: 480_000 } });
+		expect(result).toMatchObject({ paneId: "w1:p3", own: true, closed: true, timedOut: false, matchedLine: null, settled: "idle", waitedMs: 2 * POLL_MS });
+		expect(result.output).toEqual(["❯ pi -p \"resume el ticket\"", " (pensando)", " hecho, sin la línea esperada"]);
+		expect(result.text).toBe(
+			'Ejecutado en w1:p3: pi -p "resume el ticket"\nTras 500 ms esperando regex "^RESULT \\S+": no coincidió; el agente quedó idle — salida hasta ese momento:\n\n❯ pi -p "resume el ticket"\n (pensando)\n hecho, sin la línea esperada\n\n(pane propio w1:p3 cerrado)',
+		);
+		expect(r.owned.find("w1:p3")).toBeUndefined();
+	});
+
+	it("NUT-57 D2: a given pane whose agent works and is done, nothing matching → the wait ends at `done`; an agent idle from the start that never left idle does NOT end it (the command may not be picked up yet)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		r.setClock(0);
+		fake.setReads({ ...fake.reads(), "w2:p1": "(compilando)\nLISTO\n(done)" });
+		let reads = 0;
+		fake.after("pane.read", (req) => {
+			if (req.params.pane_id !== "w2:p1") return;
+			reads++;
+			if (reads === 1) fake!.setStatus("w2:p1", "working");
+			if (reads === 2) fake!.setStatus("w2:p1", "done");
+		});
+		const result = await r.run({ command: "make", pane: "w2:p1", waitOutput: { match: "never appears", timeoutMs: 10_000 } });
+		expect(result).toMatchObject({ paneId: "w2:p1", own: false, closed: false, timedOut: false, matchedLine: null, settled: "done", waitedMs: 2 * POLL_MS });
+		expect(result.output).toEqual(["(compilando)", "LISTO", "(done)"]);
+		expect(result.text).toMatch(/\nTras 500 ms esperando substring "never appears": no coincidió; el agente quedó done — salida hasta ese momento:\n\n\(compilando\)\nLISTO\n\(done\)$/);
+		expect(calls(fake, "pane.close")).toEqual([]);
+
+		// Idle before the command, idle after: no settle is read into it.
+		fake = await startFakeHerdr();
+		const r2 = rig(fake);
+		r2.setClock(0);
+		const still = await r2.run({ command: "make", pane: "w2:p1", waitOutput: { match: "never appears", timeoutMs: 1000 } });
+		expect(still).toMatchObject({ timedOut: true, matchedLine: null, settled: null, waitedMs: 1000 });
+	});
+
+	it("keep:true → el pane propio se conserva y sigue siendo de esta sesión (herdr_close lo cierra)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		scriptSplitOutput(fake, "$ dev server\nListening on 3000");
+		const result = await r.run({ command: "dev server", keep: true, waitOutput: { match: "Listening" } });
+		expect(result).toMatchObject({ closed: false, timedOut: false, matchedLine: "Listening on 3000" });
+		expect(result.text).toMatch(/\n\n\(pane propio w1:p3 conservado: ciérralo con herdr_close\)$/);
+		expect(calls(fake, "pane.close")).toEqual([]);
+		expect(r.owned.find("w1:p3")).toMatchObject({ kind: "run", status: "live" });
+	});
+
+	it("pane dado: existe → se usa sin crear nada ni cerrarlo; no existe → error que lista los paneles; keep con pane dado → error", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const given = await r.client.splitPane({ cwd: "/tmp", targetPaneId: "w1:p1" }); // an existing pane that is nobody's own
+		fake.setReads({ ...fake.reads(), [given.paneId]: "(compilando)\nHOLA\n(done)" });
+		const result = await r.run({ command: "echo HOLA", pane: given.paneId, waitOutput: { match: "HOLA" } });
+		expect(result).toMatchObject({ paneId: given.paneId, own: false, closed: false, matchedLine: "HOLA" });
+		expect(calls(fake, "pane.split")).toHaveLength(1); // the test's own, none from herdr_run
+		expect(calls(fake, "pane.close")).toEqual([]);
+		await expect(r.run({ command: "ls", pane: "w9:p9" })).rejects.toThrow(/^herdr-tools: herdr_run pane "w9:p9" — no existe; paneles sin agente: /);
+		expect(calls(fake, "pane.send_text")).toHaveLength(1);
+		await expect(r.run({ command: "ls", pane: "w1:p2", keep: true })).rejects.toThrow(/herdr_run keep — solo sin pane/);
+	});
+
+	it("waitOutput con ambos (match y regex) o ninguno, o regex inválida → error ANTES de cualquier efecto", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await expect(r.run({ command: "ls", waitOutput: { match: "a", regex: "b" } })).rejects.toThrow(/herdr_run waitOutput — exactamente uno de match o regex \(recibido ambos\)/);
+		await expect(r.run({ command: "ls", waitOutput: { timeoutMs: 5 } })).rejects.toThrow(/herdr_run waitOutput — exactamente uno de match o regex \(recibido ninguno\)/);
+		await expect(r.run({ command: "ls", waitOutput: { regex: "(" } })).rejects.toThrow(/herdr_run waitOutput.regex — regex inválida/);
+		await expect(r.run({ command: "ls", waitOutput: { match: "x", timeoutMs: -1 } })).rejects.toThrow(/herdr_run waitOutput.timeoutMs — debe ser un entero ≥ 0/);
+		await expect(r.run({ command: "ls", waitOutput: { match: "x", timeoutMs: 600_001 } })).rejects.toThrow(/herdr_run waitOutput.timeoutMs — como máximo 600000/);
+		await expect(r.run({ command: "ls", waitOutput: { match: "x", lines: 0 } })).rejects.toThrow(/herdr_run waitOutput.lines — debe ser un entero ≥ 1/);
+		await expect(r.run({ command: "   " })).rejects.toThrow(/herdr_run command — vacío/);
+		expect(calls(fake, "pane.split")).toEqual([]);
+		expect(calls(fake, "pane.send_text")).toEqual([]);
+	});
+
+	it("el pane propio se cierra también cuando la espera falla con otro código (pane.read → pane_not_found) y el error original viaja", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.failOnce("pane.read", { code: "pane_not_found", message: "pane w1:p3 not found" });
+		await expect(r.run({ command: "ls", waitOutput: { match: "x" } })).rejects.toThrow(/^herdr-tools: herdr pane\.read: pane_not_found — pane w1:p3 not found; pane propio w1:p3 cerrado$/);
+		expect(calls(fake, "pane.close")).toEqual([{ pane_id: "w1:p3" }]);
+	});
+
+});
