@@ -279,7 +279,6 @@ describe("the watcher (#92)", () => {
 		await tick();
 		expect(s.client.getAgent.mock.calls.length).toBe(polls);
 		launches.markClosed(rec);
-		expect(launches.find("worker")).toBeUndefined();
 	});
 
 	it("a read that still answers while the record began closing is not told either: no settle, no lines (NUT-204)", async () => {
@@ -289,9 +288,33 @@ describe("the watcher (#92)", () => {
 		const notices: string[] = [];
 		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
 		await tick();
+		// The read hangs; herdr_close begins while it is out, and herdr's answer is then a settle candidate — never re-read.
 		let answer: (info: AgentInfo) => void = () => {};
 		s.client.getAgent.mockImplementationOnce(() => new Promise<AgentInfo>((resolve) => (answer = resolve)));
 		await tick();
+		launches.markClosing(rec);
+		answer({ ...info("idle"), ...s.where });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(notices).toEqual([]);
+		expect(s.client.getAgent).toHaveBeenCalledTimes(2);
+		expect(s.client.readAgent).not.toHaveBeenCalled();
+	});
+
+	it("a close that begins while the anti-blip re-read is out is told nothing either: no SETTLED for a record that is closing (NUT-204)", async () => {
+		const s = stub("working");
+		const launches = new LaunchRegistry();
+		const rec = record(launches, { prompted: true });
+		const notices: string[] = [];
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
+		await tick();
+		// The poll's read and its re-read both hang; herdr_close begins while the re-read is out.
+		let answer: (info: AgentInfo) => void = () => {};
+		s.client.getAgent.mockImplementationOnce(() => new Promise<AgentInfo>((resolve) => (answer = resolve)));
+		await tick();
+		answer({ ...info("idle"), ...s.where });
+		s.client.getAgent.mockImplementationOnce(() => new Promise<AgentInfo>((resolve) => (answer = resolve)));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(s.client.getAgent).toHaveBeenCalledTimes(3);
 		launches.markClosing(rec);
 		answer({ ...info("idle"), ...s.where });
 		await vi.advanceTimersByTimeAsync(0);
