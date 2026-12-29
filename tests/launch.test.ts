@@ -1612,6 +1612,18 @@ describe("herdr_launch: one workspace per feature (NUT-149)", () => {
 		expect(r.owner.status).toBe("live");
 	});
 
+	it("herdr_close of the owner while TWO joined agents are live → the same refusal in the plural: both are named, «take them … close them first»", async () => {
+		fake = await startFakeHerdr();
+		const r = sharedRig(fake);
+		await r.run({ task: "x", name: "x", cwd: r.linked, worktree: true });
+		await r.run({ task: "y", name: "y", cwd: r.linked, worktree: true });
+		expect(await r.close({ targets: ["owner"] })).toBe(
+			"owner NOT closed — worktree shared with x, y (living in its workspace w1 · owner) and herdr would take them with the worktree; close them first (herdr_close x, y); the worktree and its workspace stay there and are still this session's",
+		);
+		expect(methods(fake)).not.toContain("worktree.remove");
+		expect(r.owner.status).toBe("live");
+	});
+
 	it("the owner is matched through a symlinked path too: the record's cwd is the convention path as written (under a symlinked HOME) and git's toplevel is the realpath → joined, not the linked_worktree_source refusal", async () => {
 		fake = await startFakeHerdr();
 		const main = mkdtempSync(join(tmpdir(), "herdr-launch-main-"));
