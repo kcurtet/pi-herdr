@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createClient } from "../src/client/herdr.ts";
@@ -33,6 +33,8 @@ interface Rig {
 	agentDir: string;
 	/** Where the rig's copy of this extension lives: the child always carries it too. */
 	selfExtension: string;
+	/** NUT-187: where the preset's prompt text is written for the child (a temp dir). */
+	promptsDir: string;
 }
 
 /** Not a git repository, wherever the cwd is: the worktree is refused the way a real repo-less cwd refuses it. */
@@ -71,8 +73,9 @@ function rig(server: FakeHerdr, names: { extensions?: string[]; skills?: string[
 	}
 	const env = { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath };
 	const client = createClient({ env });
-	const agentEnv: AgentEnv = { env, cwd: "/tmp", launches: new LaunchRegistry(), agentDir, selfExtension, git, presetsDir: PRESETS_DIR };
-	return { run: (args) => agent(client, args, agentEnv), agentDir, selfExtension };
+	const promptsDir = join(base, "prompts");
+	const agentEnv: AgentEnv = { env, cwd: "/tmp", launches: new LaunchRegistry(), agentDir, selfExtension, git, presetsDir: PRESETS_DIR, promptsDir };
+	return { run: (args) => agent(client, args, agentEnv), agentDir, selfExtension, promptsDir };
 }
 
 const methods = (): string[] => fake!.requests.map((r) => r.method);
@@ -105,9 +108,11 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 			name: "rev",
 			kind: "pi",
 			pane_id: result.paneId,
-			args: ["--no-skills", ...skills(r, REVIEW_SKILLS), "--no-extensions", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "--no-context-files", "--append-system-prompt", SHIPPED().get("reviewer")?.appendSystemPrompt],
+			args: ["--no-skills", ...skills(r, REVIEW_SKILLS), "--no-extensions", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "--no-context-files", "--append-system-prompt", join(r.promptsDir, `${result.paneId}.txt`)],
 			timeout_ms: 60_000,
 		});
+		// NUT-187: the preset's prompt reaches the child as a file, verbatim.
+		expect(readFileSync(join(r.promptsDir, `${result.paneId}.txt`), "utf8")).toBe(SHIPPED().get("reviewer")?.appendSystemPrompt);
 		expect(result).toMatchObject({ name: "rev", paneId: result.paneId, workspaceId: "w1", cwd: "/tmp", blocked: false });
 		expect(result.text).toMatch(/^Lanzado rev en w1:p\d+ \(tab w1:t\d+ en la workspace w1 · cwd \/tmp\)\. /);
 	});
@@ -148,8 +153,9 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 			join(r.agentDir, "extensions", "pi-herdr", "index.ts"),
 			"--no-context-files",
 			"--append-system-prompt",
-			SHIPPED().get("worker")?.appendSystemPrompt,
+			join(r.promptsDir, `${result.paneId}.txt`),
 		]);
+		expect(readFileSync(join(r.promptsDir, `${result.paneId}.txt`), "utf8")).toBe(SHIPPED().get("worker")?.appendSystemPrompt);
 		// NUT-171: the process skills, each once, and nothing else.
 		expect(skillPaths(childArgs())).toEqual(PROCESS_SKILLS.map((n) => join(r.agentDir, "skills", n, "SKILL.md")));
 		// The flag was given, so the launch says nothing about repos.

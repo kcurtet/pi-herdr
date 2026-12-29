@@ -12,6 +12,7 @@
  * settle. The owned registry's openings share the same file since NUT-150 (its `openings`
  * key, one loader); its run panes are still memory only (#65).
  */
+import { rmSync } from "node:fs";
 import type { Topology } from "../herdr-types.ts";
 import type { LaunchStore } from "./launch-store.ts";
 
@@ -42,6 +43,8 @@ export interface LaunchRecord {
 	mainCheckout?: string;
 	/** #69: why a live record has no location — herdr ran the creation but answered malformed without the id of what was asked; the topology may exist. NUT-149: a located record says where a shared-worktree agent went. */
 	note?: string;
+	/** NUT-187: the file under the cache root its appended system prompt was written to (the child got the path; pi reads it) — removed when the record closes, by whichever instance does. Absent without a prompt, and when the user gave a path of their own (never touched). */
+	promptFile?: string;
 	/** #92: its task was submitted — working from the start for the watcher. */
 	prompted?: boolean;
 	/** #92: when the prompt went (ms) — the watcher's clock starts there, not at the first poll. */
@@ -107,6 +110,12 @@ export class LaunchRegistry {
 		this.persist();
 	}
 
+	/** NUT-187: the file the prompt text was written to — in the record, so the instance that closes it after a `/reload` finds it too. */
+	markPromptFile(rec: LaunchRecord, file: string): void {
+		rec.promptFile = file;
+		this.persist();
+	}
+
 	/** NUT-151 (D2): the workspace herdr opened for the repository — closed at cleanup only while nothing lives in it. */
 	markRepoWorkspace(rec: LaunchRecord, workspaceId: string): void {
 		rec.repoWorkspaceId = workspaceId;
@@ -165,6 +174,15 @@ export class LaunchRegistry {
 	}
 
 	markClosed(rec: LaunchRecord): void {
+		// NUT-187: the prompt file goes with the record — this record's alone (a path of the user's own was never recorded here).
+		if (rec.promptFile !== undefined) {
+			try {
+				rmSync(rec.promptFile, { force: true });
+			} catch {
+				// Swallowed on purpose: a file that cannot be removed is no reason for a close to fail — a few KB under the cache root.
+			}
+			rec.promptFile = undefined;
+		}
 		rec.status = "closed";
 		this.persist();
 	}
