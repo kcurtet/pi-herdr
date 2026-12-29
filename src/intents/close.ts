@@ -349,14 +349,36 @@ export async function closeEmptyWorkspace(client: EmptyWorkspaceClient, workspac
 	return `; workspace ${workspaceId} (the repo's) closed`;
 }
 
+/** What a close needs of the launch registry: the shared-worktree guard (NUT-149), the `closing` mark and its undo (NUT-204), and the end. */
+type CloseLaunches = Pick<LaunchRegistry, "markClosed" | "markClosing" | "markNotClosed" | "sharingWith">;
+
+type CloseLaunchArgs = { deps: CloseDeps; launches: CloseLaunches; rec: LaunchRecord; target?: { topology: Topology; targetId: string } };
+
+/** NUT-204: the close running for each record — a `herdr_close` on a record already `closing` waits for it and answers with its result. In memory only: a record found `closing` at load has none, and is closed like any live one. */
+const closing = new WeakMap<LaunchRecord, Promise<string>>();
+
 /**
  * A launched agent (#56): its topology is closed without `force` — closing it is what the record is for. `target`
  * overrides the record's own location (#69: an unlocated record resolved by its label). A worktree launch goes
- * through D7's rule first (`closeWorktree`).
+ * through D7's rule first (`closeWorktree`). Idempotent while it runs (NUT-204): a second call waits for the first.
  */
-export async function closeLaunch({ deps, launches, rec, target = rec }: { deps: CloseDeps; launches: Pick<LaunchRegistry, "markClosed" | "sharingWith">; rec: LaunchRecord; target?: { topology: Topology; targetId: string } }): Promise<string> {
+export function closeLaunch(args: CloseLaunchArgs): Promise<string> {
+	const running = closing.get(args.rec);
+	if (running) return running;
+	const done = runClose(args).finally(() => closing.delete(args.rec));
+	closing.set(args.rec, done);
+	return done;
+}
+
+/** NUT-204: what a record was before its close began — what a refused close gives back. */
+const beforeClosing = (rec: LaunchRecord): "live" | "gone" => (rec.status === "gone" ? "gone" : "live");
+
+async function runClose({ deps, launches, rec, target = rec }: CloseLaunchArgs): Promise<string> {
 	const client = deps.client;
 	if (rec.branch) return closeWorktree({ deps, launches, rec, target });
+	// NUT-204: `closing` from the first removal step until markClosed — the watcher does not follow it, so a poll already out never tells GONE for this pane.
+	const was = beforeClosing(rec);
+	launches.markClosing(rec);
 	try {
 		await closeTopology(client, target);
 	} catch (err) {
@@ -364,6 +386,7 @@ export async function closeLaunch({ deps, launches, rec, target = rec }: { deps:
 			launches.markClosed(rec);
 			return `${rec.name} no longer exists in herdr (closed by hand?) — marked closed`;
 		}
+		launches.markNotClosed(rec, was);
 		return `${rec.name} NOT closed — ${withoutPrefix(err)}; it is still this session's: retry`;
 	}
 	launches.markClosed(rec);
@@ -377,7 +400,7 @@ export async function closeLaunch({ deps, launches, rec, target = rec }: { deps:
  * NUT-149: while other live records joined that worktree (agents in tabs of its workspace), the worktree is
  * never removed — herdr takes the whole workspace down with it, unforced (probe 4, `docs/probe-149.md`).
  */
-export async function closeWorktree({ deps, launches, rec, target = rec }: { deps: CloseDeps; launches: Pick<LaunchRegistry, "markClosed" | "sharingWith">; rec: LaunchRecord; target?: { topology: Topology; targetId: string } }): Promise<string> {
+export async function closeWorktree({ deps, launches, rec, target = rec }: CloseLaunchArgs): Promise<string> {
 	const { client, git } = deps;
 	const branch = rec.branch ?? "";
 	const where = `${target.topology} ${target.targetId} · ${rec.name}`;
@@ -391,6 +414,7 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: { dep
 		const one = sharing.length === 1;
 		return `${rec.name} NOT closed — worktree shared with ${names} (living in its ${where}) and herdr would take ${one ? "it" : "them"} with the worktree; close ${one ? "it" : "them"} first (herdr_close ${names}); the worktree and its workspace stay there and are still this session's`;
 	}
+	const was = beforeClosing(rec);
 	try {
 		// The checkout can be gone already (closed by hand): nothing to judge then.
 		const present = existsSync(rec.cwd);
@@ -402,6 +426,8 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: { dep
 			return `${rec.name} NOT closed — worktree kept: ${why}; its workspace stays open (${where}) and is still this session's; when you have reviewed it: ${byHand}`;
 		}
 		let gone: string | undefined;
+		// NUT-204: from the first removal step until markClosed the record is `closing` — the watcher does not follow it, so a poll already out never tells GONE for this pane; a refusal below makes it what it was (live, or gone) again.
+		launches.markClosing(rec);
 		try {
 			await client.removeWorktree(worktreeWorkspace);
 		} catch (err) {
@@ -415,6 +441,7 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: { dep
 		const emptied = rec.repoWorkspaceId !== undefined ? await closeEmptyWorkspace(client, rec.repoWorkspaceId) : "";
 		return gone ? `workspace ${gone} no longer existed (the checkout may remain: git worktree remove --force ${rec.cwd}); ${branchNote}${emptied}; ${rec.name} closed (${where})` : `worktree ${rec.name} removed (${branchNote})${emptied}; ${rec.name} closed (${where})`;
 	} catch (err) {
+		launches.markNotClosed(rec, was);
 		return `${rec.name} NOT closed — ${withoutPrefix(err)}; it is still this session's; if it persists: ${byHand}`;
 	}
 }

@@ -148,6 +148,7 @@ describe("the launch store (NUT-169): the file", () => {
 					{ name: 7, topology: "workspace" },
 					{ name: "no-topology" },
 					{ name: "lost", topology: "tab", cwd: "/tmp", status: "gone" },
+					{ name: "mid-close", topology: "tab", cwd: "/tmp", status: "closing" },
 					"junk",
 					{ name: "bare", topology: "tab", cwd: "/tmp" },
 				],
@@ -156,6 +157,8 @@ describe("the launch store (NUT-169): the file", () => {
 		expect(new LaunchRegistry(store()).live()).toEqual([
 			expect.objectContaining({ name: "kept", status: "live", prompted: true, promptedAt: 50, timeoutMs: 5, close: true, branch: "kept", createdAt: 5 }),
 			expect.objectContaining({ name: "lost", topology: "tab", status: "gone" }),
+			// NUT-204: `closing` is a session status, never launchable — a /reload mid-close finds the record live again, for herdr_close to finish it.
+			expect.objectContaining({ name: "mid-close", topology: "tab", status: "live" }),
 			expect.objectContaining({ name: "bare", topology: "tab", status: "live", targetId: "", paneId: "", tabId: "", workspaceId: "", createdAt: 0 }),
 		]);
 	});

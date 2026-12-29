@@ -56,8 +56,8 @@ export interface LaunchRecord {
 	/** #92: `close` on the launch — a clean settle closes what was launched. */
 	close?: boolean;
 	createdAt: number;
-	/** `live`: followed by the watcher and closable. `gone` (NUT-169): herdr no longer has the agent — the watcher never polls it again, but it stays this session's, closable by name without `force`, so its worktree and workspace go through `herdr_close`. `closed`: ended. */
-	status: "live" | "gone" | "closed";
+	/** `live`: followed by the watcher and closable. `gone` (NUT-169): herdr no longer has the agent — the watcher never polls it again, but it stays this session's, closable by name without `force`, so its worktree and workspace go through `herdr_close`. `closing` (NUT-204): `herdr_close`'s removal step is out — never polled, never told GONE (the pane is going away on purpose), a second close waits for the first; written as such but never loaded (a `/reload` mid-close finds it `live`, for `herdr_close` to finish). `closed`: ended. */
+	status: "live" | "closing" | "gone" | "closed";
 }
 
 export class LaunchRegistry {
@@ -172,6 +172,20 @@ export class LaunchRegistry {
 	markGone(rec: LaunchRecord): void {
 		if (rec.status === "closed") return;
 		rec.status = "gone";
+		this.persist();
+	}
+
+	/** NUT-204: `herdr_close` begins the removal of what the record owns — the watcher stops following it (a pane that is disappearing on purpose is never `GONE`); a closed record is left alone. */
+	markClosing(rec: LaunchRecord): void {
+		if (rec.status === "closed") return;
+		rec.status = "closing";
+		this.persist();
+	}
+
+	/** NUT-204: the close did not end the record (refused, kept) — it is what it was before, `live` or `gone`, closable again. */
+	markNotClosed(rec: LaunchRecord, was: "live" | "gone"): void {
+		if (rec.status !== "closing") return;
+		rec.status = was;
 		this.persist();
 	}
 
