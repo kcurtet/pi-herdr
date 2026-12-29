@@ -254,7 +254,7 @@ describe("the watcher (#92)", () => {
 		await vi.advanceTimersByTimeAsync(0);
 		expect(notices).toEqual([]);
 		expect(rec.status).toBe("closed");
-	expect(launches.find("worker")).toBeUndefined();
+		expect(launches.find("worker")).toBeUndefined();
 	});
 
 	it("never tells GONE for a record whose close began while its read was in flight: the status is `closing` when herdr answers gone, nothing is marked or delivered, the close ends closed (NUT-204)", async () => {
