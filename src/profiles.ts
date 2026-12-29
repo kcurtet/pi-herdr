@@ -25,8 +25,8 @@ const LIST_KEYS = ["skills", "extensions", "tools"] as const;
 const STRING_KEYS = ["name", "description", "thinking", "model"] as const;
 /** The value of `skills` / `extensions` that means «inherit the user's profile» (pi's native discovery). */
 export const INHERIT_ALL = "all";
-/** The harness the role files ship with, and the way to install it: the agent directory is the clone. */
-export const HARNESS_INSTALL = "git clone git@github.com:kcurtet/agent-home.git";
+/** The harness the role files ship with, and the way to install it on a machine without it: the agent directory is the clone. */
+const HARNESS_INSTALL = "git clone git@github.com:kcurtet/agent-home.git";
 
 /** A role file after the parse. The role is named by its file: `profiles/<name>.md`. */
 export interface RoleProfile {
@@ -203,9 +203,10 @@ export function readProfile(name: string, agentDir: string, what: string): RoleP
 	} catch (err) {
 		if (err instanceof HerdrToolsError) throw err;
 		if (err instanceof ProfilesDirMissing) {
+			// The usual case is a harness that predates the role files: updating it comes first; a clone into an agent directory that already has pi's own files would fail.
 			throw HerdrToolsError.validation(
 				`${what} profile`,
-				`${err.dir} does not exist — the role files are the harness's, one per role under the agent directory (<role>.md, YAML front matter + the role's prompt); install it: ${HARNESS_INSTALL} ${agentDir} (an installed one: git -C ${agentDir} pull)`,
+				`${err.dir} does not exist — the role files are the harness's, one per role under the agent directory (<role>.md, YAML front matter + the role's prompt); update the harness: git -C ${agentDir} pull (a machine without it: ${HARNESS_INSTALL} ${agentDir}, into an empty directory)`,
 			);
 		}
 		throw HerdrToolsError.validation(`${what} profile`, err instanceof Error ? err.message : String(err));

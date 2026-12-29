@@ -229,7 +229,7 @@ describe("herdr_launch: a profile that cannot be read is a refusal naming the fi
 		fake = await startFakeHerdr();
 		const r = rig(fake, { profiles: false });
 		expect(await error(() => r.run({ profile: "builder", task: "t", cwd: "/tmp" }))).toBe(
-			`herdr_launch profile — ${join(r.agentDir, "profiles")} does not exist — the role files are the harness's, one per role under the agent directory (<role>.md, YAML front matter + the role's prompt); install it: git clone git@github.com:kcurtet/agent-home.git ${r.agentDir} (an installed one: git -C ${r.agentDir} pull)`,
+			`herdr_launch profile — ${join(r.agentDir, "profiles")} does not exist — the role files are the harness's, one per role under the agent directory (<role>.md, YAML front matter + the role's prompt); update the harness: git -C ${r.agentDir} pull (a machine without it: git clone git@github.com:kcurtet/agent-home.git ${r.agentDir}, into an empty directory)`,
 		);
 		expect(fake.requests).toEqual([]);
 	});

@@ -160,7 +160,7 @@ describe("loadProfiles / resolveProfile / readProfile", () => {
 		try {
 			expect(profilesDirFor(agentDir)).toBe(join(agentDir, "profiles"));
 			expect(error(() => readProfile("builder", agentDir, "herdr_launch"))).toBe(
-				`herdr_launch profile — ${join(agentDir, "profiles")} does not exist — the role files are the harness's, one per role under the agent directory (<role>.md, YAML front matter + the role's prompt); install it: git clone git@github.com:kcurtet/agent-home.git ${agentDir} (an installed one: git -C ${agentDir} pull)`,
+				`herdr_launch profile — ${join(agentDir, "profiles")} does not exist — the role files are the harness's, one per role under the agent directory (<role>.md, YAML front matter + the role's prompt); update the harness: git -C ${agentDir} pull (a machine without it: git clone git@github.com:kcurtet/agent-home.git ${agentDir}, into an empty directory)`,
 			);
 			mkdirSync(join(agentDir, "profiles"), { recursive: true });
 			writeFileSync(join(agentDir, "profiles", "builder.md"), "no front matter here\n");
