@@ -89,6 +89,7 @@ const ReadParams = Type.Object(
  * file, where the agent works, and the pi CLI flags (#39) with their tiers. The tiers are the builtin three
  * (R3): nothing is read from a config file (#65).
  */
+const CWD_TEXT = "Directorio de trabajo del agente (default: tu cwd).";
 const AGENT_PARAMS = {
 	task: Type.Optional(
 		Type.String({
@@ -99,7 +100,7 @@ const AGENT_PARAMS = {
 	taskRef: Type.Optional(
 		Type.String({ description: "Path a un fichero de encargo reutilizable (~/… se expande; relativo a TU cwd). Su contenido ES el encargo; opcionalmente task añade notas." }),
 	),
-	cwd: Type.Optional(Type.String({ description: "Directorio de trabajo del agente (default: tu cwd)." })),
+	cwd: Type.Optional(Type.String({ description: CWD_TEXT })),
 	kind: Type.Optional(Type.String({ description: "Tipo de agente (default pi). Con kind ≠ pi, los flags de la CLI de pi son error." })),
 	skills: Type.Optional(
 		Type.Union([Type.Boolean(), Type.Array(Type.String(), { minItems: 1 })], {
@@ -195,6 +196,8 @@ function launchDetails(result: LaunchResult) {
 const LaunchParams = Type.Object(
 	{
 		...AGENT_PARAMS,
+		// NUT-178: the shared `cwd` text plus the one clause of this tool — without a `topology`, the cwd of another live agent lands beside it.
+		cwd: Type.Optional(Type.String({ description: `${CWD_TEXT} Sin topology y sin worktree, si otro agente vivo ya trabaja en ese cwd, el nuevo cae a su lado (split de su panel, en su tab).` })),
 		task: Type.Optional(
 			Type.String({
 				description:
@@ -210,7 +213,7 @@ const LaunchParams = Type.Object(
 		topology: Type.Optional(
 			Type.Union([Type.Literal("workspace"), Type.Literal("tab"), Type.Literal("pane")], {
 				description:
-					"tab (default; tab nueva en la workspace de esta sesión — una workspace nueva solo si la pides) | workspace (workspace nueva con label = nombre del agente) | pane (split a la derecha del panel de esta sesión).",
+					"tab (default; tab nueva en la workspace de esta sesión — una workspace nueva solo si la pides; sin topology, si otro agente vivo trabaja en ese cwd el nuevo cae a su lado, split de su panel en su tab) | workspace (workspace nueva con label = nombre del agente) | pane (split a la derecha del panel de esta sesión). Un topology explícito gana siempre.",
 			}),
 		),
 		worktree: Type.Optional(
@@ -498,7 +501,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		label: "Herdr Launch",
 		description:
 			"Lanza un agente en herdr en UNA llamada y vuelve enseguida: no espera nada, no lo cierra luego (salvo `close: true`), no persiste nada. " +
-			"Sin encargo (ni task ni taskRef) el agente arranca idle. Default: tab nueva en la workspace de esta sesión (D28), con label = nombre del agente (slug de la task; sin task, pi); una workspace nueva solo si pides topology workspace; también pane (split a la derecha del tuyo). " +
+			"Sin encargo (ni task ni taskRef) el agente arranca idle. Default: tab nueva en la workspace de esta sesión (D28), con label = nombre del agente (slug de la task; sin task, pi); una workspace nueva solo si pides topology workspace; también pane (split a la derecha del tuyo). Sin topology y sin worktree, si otro agente vivo ya trabaja en ese cwd (un reviewer sobre el worktree de su builder), el nuevo cae a su lado — split de su panel en su tab: la topology la decide el cwd, nadie la elige; un topology explícito gana. " +
 			"Devuelve sus ids (name, paneId, tabId, workspaceId, cwd) y `blocked`: true cuando herdr rechazó el encargo con agent_blocked — nada se envió y el agente se queda, esperando a un humano en su panel. Si un paso falla, se deshace lo creado y el error nombra el paso y el motivo de herdr. " +
 			"Cómo arranca el pi hijo se controla con skills, extensions, contextFiles, appendSystemPrompt y tier/model/thinking (con kind ≠ pi son error; tiers builtin solamente) y con worktree/setupCommand. " +
 			"Con worktree (por defecto si cwd está en un repo git): worktree:true crea el worktree, corre el setup (setupCommand, lockfile o \"none\") ANTES de arrancar y su cwd es el worktree; la topology se ignora. " +
