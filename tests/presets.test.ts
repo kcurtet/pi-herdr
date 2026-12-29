@@ -52,8 +52,32 @@ describe("the shipped presets (#93)", () => {
 			expect(presets.get(name), name).toMatchObject({ worktree: false, topology: "workspace", label: PROJECT_LABEL, contextFiles: false });
 			expect(presets.get(name)?.extensions, name).toEqual(["pi-herdr", "pi-monitor"]);
 		}
-		// D26b: a preset cuts context, it does not restrict — no field of the schema can restrict anything, and every role keeps its own short prompt.
-		for (const name of ["master", "orchestrator", "worker", "reviewer"]) expect(presets.get(name)?.appendSystemPrompt, name).toMatch(/Eres (el master|el orquestador|un worker|el reviewer)/);
+		// D26b: a preset cuts context, it does not restrict — no field of the schema can restrict anything, and every role keeps its own prompt. Master and orchestrator are Spanish; the worker's and the reviewer's were born in English (NUT-187 — NUT-185 translates them).
+		for (const name of ["master", "orchestrator"]) expect(presets.get(name)?.appendSystemPrompt, name).toMatch(/^Eres el (master|orquestador):/);
+		expect(presets.get("worker")?.appendSystemPrompt).toMatch(/^You are a worker:/);
+		expect(presets.get("reviewer")?.appendSystemPrompt).toMatch(/^You are the reviewer:/);
+	});
+
+	// NUT-187 (the pins are on meaning, not wording): the worker asks its orchestrator in codemode instead of guessing and knows what a reviewer's messages are; the reviewer introduces itself to its builder, watches its HEAD and answers with a verdict.
+	it("NUT-187: the worker's prompt asks the orchestrator in codemode (tools.herdr_ask) and says a reviewer may introduce itself; the reviewer's introduces itself (tools.herdr_send), watches the builder's HEAD and ends in VERDICT:", () => {
+		const worker = loadPresets(SHIPPED).get("worker")?.appendSystemPrompt ?? "";
+		expect(worker).toContain("tools.herdr_ask(");
+		expect(worker).toContain("introduce itself");
+		// A reviewer's findings are work: answered to the reviewer, done and not done, through the herdr tools in codemode.
+		expect(worker).toContain("tools.herdr_send(");
+		expect(worker).toMatch(/done: .* · not done:/);
+		// The orchestrator's address is the trailer's pane, not a name baked into the preset.
+		expect(worker).toContain("[herdr]");
+
+		const reviewer = loadPresets(SHIPPED).get("reviewer")?.appendSystemPrompt ?? "";
+		expect(reviewer).toContain("tools.herdr_send(");
+		expect(reviewer).toContain("introduce yourself");
+		expect(reviewer).toContain("tools.herdr_ask(");
+		expect(reviewer).toContain("[herdr]");
+		// Continuous mode: the builder's HEAD watched, each commit reviewed, the two verdicts when asked.
+		expect(reviewer).toMatch(/git rev-parse HEAD/);
+		for (const verdict of ["VERDICT: MERGE", "VERDICT: FIX"]) expect(reviewer).toContain(verdict);
+		expect(reviewer).toMatch(/VERDICT: (MERGE|FIX)[^\n]*$/);
 	});
 
 	// NUT-171: the process skills travel with the preset — the worker tests first, verifies before claiming, debugs systematically; the reviewer verifies too. Exactly these.
@@ -73,7 +97,7 @@ describe("the shipped presets (#93)", () => {
 			if (preset.appendSystemPrompt === undefined || !/herdr_[a-z]+/.test(preset.appendSystemPrompt)) continue;
 			expect(preset.extensions === true || preset.extensions?.includes("pi-herdr"), `${name}: its prompt uses the herdr tools`).toBe(true);
 		}
-		// The worker answers with herdr_ask and reports with herdr_send; the reviewer and the orchestrator are talked to the same way.
+		// The worker asks with herdr_ask and reports with herdr_send (to its orchestrator and to its reviewer, NUT-187); the reviewer and the orchestrator are talked to the same way.
 		for (const name of ["master", "orchestrator", "worker", "reviewer"]) expect(loadPresets(SHIPPED).get(name)?.extensions, name).toContain("pi-herdr");
 		expect(loadPresets(SHIPPED).get("scratch")?.extensions).toBe(true);
 	});

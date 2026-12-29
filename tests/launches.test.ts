@@ -44,6 +44,24 @@ function launch(launches: LaunchRegistry, opts: { promptedAt?: number; timeoutMs
 	return rec;
 }
 
+// NUT-187: a record knows the file its prompt text was written to — in the launch file, so the instance that closes it after a /reload finds it too — and the file goes with markClosed.
+describe("the prompt file of a record (NUT-187)", () => {
+	it("survives the store's round trip and is removed by markClosed; a record without one closes as before", () => {
+		const base = mkdtempSync(join(tmpdir(), "herdr-promptfile-"));
+		const file = join(base, "w1:p2.txt");
+		writeFileSync(file, "prompt");
+		const launchFile = join(base, "launches.json");
+		new LaunchRegistry(fileLaunchStore(launchFile)).add({ name: "p", topology: "tab", cwd: "/tmp", createdAt: 0, promptFile: file });
+		const reloaded = new LaunchRegistry(fileLaunchStore(launchFile));
+		expect(reloaded.live().find((r) => r.name === "p")?.promptFile).toBe(file);
+		reloaded.markClosed(reloaded.live()[0]);
+		expect(existsSync(file)).toBe(false);
+		const bare = new LaunchRegistry();
+		expect(() => bare.markClosed(bare.add({ name: "q", topology: "tab", cwd: "/tmp", createdAt: 0 }))).not.toThrow();
+		rmSync(base, { recursive: true, force: true });
+	});
+});
+
 describe("the launch store (NUT-169): the file", () => {
 	it("is <cacheRoot>/herdr-tools/launches/<pane>.json; without a pane id, or without a cache root, there is none", () => {
 		expect(launchFileFor("/cache", "w1:p1")).toBe(join("/cache", "herdr-tools", "launches", "w1:p1.json"));
