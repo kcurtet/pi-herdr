@@ -4,7 +4,8 @@
  * for the session, so that `herdr_close` can close it by name without `force` and
  * `herdr_status` can hint who launched it — and, since NUT-169, in the session's launch file
  * (launch-store.ts): every change is written through, and the instance that replaces this
- * one after a `/reload` adopts the records whose agents still live (readopt.ts).
+ * one after a `/reload` adopts them all (readopt.ts) — the agents still listed watched again,
+ * the gone ones kept `gone`, closable by name.
  *
  * Sibling of the owned registry (owned.ts): these records carry an agent without a
  * lifecycle of their own — the watcher (src/watcher) follows the prompted ones until they
@@ -49,7 +50,8 @@ export interface LaunchRecord {
 	/** #92: `close` on the launch — a clean settle closes what was launched. */
 	close?: boolean;
 	createdAt: number;
-	status: "live" | "closed";
+	/** `live`: followed by the watcher and closable. `gone` (NUT-169): herdr no longer has the agent — the watcher never polls it again, but it stays this session's, closable by name without `force`, so its worktree and workspace go through `herdr_close`. `closed`: ended. */
+	status: "live" | "gone" | "closed";
 }
 
 export class LaunchRegistry {
@@ -149,8 +151,15 @@ export class LaunchRegistry {
 		return this.live().some((r) => r.name === target && r.targetId === "" && r.note === undefined);
 	}
 
+	/** Everything this session still owns — `live` and `gone` alike (a gone agent's record is still closable, its name still taken): what `herdr_close` resolves, what the store writes, what `herdr_status` hints. */
 	live(): LaunchRecord[] {
-		return this.records.filter((r) => r.status === "live");
+		return this.records.filter((r) => r.status !== "closed");
+	}
+
+	/** NUT-169: herdr no longer has the agent (the watcher's GONE, or the load finding nobody by that name) — never polled again, still closable, and written so the next instance knows both. */
+	markGone(rec: LaunchRecord): void {
+		rec.status = "gone";
+		this.persist();
 	}
 
 	markClosed(rec: LaunchRecord): void {

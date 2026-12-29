@@ -6,10 +6,11 @@
  * demand, the file removed when the last record closes. The key is the pane: two sessions never mix records;
  * without a pane id (no herdr) there is no file and nothing is written.
  *
- * The format: `{ "version": 1, "records": [LaunchRecord, …] }` — the live records whole (name, location,
- * the prompt's stamp, the timeout, the close flag, the worktree's fields…), `status` forced back to `live`
- * at load. A file that is missing, unreadable, of another version or half-shaped loads as what can be
- * trusted of it, never as a throw: the store is a convenience, the tools work without it.
+ * The format: `{ "version": 1, "records": [LaunchRecord, …] }` — the records whole (name, location,
+ * the prompt's stamp, the timeout, the close flag, the worktree's fields…, status), `live` unless the file
+ * says `gone` (NUT-169: herdr no longer had the agent — kept, never polled, still closable). A file that is
+ * missing, unreadable, of another version or half-shaped loads as what can be trusted of it, never as a
+ * throw: the store is a convenience, the tools work without it.
  */
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -25,7 +26,7 @@ export const LAUNCHES_DIR = join("herdr-tools", "launches");
 export interface LaunchStore {
 	/** The live records the file holds; `[]` when there is none or nothing of it can be trusted. Never throws. */
 	load(): LaunchRecord[];
-	/** The live records, atomically; none left removes the file. A write that cannot happen is swallowed. */
+	/** The records this session still owns, atomically; none left removes the file. A write that cannot happen is swallowed. */
 	save(records: readonly LaunchRecord[]): void;
 }
 
@@ -104,7 +105,7 @@ function parseFile(value: unknown): LaunchRecord[] {
 			workspaceId: text(raw.workspaceId),
 			cwd: text(raw.cwd),
 			createdAt: number(raw.createdAt) ?? 0,
-			status: "live",
+			status: raw.status === "gone" ? "gone" : "live",
 			...defined({
 				branch: optional(raw.branch),
 				repoWorkspaceId: optional(raw.repoWorkspaceId),

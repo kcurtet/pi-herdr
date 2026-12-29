@@ -1,5 +1,6 @@
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import extension from "../index.ts";
@@ -150,32 +151,61 @@ describe("the tool list (#65): stateless", () => {
 		}
 	});
 
-	it("NUT-169: after a /reload, a record whose agent is gone is dropped at load — not adopted, not watched, and its file with it", async () => {
+	it("NUT-169: after a /reload, a record whose agent is gone is kept with the in-session GONE shape — not armed, not told, still this session's: herdr_close closes it by name without force, and its file goes with it", async () => {
 		fake = await startFakeHerdr();
 		const cacheRoot = freshCache();
+		const env = { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath };
+		const agent = { cwd: "/tmp", ...AGENT, cacheRoot, watchPollMs: 20 };
+		const first = fakePi();
+		extension(first.pi, { env, ...agent });
+		const launched = await first.tools.get("herdr_launch")!.execute("l1", { task: "responde solo OK", cwd: "/tmp" });
+		const { name, paneId, workspaceId } = launched.details as { name: string; paneId: string; workspaceId: string };
+		await first.handlers.get("session_shutdown")!({ reason: "reload" }, undefined);
+		// The agent left herdr while nobody watched (pi exited: the pane stays, the agent is gone).
+		fake.removeAgent(paneId);
+		const snapshots = fake.requests.filter((r) => r.method === "session.snapshot").length;
+		const again = fakePi();
+		extension(again.pi, { env, ...agent });
+		await until(() => fake!.requests.filter((r) => r.method === "session.snapshot").length > snapshots);
+		// Kept, gone: no timer armed, nothing told — and still ours.
+		expect([...again.handlers.keys()]).toEqual([]);
+		expect(again.sendMessage).not.toHaveBeenCalled();
+		expect(JSON.parse(readFileSync(launchFile(cacheRoot), "utf8")).records[0]).toMatchObject({ name, status: "gone" });
+		const closed = await again.tools.get("herdr_close")!.execute("c1", { targets: [name] });
+		expect(text(closed)).toBe(`${name} cerrado (workspace ${workspaceId})`);
+		expect(fake.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: workspaceId }]);
+		expect(existsSync(launchFile(cacheRoot))).toBe(false);
+	});
+
+	it("NUT-169: the same for a worktree launch — after the /reload herdr_close by name removes the worktree and closes its workspace, without force, and the file goes", async () => {
+		fake = await startFakeHerdr();
+		const cacheRoot = freshCache();
+		// A real repo with one commit: the launch's cwd, so the launch goes into a worktree (the fake's, in its snapshot).
+		const repo = mkdtempSync(join(tmpdir(), "herdr-gone-repo-"));
+		const git = (...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo, encoding: "utf8" });
+		git("init", "-q", "-b", "main");
+		git("commit", "-q", "--allow-empty", "-m", "base");
 		try {
 			const env = { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath };
-			const agent = { cwd: "/tmp", ...AGENT, cacheRoot, watchPollMs: 20 };
+			const agent = { cwd: repo, ...AGENT, cacheRoot, watchPollMs: 20 };
 			const first = fakePi();
 			extension(first.pi, { env, ...agent });
-			const launched = await first.tools.get("herdr_launch")!.execute("l1", { task: "responde solo OK", cwd: "/tmp" });
-			const { name, paneId } = launched.details as { name: string; paneId: string };
+			const launched = await first.tools.get("herdr_launch")!.execute("l1", { task: "responde solo OK" });
+			const { name, paneId, workspaceId } = launched.details as { name: string; paneId: string; workspaceId: string };
+			expect(launched.details).toMatchObject({ branch: name });
 			await first.handlers.get("session_shutdown")!({ reason: "reload" }, undefined);
-			// The agent left herdr while nobody watched (pi exited: the pane stays, the agent is gone).
 			fake.removeAgent(paneId);
+			const snapshots = fake.requests.filter((r) => r.method === "session.snapshot").length;
 			const again = fakePi();
 			extension(again.pi, { env, ...agent });
-			await new Promise((r) => setTimeout(r, 100));
-			// Dropped: no hint, nothing armed, nothing told, no file left.
-			const status = await again.tools.get("herdr_status")!.execute("s2", { lines: 0 });
-			expect(text(status)).not.toMatch(HINTS);
+			await until(() => fake!.requests.filter((r) => r.method === "session.snapshot").length > snapshots);
 			expect([...again.handlers.keys()]).toEqual([]);
-			expect(again.sendMessage).not.toHaveBeenCalled();
-			expect(existsSync(launchFile(cacheRoot))).toBe(false);
 			const closed = await again.tools.get("herdr_close")!.execute("c1", { targets: [name] });
-			expect(text(closed)).toMatch(/no existe|NO cerrado/);
+			expect(text(closed)).toMatch(new RegExp(`^worktree ${name} eliminado \\(rama ${name} [^)]*\\); ${name} cerrado \\(workspace ${workspaceId} · ${name}\\)$`));
+			expect(fake.requests.filter((q) => q.method === "worktree.remove").map((q) => q.params)).toEqual([{ workspace_id: workspaceId }]);
+			expect(existsSync(launchFile(cacheRoot))).toBe(false);
 		} finally {
-			rmSync(cacheRoot, { recursive: true, force: true });
+			rmSync(repo, { recursive: true, force: true });
 		}
 	});
 

@@ -25,7 +25,7 @@ export type WatcherClient = Pick<HerdrClient, "getAgent" | "readAgent" | "readPa
 
 export interface WatcherDependencies {
 	client: WatcherClient;
-	launches: Pick<LaunchRegistry, "live" | "pending" | "markClosed" | "sharingWith">;
+	launches: Pick<LaunchRegistry, "live" | "pending" | "markClosed" | "markGone" | "sharingWith">;
 	/** Gets each notice: the session delivers it as a message that starts the launcher's turn. */
 	deliver: (text: string) => void;
 	/** #94: a worktree launch is judged with git when it closes (D7). */
@@ -99,9 +99,9 @@ async function poll(ctx: PollContext, watched: Map<LaunchRecord, Watched>): Prom
 	}
 }
 
-/** Only what this session prompted is followed: an un-prompted launch is the user's, never told. */
+/** Only what this session prompted is followed: an un-prompted launch is the user's, never told; a `gone` one (NUT-169) was told already — the in-session GONE, or the load finding nobody by that name. */
 function followable(ctx: PollContext, rec: LaunchRecord): boolean {
-	return rec.prompted === true && !ctx.launches.pending(rec.name);
+	return rec.prompted === true && rec.status === "live" && !ctx.launches.pending(rec.name);
 }
 
 /**
@@ -124,6 +124,8 @@ async function watchOne(ctx: PollContext, state: Watched, rec: LaunchRecord): Pr
 		} catch (err) {
 			if (!isGone(err)) return undefined;
 			state.gone = true;
+			// NUT-169: the record says so too — written, so the next instance never polls it either and still closes it by name.
+			ctx.launches.markGone(rec);
 			if (ctx.active()) ctx.deliver(`GONE ${rec.name} ${rec.paneId}`);
 			return undefined;
 		}

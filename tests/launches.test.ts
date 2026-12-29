@@ -127,6 +127,7 @@ describe("the launch store (NUT-169): the file", () => {
 					{ name: "kept", topology: "workspace", targetId: "w9", paneId: "w9:p1", tabId: "w9:t1", workspaceId: "w9", cwd: "/tmp", createdAt: 5, status: "closed", prompted: true, promptedAt: 50, timeoutMs: 5, close: true, branch: "kept" },
 					{ name: 7, topology: "workspace" },
 					{ name: "no-topology" },
+					{ name: "lost", topology: "tab", cwd: "/tmp", status: "gone" },
 					"junk",
 					{ name: "bare", topology: "tab", cwd: "/tmp" },
 				],
@@ -134,6 +135,7 @@ describe("the launch store (NUT-169): the file", () => {
 		);
 		expect(new LaunchRegistry(store()).live()).toEqual([
 			expect.objectContaining({ name: "kept", status: "live", prompted: true, promptedAt: 50, timeoutMs: 5, close: true, branch: "kept", createdAt: 5 }),
+			expect.objectContaining({ name: "lost", topology: "tab", status: "gone" }),
 			expect.objectContaining({ name: "bare", topology: "tab", status: "live", targetId: "", paneId: "", tabId: "", workspaceId: "", createdAt: 0 }),
 		]);
 	});
@@ -197,7 +199,7 @@ async function reload(h: ReturnType<typeof herdr>): Promise<{ launches: LaunchRe
 	await readopt(launches, { snapshot: h.snapshot });
 	const notices: string[] = [];
 	const watcher = createWatcher({ client: h, launches, deliver: (text) => notices.push(text), git: NO_GIT });
-	if (launches.live().some((rec) => rec.prompted)) {
+	if (launches.live().some((rec) => rec.prompted && rec.status === "live")) {
 		watcher.start();
 		watchers.push(watcher);
 	}
@@ -219,18 +221,46 @@ describe("re-adopt on load (NUT-169)", () => {
 		expect(written().records.map((r) => r.name)).toEqual(["worker"]);
 	});
 
-	it("a record whose agent is gone is marked closed and dropped from the file at load", async () => {
+	it("a located record whose agent is gone keeps the in-session GONE shape: status gone, never polled, still closable by name, and still in the file", async () => {
 		const before = new LaunchRegistry(store());
 		launch(before, { name: "worker", promptedAt: 100 });
 		launch(before, { name: "alpha", promptedAt: 100 });
-		const { launches } = await reload(herdr(["alpha"]));
-		expect(launches.live().map((r) => r.name)).toEqual(["alpha"]);
-		expect(launches.find("worker")).toBeUndefined();
-		expect(written().records.map((r) => r.name)).toEqual(["alpha"]);
-		// The last one gone: the file goes.
-		const before2 = new LaunchRegistry(store("w1:p1"));
-		launch(before2, { name: "lonely", promptedAt: 100 });
-		await reload(herdr([]));
+		// The stub answers `worker` only: alpha is the one herdr no longer lists.
+		const h = herdr(["worker"]);
+		const { launches, notices } = await reload(h);
+		expect(launches.live().map((r) => [r.name, r.status])).toEqual([
+			["worker", "live"],
+			["alpha", "gone"],
+		]);
+		// Still this session's: herdr_close resolves it by name, without force, with everything its close needs.
+		expect(launches.find("alpha")).toMatchObject({ name: "alpha", status: "gone", targetId: "w9", workspaceId: "w9", prompted: true, promptedAt: 100 });
+		// Never polled: the watcher follows the live one only.
+		await tick();
+		expect(h.getAgent).toHaveBeenCalledTimes(1);
+		expect(h.getAgent).toHaveBeenCalledWith("worker");
+		expect(notices).toEqual([]);
+		// Written as gone: the next instance knows both without asking.
+		expect(written().records.map((r) => [r.name, r.status])).toEqual([
+			["worker", "live"],
+			["alpha", "gone"],
+		]);
+		// And a reloaded gone record stays gone — not judged again, not polled, not told.
+		const again = await reload(herdr(["worker", "alpha"]));
+		expect(again.launches.live().map((r) => [r.name, r.status])).toEqual([
+			["worker", "live"],
+			["alpha", "gone"],
+		]);
+		await tick();
+		expect(again.notices).toEqual([]);
+	});
+
+	it("nothing located is dropped at load: the file keeps every record until herdr_close ends it", async () => {
+		const before = new LaunchRegistry(store());
+		launch(before, { name: "lonely", promptedAt: 100 });
+		const { launches } = await reload(herdr([]));
+		expect(existsSync(file())).toBe(true);
+		expect(launches.find("lonely")).toMatchObject({ status: "gone" });
+		launches.markClosed(launches.find("lonely")!);
 		expect(existsSync(file())).toBe(false);
 	});
 
@@ -333,11 +363,12 @@ describe("the watcher re-armed after a /reload (NUT-169)", () => {
 		expect(notices).toHaveLength(1);
 	});
 
-	it("an agent gone at the reload is not watched: no GONE for it, nothing polled", async () => {
+	it("an agent gone at the reload is not watched: no GONE for it, nothing polled — the record is gone, not told", async () => {
 		const before = new LaunchRegistry(store());
 		launch(before, { promptedAt: Date.now() });
 		const h = herdr([]);
-		const { notices } = await reload(h);
+		const { launches, notices } = await reload(h);
+		expect(launches.find("worker")).toMatchObject({ status: "gone" });
 		await tick();
 		await tick();
 		expect(h.getAgent).not.toHaveBeenCalled();

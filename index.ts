@@ -15,10 +15,10 @@
  * agents it launched with herdr_launch (#56). The launches are the one thing that
  * outlives the instance (NUT-169): their live records are written to the session's
  * launch file (`~/.cache/herdr-tools/launches/<pane>.json`, launch-store.ts) and the
- * instance that replaces this one after a `/reload` re-adopts those whose agents still
- * live (readopt.ts) — `herdr_close` still owns them, and the watcher (#92: one timer over
- * the live records, started only while there is something to watch) is re-armed on the
- * remainder of their clocks. Its notices (SETTLED/BLOCKED/GONE/TIMEOUT) are messages that
+ * instance that replaces this one after a `/reload` re-adopts all of them (readopt.ts):
+ * `herdr_close` still owns them, the agents still listed are watched again and the gone
+ * ones are kept `gone`; the watcher (#92: one timer over the live records, started only while
+ * there is something to watch) is re-armed on the remainder of their clocks. Its notices (SETTLED/BLOCKED/GONE/TIMEOUT) are messages that
  * start this session's turn. The extension starts no pi-monitor job (D28, #94): the
  * mailbox is direct.
  */
@@ -401,9 +401,9 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	});
 	// #65 holds at load: no handler, no timer. Both come with the first prompted launch — or with what the previous instance left (NUT-169).
 	let armed = false;
-	/** Arms the watcher once anything this session prompted is live: the timer runs only while there is something to watch (started here, never at session_start). */
+	/** Arms the watcher once anything this session prompted is live and still being followed: the timer runs only while there is something to watch (started here, never at session_start). */
 	const armWatcher = () => {
-		if (armed || !launches.live().some((rec) => rec.prompted)) return;
+		if (armed || !launches.live().some((rec) => rec.prompted && rec.status === "live")) return;
 		armed = true;
 		// NUT-169: the store goes with the session first — a close the watcher still has in flight (close:true) must not rewrite the file after stop(); the next instance heals what that leaves through its own rules.
 		pi.on("session_shutdown", () => {
@@ -412,7 +412,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		});
 		watcher.start();
 	};
-	// NUT-169: what the previous instance of this pane launched is re-adopted at load — the agents herdr still lists stay ours, the others are dropped — and what is prompted is watched again, on the remainder of its clock. Without a file (no pane, nothing launched) nothing is asked (readopt.ts).
+	// NUT-169: what the previous instance of this pane launched is re-adopted at load, nothing dropped — the agents herdr still lists are watched again, on the remainder of their clock; the gone ones are kept gone for herdr_close. Without a file (no pane, nothing launched) nothing is asked (readopt.ts).
 	// A throw in there is swallowed, like a delivery that throws: at load nobody can be told, and an unhandled rejection would be worse than a session that simply did not re-adopt. There is nothing to log it to.
 	void readopt(launches, client)
 		.then(armWatcher)

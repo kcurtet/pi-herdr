@@ -231,7 +231,8 @@ describe("the watcher (#92)", () => {
 		await tick();
 		await tick();
 		expect(s.client.getAgent.mock.calls.length).toBe(polls);
-		expect(launches.find("worker")).toBeDefined();
+		// Still this session's — and gone on the record (NUT-169): written so the next instance skips it too and still closes it.
+		expect(launches.find("worker")).toMatchObject({ name: "worker", status: "gone" });
 	});
 
 	it("decides nothing on a failed poll", async () => {
