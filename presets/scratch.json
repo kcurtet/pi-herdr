@@ -1,5 +1,5 @@
 {
-	"description": "Un pi pelado con el perfil completo del usuario (todo lo instalado y sus extensiones locales), sin worktree ni encargo: «ábreme un pi aquí para hablar».",
+	"description": "A bare pi with the user's whole profile (everything installed and their local extensions), no worktree and no task: «open a pi here to talk».",
 	"extensions": true,
 	"skills": true,
 	"contextFiles": true,

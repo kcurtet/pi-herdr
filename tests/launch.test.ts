@@ -101,7 +101,7 @@ describe("herdr_launch: tracer bullet (topology workspace, asked explicitly)", (
 		// Every pi child gets the mailbox trailer (R1): the fake's snapshot names this session's agent (w1:p1) `alpha`.
 		expect(fake.requests[5]?.params).toEqual({
 			target: "responde-solo",
-			text: 'responde solo OK\n\n---\n[herdr] Orquestador: alpha — to ask, herdr_ask({ to: "alpha" }); to report without blocking, herdr_send({ to: "alpha" }). Answer briefly, only the answer.',
+			text: 'responde solo OK\n\n---\n[herdr] Orchestrator: alpha — to ask, herdr_ask({ to: "alpha" }); to report without blocking, herdr_send({ to: "alpha" }). Answer briefly, only the answer.',
 		}); // interactive_ready at once in the default fake
 		expect(r.launches.live()).toEqual([expect.objectContaining({ name: "responde-solo", topology: "workspace", targetId: result.workspaceId, paneId: result.paneId, tabId: result.tabId, workspaceId: result.workspaceId, cwd: "/tmp", status: "live" })]);
 		// The launch does not follow the agent: no subscription, no agent.wait.
@@ -770,7 +770,7 @@ describe("herdr_launch: trailer", () => {
 		await r.run({ task: "x", cwd: "/tmp" });
 		const text = fake.requests.find((q) => q.method === "agent.prompt")?.params.text as string;
 		// The fake's snapshot names this session's agent (w1:p1) `alpha`: the trailer addresses it by name.
-		expect(text).toBe(`x\n\n---\n[herdr] Orquestador: alpha — to ask, herdr_ask({ to: "alpha" }); to report without blocking, herdr_send({ to: "alpha" }). Answer briefly, only the answer.`);
+		expect(text).toBe(`x\n\n---\n[herdr] Orchestrator: alpha — to ask, herdr_ask({ to: "alpha" }); to report without blocking, herdr_send({ to: "alpha" }). Answer briefly, only the answer.`);
 	});
 
 	// R1 (spec text over the v1 ledger ruling): with `extensions: true` nothing is injected, but the child inherits
@@ -781,7 +781,7 @@ describe("herdr_launch: trailer", () => {
 		await r.run({ task: "x", extensions: true });
 		expect(fake.requests.find((q) => q.method === "agent.start")?.params.args).toEqual(["--no-skills", "--no-context-files"]); // no `-e`: nothing injected
 		const text = fake.requests.find((q) => q.method === "agent.prompt")?.params.text as string;
-		expect(text).toMatch(/^x\n\n---\n\[herdr\] Orquestador: alpha — to ask, herdr_ask\(\{ to: "alpha" \}\)/);
+		expect(text).toMatch(/^x\n\n---\n\[herdr\] Orchestrator: alpha — to ask, herdr_ask\(\{ to: "alpha" \}\)/);
 	});
 
 	// D1 (NUT-63): an explicit `extensions` list owns the list. The installed package is never appended behind a
@@ -819,7 +819,7 @@ describe("herdr_launch: trailer", () => {
 		await r.run({ task: "x", extensions: [r.selfDir] });
 		expect(fake.requests.find((q) => q.method === "agent.start")?.params.args).toEqual(["--no-skills", "--no-extensions", "-e", r.selfDir, "--no-context-files"]);
 		const text = fake.requests.find((q) => q.method === "agent.prompt")?.params.text as string;
-		expect(text).toMatch(/^x\n\n---\n\[herdr\] Orquestador: alpha — to ask, herdr_ask\(\{ to: "alpha" \}\)/);
+		expect(text).toMatch(/^x\n\n---\n\[herdr\] Orchestrator: alpha — to ask, herdr_ask\(\{ to: "alpha" \}\)/);
 	});
 
 	// Ruling #40, as in v1: without HERDR_PANE_ID the orchestrator has no address to put in the trailer.

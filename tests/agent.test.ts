@@ -186,7 +186,7 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		const listed = [...SHIPPED()].map(([name, preset]) => `  ${name} — ${preset.description}`).join("\n");
-		expect(await error(() => r.run({ preset: "boss", task: "t", cwd: "/tmp" }))).toBe(`herdr_agent preset "boss" — desconocido; disponibles:\n${listed}`);
+		expect(await error(() => r.run({ preset: "boss", task: "t", cwd: "/tmp" }))).toBe(`herdr_agent preset "boss" — unknown; available:\n${listed}`);
 		expect(fake.requests).toEqual([]);
 	});
 
@@ -252,7 +252,7 @@ describe("herdr_agent: the user's file, read on every call", () => {
 	it("a preset added in the file works on the next call, no reload", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { extensions: ["pi-herdr"], skills: ["code-review"] });
-		expect(await error(() => r.run({ preset: "mine", task: "t", cwd: "/tmp", name: "m" }))).toMatch(/desconocido; disponibles:/);
+		expect(await error(() => r.run({ preset: "mine", task: "t", cwd: "/tmp", name: "m" }))).toMatch(/unknown; available:/);
 		userFile(r, { mine: { skills: ["code-review"], topology: "pane" } });
 		const mine = await r.run({ preset: "mine", task: "t", cwd: "/tmp", name: "m" });
 		expect(methods().slice(0, 4)).toEqual(["ping", "session.snapshot", "pane.split", "agent.start"]);
@@ -296,7 +296,7 @@ describe("herdr_agent: the user's file, read on every call", () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { extensions: ["pi-herdr"], skills: ["code-review"] });
 		const file = userFile(r, { reviewer: { skills: "code-review" } });
-		expect(await error(() => r.run({ preset: "reviewer", task: "t", cwd: "/tmp" }))).toBe(`${file}: reviewer.skills — debe ser true (heredar) o una lista de nombres (recibido "code-review")`);
+		expect(await error(() => r.run({ preset: "reviewer", task: "t", cwd: "/tmp" }))).toBe(`${file}: reviewer.skills — must be true (inherit) or a list of names (received "code-review")`);
 		expect(fake.requests).toEqual([]);
 	});
 });
@@ -315,7 +315,7 @@ describe("herdr_agent: scratch, and the two fields the launch is given (#93)", (
 	it("launchArgs: the preset as defaults and the call on top; `$project` is the basename of the agent's cwd", () => {
 		const presets = SHIPPED();
 		const orchestrator = launchArgs(presets.get("orchestrator")!, { task: "t" }, "/home/u/dev/pi-herdr");
-		expect(orchestrator).toMatchObject({ topology: "workspace", worktree: false, label: "pi-herdr", extensions: ["pi-herdr", "pi-monitor"], skills: ["writing-for-agents", "code-review", "finishing-a-development-branch"], contextFiles: false, appendSystemPrompt: expect.stringContaining("orquestador") });
+		expect(orchestrator).toMatchObject({ topology: "workspace", worktree: false, label: "pi-herdr", extensions: ["pi-herdr", "pi-monitor"], skills: ["writing-for-agents", "code-review", "finishing-a-development-branch"], contextFiles: false, appendSystemPrompt: expect.stringContaining("You are the orchestrator") });
 		expect(launchArgs(presets.get("orchestrator")!, { taskRef: "docs/x.md", cwd: "/home/u/dev/foo" }, "/elsewhere")).toMatchObject({ task: undefined, taskRef: "docs/x.md", cwd: "/home/u/dev/foo", label: "foo" });
 	});
 

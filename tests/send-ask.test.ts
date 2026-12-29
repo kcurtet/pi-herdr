@@ -82,10 +82,10 @@ describe("identidad y trama (puras)", () => {
 
 	it("trailer del encargo (§5.5), tal cual, nombrando al orquestador por su nombre o por su pane", () => {
 		expect(taskTrailer({ paneId: "w1:p1", name: "alpha" })).toBe(
-			"---\n[herdr] Orquestador: alpha. Para preguntarle algo sin bloquear a un humano: herdr_ask({to: \"alpha\"}). Para informar sin esperar respuesta: herdr_send({to: \"alpha\"}).",
+			"---\n[herdr] Orchestrator: alpha. To ask something without blocking a human: herdr_ask({to: \"alpha\"}). To report without waiting for an answer: herdr_send({to: \"alpha\"}).",
 		);
 		expect(taskTrailer({ paneId: "w1:p1", name: undefined })).toBe(
-			"---\n[herdr] Orquestador: pane w1:p1. Para preguntarle algo sin bloquear a un humano: herdr_ask({to: \"w1:p1\"}). Para informar sin esperar respuesta: herdr_send({to: \"w1:p1\"}).",
+			"---\n[herdr] Orchestrator: pane w1:p1. To ask something without blocking a human: herdr_ask({to: \"w1:p1\"}). To report without waiting for an answer: herdr_send({to: \"w1:p1\"}).",
 		);
 	});
 });

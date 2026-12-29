@@ -1,5 +1,5 @@
 {
-	"description": "Revisa código: bugs, riesgos, file:line. Sin worktree, ni topology propia: cae junto al agente cuyo cwd toma (su builder) y, si nadie vive en ese cwd, en un tab de la workspace del lanzador.",
+	"description": "Reviews code: bugs, risks, file:line. No worktree and no topology of its own: it lands beside the agent whose cwd it takes (its builder) and, when nobody lives in that cwd, in a tab of the launcher's workspace.",
 	"extensions": ["pi-herdr"],
 	"skills": ["code-review", "verification-before-completion"],
 	"contextFiles": false,

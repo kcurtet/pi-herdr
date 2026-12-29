@@ -54,7 +54,7 @@ function sender(id: Identity): string {
  */
 export function taskTrailer(id: Identity): string {
 	const to = identityAddress(id);
-	return `---\n[herdr] Orquestador: ${identityLabel(id)}. Para preguntarle algo sin bloquear a un humano: herdr_ask({to: "${to}"}). Para informar sin esperar respuesta: herdr_send({to: "${to}"}).`;
+	return `---\n[herdr] Orchestrator: ${identityLabel(id)}. To ask something without blocking a human: herdr_ask({to: "${to}"}). To report without waiting for an answer: herdr_send({to: "${to}"}).`;
 }
 
 /**
@@ -64,5 +64,5 @@ export function taskTrailer(id: Identity): string {
  */
 export function launchTrailer(id: Identity): string {
 	const to = identityAddress(id);
-	return `---\n[herdr] Orquestador: ${identityLabel(id)} — to ask, herdr_ask({ to: "${to}" }); to report without blocking, herdr_send({ to: "${to}" }). Answer briefly, only the answer.`;
+	return `---\n[herdr] Orchestrator: ${identityLabel(id)} — to ask, herdr_ask({ to: "${to}" }); to report without blocking, herdr_send({ to: "${to}" }). Answer briefly, only the answer.`;
 }
