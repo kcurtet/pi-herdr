@@ -25,6 +25,8 @@ import type { OwnedRecord, PaneOpening } from "./owned.ts";
 export const LAUNCH_FILE_VERSION = 1;
 /** Under the cache root: where the per-pane files live. */
 export const LAUNCHES_DIR = join("herdr-tools", "launches");
+/** NUT-187: under the cache root, where a launch writes the appended system prompt it was given as a text — `<paneId>.txt`, gone when the record closes. */
+export const PROMPTS_DIR = join("herdr-tools", "prompts");
 
 /** NUT-150: what the owned registry writes through and reads back when it is built — the openings, in the same file. */
 export interface OpeningStore {
@@ -159,6 +161,7 @@ function parseRecords(rawRecords: unknown): LaunchRecord[] {
 				base: optional(raw.base),
 				mainCheckout: optional(raw.mainCheckout),
 				note: optional(raw.note),
+				promptFile: optional(raw.promptFile),
 				prompted: bool(raw.prompted),
 				promptedAt: number(raw.promptedAt),
 				timeoutMs: number(raw.timeoutMs),

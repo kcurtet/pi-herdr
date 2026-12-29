@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildPiArgs, listExtensionNames, listSkillNames, stateExtensionPath, type PiArgsContext, type PiFlagsInput } from "../src/piargs.ts";
+import { withPromptFile, buildPiArgs, listExtensionNames, listSkillNames, stateExtensionPath, type PiArgsContext, type PiFlagsInput } from "../src/piargs.ts";
 import { BUILTIN_TIERS, effectiveTiers } from "../src/tiers.ts";
 
 const tmpDirs: string[] = [];
@@ -241,6 +241,12 @@ describe("buildPiArgs: appendSystemPrompt, tier, model, thinking", () => {
 			"--thinking",
 			"low",
 		]);
+	});
+
+	// NUT-187: every prompt text reaches the child as a file — the one value the flag carries is swapped for the file's path, nothing else moves.
+	it("withPromptFile: the value after --append-system-prompt becomes the path, in place; without the flag it is a bug", () => {
+		expect(withPromptFile(["--no-skills", "--no-context-files", "--append-system-prompt", "a\nb", "--thinking", "low"], "/p/w1:p2.txt")).toEqual(["--no-skills", "--no-context-files", "--append-system-prompt", "/p/w1:p2.txt", "--thinking", "low"]);
+		expect(() => withPromptFile(["--no-skills"], "/p/x.txt")).toThrow(/--append-system-prompt/);
 	});
 });
 

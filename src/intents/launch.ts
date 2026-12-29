@@ -19,9 +19,12 @@ import { hasWorktree } from "../client/worktree.ts";
 import { durationError, parseDuration } from "../duration.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { isTopology, TOPOLOGIES, type AgentInfo, type SessionSnapshot, type Topology } from "../herdr-types.ts";
-import { buildPiArgs } from "../piargs.ts";
+import { mkdirSync, existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { buildPiArgs, withPromptFile } from "../piargs.ts";
 import { effectiveTiers } from "../tiers.ts";
 import { type LaunchRecord, LaunchRegistry, targetFor } from "../session/launches.ts";
+import { defaultCacheRoot, PROMPTS_DIR } from "../session/launch-store.ts";
 import { OwnedRegistry } from "../session/owned.ts";
 import { assertHerdrEnv } from "../transport/resolve.ts";
 import { PANE_READY_RETRY_MS, PANE_READY_WAIT_MS, PROMPT_RETRY_MS, PROMPT_WAIT_MS, READY_POLL_MS, promptWhenReady, startWhenPaneReady, waitInteractive } from "./agent-start.ts";
@@ -111,6 +114,8 @@ export interface LaunchEnv {
 	promptRetryMs?: number;
 	/** #59: the local git (detection, default branch, existing branches, the undo's `branch -d`). */
 	git: Git;
+	/** NUT-187: where a prompt text is written for the child (default: `<cache root>/herdr-tools/prompts`); every test passes a temporary one — the real `~` is never written. */
+	promptsDir?: string;
 	/** How long the setup may take before everything is undone (R-59d; tests shorten it). */
 	setupTimeoutMs?: number;
 	/** The clock the setup's output wait runs on (NUT-57: it polls); tests inject one so nothing really sleeps. */
@@ -191,6 +196,8 @@ interface LaunchPlan {
 	/** D24a: the label asked, trimmed; `undefined` = the agent's name. */
 	label: string | undefined;
 	setupCommand: string | undefined;
+	/** NUT-187: the appended system prompt as a text, to be written to a file the child reads; `undefined` without one, or when the user gave a path that exists (their own file, passed as it came). */
+	promptText: string | undefined;
 }
 
 /**
@@ -227,6 +234,8 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan 
 				)
 			: { args: [], carriesSelf: false };
 	const piArgs = piFlags.args;
+	// NUT-187: every prompt text goes through a file — herdr refuses a multi-line `--append-system-prompt` argument in a worktree pane ("cannot be encoded safely for the target shell"), and pi reads a path as the file's content. A path that exists is the user's own file: it travels as it came and is never touched.
+	const promptText = kind === DEFAULT_KIND && args.appendSystemPrompt !== undefined && !existsSync(args.appendSystemPrompt) ? args.appendSystemPrompt : undefined;
 	// R1: with `extensions: true` nothing is injected, but the child inherits this package from the user's settings: it has the tools all the same.
 	// D1 (NUT-63): with an explicit list the list is the whole truth — nothing of ours is appended behind it; the child carries this extension
 	// only when the list names this very file, and only then does the task get the mailbox trailer (otherwise the child has no trailer to answer through).
@@ -235,7 +244,24 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan 
 	const name = args.name === undefined || args.name.trim() === "" ? undefined : assertValidName(args.name.trim(), `${tool} name "${args.name.trim()}"`);
 	const timeoutMs = args.timeout === undefined ? undefined : parseTimeout(args.timeout, tool);
 	const label = args.label === undefined || args.label.trim() === "" ? undefined : args.label.trim();
-	return { task, name, cwd, topology, topologyGiven, kind, piArgs, carriesSelf, worktree: args.worktree, setupCommand: args.setupCommand, timeoutMs, timeout: args.timeout, close: args.close === true, label };
+	return { task, name, cwd, topology, topologyGiven, kind, piArgs, carriesSelf, worktree: args.worktree, setupCommand: args.setupCommand, timeoutMs, timeout: args.timeout, close: args.close === true, label, promptText };
+}
+
+/** NUT-187: the prompts dir — the one given (tests), else `<cache root>/herdr-tools/prompts`; without a cache root there is nowhere to write the file, and the launch says so. */
+function promptsDirFor(env: LaunchEnv, tool: string): string {
+	const root = defaultCacheRoot(env.env);
+	const dir = env.promptsDir ?? (root === undefined ? undefined : join(root, PROMPTS_DIR));
+	if (dir === undefined) throw HerdrToolsError.validation(`${tool} appendSystemPrompt`, "sin cache root (XDG_CACHE_HOME, si no HOME/.cache) — no hay dónde escribir el fichero del prompt");
+	return dir;
+}
+
+/** NUT-187: the dir before anything is created — one that cannot be created fails the launch here, with nothing to undo. */
+function ensurePromptsDir(dir: string, tool: string): void {
+	try {
+		mkdirSync(dir, { recursive: true });
+	} catch (cause) {
+		throw HerdrToolsError.validation(`${tool} appendSystemPrompt`, `no se puede crear el directorio de prompts ${dir} (${cause instanceof Error && "code" in cause ? String(cause.code) : String(cause)})`);
+	}
 }
 
 /** #92: a given `timeout` is a duration or the shared refusal (the forms, and what was received); nothing is created before it is checked. */
@@ -456,6 +482,9 @@ export interface LaunchCommand {
 
 async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }: LaunchCommand): Promise<PreparedLaunch> {
 	const plan = planLaunch(args, env, tool);
+	// NUT-187: a prompt text needs its dir — created before anything else, so a cache that cannot hold it fails the launch with nothing to undo.
+	const promptsDir = plan.promptText === undefined ? undefined : promptsDirFor(env, tool);
+	if (promptsDir !== undefined) ensurePromptsDir(promptsDir, tool);
 	// The repo is detected first (R-59b): a `worktree:true` outside one never reaches herdr.
 	const place = await resolveWorktree(plan, env, tool);
 	const wt = place.worktree;
@@ -504,6 +533,20 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 	env.launches.markCreated(record, created);
 	// NUT-151 (D2): the workspace herdr opened for the repository, if any, for the cleanup to close while nothing lives in it.
 	if (wt) await rememberRepoWorkspace({ client, launches: env.launches, record, before: snapshot, exclude: created.workspaceId, repoName: wt.repo.name });
+	// NUT-187: the prompt text to its file — named by the pane, which exists from here — and the child gets the path (one code path: a text is always written, newline or not).
+	// A write that fails leaves an agent that was never started: the undo is the setup's — nothing of an agent's is in the checkout.
+	let piArgs = plan.piArgs;
+	if (plan.promptText !== undefined) {
+		if (promptsDir === undefined) throw new Error("internal: a prompt text without a prompts dir");
+		const file = join(promptsDir, `${created.paneId}.txt`);
+		try {
+			writeFileSync(file, plan.promptText);
+		} catch (cause) {
+			return rollbackLaunch({ client, env, record, failure: { kind: "setup", cause }, repoRoot: wt?.repo.root, tool });
+		}
+		env.launches.markPromptFile(record, file);
+		piArgs = withPromptFile(plan.piArgs, file);
+	}
 	// D7: the dependency is installed in the checkout before any agent runs there (R-59a: a failed setup undoes everything and the agent never starts).
 	const setup = wt?.setup;
 	if (setup && "command" in setup) {
@@ -514,7 +557,7 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 		}
 	}
 	try {
-		await startWhenPaneReady(client, { name, kind: plan.kind, paneId: created.paneId, args: plan.piArgs, timeoutMs: AGENT_READY_WAIT_MS, retryMs: env.paneReadyRetryMs ?? PANE_READY_RETRY_MS }, env.paneReadyWaitMs ?? PANE_READY_WAIT_MS);
+		await startWhenPaneReady(client, { name, kind: plan.kind, paneId: created.paneId, args: piArgs, timeoutMs: AGENT_READY_WAIT_MS, retryMs: env.paneReadyRetryMs ?? PANE_READY_RETRY_MS }, env.paneReadyWaitMs ?? PANE_READY_WAIT_MS);
 		await waitInteractive(client, { name, waitMs: env.readyWaitMs ?? AGENT_READY_WAIT_MS, pollMs: env.readyPollMs ?? READY_POLL_MS, tool });
 		// The trailer names the orchestrator as herdr sees it now; ruling #40 as in v1: no pane of its own, no trailer.
 		const self = orchestratorIdentity(snapshot, env.env);

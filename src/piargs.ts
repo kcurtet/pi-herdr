@@ -319,6 +319,18 @@ export function listExtensionNames(ctx: PiArgsContext): string[] {
  * carries THIS extension (R1, the mailbox trailer): always without a list;
  * with one, only when it names this very file — a dev build is another one.
  */
+/**
+ * NUT-187: the argv with the file the prompt text was written to in place of the text — the one value
+ * `--append-system-prompt` carries, nothing else moves. The flag is in the argv or the call is a bug: herdr
+ * refuses a multi-line argument in a worktree pane ("cannot be encoded safely for the target shell"), and pi
+ * reads a path as the file's content.
+ */
+export function withPromptFile(args: readonly string[], path: string): string[] {
+	const at = args.indexOf("--append-system-prompt");
+	if (at < 0 || at + 1 >= args.length) throw new Error(`withPromptFile: --append-system-prompt is not in the argv (${args.join(" ")})`);
+	return [...args.slice(0, at + 1), path, ...args.slice(at + 2)];
+}
+
 export function buildPiArgs(input: PiFlagsInput, ctx: PiArgsContext): { args: string[]; carriesSelf: boolean } {
 	const skills = parseListOrBool(ctx, "skills", input.skills);
 	const extensions = parseListOrBool(ctx, "extensions", input.extensions);

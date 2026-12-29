@@ -25,6 +25,7 @@
  * start this session's turn. The extension starts no pi-monitor job (D28, #94): the
  * mailbox is direct.
  */
+import { join } from "node:path";
 import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { createClient, type HerdrClient } from "./src/client/herdr.ts";
@@ -48,7 +49,7 @@ import { STATUS_DEFAULT_LINES, STATUS_MAX_AGENT_READS, status } from "./src/inte
 import { gitRunner } from "./src/git.ts";
 import { OwnedRegistry } from "./src/session/owned.ts";
 import { LaunchRegistry } from "./src/session/launches.ts";
-import { defaultCacheRoot, fileLaunchStore, launchFileFor } from "./src/session/launch-store.ts";
+import { defaultCacheRoot, fileLaunchStore, launchFileFor, PROMPTS_DIR } from "./src/session/launch-store.ts";
 import { readopt, readoptOpenings } from "./src/session/readopt.ts";
 import { createWatcher } from "./src/watcher/watcher.ts";
 
@@ -133,7 +134,7 @@ const AGENT_PARAMS = {
 		Type.Boolean({ description: "Solo kind pi. false (default): `--no-context-files` (el encargo lleva el contexto). true: pi descubre AGENTS.md/CLAUDE.md nativamente." }),
 	),
 	appendSystemPrompt: Type.Optional(
-		Type.String({ description: "Solo kind pi. Texto o path que pi añade al system prompt del agente (`--append-system-prompt`; si el path existe, su contenido)." }),
+		Type.String({ description: "Solo kind pi. Texto o path que pi añade al system prompt del agente (`--append-system-prompt`; si el path existe, su contenido). Un texto se escribe en un fichero bajo la cache y el hijo recibe su path (NUT-187: herdr rechaza un argumento multilínea en un panel de worktree); un path existente pasa tal cual y no se toca." }),
 	),
 	tier: Type.Optional(
 		Type.Union([Type.Literal("frontier"), Type.Literal("standard"), Type.Literal("fast")], {
@@ -376,6 +377,8 @@ export interface HerdrToolsDeps {
 	presetsDir?: string;
 	/** NUT-169: the cache root the launch file lives under (default: `XDG_CACHE_HOME`, else `~/.cache`). Every test passes a temporary one: the real `~` is never read. */
 	cacheRoot?: string;
+	/** NUT-187: where a launch writes a prompt text for the child (default: `<cache root>/herdr-tools/prompts`). */
+	promptsDir?: string;
 	/** The watcher's poll period in ms (default: the watcher's 2 s); the tests' seam. */
 	watchPollMs?: number;
 	/** Wire seam (live demos, tests): default to the unix socket at `env.HERDR_SOCKET_PATH`. */
@@ -401,7 +404,10 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	const client: HerdrClient = createClient({ env, transport: inject.transport });
 	// The launch file, per pane, under the cache root (NUT-169): both registries write through the ONE store over it —
 	// the launches under `records`, the openings under `openings` (NUT-150) — so neither's write drops the other's.
-	const launchFile = launchFileFor(inject.cacheRoot ?? defaultCacheRoot(env), env.HERDR_PANE_ID);
+	const cacheRoot = inject.cacheRoot ?? defaultCacheRoot(env);
+	const launchFile = launchFileFor(cacheRoot, env.HERDR_PANE_ID);
+	// NUT-187: where a prompt text is written for the child (`<cache root>/herdr-tools/prompts`), never the real `~` in a test.
+	const promptsDir = inject.promptsDir ?? (cacheRoot === undefined ? undefined : join(cacheRoot, PROMPTS_DIR));
 	const store = launchFile === undefined ? undefined : fileLaunchStore(launchFile);
 	// Panes without an agent that this session opened (#37): herdr_open's and herdr_run's own. The openings outlive the instance (NUT-150); the run panes are memory only.
 	const owned = new OwnedRegistry(store);
@@ -550,7 +556,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: LaunchParams,
 		async execute(_id, params) {
-			const result = await launch(client, params, { env, cwd, agentDir, selfExtension, launches, git: { run: gitRunner } });
+			const result = await launch(client, params, { env, cwd, agentDir, selfExtension, launches, promptsDir, git: { run: gitRunner } });
 			armWatcher();
 			return { content: [{ type: "text", text: result.text }], details: launchDetails(result) };
 		},
@@ -568,7 +574,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: AgentParams,
 		async execute(_id, params) {
-			const result = await agent(client, params, { env, cwd, agentDir, selfExtension, launches, git: { run: gitRunner }, presetsDir });
+			const result = await agent(client, params, { env, cwd, agentDir, selfExtension, launches, promptsDir, git: { run: gitRunner }, presetsDir });
 			armWatcher();
 			return { content: [{ type: "text", text: result.text }], details: launchDetails(result) };
 		},

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
@@ -35,6 +35,8 @@ interface Rig {
 	env: Record<string, string | undefined>;
 	/** Where `selfExtension` points: created by a test that wants the child to carry this extension. */
 	selfDir: string;
+	/** NUT-187: where a prompt text is written for the child (a temp dir; never the real `~`). */
+	promptsDir: string;
 	run(args: Record<string, unknown>): ReturnType<typeof launch>;
 	close(args: { targets?: string[]; force?: boolean }): Promise<string>;
 	status(args?: Record<string, unknown>): Promise<string>;
@@ -47,19 +49,22 @@ function tmpAgentDir(): { agentDir: string; selfExtension: string } {
 	return { agentDir: join(base, "agent"), selfExtension: join(base, "self", "index.ts") };
 }
 
-function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: Partial<Pick<LaunchEnv, "paneReadyWaitMs" | "readyWaitMs" | "promptWaitMs" | "paneReadyRetryMs" | "readyPollMs" | "promptRetryMs" | "git" | "setupTimeoutMs" | "setupClock">> = {}): Rig {
+function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: Partial<Pick<LaunchEnv, "paneReadyWaitMs" | "readyWaitMs" | "promptWaitMs" | "paneReadyRetryMs" | "readyPollMs" | "promptRetryMs" | "git" | "setupTimeoutMs" | "setupClock" | "promptsDir">> = {}): Rig {
 	const herdrEnv = { ...IN_HERDR, ...env, HERDR_SOCKET_PATH: server.socketPath };
 	const pi = tmpAgentDir();
+	const promptsDir = opts.promptsDir ?? join(mkdtempSync(join(tmpdir(), "herdr-prompts-")), "prompts");
+	tmpDirs.push(dirname(promptsDir));
 	const client = createClient({ env: herdrEnv });
 	const launches = new LaunchRegistry();
 	const owned = new OwnedRegistry();
 	const git = opts.git ?? fakeGit({});
-	const launchEnv = { env: herdrEnv, cwd: "/tmp", launches, owned, git, ...pi, ...opts };
+	const launchEnv = { env: herdrEnv, cwd: "/tmp", launches, owned, git, ...pi, promptsDir, ...opts };
 	return {
 		client,
 		launches,
 		env: herdrEnv,
 		selfDir: pi.selfExtension,
+		promptsDir,
 		run: (args) => launch(client, args, launchEnv),
 		close: (args) => closeTargets({ client, owned, launches, env: herdrEnv, git: { run: gitRunner } }, args),
 		status: (args) => status(client, args ?? {}, { home: "/home/u", launched: launches.live() }),
@@ -282,6 +287,58 @@ describe("herdr_launch: pi knobs", () => {
 		await r.run({ task: "x", tier: "fast" });
 		const args = (fake.requests.find((q) => q.method === "agent.start")?.params.args as string[]).join(" ");
 		expect(args).toContain("--thinking low");
+	});
+});
+
+describe("herdr_launch: appendSystemPrompt goes through a file (NUT-187)", () => {
+	// herdr 0.9.5 refuses a multi-line `--append-system-prompt` argument in a worktree pane ("agent arguments cannot be
+	// encoded safely for the target shell"); pi reads a path as the file's content. One code path: a text is always written.
+	it("a text → written verbatim to <promptsDir>/<paneId>.txt and passed as that path, newline or not; the file goes when the record closes", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const text = "You are a worker.\n\n```js\nawait tools.herdr_send({ to: \"w1:p1\", text: \"x\" });\n```";
+		const result = await r.run({ task: "x", appendSystemPrompt: text, name: "p" });
+		const file = join(r.promptsDir, `${result.paneId}.txt`);
+		const args = fake.requests.find((q) => q.method === "agent.start")?.params.args as string[];
+		expect(args.slice(-2)).toEqual(["--append-system-prompt", file]);
+		expect(args).not.toContain(text);
+		expect(readFileSync(file, "utf8")).toBe(text);
+		expect(r.launches.live().find((x) => x.name === "p")?.promptFile).toBe(file);
+		await r.close({ targets: ["p"] });
+		expect(existsSync(file)).toBe(false);
+	});
+
+	it("a single-line text takes the same path — no branch on the bug", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const result = await r.run({ task: "x", appendSystemPrompt: "sé breve", name: "p" });
+		expect(fake.requests.find((q) => q.method === "agent.start")?.params.args).toContain(join(r.promptsDir, `${result.paneId}.txt`));
+	});
+
+	it("a path that exists is the user's own file: passed through untouched, never written over, never deleted at close", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		mkdirSync(r.promptsDir, { recursive: true });
+		const mine = join(r.promptsDir, "mine.txt");
+		writeFileSync(mine, "mi prompt");
+		const result = await r.run({ task: "x", appendSystemPrompt: mine, name: "p" });
+		const args = fake.requests.find((q) => q.method === "agent.start")?.params.args as string[];
+		expect(args.slice(-2)).toEqual(["--append-system-prompt", mine]);
+		expect(r.launches.live().find((x) => x.name === "p")?.promptFile).toBeUndefined();
+		await r.close({ targets: ["p"] });
+		expect(readFileSync(mine, "utf8")).toBe("mi prompt");
+		expect(existsSync(join(r.promptsDir, `${result.paneId}.txt`))).toBe(false);
+	});
+
+	it("a prompts dir that cannot be created fails the launch before anything is created — nothing asked of herdr, nothing left", async () => {
+		fake = await startFakeHerdr();
+		const blocker = join(mkdtempSync(join(tmpdir(), "herdr-prompts-block-")), "file");
+		tmpDirs.push(dirname(blocker));
+		writeFileSync(blocker, "not a dir");
+		const r = rig(fake, {}, { promptsDir: join(blocker, "prompts") });
+		await expect(r.run({ task: "x", appendSystemPrompt: "a\nb" })).rejects.toThrow(/appendSystemPrompt .*prompts/);
+		expect(fake.requests.map((q) => q.method)).not.toContain("tab.create");
+		expect(r.launches.live()).toEqual([]);
 	});
 });
 
