@@ -1,14 +1,18 @@
 /**
  * pi CLI flags for a launched child (spec #32 §4.2): skills, extensions,
- * context files, appended system prompt and the tier's model/thinking —
- * validated and resolved to paths BEFORE anything is created, then laid out
- * in the order the spec fixes: skills → extensions → context → append → model.
+ * context files, appended system prompt, the tier's model/thinking and the
+ * tools allowlist — validated and resolved to paths BEFORE anything is
+ * created, then laid out in the order the spec fixes: skills → extensions →
+ * context → append → model → thinking → tools.
  *
  * Names are resolved the way pi itself discovers resources (pi 1.12.0):
  * skills under `<agentDir>/skills` and `~/.agents/skills` (a `SKILL.md`
  * directory or a bare `<name>.md`); extensions under `<agentDir>/extensions`,
  * as `owner/repo` packages installed under `<agentDir>/git`, or through the
  * `extensions` / `packages` lists of settings.json. A path is taken as is.
+ * Two forms are pi's own and travel untouched: `builtin:<name>` and an npm
+ * package source, `npm:<name>[@version]` (NUT-199: a role file's `extensions`
+ * may carry one) — `pi -e npm:…` resolves and caches it (packages.md).
  *
  * Whatever the user asks for, with `extensions: false` two extensions are
  * always injected when they exist: herdr's state integration (exact states
@@ -54,6 +58,8 @@ export interface PiFlagsInput {
 	tier?: unknown;
 	model?: unknown;
 	thinking?: unknown;
+	/** The tools allowlist (`--tools a,b`): names or patterns such as `herdr_*`; absent = untouched (pi's own selection). */
+	tools?: unknown;
 	/** The tiers the tier choice resolves against: the builtin constants (`effectiveTiers()`; there is no config file, #65). */
 	tiers: TierMap;
 }
@@ -82,6 +88,13 @@ function parseBool(ctx: PiArgsContext, key: string, v: unknown): boolean {
 function parseText(ctx: PiArgsContext, key: string, v: unknown): string {
 	if (typeof v === "string" && v.trim().length > 0) return v;
 	throw invalid(ctx, key, "empty — remove it or give a value");
+}
+
+function parseTools(ctx: PiArgsContext, v: unknown): string[] | undefined {
+	if (v === undefined) return undefined;
+	// Not `isNameList`: an empty list is refused too — `--tools ""` would leave the child with no tool at all.
+	if (Array.isArray(v) && v.length > 0 && isNameList(v)) return v;
+	throw invalid(ctx, "tools", `must be a non-empty list of names (received ${describe(v)})`);
 }
 
 /** `tier` / `model` / `thinking` as the tool receives them: anything outside the lists is refused by name. */
@@ -213,7 +226,8 @@ function resolveSkill(item: string, ctx: PiArgsContext): string {
 }
 
 function resolveExtension(item: string, ctx: PiArgsContext): string {
-	if (item.startsWith("builtin:")) return item;
+	// pi's own forms, travelled as they came: a built-in extension, or a package source pi installs and caches for this run.
+	if (item.startsWith("builtin:") || item.startsWith("npm:")) return item;
 	const extensionsDir = join(ctx.agentDir, "extensions");
 	const asEntry = (path: string): string => entryFile(path) ?? invalidEntry(ctx, item, path);
 	const path = expandPath(item, ctx);
@@ -355,6 +369,9 @@ export function buildPiArgs(input: PiFlagsInput, ctx: PiArgsContext): { args: st
 	// pi decides whether it is a file on disk (its contents) or literal text
 	if (appendSystemPrompt !== undefined) args.push("--append-system-prompt", appendSystemPrompt);
 	args.push(...tierArgs(spec));
+	// The allowlist replaces pi's selection: names or patterns, comma-separated.
+	const tools = parseTools(ctx, input.tools);
+	if (tools !== undefined) args.push("--tools", tools.join(","));
 	return { args, carriesSelf };
 }
 

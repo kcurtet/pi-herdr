@@ -107,6 +107,17 @@ export const BUILDER_RECIPE =
 	"Builders are launched with the `worker` preset of `herdr_agent` from the main checkout (own worktree, nested workspace); worktrees are never created by hand";
 
 /**
+ * A role by name (NUT-196, NUT-199): the rule, said once wherever the model reads about a `profile` (the parameter of both launch
+ * tools). The role's file is the base; an explicit list only narrows it.
+ */
+export const PROFILE_RULE =
+	"The profile is the base: an explicit `skills`/`extensions`/`tools` list may only narrow it (a name the role does not carry is refused, naming the role's), `thinking` must equal the role's (a different one is refused naming it), an explicit `model` overrides and an explicit `appendSystemPrompt` goes after the role's prompt; `tier` does not apply with a profile.";
+const PROFILE_WHERE =
+	"A role by name: its file (`profiles/<role>.md` under the agent directory — YAML front matter + the role's prompt) is read on this call and is the base of the child's flags: `thinking` as the role fixes it, `tools` as `--tools` when it declares an allowlist, `model` when it declares one, its skills and extensions, and its body as the appended system prompt. ";
+const PROFILE_REFUSALS =
+	" An unknown role is an error listing the known ones with their descriptions; a missing `profiles/` directory or a malformed file is an error naming the file — nothing is launched.";
+
+/**
  * What `herdr_launch` (#56) and `herdr_agent` (#93) take with the same meaning: the task and its
  * file, where the agent works, and the pi CLI flags (#39) with their tiers. The tiers are the builtin three
  * (R3): nothing is read from a config file (#65).
@@ -127,13 +138,13 @@ const AGENT_PARAMS = {
 	skills: Type.Optional(
 		Type.Union([Type.Boolean(), Type.Array(Type.String(), { minItems: 1 })], {
 			description:
-				"Solo kind pi. false (default): `--no-skills`. true: pi inherits its skills natively. A list of names or paths: only those (`--no-skills --skill …`), resolved to paths BEFORE anything is created (an unknown name is an error).",
+				"Solo kind pi. false (default): `--no-skills`. true: pi inherits its skills natively. A list of names or paths: only those (`--no-skills --skill …`), resolved to paths BEFORE anything is created (an unknown name is an error). With a `profile`, a list may only narrow the role's.",
 		}),
 	),
 	extensions: Type.Optional(
 		Type.Union([Type.Boolean(), Type.Array(Type.String(), { minItems: 1 })], {
 			description:
-				"Solo kind pi. false (default): `--no-extensions` with herdr's state integration and this very extension injected: the child can use the herdr tools. true: pi inherits its extensions. A list of names, `owner/repo` or paths: only those, nothing is injected behind (the list rules, NUT-63): the child is left without the mailbox trailer unless the list names this very extension; the watcher still reports its settling; close it with herdr_close by its name.",
+				"Solo kind pi. false (default): `--no-extensions` with herdr's state integration and this very extension injected: the child can use the herdr tools. true: pi inherits its extensions. A list of names, `owner/repo`, `npm:<name>[@version]` package sources or paths: only those, nothing is injected behind (the list rules, NUT-63): the child is left without the mailbox trailer unless the list names this very extension; the watcher still reports its settling; close it with herdr_close by its name. With a `profile`, a list may only narrow the role's.",
 		}),
 	),
 	contextFiles: Type.Optional(
@@ -152,8 +163,20 @@ const AGENT_PARAMS = {
 	thinking: Type.Optional(
 		Type.Union(
 			[Type.Literal("off"), Type.Literal("minimal"), Type.Literal("low"), Type.Literal("medium"), Type.Literal("high"), Type.Literal("xhigh"), Type.Literal("max")],
-			{ description: "Only for kind pi. Explicit thinking level (wins over the tier's thinking)." },
+			{ description: "Only for kind pi. Explicit thinking level (wins over the tier's thinking). With a `profile`, it must equal the role's." },
 		),
+	),
+	tools: Type.Optional(
+		Type.Array(Type.String(), {
+			minItems: 1,
+			description:
+				"Only for kind pi. A list of tool names or patterns (`read`, `bash`, `herdr_*`) — pi's `--tools` allowlist: the child gets those only (MCP tools stay unless an entry starts with `mcp__`). Absent: untouched, pi's own selection. With a `profile`, it may only narrow the role's.",
+		}),
+	),
+	profile: Type.Optional(
+		Type.String({
+			description: PROFILE_WHERE + PROFILE_RULE + PROFILE_REFUSALS,
+		}),
 	),
 };
 
@@ -209,6 +232,7 @@ function launchDetails(result: LaunchResult) {
 		cwd: result.cwd,
 		...(result.branch ? { branch: result.branch } : {}),
 		...(result.setup ? { setup: result.setup } : {}),
+		...(result.profile ? { profile: result.profile } : {}),
 		...(result.note ? { note: result.note } : {}),
 		blocked: result.blocked,
 	};
@@ -273,7 +297,7 @@ const LaunchParams = Type.Object(
 	{ $id: "HerdrLaunchParams" },
 );
 
-/** `herdr_agent` (#93, D26): a preset by name, plus the few fields the call may pass on top of it — `worktree` and `timeout` winning, `skills` added (NUT-171). The rest comes from the preset. */
+/** `herdr_agent` (#93, D26): a preset by name, plus the few fields the call may pass on top of it — `worktree` and `timeout` winning, `skills` added (NUT-171); and a role by name (`profile`, NUT-199), to which the preset yields what the role declares. The rest comes from the preset. */
 const AgentParams = Type.Object(
 	{
 		preset: Type.String({
@@ -290,9 +314,18 @@ const AgentParams = Type.Object(
 			Type.Array(Type.String(), {
 				minItems: 1,
 				description:
-					"List of names or paths ADDED to the preset's skills (never replacing them): the preset's first, then these in the order given, without repeating one already present; a preset that inherits (scratch) keeps inheriting. They are resolved at launch as in herdr_launch (an unknown name is an error and nothing is created).",
+					"List of names or paths ADDED to the preset's skills (never replacing them): the preset's first, then these in the order given, without repeating one already present; a preset that inherits (scratch) keeps inheriting. They are resolved at launch as in herdr_launch (an unknown name is an error and nothing is created). With a `profile`, the list narrows the role's instead of being added.",
 			}),
 		),
+	profile: Type.Optional(
+		Type.String({
+			description:
+				PROFILE_WHERE +
+				"With herdr_agent the preset keeps the launch shape (worktree, topology, label, timeout) and yields to the role what the role declares. " +
+				PROFILE_RULE +
+				PROFILE_REFUSALS,
+		}),
+	),
 	},
 	{ $id: "HerdrAgentParams" },
 );
@@ -557,7 +590,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Launches an agent in herdr in ONE call and returns at once: it waits for nothing, closes nothing later (except with `close: true`), persists nothing in the session. " +
 			"Without a task (neither task nor taskRef) the agent starts idle. Default: a tab of this session's workspace — or beside another live agent that works in that cwd — with label = agent name (a slug of the task; without a task, pi); a new workspace only if you ask for topology workspace; also pane (split to the right of yours). " +
 			"Returns its ids (name, paneId, tabId, workspaceId, cwd) and `blocked`: true when herdr refused the task with agent_blocked — nothing was sent and the agent stays, waiting for a human in its pane. If a step fails, what was created is undone and the error names the step and herdr's reason. " +
-			"How the child pi starts is controlled with skills, extensions, contextFiles, appendSystemPrompt and tier/model/thinking (with kind ≠ pi they are errors; builtin tiers only) and with worktree/setupCommand. " +
+			"How the child pi starts is controlled with skills, extensions, contextFiles, appendSystemPrompt, tier/model/thinking and tools (with kind ≠ pi they are errors; builtin tiers only), with a `profile` (a role by name: its file under the agent directory fixes thinking, tools, model, skills, extensions and the role's prompt; the explicit lists only narrow it) and with worktree/setupCommand. " +
 			BUILDER_RECIPE + " — `herdr_launch` is the exception, for a role without a preset: a tab of this session's workspace, and a worktree only when the call says `worktree: true`. " +
 			"With worktree: it is created, the setup runs (setupCommand, lockfile or \"none\") BEFORE the start and its cwd is the worktree; the topology is ignored. " +
 			"What was launched is registered by this session (in its memory and in ~/.cache/herdr-tools/launches/<your pane>.json: it survives a /reload): herdr_close closes it by name without force and herdr_status marks it (launched by this session). " +
@@ -578,6 +611,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		description:
 			"Launches an agent with a preset (D26) and returns at once, like herdr_launch: `preset` required — master, orchestrator, worker, reviewer or scratch, or one from the user's file ~/.pi/agent/herdr-tools/presets.json (read on every call: no reload; an unknown one is an error with the available ones and nothing is launched). " +
 			"The preset fixes extensions and skills (closed lists; scratch inherits the whole profile), contextFiles, model/thinking and a short system prompt, and the defaults of worktree, label and timeout, and the topology if it carries one; what you pass explicitly (worktree, timeout) wins; `skills` is added to the preset's, it does not replace them. " +
+			"With a `profile` (a role by name: its file under the agent directory, read on the call) the preset keeps only the launch shape and yields to the role — thinking, tools, model, skills, extensions and the role's prompt come from the role's file, and `skills` then only narrows the role's. " +
 			BUILDER_RECIPE + " (the worker preset carries it on). " +
 			"Without a task (neither task nor taskRef) the agent starts idle. cwd and name as in herdr_launch; the result is herdr_launch's (ids, blocked, rollback) and what was launched stays in this session's memory: herdr_close closes it by name without force.",
 		promptSnippet: "launch an agent with a preset (master, orchestrator, worker, reviewer, scratch) without waiting",

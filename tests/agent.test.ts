@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createClient } from "../src/client/herdr.ts";
@@ -237,6 +237,71 @@ describe("herdr_agent: skills — the call's list is added to the preset's, neve
 			'herdr_agent skills — must be true, false or a list of names (received ["test-driven-development","verification-before-completion","systematic-debugging",42])',
 		);
 		expect(fake.requests).toEqual([]);
+	});
+});
+
+describe("herdr_agent: a role by name — the preset keeps the launch shape and yields to the profile (NUT-199)", () => {
+	/** The fixture role files (NUT-199) under the rig's agent dir: `profiles/builder.md`, `reviewer.md`, `general.md`. */
+	function withProfiles(r: Rig): void {
+		cpSync(join(import.meta.dirname, "fixtures", "profiles"), join(r.agentDir, "profiles"), { recursive: true });
+	}
+	const builderBody = (): string => readFileSync(join(import.meta.dirname, "fixtures", "profiles", "builder.md"), "utf8").split("\n---\n").slice(1).join("\n---\n").trim();
+
+	it("worker + builder, worktree: false → the preset's topology (a workspace of its own) stays; the argv is the profile's: thinking low, its three skills, pi-herdr, and the ROLE's body as the prompt — not the preset's", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake, { extensions: ["pi-herdr"], skills: PROCESS_SKILLS });
+		withProfiles(r);
+		const result = await r.run({ preset: "worker", profile: "builder", task: "hazlo", name: "wk", cwd: "/tmp", worktree: false });
+		expect(methods().slice(0, 4)).toEqual(["ping", "session.snapshot", "workspace.create", "agent.start"]);
+		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "wk", focus: false });
+		expect(childArgs()).toEqual(["--no-skills", ...skills(r, PROCESS_SKILLS), "--no-extensions", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "--no-context-files", "--append-system-prompt", join(r.promptsDir, `${result.paneId}.txt`), "--thinking", "low"]);
+		expect(readFileSync(join(r.promptsDir, `${result.paneId}.txt`), "utf8")).toBe(builderBody());
+		expect(result.profile).toBe("builder");
+		expect(result.text).toMatch(/^Launched wk in w\d+:p\d+ \(workspace w\d+ "wk" · tab w\d+:t\d+ · cwd \/tmp\)\. Profile builder applied \(thinking low; /);
+	});
+
+	it("worker + builder without the flag, inside a repository → the preset's worktree stays: worktree.create, then the child started with the profile's flags", async () => {
+		fake = await startFakeHerdr({ worktreesOnDisk: true });
+		const repo = mkdtempSync(join(tmpdir(), "herdr-agent-repo-"));
+		tmpDirs.push(repo);
+		execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+		execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo });
+		const r = rig(fake, { extensions: ["pi-herdr"], skills: PROCESS_SKILLS }, realGit(repo));
+		withProfiles(r);
+		await r.run({ preset: "worker", profile: "builder", task: "hazlo", name: "wk", cwd: repo });
+		expect(methods()).toContain("worktree.create");
+		expect(childArgs().slice(-2)).toEqual(["--thinking", "low"]);
+	});
+
+	it("worker + general → the preset yields everything it declares: nothing switched off, nothing injected, no preset prompt; thinking high, the body appended", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		withProfiles(r);
+		const result = await r.run({ preset: "worker", profile: "general", task: "lo que sea", name: "g", cwd: "/tmp", worktree: false });
+		expect(childArgs()).toEqual(["--no-context-files", "--append-system-prompt", join(r.promptsDir, `${result.paneId}.txt`), "--thinking", "high"]);
+		expect(result.text).toContain("Profile general applied (thinking high; skills all; extensions all).");
+	});
+
+	// NUT-171 is the rule WITHOUT a profile (the call's list is added to the preset's); with one, the profile is the base and the call's list only narrows it (NUT-196).
+	it("worker + builder + a skill → it narrows the profile's; a name the profile does not carry is refused naming the profile's; nothing is created", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake, { extensions: ["pi-herdr"], skills: [...PROCESS_SKILLS, "typescript-clean-code"] });
+		withProfiles(r);
+		await r.run({ preset: "worker", profile: "builder", task: "hazlo", name: "wk", cwd: "/tmp", worktree: false, skills: ["systematic-debugging"] });
+		expect(skillPaths(childArgs())).toEqual([join(r.agentDir, "skills", "systematic-debugging", "SKILL.md")]);
+		expect(await error(() => r.run({ preset: "worker", profile: "builder", task: "hazlo", name: "wk2", cwd: "/tmp", worktree: false, skills: ["typescript-clean-code"] }))).toMatch(
+			/^herdr_agent skills — "typescript-clean-code" is not in the builder profile's skills \(test-driven-development, verification-before-completion, systematic-debugging\): a list may only narrow the profile's$/,
+		);
+		expect(await error(() => r.run({ preset: "worker", profile: "boss", task: "t", cwd: "/tmp", worktree: false }))).toMatch(/^herdr_agent profile "boss" — unknown; available:\n  builder — /);
+	});
+
+	it("launchArgs: with a profile the preset keeps the launch shape (worktree, topology, label, timeout, contextFiles) and yields skills, extensions, thinking, model and prompt; the call's `skills` travels as given", () => {
+		const worker = { ...SHIPPED().get("worker")!, model: "preset/model", timeout: "1h" };
+		const withProfile = launchArgs(worker, { task: "t", skills: ["code-review"] }, "/o", "builder");
+		expect(withProfile).toEqual({ task: "t", taskRef: undefined, cwd: undefined, name: undefined, profile: "builder", skills: ["code-review"], contextFiles: false, topology: "workspace", worktree: true, timeout: "1h" });
+		// Without a profile: as before (NUT-171).
+		expect(launchArgs(worker, { task: "t", skills: ["code-review"] }, "/o")).toMatchObject({ skills: [...PROCESS_SKILLS, "code-review"], model: "preset/model", appendSystemPrompt: expect.stringContaining("You are a worker") });
+		expect(launchArgs(worker, { task: "t" }, "/o")).not.toHaveProperty("profile");
 	});
 });
 

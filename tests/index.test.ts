@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import extension, { BUILDER_RECIPE } from "../index.ts";
+import extension, { BUILDER_RECIPE, PROFILE_RULE } from "../index.ts";
 import { validateToolArguments, type Tool, type ToolCall } from "@earendil-works/pi-ai";
 import { HerdrUnavailableError } from "../src/errors.ts";
 import { socketTransport, type Transport } from "../src/transport/socket.ts";
@@ -372,9 +372,16 @@ describe("extension glue", () => {
 		const agentTool = f.tools.get("herdr_agent")!;
 		expect(agentTool.parameters.$id).toBe("HerdrAgentParams");
 		expect(agentTool.parameters.required).toEqual(["preset"]);
-		expect(Object.keys(agentTool.parameters.properties)).toEqual(["preset", "task", "taskRef", "cwd", "name", "worktree", "timeout", "skills"]);
+		expect(Object.keys(agentTool.parameters.properties)).toEqual(["preset", "task", "taskRef", "cwd", "name", "worktree", "timeout", "skills", "profile"]);
+		// NUT-199: a role by name — `profile` on both launch tools, `tools` (pi's `--tools`) on herdr_launch; the rule is said once (PROFILE_RULE) wherever the model reads about it.
+		expect(properties.profile?.description).toContain(PROFILE_RULE);
+		expect(properties.profile?.description).toMatch(/profiles\/<role>\.md` under the agent directory/);
+		expect(properties.profile?.description).toMatch(/unknown role is an error listing the known ones with their descriptions/);
+		expect(properties.tools).toMatchObject({ type: "array", items: { type: "string" }, minItems: 1 });
 		// NUT-171: `skills` is the exception among the explicit fields — added to the preset's, not a replacement; resolved by the launch.
 		const agentProps = agentTool.parameters.properties as Record<string, { description?: string; type?: string; items?: { type: string }; minItems?: number }>;
+		expect(agentProps.profile?.description).toContain(PROFILE_RULE);
+		expect(agentProps.profile?.description).toMatch(/the preset keeps the launch shape/);
 		expect(agentProps.skills).toMatchObject({ type: "array", items: { type: "string" }, minItems: 1 });
 		// It is herdr_launch's list arm exactly — the arm found by its shape, never by position, so its disappearance throws instead of comparing the wrong one.
 		const listArm = properties.skills?.anyOf?.find((arm) => arm.type === "array")!;
