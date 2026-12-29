@@ -3,8 +3,10 @@
  * for every live launch of this session and a state transition (v1's rules, transitions.ts)
  * delivers a message that starts the launcher's turn — the protocol line (`SETTLED <idle|done>
  * <name> <pane>` · `BLOCKED` · `GONE` · `TIMEOUT`) and at most `WATCHER_LINES` clean lines.
- * Nothing waits inside a tool, nothing is persisted: a resumed session has nothing to watch.
- * §6.3 anti-blip stays: a settle candidate is confirmed with a second read before it is told.
+ * Nothing waits inside a tool, nothing is persisted here: what the watcher needs to resume — the
+ * record with its prompt's stamp and its timeout — is the registry's to keep (NUT-169), and a reloaded
+ * session re-arms on what it re-adopts. §6.3 anti-blip stays: a settle candidate is confirmed with a
+ * second read before it is told.
  */
 import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
 import { closeLaunch } from "../intents/close.ts";

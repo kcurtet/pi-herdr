@@ -1,15 +1,17 @@
 /**
  * What this session launched with `herdr_launch` (#56; spec D2, D16): one record per
- * agent — its name and where it lives. Nothing waits for it, nothing is persisted:
- * the record lives in memory for the session only, so that `herdr_close` can close
- * it by name without `force` and `herdr_status` can hint who launched it. After a
- * resume the agent is still visible in herdr, but no longer "ours".
+ * agent — its name and where it lives. Nothing waits for it. The record lives in memory
+ * for the session, so that `herdr_close` can close it by name without `force` and
+ * `herdr_status` can hint who launched it — and, since NUT-169, in the session's launch file
+ * (launch-store.ts): every change is written through, and the instance that replaces this
+ * one after a `/reload` adopts the records whose agents still live (readopt.ts).
  *
  * Sibling of the owned registry (owned.ts): these records carry an agent without a
  * lifecycle of their own — the watcher (src/watcher) follows the prompted ones until they
- * settle. The session's two registries (#65): memory only.
+ * settle. The owned registry is still memory only (#65).
  */
 import type { Topology } from "../herdr-types.ts";
+import type { LaunchStore } from "./launch-store.ts";
 
 /** What gets closed by topology: the tab, the pane or the workspace — the one place (launch and its registry, #65). */
 export function targetFor(topology: Topology, ids: { paneId: string; tabId: string; workspaceId: string }): string {
@@ -52,22 +54,50 @@ export interface LaunchRecord {
 
 export class LaunchRegistry {
 	private readonly records: LaunchRecord[] = [];
+	private readonly store: LaunchStore | undefined;
+
+	/** With a store (NUT-169) the live records it holds are the registry's from the start, and every change below is written through it. (No parameter property: Node's type stripping refuses them.) */
+	constructor(store?: LaunchStore) {
+		this.store = store;
+		this.records.push(...(store?.load() ?? []));
+	}
+
+	/** The live records to the store, if any: what survives this instance. */
+	private persist(): void {
+		this.store?.save(this.live());
+	}
 
 	/** Reserved before anything is created (the name is taken synchronously): its location arrives with `markCreated`. */
 	add(rec: Omit<LaunchRecord, "status" | "targetId" | "paneId" | "tabId" | "workspaceId">): LaunchRecord {
 		const full: LaunchRecord = { ...rec, targetId: "", paneId: "", tabId: "", workspaceId: "", status: "live" };
 		this.records.push(full);
+		this.persist();
 		return full;
 	}
 
 	/** Where herdr put it (the creation's answer): what `herdr_close` closes follows the topology. */
 	markCreated(rec: LaunchRecord, created: { paneId: string; tabId: string; workspaceId: string }): void {
 		Object.assign(rec, created, { targetId: targetFor(rec.topology, created) });
+		this.persist();
 	}
 
 	/** #69: the creation ran but its answer gave no id for what was asked: the record stays live, without a location, the error in its note — `herdr_close` resolves it by name. */
 	markUnlocated(rec: LaunchRecord, note: string): void {
 		rec.note = note;
+		this.persist();
+	}
+
+	/** #92: the prompt went (`at`, ms) — the record is working from there, the watcher's clock starts at it — or did not (a refused prompt: un-prompted, un-stamped). */
+	markPrompted(rec: LaunchRecord, at: number | undefined): void {
+		rec.prompted = at !== undefined;
+		if (at !== undefined) rec.promptedAt = at;
+		this.persist();
+	}
+
+	/** NUT-151 (D2): the workspace herdr opened for the repository — closed at cleanup only while nothing lives in it. */
+	markRepoWorkspace(rec: LaunchRecord, workspaceId: string): void {
+		rec.repoWorkspaceId = workspaceId;
+		this.persist();
 	}
 
 	/** #69: the live record named `target` whose creation answered malformed without its id — it may exist in herdr under its name. */
@@ -114,5 +144,6 @@ export class LaunchRegistry {
 
 	markClosed(rec: LaunchRecord): void {
 		rec.status = "closed";
+		this.persist();
 	}
 }

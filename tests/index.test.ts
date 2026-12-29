@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import extension from "../index.ts";
@@ -16,10 +16,17 @@ afterEach(async () => {
 });
 /** A temporary pi agent dir for every extension instance: the real user's config is never read by a test. */
 const AGENT_DIR = mkdtempSync(join(tmpdir(), "herdr-index-"));
-afterAll(() => rmSync(AGENT_DIR, { recursive: true, force: true }));
+/** NUT-169: a temporary cache root for every extension instance — the launch files are written here, never under the real `~`. */
+const CACHE_ROOT = mkdtempSync(join(tmpdir(), "herdr-cache-"));
+afterAll(() => {
+	rmSync(AGENT_DIR, { recursive: true, force: true });
+	rmSync(CACHE_ROOT, { recursive: true, force: true });
+});
 
 const IN_HERDR = { HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1", HERDR_WORKSPACE_ID: "w1", HOME: "/home/kx" };
-const AGENT: Record<string, string> = { agentDir: AGENT_DIR, selfExtension: join(AGENT_DIR, "nowhere", "index.ts") };
+const AGENT: Record<string, string> = { agentDir: AGENT_DIR, selfExtension: join(AGENT_DIR, "nowhere", "index.ts"), cacheRoot: CACHE_ROOT };
+/** NUT-169: the launch file of this session's pane, under the temporary cache root. */
+const LAUNCH_FILE = join(CACHE_ROOT, "herdr-tools", "launches", "w1:p1.json");
 
 function inHerdr(server: FakeHerdr, transport?: Transport) {
 	const f = fakePi();
@@ -51,6 +58,12 @@ function agentDirWithOldConfig(): string {
 	writeFileSync(join(dir, "extensions-config", "herdr-tools.json"), JSON.stringify({ topology: "pane", keepOpen: true, worktree: true, tiers: { frontier: { model: "someone/model" } }, "legacy-key": 1 }));
 	return dir;
 }
+/** A fresh cache root for one test: what the launch files wrote is asserted against it alone. */
+function freshCache(): string {
+	return mkdtempSync(join(tmpdir(), "herdr-cache-test-"));
+}
+const launchFile = (cacheRoot: string): string => join(cacheRoot, "herdr-tools", "launches", "w1:p1.json");
+const launchFileNames = (cacheRoot: string): string[] => JSON.parse(readFileSync(launchFile(cacheRoot), "utf8")).records.map((r: { name: string }) => r.name);
 
 // v3 (#65, #94): the stateless tools — v1's nine stateless ones + herdr_layout (#57) + herdr_launch (#56) + herdr_agent (#93), in registration order. No job tool (D28).
 const TOOL_NAMES = ["herdr_status", "herdr_read", "herdr_close", "herdr_open", "herdr_layout", "herdr_launch", "herdr_agent", "herdr_run", "herdr_keys", "herdr_send", "herdr_ask"];
@@ -58,10 +71,11 @@ const TOOL_NAMES = ["herdr_status", "herdr_read", "herdr_close", "herdr_open", "
 describe("the tool list (#65): stateless", () => {
 	it("loads with the eleven tools and nothing else: no herdr_dispatch / herdr_unwatch / herdr_delegate / herdr_watch, no /herdr command, no session handler, no message, nothing read or written under the agent dir — an old config file is ignored", () => {
 		const agentDir = agentDirWithOldConfig();
+		const cacheRoot = freshCache();
 		try {
 			const before = tree(agentDir);
 			const f = fakePi();
-			extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: "/nonexistent/herdr.sock" }, cwd: "/tmp", agentDir, selfExtension: join(agentDir, "nowhere", "index.ts") });
+			extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: "/nonexistent/herdr.sock" }, cwd: "/tmp", agentDir, selfExtension: join(agentDir, "nowhere", "index.ts"), cacheRoot });
 			expect([...f.tools.keys()]).toEqual(TOOL_NAMES);
 			expect(f.tools.has("herdr_dispatch")).toBe(false);
 			expect(f.tools.has("herdr_unwatch")).toBe(false);
@@ -75,37 +89,120 @@ describe("the tool list (#65): stateless", () => {
 			expect(tree(agentDir)).toEqual(before);
 			// The file is still there, untouched: ignored, not migrated, not deleted.
 			expect(before).toEqual(["extensions-config", "extensions-config/herdr-tools.json"]);
+			// NUT-169: no file, so nothing was asked of herdr and nothing was armed.
+			expect(readdirSync(cacheRoot)).toEqual([]);
 		} finally {
 			rmSync(agentDir, { recursive: true, force: true });
+			rmSync(cacheRoot, { recursive: true, force: true });
 		}
 	});
 
-	it("a launch writes nothing under the agent dir and appends nothing to the session; its hints are memory only — a restart starts empty and closes nothing of the previous session without force", async () => {
+	it("NUT-169: a launch's record outlives the instance — written under the cache root, never the agent dir; after a /reload the new instance re-adopts it: the settle is still told, herdr_status hints it, herdr_close closes it without force, and the file goes with the last close", async () => {
 		fake = await startFakeHerdr();
 		const agentDir = agentDirWithOldConfig();
+		const cacheRoot = freshCache();
 		try {
 			const before = tree(agentDir);
 			const env = { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath };
-			const agent = { cwd: "/tmp", agentDir, selfExtension: join(agentDir, "nowhere", "index.ts") };
+			const agent = { cwd: "/tmp", agentDir, selfExtension: join(agentDir, "nowhere", "index.ts"), cacheRoot, watchPollMs: 20 };
 			const first = fakePi();
 			extension(first.pi, { env, ...agent });
 			const launched = await first.tools.get("herdr_launch")!.execute("l1", { task: "responde solo OK", cwd: "/tmp" });
-			const name = (launched.details as { name: string }).name;
+			const { name, paneId, workspaceId } = launched.details as { name: string; paneId: string; workspaceId: string };
 			expect(tree(agentDir)).toEqual(before);
 			expect(first.appendEntry).not.toHaveBeenCalled();
 			expect(text(await first.tools.get("herdr_status")!.execute("s1", { lines: 0 }))).toMatch(HINTS);
-			// The restart: a new extension over the same agent dir and the same herdr knows nothing of it.
+			// The record is on disk, whole, under this pane's file alone.
+			expect(launchFileNames(cacheRoot)).toEqual([name]);
+			expect(JSON.parse(readFileSync(launchFile(cacheRoot), "utf8")).records[0]).toMatchObject({ name, paneId, workspaceId, topology: "workspace", prompted: true, status: "live" });
+			// The /reload: the old instance's watcher stops, a new one loads over the same herdr, the same pane.
+			await first.handlers.get("session_shutdown")!({ reason: "reload" }, undefined);
 			const again = fakePi();
 			extension(again.pi, { env, ...agent });
+			// The re-adoption asked herdr who lives; what it found is this session's again, and watched.
+			await until(() => again.handlers.has("session_shutdown"));
+			expect(fake.requests.filter((r) => r.method === "session.snapshot").length).toBeGreaterThanOrEqual(1);
 			const status = await again.tools.get("herdr_status")!.execute("s2", { lines: 0 });
 			expect(text(status)).toContain(`● ${name} `);
-			expect(text(status)).not.toMatch(HINTS);
-			expect(tree(agentDir)).toEqual(before);
+			expect(text(status)).toMatch(HINTS);
+			// The notice still arrives at the settle.
+			fake.setStatus(paneId, "idle");
+			await until(() => again.sent.length > 0);
+			expect(again.sent.map((m) => m.message.content.split("\n")[0])).toEqual([`SETTLED idle ${name} ${paneId}`]);
+			expect(again.sent[0]?.options).toEqual({ triggerTurn: true });
+			// And the close is this session's: no force.
 			const closed = await again.tools.get("herdr_close")!.execute("c1", { targets: [name] });
-			expect(text(closed)).toMatch(/^[\w-]+ NO cerrado — no lo creó esta sesión /);
-			expect(fake.requests.filter((r) => r.method === "workspace.close")).toEqual([]);
+			expect(text(closed)).toBe(`${name} cerrado (workspace ${workspaceId})`);
+			expect(existsSync(launchFile(cacheRoot))).toBe(false);
+			expect(tree(agentDir)).toEqual(before);
+			await again.handlers.get("session_shutdown")!({ reason: "quit" }, undefined);
 		} finally {
 			rmSync(agentDir, { recursive: true, force: true });
+			rmSync(cacheRoot, { recursive: true, force: true });
+		}
+	});
+
+	it("NUT-169: after a /reload, a record whose agent is gone is dropped at load — not adopted, not watched, and its file with it", async () => {
+		fake = await startFakeHerdr();
+		const cacheRoot = freshCache();
+		try {
+			const env = { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath };
+			const agent = { cwd: "/tmp", ...AGENT, cacheRoot, watchPollMs: 20 };
+			const first = fakePi();
+			extension(first.pi, { env, ...agent });
+			const launched = await first.tools.get("herdr_launch")!.execute("l1", { task: "responde solo OK", cwd: "/tmp" });
+			const { name, paneId } = launched.details as { name: string; paneId: string };
+			await first.handlers.get("session_shutdown")!({ reason: "reload" }, undefined);
+			// The agent left herdr while nobody watched (pi exited: the pane stays, the agent is gone).
+			fake.removeAgent(paneId);
+			const again = fakePi();
+			extension(again.pi, { env, ...agent });
+			await new Promise((r) => setTimeout(r, 100));
+			// Dropped: no hint, nothing armed, nothing told, no file left.
+			const status = await again.tools.get("herdr_status")!.execute("s2", { lines: 0 });
+			expect(text(status)).not.toMatch(HINTS);
+			expect([...again.handlers.keys()]).toEqual([]);
+			expect(again.sendMessage).not.toHaveBeenCalled();
+			expect(existsSync(launchFile(cacheRoot))).toBe(false);
+			const closed = await again.tools.get("herdr_close")!.execute("c1", { targets: [name] });
+			expect(text(closed)).toMatch(/no existe|NO cerrado/);
+		} finally {
+			rmSync(cacheRoot, { recursive: true, force: true });
+		}
+	});
+
+	it("NUT-169: two sessions in two panes never mix records — each file carries only what its pane launched", async () => {
+		fake = await startFakeHerdr();
+		const cacheRoot = freshCache();
+		try {
+			const env = { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath };
+			const agent = { cwd: "/tmp", ...AGENT, cacheRoot, watchPollMs: 20 };
+			const one = fakePi();
+			extension(one.pi, { env, ...agent });
+			const a = (await one.tools.get("herdr_launch")!.execute("l1", { task: "responde solo OK", cwd: "/tmp" })).details as { name: string };
+			const two = fakePi();
+			extension(two.pi, { env: { ...env, HERDR_PANE_ID: "w1:p2" }, ...agent });
+			const b = (await two.tools.get("herdr_launch")!.execute("l2", { task: "otro encargo", cwd: "/tmp" })).details as { name: string };
+			expect(launchFileNames(cacheRoot)).toEqual([a.name]);
+			const other = JSON.parse(readFileSync(join(cacheRoot, "herdr-tools", "launches", "w1:p2.json"), "utf8")).records.map((r: { name: string }) => r.name);
+			expect(other).toEqual([b.name]);
+			await one.handlers.get("session_shutdown")!({ reason: "quit" }, undefined);
+			await two.handlers.get("session_shutdown")!({ reason: "quit" }, undefined);
+		} finally {
+			rmSync(cacheRoot, { recursive: true, force: true });
+		}
+	});
+
+	it("NUT-169: without HERDR_PANE_ID nothing is written: no file, whatever is launched", async () => {
+		fake = await startFakeHerdr();
+		const cacheRoot = freshCache();
+		try {
+			const f = fakePi();
+			extension(f.pi, { env: { HERDR_ENV: "1", HERDR_SOCKET_PATH: fake.socketPath, HOME: "/home/kx" }, ...AGENT, cacheRoot });
+			await f.tools.get("herdr_launch")!.execute("l1", { task: "responde solo OK", cwd: "/tmp" });
+			expect(readdirSync(cacheRoot)).toEqual([]);
+		} finally {
+			rmSync(cacheRoot, { recursive: true, force: true });
 		}
 	});
 });

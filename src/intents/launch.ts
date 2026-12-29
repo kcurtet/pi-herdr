@@ -1,8 +1,8 @@
 /**
  * `herdr_launch` (#56; spec D2, D8, D16): start an agent in herdr and return at once.
- * Nothing waits for it, nothing closes it later, nothing is persisted: the session
- * remembers it in memory only, so `herdr_close` can close it by name without `force`
- * and `herdr_status` can hint who launched it.
+ * Nothing waits for it, nothing closes it later: the session remembers it — in memory,
+ * and in its launch file since NUT-169, so it survives a `/reload` — so `herdr_close` can
+ * close it by name without `force` and `herdr_status` can hint who launched it.
  *
  * The steps are those of a launch, without a lifecycle (#65: the v1 dispatch is gone):
  * validate → detect the repo (R-59b, before anything is created) → snapshot → name → create
@@ -358,8 +358,7 @@ export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchE
 		}
 	}
 	// #92: what the watcher seeds from — prompted means working from the start, its clock counting from the prompt; a kept blocked launch is not taken for working.
-	record.prompted = text !== "" && !blocked;
-	if (record.prompted) record.promptedAt = Date.now();
+	env.launches.markPrompted(record, text !== "" && !blocked ? Date.now() : undefined);
 	return launchResult(name, { record, plan, wt, created, blocked, note });
 }
 
@@ -435,7 +434,7 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 	}
 	env.launches.markCreated(record, created);
 	// NUT-151 (D2): the workspace herdr opened for the repository, if any, for the cleanup to close while nothing lives in it.
-	if (wt) await rememberRepoWorkspace({ client, record, before: snapshot, exclude: created.workspaceId, repoName: wt.repo.name });
+	if (wt) await rememberRepoWorkspace({ client, launches: env.launches, record, before: snapshot, exclude: created.workspaceId, repoName: wt.repo.name });
 	// D7: the dependency is installed in the checkout before any agent runs there (R-59a: a failed setup undoes everything and the agent never starts).
 	const setup = wt?.setup;
 	if (setup && "command" in setup) {
@@ -537,7 +536,7 @@ async function undoMalformedCreate({ client, env, record, cause, repo }: { clien
 	if (targetId !== "") {
 		env.launches.markCreated(record, ids);
 		// NUT-151: a worktree's rollback closes the repository's workspace too — its id is learned here like after a parsed creation.
-		if (repo) await rememberRepoWorkspace({ client, record, ...repo });
+		if (repo) await rememberRepoWorkspace({ client, launches: env.launches, record, ...repo });
 		return rollbackLaunch({ client, env, record, failure: { kind: "start", cause } }); // always throws: the error says what was undone
 	}
 	// NUT-151: unlocated — the repository's workspace (if herdr opened one) stays: nothing tells its id, and herdr_close resolves this record by the AGENT's label, never the repo's. A human closes it.
@@ -561,7 +560,7 @@ function repoWorkspaceOf(ctx: { before: SessionSnapshot; after: SessionSnapshot;
 }
 
 /** NUT-151: after a worktree was created, the repo workspace (if herdr opened one) goes on the record; a refused snapshot leaves it undefined and nothing else happens. */
-async function rememberRepoWorkspace(ctx: { client: HerdrClient; record: LaunchRecord; before: SessionSnapshot; exclude: string; repoName: string }): Promise<void> {
+async function rememberRepoWorkspace(ctx: { client: HerdrClient; launches: Pick<LaunchRegistry, "markRepoWorkspace">; record: LaunchRecord; before: SessionSnapshot; exclude: string; repoName: string }): Promise<void> {
 	let after: SessionSnapshot;
 	try {
 		after = await ctx.client.snapshot();
@@ -569,7 +568,7 @@ async function rememberRepoWorkspace(ctx: { client: HerdrClient; record: LaunchR
 		return;
 	}
 	const id = repoWorkspaceOf({ ...ctx, after });
-	if (id !== undefined) ctx.record.repoWorkspaceId = id;
+	if (id !== undefined) ctx.launches.markRepoWorkspace(ctx.record, id);
 }
 
 /**
