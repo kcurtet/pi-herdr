@@ -72,7 +72,7 @@ function splitList(value: string): string[] {
 		if (quote !== "") {
 			if (ch === quote) quote = "";
 			else item += ch;
-		} else if (ch === '"' || ch === "'") quote = ch;
+		} else if ((ch === '"' || ch === "'") && item.trim() === "") quote = ch; // a quote opens only at an item's start: an apostrophe inside a name is a character
 		else if (ch === ",") {
 			items.push(item.trim());
 			item = "";

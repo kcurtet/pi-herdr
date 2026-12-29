@@ -71,6 +71,8 @@ describe("parseRoleFile: keys, lists as sequences or comma strings, `all`, the b
 			body: BODY.trimEnd(),
 		});
 		expect(parseRoleFile("---\nname: a\ndescription: d\nthinking: high\nskills: []\nextensions: [\"q, r\", s]\n---\nPrompt.\n", "/p/a.md")).toMatchObject({ skills: [], extensions: ["q, r", "s"], body: "Prompt." });
+		// An apostrophe inside a name is a character, not the start of a quoted item.
+		expect(parseRoleFile("---\nname: a\ndescription: d\nthinking: high\nskills: [code-review, o'brien, d'artagnan]\n---\nPrompt.\n", "/p/a.md").skills).toEqual(["code-review", "o'brien", "d'artagnan"]);
 	});
 
 	it("the minimal file: a thinking level and a body — no name, no description, no lists", () => {
