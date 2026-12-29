@@ -161,6 +161,7 @@ function parseRecords(rawRecords: unknown): LaunchRecord[] {
 				base: optional(raw.base),
 				mainCheckout: optional(raw.mainCheckout),
 				note: optional(raw.note),
+				previousPaneId: optional(raw.previousPaneId),
 				promptFile: optional(raw.promptFile),
 				prompted: bool(raw.prompted),
 				promptedAt: number(raw.promptedAt),

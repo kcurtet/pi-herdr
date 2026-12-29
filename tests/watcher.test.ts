@@ -34,16 +34,19 @@ class Stub {
 	status: AgentStatus;
 	output: string;
 	error: Error | undefined;
+	/** NUT-64: where `agent.get` answers the agent — the pane it was launched in, or another one once it was moved. */
+	where: Pick<AgentInfo, "pane_id" | "tab_id" | "workspace_id">;
 	readonly client: StubClient;
 
 	constructor(status: AgentStatus, output: string) {
 		this.status = status;
 		this.output = output;
 		this.error = undefined;
+		this.where = { pane_id: PANE, tab_id: "w2:t1", workspace_id: "w2" };
 		this.client = {
 			getAgent: vi.fn(async () => {
 				if (this.error) throw this.error;
-				return info(this.status);
+				return { ...info(this.status), ...this.where };
 			}),
 			readAgent: vi.fn(async () => read(this.output)),
 			readPane: vi.fn(async () => read(this.output)),
@@ -417,6 +420,77 @@ describe("the watcher (#92)", () => {
 		expect(notices).toEqual([]);
 		expect(s.client.readAgent).not.toHaveBeenCalled();
 		expect(s.client.getAgent.mock.calls.length).toBe(polls + 1);
+	});
+});
+
+describe("a moved agent is followed by name (NUT-64)", () => {
+	/** Where `herdr_layout move` lands the pane: a new tab of another workspace, the pane renumbered. */
+	const ELSEWHERE = { pane_id: "w5Q:p6W", tab_id: "w5Q:t6W", workspace_id: "w5Q" };
+
+	it("is told MOVED first — name, old pane, new pane — and the record follows: what herdr_close closes by name and herdr_status marks is the pane it is in now", async () => {
+		const s = stub("working");
+		const launches = new LaunchRegistry();
+		record(launches, { prompted: true });
+		const notices: string[] = [];
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
+		await tick();
+		s.where = ELSEWHERE;
+		await tick();
+		expect(notices).toEqual(["MOVED worker w2:p1 w5Q:p6W"]);
+		expect(launches.find("worker")).toMatchObject({ name: "worker", status: "live", paneId: "w5Q:p6W", tabId: "w5Q:t6W", workspaceId: "w5Q", topology: "pane", targetId: "w5Q:p6W", previousPaneId: "w2:p1" });
+		// Told once: the next poll finds the record where the agent is, and the output is read by name as before.
+		await tick();
+		expect(notices).toHaveLength(1);
+		expect(s.client.readAgent).not.toHaveBeenCalled();
+	});
+
+	it("keeps being followed: the later settle carries the new pane, and GONE comes only when the name is gone — with the current pane", async () => {
+		const s = stub("working");
+		const launches = new LaunchRegistry();
+		record(launches, { prompted: true });
+		const notices: string[] = [];
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
+		await tick();
+		s.where = ELSEWHERE;
+		await tick();
+		s.status = "idle";
+		await tick();
+		expect(notices.map((n) => n.split("\n")[0])).toEqual(["MOVED worker w2:p1 w5Q:p6W", "SETTLED idle worker w5Q:p6W"]);
+		expect(notices[1].split("\n")).toEqual(["SETTLED idle worker w5Q:p6W", "OK"]);
+		s.error = gone();
+		await tick();
+		expect(notices[2]).toBe("GONE worker w5Q:p6W");
+		expect(launches.find("worker")).toMatchObject({ status: "gone", paneId: "w5Q:p6W" });
+	});
+
+	it("a MOVED notice does not consume the settle: the poll that sees the move and the settle tells both, MOVED first", async () => {
+		const s = stub("working");
+		const launches = new LaunchRegistry();
+		record(launches, { prompted: true });
+		const notices: string[] = [];
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
+		await tick();
+		s.where = ELSEWHERE;
+		s.status = "done";
+		await tick();
+		expect(notices).toEqual(["MOVED worker w2:p1 w5Q:p6W", "SETTLED done worker w5Q:p6W\nOK"]);
+	});
+
+	it("with close: true the settle's close goes to the pane the agent is in now, never to the place it left", async () => {
+		const s = stub("working");
+		const launches = new LaunchRegistry();
+		record(launches, { prompted: true, close: true });
+		const notices: string[] = [];
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
+		await tick();
+		s.where = ELSEWHERE;
+		await tick();
+		s.status = "idle";
+		await tick();
+		expect(notices[1].split("\n")).toEqual(["SETTLED idle worker w5Q:p6W", "OK", "CLOSED pane w5Q:p6W"]);
+		expect(s.client.closePane).toHaveBeenCalledWith("w5Q:p6W");
+		expect(s.client.closeWorkspace).not.toHaveBeenCalled();
+		expect(launches.live()).toEqual([]);
 	});
 });
 

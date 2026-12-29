@@ -28,6 +28,8 @@ export interface LaunchRecord {
 	topology: Topology;
 	targetId: string;
 	paneId: string;
+	/** NUT-64: the pane it was in before the last move — a stale pane id (`herdr_run` on the old one) is answered MOVED, never «no existe». */
+	previousPaneId?: string;
 	tabId: string;
 	workspaceId: string;
 	cwd: string;
@@ -170,6 +172,20 @@ export class LaunchRegistry {
 	markGone(rec: LaunchRecord): void {
 		if (rec.status === "closed") return;
 		rec.status = "gone";
+		this.persist();
+	}
+
+	/**
+	 * NUT-64: herdr answered the agent at another pane — `herdr_layout move` renumbers a pane that crosses workspaces. The
+	 * record follows, written: `herdr_status` marks it and `herdr_close` by name finds it where it is now. What a plain
+	 * launch closes becomes the pane it is in (what herdr empties with it is herdr's to report, never a tab or a
+	 * workspace of somebody else's); a worktree launch keeps its worktree's workspace as what it closes (D7's cleanup
+	 * needs it): only the pane follows.
+	 */
+	markMoved(rec: LaunchRecord, where: { paneId: string; tabId: string; workspaceId: string }): void {
+		rec.previousPaneId = rec.paneId;
+		if (rec.branch === undefined) Object.assign(rec, where, { topology: "pane", targetId: where.paneId });
+		else rec.paneId = where.paneId;
 		this.persist();
 	}
 
