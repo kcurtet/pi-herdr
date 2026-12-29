@@ -5,6 +5,7 @@ A [pi](https://github.com/earendil-works/pi) extension to **operate [herdr](http
 - **11 tools, one family**: `herdr_status`, `herdr_read`, `herdr_close`, `herdr_open`, `herdr_layout`, `herdr_launch`, `herdr_agent`, `herdr_run`, `herdr_keys`, `herdr_send`, `herdr_ask`.
 - **The extension's own watcher**: a launch with a task is followed by one timer of the pi session (2 s polls of `agent get`); each settle arrives as a message that starts the launcher's turn. **No tool starts a job of any other extension** (#94, D28): nothing here needs another package to wait.
 - **Launch by preset**: `herdr_agent({ preset: "worker" | "reviewer" | "orchestrator" | "master" | "scratch", task })` builds the argument object for a layer (fewer extensions, fewer skills, a short system prompt), so the child's context starts smaller than the orchestrator's; the user's `~/.pi/agent/herdr-tools/presets.json` adds or replaces presets without a reload.
+- **A tab by default**: without a worktree an agent opens a tab of the launcher's workspace (NUT-175, D28 of the agent-home log); a workspace of its own only when asked (`topology: "workspace"`), and a worktree always keeps herdr's own workspace for it.
 - **`timeout` and `close`**: a launch may carry its own clock (`timeout: "2m"` → a `TIMEOUT` message, the tab kept for `herdr_close`) and `close: true` (a clean settle closes what was launched).
 - **Native worktree, conservative cleanup**: `worktree` (on by default inside a git repo) gives the agent its own herdr workspace on branch `<name>`; the dependency install runs before the agent starts (detected by lockfile); `herdr_close` removes the worktree and the branch **only if** the checkout is clean and the branch is in its base (D7). On a repository herdr did not know, `worktree.create` also opens a workspace for the repository itself (label = repo name, one bare pane; its id is read from a snapshot diff around the creation): the rollback and `herdr_close` close it **only if nothing lives in it** — no agent, only bare panes (D2, judged on the snapshot); otherwise it stays and the line says why («workspace <id> (la del repo) conservada — <why>»), a failed close is a note, never a failure.
 - **Messaging between pi agents**: `herdr_send` (no wait) and `herdr_ask` (waits for the answer). The bus is herdr itself (`agent.prompt`); it is not RPC — see [the honest contract](#messaging-between-agents-the-honest-contract).
@@ -35,7 +36,7 @@ The package is `pi-herdr` (`pi.extensions: ["./index.ts"]`). A pi launched by `h
 
 A **builder** — an agent that changes a repository — is launched from that repository's **main checkout** with `worktree` on: the orchestrator's `cwd` is the main checkout, and `herdr_agent({ preset: "worker", task })` (the preset sets `worktree: true`) or `herdr_launch({ task, worktree: true })` lets **herdr create the worktree**. The agent appears as a workspace nested under the orchestrator's, which is how one sees it is connected. Never create worktrees by hand (`git worktree add`): a `cwd` that is itself a linked worktree is refused before anything is created (`linked_worktree_source` — herdr does not nest a worktree inside another).
 
-`worktree: false` is the exception: an existing checkout that must be shared (the agent works in `cwd` itself, in a workspace or tab of its own). A reviewer reads a checkout without changing it: `herdr_agent({ preset: "reviewer", task, cwd: <the checkout> })`, `worktree: false` by preset.
+`worktree: false` is the exception: an existing checkout that must be shared (the agent works in `cwd` itself, in a tab of the launcher's workspace — the default — or in a workspace of its own with `topology: "workspace"`). A reviewer reads a checkout without changing it: `herdr_agent({ preset: "reviewer", task, cwd: <the checkout> })`, `worktree: false` by preset.
 
 ```bash
 cd ~/dev/<repo>                                  # the main checkout, never a worktree
@@ -107,7 +108,7 @@ Unknown target: `herdr-tools: herdr_read target "x" — no existe; agentes: alph
 
 ### `herdr_launch({ task?, taskRef?, name?, cwd?, worktree?, setupCommand?, topology?, kind?, timeout?, close?, label?, …pi flags })`
 
-Starts an agent in herdr in one call and returns at once: nothing waits for it here, nothing is persisted (the session remembers it in memory, so `herdr_close` closes it by name without `force`; a worktree launch is closed by the D7 rule — the checkout goes only when it is clean and its branch is in its base, otherwise it stays with the reason and the record stays live, see [`herdr_close`](#herdr_close-targets-string-force)). The task is optional (no task → the agent starts idle, and nothing watches it). Without a worktree: a new workspace labelled with the agent's name (default), or `label: <text>` for another label, or `topology: tab | pane`.
+Starts an agent in herdr in one call and returns at once: nothing waits for it here, nothing is persisted (the session remembers it in memory, so `herdr_close` closes it by name without `force`; a worktree launch is closed by the D7 rule — the checkout goes only when it is clean and its branch is in its base, otherwise it stays with the reason and the record stays live, see [`herdr_close`](#herdr_close-targets-string-force)). The task is optional (no task → the agent starts idle, and nothing watches it). Without a worktree: a new tab in **this session's workspace** (**default**, NUT-175), labelled with the agent's name or `label: <text>`; a workspace of its own only when asked (`topology: "workspace"`), or `topology: "pane"` for a split of this session's pane.
 
 **Params.**
 
@@ -118,7 +119,7 @@ Starts an agent in herdr in one call and returns at once: nothing waits for it h
 | `cwd` | your cwd | must exist (herdr would silently fall back to `$HOME`). Inside a git repo → the worktree path below. |
 | `worktree` | `true` inside a git repo, `false` outside | **Builders are launched from the main checkout with the worktree on** ([Load a builder](#load-a-builder)): herdr creates it and the agent appears as a workspace nested under the orchestrator's. `false` is the exception — an existing checkout that must be shared. `true` outside a repo → validation error, nothing created. See [Worktree](#worktree-default-inside-a-git-repo). |
 | `setupCommand` | `"auto"` with a worktree | see [Setup before the agent](#setup-before-the-agent). |
-| `topology` | `workspace` | `tab` (a new tab in **this session's workspace**), `pane` (split right of **this session's pane**). Ignored with a worktree. |
+| `topology` | `tab` | **`tab`** (default — NUT-175, D28 of the agent-home log): a new tab in **this session's workspace**. `workspace`: a new workspace labelled with the agent's name — a workspace of its own only when asked. `pane`: split right of **this session's pane**. Ignored with a worktree (it lives in a workspace of herdr's own, whatever this says). |
 | `kind` | `pi` | any herdr agent kind. With `kind ≠ pi` the pi flags are an error as params. |
 | `timeout` | — | a duration: `30s`, `45m`, `2h`, `1h30m` (a bare integer is seconds). A clock while the agent works; at the deadline a `TIMEOUT` message, nothing closed. |
 | `close` | `false` | `true` = a clean settle closes what was launched (`CLOSED <topology> <id>`); never on BLOCKED, GONE or TIMEOUT. |
@@ -140,7 +141,7 @@ When `cwd` is inside a git repository (detected with `git rev-parse --show-tople
 | base | the repository's `origin/HEAD` (`git symbolic-ref refs/remotes/origin/HEAD`), else `main` |
 | `topology` | does not apply: the worktree's pane lives in its own workspace (the result says so) |
 | `--trust-repository` | is always passed, because the repository is your own `cwd` — never as a retry |
-| `worktree: false` | a normal launch in `cwd` with `topology` (default `workspace`) — the exception, for a checkout that must be shared |
+| `worktree: false` | a normal launch in `cwd` with `topology` (default `tab`) — the exception, for a checkout that must be shared |
 | `worktree: true` outside a repo | validation error, nothing created; without the flag outside a repo → a normal launch, with a `note` in the result |
 
 #### Setup before the agent
