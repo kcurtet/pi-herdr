@@ -185,6 +185,17 @@ describe("herdr_launch: a role by name — the profile composes the child's argv
 		expect(readFileSync(join(r.promptsDir, `${result.paneId}.txt`), "utf8")).toBe(`${body("builder")}\n\nMore rules.`);
 	});
 
+	it("an explicit appendSystemPrompt that is an existing file (pi reads a path as the file's content) → the file's TEXT goes after the body, in the one prompt file", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const dir = mkdtempSync(join(tmpdir(), "herdr-launch-profile-cwd-"));
+		tmpDirs.push(dir);
+		writeFileSync(join(dir, "more.md"), "More rules.\n- rule one\n");
+		// Relative: judged from the child's cwd, as pi judges it.
+		const result = await r.run({ profile: "builder", task: "t", name: "b", cwd: dir, appendSystemPrompt: "more.md" });
+		expect(readFileSync(join(r.promptsDir, `${result.paneId}.txt`), "utf8")).toBe(`${body("builder")}\n\nMore rules.\n- rule one`);
+	});
+
 	it("the role files are read on every call: an edit between two calls is seen by the second", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);

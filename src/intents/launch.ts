@@ -23,7 +23,7 @@ import { hasWorktree } from "../client/worktree.ts";
 import { durationError, parseDuration } from "../duration.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { isTopology, peek, TOPOLOGIES, type AgentInfo, type SessionSnapshot, type Topology } from "../herdr-types.ts";
-import { mkdirSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { buildPiArgs, type PiFlagsInput, withPromptFile } from "../piargs.ts";
 import { composeProfile, type ComposedProfile, INHERIT_ALL, profileSummary, readProfile } from "../profiles.ts";
@@ -240,7 +240,7 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan 
 	// NUT-199: the role's file is read on this call — a blank name, a missing file or a malformed one is a refusal before anything else.
 	const profile = args.profile === undefined ? undefined : readProfile(parseProfileName(args.profile, tool), env.agentDir, tool);
 	// NUT-196: the profile is the base and the call's explicit fields sit on top — composed once, for the flags and for the result.
-	const composed = profile === undefined ? undefined : composeProfile(profile, profileCall(args), tool);
+	const composed = profile === undefined ? undefined : composeProfile(profile, profileCall(args, cwd), tool);
 	// The builtin defaults (#65: no config file) — `false` for the three switches; with a role, its profile is the base (profiles.ts).
 	const flags = piFlagsInput(args, composed);
 	const piFlags =
@@ -285,9 +285,25 @@ function parseProfileName(value: unknown, tool: string): string {
 	throw HerdrToolsError.validation(`${tool} profile`, `a role name is expected (received ${peek(value)})`);
 }
 
-/** What a call passes on top of a role: the pi-flag fields `composeProfile` checks against the profile. */
-function profileCall(args: LaunchArgs): Parameters<typeof composeProfile>[1] {
-	return { skills: args.skills, extensions: args.extensions, tools: args.tools, tier: args.tier, thinking: args.thinking, model: args.model, appendSystemPrompt: args.appendSystemPrompt };
+/**
+ * What a call passes on top of a role: the pi-flag fields `composeProfile` checks against the profile. An explicit
+ * `appendSystemPrompt` that is an existing file (pi's own rule for the flag, NUT-187) is read here: with a role the call's
+ * prompt goes AFTER the body and the flag travels once, so it is the file's text that goes there — not its path.
+ */
+function profileCall(args: LaunchArgs, cwd: string): Parameters<typeof composeProfile>[1] {
+	const explicit = args.appendSystemPrompt;
+	const fileText = explicit === undefined ? undefined : promptFileText(explicit, cwd);
+	return { skills: args.skills, extensions: args.extensions, tools: args.tools, tier: args.tier, thinking: args.thinking, model: args.model, appendSystemPrompt: fileText ?? explicit };
+}
+
+/** The text of an `appendSystemPrompt` that names an existing regular file (absolute, or from the child's cwd); undefined when it is text. */
+function promptFileText(value: string, cwd: string): string | undefined {
+	const path = isAbsolute(value) ? value : resolve(cwd, value);
+	try {
+		return statSync(path).isFile() ? readFileSync(path, "utf8") : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /**
