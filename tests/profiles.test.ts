@@ -111,6 +111,20 @@ describe("parseRoleFile: refusals naming the file and the line", () => {
 		expect(error(() => parseRoleFile("---\nname: x\nthinking: usually\n---\n", "/p/x.md"))).toBe('/p/x.md:3 — thinking "usually" is not a level (valid: off, minimal, low, medium, high, xhigh, max)');
 	});
 
+	it("a list key whose value is not a list: a boolean, a number, a mapping, a `[` that never closes — refused at the line, never a one-word list", () => {
+		const file = (value: string): string => `---\nname: x\ndescription: d\nthinking: low\nskills: ${value}\n---\nPrompt.\n`;
+		const why = (value: string): string => `/p/x.md:5 — skills "${value}": a list was expected (skills: a, b or skills: [a, b])`;
+		expect(error(() => parseRoleFile(file("true"), "/p/x.md"))).toBe(why("true"));
+		expect(error(() => parseRoleFile(file("false"), "/p/x.md"))).toBe(why("false"));
+		expect(error(() => parseRoleFile(file("42"), "/p/x.md"))).toBe(why("42"));
+		expect(error(() => parseRoleFile(file("{a: b}"), "/p/x.md"))).toBe(why("{a: b}"));
+		expect(error(() => parseRoleFile(file("[a, b"), "/p/x.md"))).toBe(why("[a, b"));
+		expect(error(() => parseRoleFile("---\nname: x\ndescription: d\nthinking: low\ntools: true\n---\nPrompt.\n", "/p/x.md"))).toBe('/p/x.md:5 — tools "true": a list was expected (tools: a, b or tools: [a, b])');
+		// One name, or several, as a comma string: a list all the same.
+		expect(parseRoleFile(file("a"), "/p/x.md").skills).toEqual(["a"]);
+		expect(parseRoleFile(file("a, b"), "/p/x.md").skills).toEqual(["a", "b"]);
+	});
+
 	it("a name that is not the file's", () => {
 		expect(error(() => parseRoleFile("---\nname: builder\nthinking: low\n---\n", "/p/worker.md"))).toBe("/p/worker.md:2 — name \"builder\": a role is named by its file, here \"worker\"");
 	});

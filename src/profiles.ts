@@ -52,6 +52,16 @@ export function profilesDirFor(agentDir: string): string {
 
 const unquote = (value: string): string => value.replace(/^["'](.*)["']$/, "$1");
 
+/**
+ * A list key's value on one line: a closed flow sequence `[a, b]`, or a comma string of names (`a, b`, or one name).
+ * Anything YAML would type otherwise is refused at the line — `true`, `false`, `null`, a number, a `{…}` mapping —
+ * and so is a `[` that never closes: a bare word would otherwise become a one-item list without anybody writing one.
+ */
+function isListValue(value: string): boolean {
+	if (value.startsWith("[")) return value.endsWith("]");
+	return !/^(?:true|false|null|~)$/.test(value) && !/^-?\d+(?:\.\d+)?$/.test(value) && !value.startsWith("{") && !value.includes("[") && !value.includes("]");
+}
+
 /** A list value on one line: a flow sequence `[a, b]`, or a comma string `a, b`; quotes come off, blanks go. A comma inside quotes is part of the item. */
 function splitList(value: string): string[] {
 	const inner = value.startsWith("[") ? value.slice(1, value.endsWith("]") ? -1 : undefined) : value;
@@ -106,6 +116,7 @@ export function parseRoleFile(text: string, file: string): RoleProfile {
 			list = [];
 			raw.set(key, list);
 		} else if ((LIST_KEYS as readonly string[]).includes(key)) {
+			if (!isListValue(value)) throw error(lineNo, `${key} "${value}": a list was expected (${key}: a, b or ${key}: [a, b])`);
 			raw.set(key, splitList(value));
 		} else {
 			raw.set(key, unquote(value).trim());
@@ -119,12 +130,8 @@ export function parseRoleFile(text: string, file: string): RoleProfile {
 		if (typeof value !== "string" || value === "") throw errorAt(key, `${key}: a value is expected`);
 		return value;
 	};
-	const listOf = (key: (typeof LIST_KEYS)[number]): string[] | undefined => {
-		const value = raw.get(key);
-		if (value === undefined) return undefined;
-		if (typeof value === "string") throw errorAt(key, `${key} "${value}": a list was expected (${key}: a, b or ${key}: [a, b])`);
-		return value;
-	};
+	/** A list key's value: always an array — the parse refused anything else at its line. */
+	const listOf = (key: (typeof LIST_KEYS)[number]): string[] | undefined => raw.get(key) as string[] | undefined;
 	/** `skills` / `extensions`: `all` alone, or the list (absent = none). */
 	const inheritable = (key: "skills" | "extensions"): typeof INHERIT_ALL | string[] => {
 		const value = listOf(key) ?? [];
