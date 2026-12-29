@@ -139,7 +139,8 @@ async function watchOne(ctx: PollContext, state: Watched, rec: LaunchRecord): Pr
 		}
 	};
 	let status = await read();
-if (status === undefined || !ctx.active()) return;
+	// NUT-204: the record began closing while the read was out — nothing more is told for it, whatever the read answered.
+	if (status === undefined || !ctx.active() || rec.status !== "live") return;
 	// §6.3 anti-blip: the settle candidate is re-read before it is told; the re-read is the reading.
 	if (state.last === "working" && (status === "idle" || status === "done")) {
 		status = await read();

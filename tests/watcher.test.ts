@@ -254,7 +254,49 @@ describe("the watcher (#92)", () => {
 		await vi.advanceTimersByTimeAsync(0);
 		expect(notices).toEqual([]);
 		expect(rec.status).toBe("closed");
+	expect(launches.find("worker")).toBeUndefined();
+	});
+
+	it("never tells GONE for a record whose close began while its read was in flight: the status is `closing` when herdr answers gone, nothing is marked or delivered, the close ends closed (NUT-204)", async () => {
+		const s = stub("working");
+		const launches = new LaunchRegistry();
+		const rec = record(launches, { prompted: true });
+		const notices: string[] = [];
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
+		await tick();
+		// The poll hangs on worker's question; herdr_close begins — the record is closing while its removal is out — and herdr's answer to the poll is then the gone error.
+		let answer: (err: Error) => void = () => {};
+		s.client.getAgent.mockImplementationOnce(() => new Promise<AgentInfo>((_, reject) => (answer = reject)));
+		await tick();
+		launches.markClosing(rec);
+		expect(rec.status).toBe("closing");
+		answer(gone());
+		await vi.advanceTimersByTimeAsync(0);
+		expect(notices).toEqual([]);
+		expect(rec.status).toBe("closing");
+		// A closing record is never polled again.
+		const polls = s.client.getAgent.mock.calls.length;
+		await tick();
+		expect(s.client.getAgent.mock.calls.length).toBe(polls);
+		launches.markClosed(rec);
 		expect(launches.find("worker")).toBeUndefined();
+	});
+
+	it("a read that still answers while the record began closing is not told either: no settle, no lines (NUT-204)", async () => {
+		const s = stub("working");
+		const launches = new LaunchRegistry();
+		const rec = record(launches, { prompted: true });
+		const notices: string[] = [];
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
+		await tick();
+		let answer: (info: AgentInfo) => void = () => {};
+		s.client.getAgent.mockImplementationOnce(() => new Promise<AgentInfo>((resolve) => (answer = resolve)));
+		await tick();
+		launches.markClosing(rec);
+		answer({ ...info("idle"), ...s.where });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(notices).toEqual([]);
+		expect(s.client.readAgent).not.toHaveBeenCalled();
 	});
 
 	it("decides nothing on a failed poll", async () => {
