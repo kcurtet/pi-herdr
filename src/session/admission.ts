@@ -78,20 +78,23 @@ export function readSessionRecords(cacheRoot: string | undefined): SessionRecord
  * The one admission question. `sessions` is `readSessionRecords` at this call; `snapshot` the tree as the tool
  * took it. Rule (1) first — the caller's own panes, then its OWN file: by the pane the target sits in now, or an
  * opening, whatever the ranking below says (a stale file of a dead session that holds the same pane and sorts
- * first decides nothing against the live launcher), and by name alone only when no other file holds the target
- * better (an idle launch moved by hand keeps its record's old pane: admission follows the record, NUT-64). Then
- * rule (2). A refusal follows the ranking: no record anywhere → by hand; the session of the file that ranks first
- * has no live agent → gone; else that session.
+ * first decides nothing against the live launcher); by name alone only when the record's cwd seats with the
+ * target's (an idle launch moved by hand keeps its record's old pane AND its cwd: admission follows the record,
+ * NUT-64) and the caller's file is the one holder — a stale record of the same name never admits (D-F: a
+ * hand-launched agent is reached through rule 2 only). Then rule (2). A refusal follows the ranking: no record
+ * anywhere → by hand; the session of the file that ranks first has no live agent → gone; else that session.
  */
 export function mayReach(caller: ReachCaller, target: ReachTarget, sessions: readonly SessionRecords[], snapshot: SessionSnapshot): Admission {
 	const known = caller.paneId !== "";
 	const own = known ? sessions.find((s) => s.paneId === caller.paneId) : undefined;
 	const ownRank = own === undefined ? undefined : holdRank(own, target);
 	const owner = ownerOf(sessions, target);
-	if (known && (caller.ownPanes?.includes(target.pane_id) === true || (ownRank !== undefined && ownRank <= HOLD_OPENING) || owner === caller.paneId)) return { admitted: true };
+	const byNameAlone = ownRank === HOLD_NAME && owner === caller.paneId && sessions.filter((s) => holdRank(s, target) === HOLD_NAME).length === 1;
+	if (known && (caller.ownPanes?.includes(target.pane_id) === true || (ownRank !== undefined && ownRank <= HOLD_OPENING) || byNameAlone)) return { admitted: true };
 	if (known && seated(target.cwd, caller.cwd)) return { admitted: true };
 	const label = target.name ? `${target.name} (${target.pane_id})` : target.pane_id;
-	if (owner === undefined) return { admitted: false, refusal: `NOT admitted — ${label} was launched by hand; ask the user` };
+	// A caller the ranking names while nothing soundly holds the target for it (a name tie it did not win alone) is told what a stranger is: by hand.
+	if (owner === undefined || owner === caller.paneId) return { admitted: false, refusal: `NOT admitted — ${label} was launched by hand; ask the user` };
 	if (!snapshot.agents.some((a) => a.pane_id === owner)) return { admitted: false, refusal: `NOT admitted — ${label} was launched by ${owner}, which is gone; ask the user` };
 	return { admitted: false, refusal: `NOT admitted — ${label} was launched by ${owner}; ask it to relay, or its orchestrator` };
 }
@@ -114,13 +117,14 @@ function ownerOf(sessions: readonly SessionRecords[], target: ReachTarget): stri
 function holdRank(session: SessionRecords, target: ReachTarget): number | undefined {
 	if (session.records.some((r) => r.status !== "closed" && r.paneId === target.pane_id)) return HOLD_PANE;
 	if (session.openings.some((o) => o.status === "live" && (o.paneId === target.pane_id || o.panes.some((p) => p.paneId === target.pane_id)))) return HOLD_OPENING;
-	if (target.name && session.records.some((r) => r.status !== "closed" && r.name === target.name)) return HOLD_NAME;
+	// By name alone only through the cwd too: a launch moved by hand keeps its cwd, a stale record of a reused name has another (or seats with a hand-launched agent of that name, which it must not reach).
+	if (target.name && session.records.some((r) => r.status !== "closed" && r.name === target.name && seated(r.cwd, target.cwd))) return HOLD_NAME;
 	return undefined;
 }
 
 /** Rule (2): the two cwds name one directory — real paths where they exist (symlinks resolved), normalized where they do not; never without both. */
-function seated(a: string | null | undefined, b: string): boolean {
-	if (!a || a.trim() === "" || b.trim() === "") return false;
+function seated(a: string | null | undefined, b: string | null | undefined): boolean {
+	if (!a || a.trim() === "" || !b || b.trim() === "") return false;
 	return real(a) === real(b);
 }
 

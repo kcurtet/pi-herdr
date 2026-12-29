@@ -136,14 +136,19 @@ describe("mayReach: the two admitted cases and the three refusals (NUT-191, spec
 		expect(mayReach({ paneId: "w5Q:p1", cwd: "/home/kx/dev/main" }, gamma, [stale, gammaByOrch()], GAMMA)).toEqual({ admitted: true });
 	});
 
-	it("by name alone the caller's file admits only while no other file holds the target better: an idle launch moved by hand (its record keeps the old pane) is still reached; another session's agent at the pane it sits in is not", () => {
-		// Moved: the record says w3:p1, the agent sits at w3:p7 — nothing else holds it: the launcher reaches it (admission follows the record).
+	it("by name alone a record holds its agent only through the cwd too: a launch moved by hand (its record keeps the old pane AND its cwd) is still reached by its launcher; a stale record of the same name with another cwd admits nobody (D-F)", () => {
+		// Moved: the record says w3:p1, the agent sits at w3:p7 in the same cwd — nothing else holds it: the launcher reaches it (admission follows the record).
 		expect(mayReach({ paneId: "w5Q:p1", cwd: "/home/kx/dev/main" }, { ...gamma, pane_id: "w3:p7" }, [gammaByOrch()], GAMMA)).toEqual({ admitted: true });
-		// Name reuse: w5Q:p1's old `gamma` is gone (w3:p1), w7B:p1 launched a new one at w3:p7 — the record at the pane outranks the stale name.
-		const staleName = gammaByOrch();
-		const newHolder = launchesOf("w7B:p1", [{ name: "gamma", paneId: "w3:p7", cwd: "/home/kx/dev/gamma" }]);
-		const withNewHolder = tree({ name: "gamma", paneId: "w3:p1", cwd: "/home/kx/dev/gamma" }, { name: "orch", paneId: "w5Q:p1", cwd: "/home/kx/dev/main" }, { name: "gamma-holder", paneId: "w7B:p1", cwd: "/home/kx/dev/other" });
-		expect(mayReach({ paneId: "w5Q:p1", cwd: "/home/kx/dev/main" }, { ...gamma, pane_id: "w3:p7" }, [staleName, newHolder], withNewHolder)).toEqual({ admitted: false, refusal: "NOT admitted — gamma (w3:p7) was launched by w7B:p1; ask it to relay, or its orchestrator" });
+		// The closed leak: a stranger whose file keeps a stale `gamma` (another cwd, its agent gone) is NOT admitted to a hand-launched `gamma` — no file holds it by pane, the name alone does not count.
+		const strangerWithStaleName = launchesOf("w7B:p1", [{ name: "gamma", paneId: "w2:p7", cwd: "/home/kx/dev/other", status: "gone" }]);
+		expect(mayReach({ paneId: "w7B:p1", cwd: "/home/kx/dev/other" }, { ...gamma, pane_id: "w3:p7" }, [strangerWithStaleName], GAMMA)).toEqual({ admitted: false, refusal: "NOT admitted — gamma (w3:p7) was launched by hand; ask the user" });
+		// Nor to another session's agent of that name whose record sits where it is: the refusal names that session.
+		const newHolder = launchesOf("w9:p1", [{ name: "gamma", paneId: "w3:p7", cwd: "/home/kx/dev/gamma" }]);
+		const withHolder = tree({ name: "gamma", paneId: "w3:p1", cwd: "/home/kx/dev/gamma" }, { name: "orch", paneId: "w5Q:p1", cwd: "/home/kx/dev/main" }, { name: "holder", paneId: "w9:p1", cwd: "/home/kx/dev/main" });
+		expect(mayReach({ paneId: "w7B:p1", cwd: "/home/kx/dev/other" }, { ...gamma, pane_id: "w3:p7" }, [strangerWithStaleName, newHolder], withHolder)).toEqual({ admitted: false, refusal: "NOT admitted — gamma (w3:p7) was launched by w9:p1; ask it to relay, or its orchestrator" });
+		// A name tie across two files (same name, same cwd, both at old panes) admits neither: the first one is not the launcher by luck of the order.
+		const ties = [launchesOf("w1:p9", [{ name: "gamma", paneId: "w3:p8", cwd: "/home/kx/dev/gamma", status: "gone" }]), launchesOf("w9:p1", [{ name: "gamma", paneId: "w3:p9", cwd: "/home/kx/dev/gamma", status: "gone" }])];
+		expect(mayReach({ paneId: "w1:p9", cwd: "/home/kx/dev/other" }, { ...gamma, pane_id: "w3:p7" }, ties, GAMMA)).toEqual({ admitted: false, refusal: "NOT admitted — gamma (w3:p7) was launched by hand; ask the user" });
 	});
 
 	it("a target herdr reports no cwd for is never seated with anybody (rule 2 needs both cwds)", () => {
