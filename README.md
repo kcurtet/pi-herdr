@@ -7,7 +7,7 @@ A [pi](https://github.com/earendil-works/pi) extension to **operate [herdr](http
 - **Launch by preset**: `herdr_agent({ preset: "worker" | "reviewer" | "orchestrator" | "master" | "scratch", task })` builds the argument object for a layer (fewer extensions, fewer skills, a short system prompt), so the child's context starts smaller than the orchestrator's; the user's `~/.pi/agent/herdr-tools/presets.json` adds or replaces presets without a reload.
 - **A tab by default**: without a worktree a `herdr_launch` agent opens a tab of the launcher's workspace (NUT-175, D28 of the agent-home log); a workspace of its own only when asked (`topology: "workspace"`), and a worktree always keeps herdr's own workspace for it.
 - **`timeout` and `close`**: a launch may carry its own clock (`timeout: "2m"` → a `TIMEOUT` message, the tab kept for `herdr_close`) and `close: true` (a clean settle closes what was launched).
-- **Native worktree, conservative cleanup**: `worktree` (on by default inside a git repo) gives the agent its own herdr workspace on branch `<name>`; the dependency install runs before the agent starts (detected by lockfile); `herdr_close` removes the worktree and the branch **only if** the checkout is clean and the branch is in its base (D7). On a repository herdr did not know, `worktree.create` also opens a workspace for the repository itself (label = repo name, one bare pane; its id is read from a snapshot diff around the creation): the rollback and `herdr_close` close it **only if nothing lives in it** — no agent, only bare panes (D2, judged on the snapshot); otherwise it stays and the line says why («workspace <id> (la del repo) conservada — <why>»), a failed close is a note, never a failure.
+- **Native worktree, conservative cleanup**: `worktree` (on by default inside a git repo) gives the agent its own herdr workspace, nested under the launcher's, on branch `<name>`; the dependency install runs before the agent starts (detected by lockfile); `herdr_close` removes the worktree and the branch **only if** the checkout is clean and the branch is in its base (D7). On a repository herdr did not know, `worktree.create` also opens a workspace for the repository itself (label = repo name, one bare pane; its id is read from a snapshot diff around the creation): the rollback and `herdr_close` close it **only if nothing lives in it** — no agent, only bare panes (D2, judged on the snapshot); otherwise it stays and the line says why («workspace <id> (la del repo) conservada — <why>»), a failed close is a note, never a failure.
 - **Messaging between pi agents**: `herdr_send` (no wait) and `herdr_ask` (waits for the answer). The bus is herdr itself (`agent.prompt`); it is not RPC — see [the honest contract](#messaging-between-agents-the-honest-contract).
 - **No runtime dependencies**: the local tree goes over herdr's unix socket; a saved machine's tree goes through `herdr --machine <label>` (the only child process besides git); readiness and the setup wait are bounded probes; types of the protocol are hand-written; git runs from the process (no shell).
 
@@ -34,7 +34,7 @@ The package is `pi-herdr` (`pi.extensions: ["./index.ts"]`). A pi launched by `h
 
 ### Load a builder
 
-A **builder** — an agent that changes a repository — is launched from that repository's **main checkout** with `worktree` on: the orchestrator's `cwd` is the main checkout, and `herdr_agent({ preset: "worker", task })` (the preset sets `worktree: true`) or `herdr_launch({ task, worktree: true })` lets **herdr create the worktree**. The agent appears as a workspace nested under the orchestrator's, which is how one sees it is connected. Never create worktrees by hand (`git worktree add`): a `cwd` that is itself a linked worktree is refused before anything is created (`linked_worktree_source` — herdr does not nest a worktree inside another).
+A **builder** — an agent that changes a repository — is launched from that repository's **main checkout** with `worktree` on: the orchestrator's `cwd` is the main checkout, and `herdr_agent({ preset: "worker", task })` (the preset sets `worktree: true`) or `herdr_launch({ task, worktree: true })` lets **herdr create the worktree**. The agent appears as a workspace nested under the orchestrator's, which is how one sees it is connected. Never create worktrees by hand (`git worktree add`): a `cwd` that is itself a linked worktree is refused before anything is created (`linked_worktree_source` — herdr does not nest a worktree inside another). This is the rule, not one way among several (NUT-148).
 
 `worktree: false` is the exception: an existing checkout that must be shared (herdr_launch: in a tab of the launcher's workspace — the default — or in a workspace of its own with `topology: "workspace"`; a preset decides for herdr_agent). A reviewer reads a checkout without changing it: `herdr_agent({ preset: "reviewer", task, cwd: <the checkout> })`, `worktree: false` by preset.
 
@@ -42,6 +42,21 @@ A **builder** — an agent that changes a repository — is launched from that r
 cd ~/dev/<repo>                                  # the main checkout, never a worktree
 # then, from pi: herdr_agent({ preset: "worker", name: "t12-fix", task: "…" })
 ```
+
+The launch answers `Lanzado t12-fix en w9H:p1 (workspace w9H "t12-fix" · tab w9H:t1 · cwd <home>/.local/share/herdr/worktrees/pi-herdr/t12-fix). Setup "npm ci" terminó OK antes de arrancar. …`: one name for the agent, its workspace, its branch (the `branch` of the result's details) and its directory. `herdr_status` (`lines: 0`) shows the same shape — the launcher in the main checkout, the builder in a workspace of its own, labelled with its name:
+
+```
+herdr 0.9.5 · 2 workspaces · 2 paneles · 2 agentes · foco w5Q:p1
+
+workspace w5Q "pi-herdr" (focused) · 1 tab · 1 paneles · working
+  tab w5Q:t1 "1" (focused) · 1 paneles
+    ● w5Q:p1 pi working ~/dev/pi-herdr
+workspace w9H "t12-fix" · 1 tab · 1 paneles · working
+  tab w9H:t1 "1" · 1 paneles
+    ● t12-fix pi w9H:p1 working ~/.local/share/herdr/worktrees/pi-herdr/t12-fix (lanzado por esta sesión)
+```
+
+In herdr's own tree that workspace hangs under the launcher's — the connection the rule is after; the tree of `herdr_status` lists workspaces flat, so what it proves is the names and the two `cwd`s. A builder launched otherwise shows no such thing: with a `git worktree add` of the orchestrator's own and `worktree: false`, or with `worktree: false` (a tab by default), herdr created no worktree — a plain launch in its `cwd`, nothing showing it connected and no worktree for `herdr_close` to clean up. The worktree itself — the setup and its lockfile detection, the cleanup at close — is in [Worktree](#worktree-default-inside-a-git-repo).
 
 ## The tools
 
@@ -491,6 +506,7 @@ Facts the extension depends on, observed against the real server on this machine
 
 - **Every tool once, against the 3.0.0 build**: `herdr_status` (tree, `scope`, `machine: "panther"`), `herdr_read`, `herdr_agent` (preset `scratch`), `herdr_launch` (plain, with `timeout: "3m"`), `herdr_open`, `herdr_run` (anchored regex), `herdr_keys`, `herdr_layout` (rename), `herdr_send`, `herdr_ask`, `herdr_close` (by name and by workspace id, without `force`) — the literal lines are in the ticket's «Evidence».
 - **Worktree launch (#59)**: `worktree.create {cwd, branch, base, path, label, focus:false, trust_repository:true}` answered `worktree_created`; the worktree at the convention path on branch `<name>` from `main`; `npm ci` ran in the worktree's pane before the agent started; the agent's cwd was the worktree. A `cwd` that is a linked worktree is refused with `linked_worktree_source` before anything is created (seen live: the message names the main checkout and `worktree:false`).
+- **The builder recipe (NUT-148)**: four builders ran this way on 2026-12-28/29 — launched from the main checkout with the worktree (`herdr_agent` with the `worker` preset), each on its own worktree and branch at `~/.local/share/herdr/worktrees/<repo>/<name>`, its workspace shown by herdr nested under the orchestrator's; `herdr_status` lists each as `workspace <id> "<name>"` with its agent's `cwd` at the worktree path (the tree is flat: the nesting is herdr's display).
 - **Readiness**: `agent.start` answers at once with `launch_pending: true`; the server clears it by itself (~3 s for pi) and then `agent.prompt` is accepted. Before that `agent.prompt` answers `agent_not_ready` and sends nothing, so the extension polls `agent.get` until `interactive_ready === true` (≤ 60 s) and never prompts a pending launch. `agent.wait` is not a readiness gate (it answered `idle` ~500 ms after the launch).
 - `tab.create` / `pane.split` answer before the pane's shell is up; `agent.start` on such a pane answers `agent_pane_busy` (retried, ≤ 15 s).
 - `agent.read` requires `source`; on a **working** agent its history is refused with `agent_not_idle` (the visible screen is read instead, behind a marker).
