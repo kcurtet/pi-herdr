@@ -238,6 +238,25 @@ describe("the watcher (#92)", () => {
 		expect(launches.find("worker")).toMatchObject({ name: "worker", status: "gone" });
 	});
 
+	it("never tells GONE for a record herdr_close ended while its read was in flight: nothing is delivered or marked, the record stays closed (NUT-197)", async () => {
+		const s = stub("working");
+		const launches = new LaunchRegistry();
+		const rec = record(launches, { prompted: true });
+		const notices: string[] = [];
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
+		await tick();
+		// The next poll hangs on worker's question; herdr_close ends the record while it is out, and herdr's answer is then the gone error.
+		let answer: (err: Error) => void = () => {};
+		s.client.getAgent.mockImplementationOnce(() => new Promise<AgentInfo>((_, reject) => (answer = reject)));
+		await tick();
+		launches.markClosed(rec);
+		answer(gone());
+		await vi.advanceTimersByTimeAsync(0);
+		expect(notices).toEqual([]);
+		expect(rec.status).toBe("closed");
+		expect(launches.find("worker")).toBeUndefined();
+	});
+
 	it("decides nothing on a failed poll", async () => {
 		const s = stub("working");
 		const launches = new LaunchRegistry();
