@@ -520,6 +520,17 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		const target = state.snapshot.panes.find((p) => p.pane_id === paneId);
 		if (!target) return { error: { code: "pane_not_found", message: `pane ${paneId} not found` } };
 		forgetPanes([target]);
+		// Like the live server (verified on herdr 0.9.5): a tab left empty by the close goes with its pane, and the
+		// workspace goes too when that was its only tab — the pane that was not the last one closes alone.
+		if (!state.snapshot.panes.some((p) => p.tab_id === target.tab_id)) {
+			state.snapshot.tabs = state.snapshot.tabs.filter((t) => t.tab_id !== target.tab_id);
+			push("tab_closed", { type: "tab_closed", tab_id: target.tab_id, workspace_id: target.workspace_id });
+			if (!state.snapshot.tabs.some((t) => t.workspace_id === target.workspace_id)) {
+				state.snapshot.workspaces = state.snapshot.workspaces.filter((w) => w.workspace_id !== target.workspace_id);
+				push("workspace_closed", { type: "workspace_closed", workspace_id: target.workspace_id, workspace: null });
+				return { result: { type: "ok" } };
+			}
+		}
 		const tab = state.snapshot.tabs.find((t) => t.tab_id === target.tab_id);
 		if (tab) tab.pane_count = state.snapshot.panes.filter((p) => p.tab_id === tab.tab_id).length;
 		const ws = state.snapshot.workspaces.find((w) => w.workspace_id === target.workspace_id);

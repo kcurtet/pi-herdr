@@ -282,7 +282,7 @@ w1:t1 NO cerrado — contiene tu propio panel (w1:p2): cierra los demás pane_id
 nobody no existe — workspaces: w1 "pi-herdr"…; tabs: …; paneles sin agente: …; agentes: …
 ```
 
-Anything this session did **not** create (opened by hand, by another pi, another session's launch) needs `force: true`; without it nothing of theirs is closed and the response says what lives there. A blocked launched agent can be closed this way. Your own pane is never closed, not even with `force`. After a restart, panes opened before it are no longer "ours": closing them takes `force`.
+Anything this session did **not** create (opened by hand, by another pi, another session's launch) needs `force: true`; without it nothing of theirs is closed and the response says what lives there. A blocked launched agent can be closed this way. Your own pane is never closed, not even with `force`. After a restart, the run panes opened before it are no longer "ours": closing them takes `force` — the `herdr_open` openings are re-adopted ([NUT-150](https://linear.app/issue/NUT-150)), their panes included.
 
 ### `herdr_layout({ action, pane?, tab?, workspace?, newTab?, targetPane?, direction?, ratio?, amount?, mode?, label?, cwd? })`
 
@@ -335,7 +335,7 @@ PROBE-READY
 
 **How the notice arrives.** `pi.sendMessage` with `display: true` and `triggerTurn: true` (custom type `herdr-tools`): it starts a turn of an idle launcher, and the TUI labels it with its type. Nothing else starts a turn; the tools themselves never wait for a settle (`herdr_ask` is the one call that waits, for its own answer). In print mode (`pi -p`) the process ends with the turn, so a notice cannot start a new one: a driver script waits with `herdr_status({ scope: "<name>" })` until the agent reads `idle | done`, and a settle that arrives meanwhile is read as steering.
 
-**What a restart means.** The panes this session opened (`herdr_open`, `herdr_run`) are in memory only and gone on every start. The agents it **launched** are not ([NUT-169](https://linear.app/issue/NUT-169)): their records live in the pane's launch file and the next instance in the same pane — after a `/reload`, a `/new` or a `/resume` — re-adopts them all, watcher and clock included for the agents still listed, the gone ones kept for `herdr_close` (above). Only from **another** pane is a launch no longer «ours»: then closing it takes `herdr_close` with `force: true`. To pick up where it was: `herdr_status({ scope: "<name>" })`, `herdr_read({ target: "<name>" })`, then `herdr_send` / `herdr_ask` for another round, and `herdr_close` when it is done. A worktree launched before the restart is on disk at `~/.local/share/herdr/worktrees/<repo>/<name>`: `herdr_close` with `force` applies the D7 rule to it as to any worktree launch whose workspace herdr still knows.
+**What a restart means.** The run panes of `herdr_run` are in memory only and gone on every start; the `herdr_open` openings are not ([NUT-150](https://linear.app/issue/NUT-150)): like the agents it **launched** ([NUT-169](https://linear.app/issue/NUT-169)), their records — the panes this session created inside them included — live in the pane's launch file and the next instance in the same pane — after a `/reload`, a `/new` or a `/resume` — re-adopts them all, watcher and clock included for the agents still listed, the gone ones kept for `herdr_close` (above); an opening or a pane herdr no longer has is dropped at load (nothing to clean). Only from **another** pane is a launch no longer «ours»: then closing it takes `herdr_close` with `force: true`. To pick up where it was: `herdr_status({ scope: "<name>" })`, `herdr_read({ target: "<name>" })`, then `herdr_send` / `herdr_ask` for another round, and `herdr_close` when it is done. A worktree launched before the restart is on disk at `~/.local/share/herdr/worktrees/<repo>/<name>`: `herdr_close` with `force` applies the D7 rule to it as to any worktree launch whose workspace herdr still knows.
 
 **Shutdown.** `session_shutdown` stops the watcher and lets the launch file go, nothing else: nothing is closed on `quit` / `new`, and nothing is written to the session. What was launched stays in herdr (and a worktree stays on disk) — the next session in this pane still owns it through the launch file; from anywhere else, close it with `force`.
 
@@ -359,7 +359,7 @@ workspace w6V "t57-scratch" · 2 tabs · 2 paneles · done
       READY
 ```
 
-`w6V:p1` is the pane `herdr_open` opened and nobody used, and it stays: a workspace this session opened is closed **whole** by its `herdr_close` (the record it keeps is the workspace, not its panes — refused while an agent lives in it), and a pane of it cannot be closed on its own. Pane-level closing of an opened workspace is not in the extension yet.
+`w6V:p1` is the pane `herdr_open` opened and nobody used: every pane this session creates inside an opened workspace or tab — the one `herdr_open` leaves, and those of `herdr_layout({ action: "split" })` there — is recorded with the opening ([NUT-150](https://linear.app/issue/NUT-150)), so `herdr_close` closes one of them **alone** by its pane id, without `force` (refused while an agent lives in it), and the workspace or tab still closes **whole** by its id or label; a cross-workspace `move` that renumbers a recorded pane updates the record.
 
 **Move an agent with its pane to another workspace.** The same move on its own, for one agent that has outgrown its workspace: `herdr_layout({ action: "move", pane: "t57-probe", newTab: true, workspace: "w6V", label: "probe" })` → the line above. Afterwards `herdr_status` shows the agent under the new workspace, and its name still resolves everywhere a pane is expected (`herdr_layout({ action: "rename", pane: "t57-probe", label: "probe-moved" })` → `pane w6V:p2 renombrado "probe-moved"`).
 
@@ -485,7 +485,7 @@ src/watcher/                 the extension's own watcher
 src/session/                 what the session remembers
    launches.ts     this session's `herdr_launch` / `herdr_agent` records (name, ids, branch, promptedAt, deadline), written through the store on every change
    launch-store.ts the launch file: <cacheRoot>/herdr-tools/launches/<pane>.json, atomic (NUT-169)   readopt.ts  re-adopted at load: found by name stays live, else `gone` (kept for herdr_close); pending → unlocated
-   owned.ts        panes opened by `herdr_open` / kept by `herdr_run` (memory only)
+   owned.ts        openings of `herdr_open` with the panes created inside them (NUT-150, in the same file) / run panes of `herdr_run` (memory only)
    src/presets.ts  the shipped and the user's presets, the schema     src/machine.ts  the saved machines
    src/duration.ts the one parser of `timeout`                         src/piargs.ts   the child's argv (flags, names → paths)
    src/tiers.ts    frontier / standard / fast                         src/git.ts       the only git runner (behind a `Git` interface)

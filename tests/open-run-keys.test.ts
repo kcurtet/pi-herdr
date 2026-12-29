@@ -185,12 +185,13 @@ async function messageOf(promise: Promise<unknown>): Promise<string> {
 }
 
 describe("herdr_close extendido", () => {
-	it("un opening de esta sesión se cierra sin force por tab_id o por su pane_id; idempotente después", async () => {
+	it("un opening de esta sesión se cierra sin force por tab_id (entero) o por su pane_id (ese pane solo, NUT-150); idempotente después", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		const opened = await r.open({ topology: "tab", label: "build" });
-		expect(await r.close({ targets: ["w1:p3"] })).toBe(`${opened.tabId} cerrado (tab ${opened.tabId})`);
-		expect(calls(fake, "tab.close")).toEqual([{ tab_id: opened.tabId }]);
+		// By pane id: the pane alone — and herdr closes the tab it emptied (the fake says the same as the live server).
+		expect(await r.close({ targets: [opened.paneId] })).toBe(`${opened.paneId} cerrado (pane de tab ${opened.tabId}) · tab ${opened.tabId} cerrado (quedó vacío)`);
+		expect(calls(fake, "pane.close")).toEqual([{ pane_id: opened.paneId }]);
 		expect(r.owned.find(opened.tabId)).toBeUndefined();
 		// Idempotent: the second close finds nothing of this session and nothing in herdr.
 		expect(await r.close({ targets: [opened.tabId] })).toMatch(/^w1:t2 no existe — workspaces: /);
