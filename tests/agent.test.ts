@@ -9,7 +9,7 @@ import { agent, launchArgs, type AgentEnv } from "../src/intents/agent.ts";
 import type { Git } from "../src/intents/worktree.ts";
 import { loadPresets, parsePreset, presetsDirFor, type Preset, userPresetsFile } from "../src/presets.ts";
 import { LaunchRegistry } from "../src/session/launches.ts";
-import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 
 /** The shipped presets, as the extension finds them from its entry file. */
 const PRESETS_DIR = presetsDirFor(join(import.meta.dirname, "..", "index.ts"));
@@ -95,12 +95,12 @@ async function error(run: () => Promise<unknown>): Promise<string> {
 }
 
 describe("herdr_agent: the preset becomes the launch's argument object (#93)", () => {
-	it("reviewer + task → the child carries exactly the preset: pi-herdr (and this extension), its two skills, its short prompt, no context files; a workspace of its own; the result is herdr_launch's", async () => {
+	it("reviewer + task → the child carries exactly the preset: pi-herdr (and this extension), its two skills, its short prompt, no context files; no topology of its own, so the cwd decides (NUT-178) — nobody in the cwd → a tab of the launcher's workspace; the result is herdr_launch's", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake, { extensions: ["pi-herdr"], skills: REVIEW_SKILLS });
 		const result = await r.run({ preset: "reviewer", task: "revisa src/x.ts", name: "rev", cwd: "/tmp" });
-		expect(methods().slice(0, 6)).toEqual(["ping", "session.snapshot", "workspace.create", "agent.start", "agent.get", "agent.prompt"]);
-		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "rev", focus: false });
+		expect(methods().slice(0, 6)).toEqual(["ping", "session.snapshot", "tab.create", "agent.start", "agent.get", "agent.prompt"]);
+		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "rev", workspace_id: "w1", focus: false });
 		expect(fake.requests[3]?.params).toEqual({
 			name: "rev",
 			kind: "pi",
@@ -108,8 +108,30 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 			args: ["--no-skills", ...skills(r, REVIEW_SKILLS), "--no-extensions", "-e", join(r.agentDir, "extensions", "pi-herdr", "index.ts"), "--no-context-files", "--append-system-prompt", SHIPPED().get("reviewer")?.appendSystemPrompt],
 			timeout_ms: 60_000,
 		});
-		expect(result).toMatchObject({ name: "rev", paneId: result.paneId, workspaceId: result.workspaceId, cwd: "/tmp", blocked: false });
-		expect(result.text).toMatch(/^Lanzado rev en w\d+:p\d+ \(workspace w\d+ "rev" · tab w\d+:t\d+ · cwd \/tmp\)\. /);
+		expect(result).toMatchObject({ name: "rev", paneId: result.paneId, workspaceId: "w1", cwd: "/tmp", blocked: false });
+		expect(result.text).toMatch(/^Lanzado rev en w1:p\d+ \(tab w1:t\d+ en la workspace w1 · cwd \/tmp\)\. /);
+	});
+
+	// NUT-178: the preset is the role, not the placement — the reviewer lands beside the agent whose cwd it takes, in one call.
+	it("reviewer with the cwd of a live agent → beside it: the preset carries no topology, so the launch splits that agent's pane in its tab", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake, { extensions: ["pi-herdr"], skills: REVIEW_SKILLS });
+		const dir = mkdtempSync(join(tmpdir(), "herdr-agent-checkout-"));
+		tmpDirs.push(dir);
+		const sample = sampleSnapshot();
+		const builderPane = { pane_id: "w9X:p1", terminal_id: "term_w9X:p1", workspace_id: "w9X", tab_id: "w9X:t1", focused: false, cwd: dir, agent: "pi", agent_status: "working" as const, revision: 3 };
+		fake.setSnapshot({
+			...sample,
+			workspaces: [...sample.workspaces, { workspace_id: "w9X", number: 9, label: "nut-177", focused: false, pane_count: 1, tab_count: 1, active_tab_id: "w9X:t1", agent_status: "working" }],
+			tabs: [...sample.tabs, { tab_id: "w9X:t1", workspace_id: "w9X", number: 1, label: "nut-177", focused: false, pane_count: 1, agent_status: "working" }],
+			panes: [...sample.panes, builderPane],
+			agents: [...sample.agents, { ...builderPane, name: "nut-177", interactive_ready: true, state_change_seq: 12 }],
+		});
+		const result = await r.run({ preset: "reviewer", task: "revisa src/x.ts", name: "rev", cwd: dir });
+		expect(methods().slice(0, 4)).toEqual(["ping", "session.snapshot", "pane.split", "agent.start"]);
+		expect(fake.requests[2]?.params).toEqual({ direction: "right", cwd: dir, target_pane_id: "w9X:p1", focus: false, ratio: 0.45 });
+		expect(result).toMatchObject({ name: "rev", tabId: "w9X:t1", workspaceId: "w9X", cwd: dir });
+		expect(result.text).toContain("junto a nut-177 (w9X:p1)");
 	});
 
 	it("worker (a worktree by default) with worktree: false → the call wins: a normal launch in cwd, no worktree, the worker's profile — its three process skills and no other", async () => {
@@ -249,12 +271,12 @@ describe("herdr_agent: the user's file, read on every call", () => {
 		expect(await error(() => r.run({ preset: "reviewer", task: "t", cwd: "/tmp" }))).toMatch(/^herdr_agent worktree — .*/);
 	});
 
-	it("a user preset that omits the topology gets a workspace of its own (D24)", async () => {
+	it("a user preset that omits the topology gets the launch's default (NUT-178; a workspace of its own until then): a tab of the launcher's workspace", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		userFile(r, { mine: { description: "lo mío" } });
 		await r.run({ preset: "mine", task: "t", cwd: "/tmp", name: "m" });
-		expect(methods().slice(0, 3)).toEqual(["ping", "session.snapshot", "workspace.create"]);
+		expect(methods().slice(0, 3)).toEqual(["ping", "session.snapshot", "tab.create"]);
 	});
 
 	it("the unknown-preset error lists the user's presets too, after the shipped ones", async () => {

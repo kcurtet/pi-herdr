@@ -27,7 +27,8 @@ export interface Preset {
 	thinking?: string;
 	appendSystemPrompt?: string;
 	worktree: boolean;
-	topology: Topology;
+	/** Absent → the launch decides (D28 / NUT-178: a tab, or beside the agent whose cwd it takes) — the preset is the role, not the placement. */
+	topology?: Topology;
 	/** The workspace/tab label: a literal, or `"$project"` for the basename of the agent's cwd. */
 	label?: string;
 	timeout?: string;
@@ -136,9 +137,10 @@ class PresetFields {
 		return value;
 	}
 
-	/** The topology; absent → `workspace` (D24: an agent gets a workspace of its own). */
-	topology(): Topology {
-		const value = this.raw.topology ?? "workspace";
+	/** The topology; absent → `undefined`: the launch decides (D28's tab, or NUT-178's beside) — not the preset's business. */
+	topology(): Topology | undefined {
+		const value = this.raw.topology;
+		if (value === undefined) return undefined;
 		if (!isTopology(value)) throw this.invalid("topology", `debe ser tab, pane o workspace (recibido ${peek(value)})`);
 		return value;
 	}
@@ -182,7 +184,7 @@ export function parsePreset(raw: unknown, what: string, where?: string): Preset 
 		skills: skills ?? [],
 		contextFiles: contextFiles ?? false,
 		worktree: worktree ?? false,
-		topology,
+		...(topology !== undefined ? { topology } : {}),
 		...(model !== undefined ? { model } : {}),
 		...(thinking !== undefined ? { thinking } : {}),
 		...(appendSystemPrompt !== undefined ? { appendSystemPrompt } : {}),
