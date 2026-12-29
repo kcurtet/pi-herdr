@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import extension, { BUILDER_RECIPE } from "../index.ts";
+import { validateToolArguments, type Tool, type ToolCall } from "@earendil-works/pi-ai";
 import { HerdrUnavailableError } from "../src/errors.ts";
 import { socketTransport, type Transport } from "../src/transport/socket.ts";
 import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
@@ -458,6 +459,10 @@ describe("extension glue", () => {
 		expect(send.description).toMatch(/replaces the instruction/);
 		expect(send.description).toMatch(/blocked or starting → error \(D27: no queue/);
 		expect(send.description).not.toMatch(/queue \(taskId|queued|interrupt|pi-monitor/);
+		// NUT-191: the one sentence of the spec, and a closed schema — pi rejects `force` as an unknown argument only when the schema says so (pinned against pi's own validator below).
+		expect(send.description).toMatch(/A target of another session — neither launched nor opened by this one, nor seated in your cwd — is refused before anything is typed: ask its orchestrator to relay \(there is no force\)\./);
+		expect(send.parameters.additionalProperties).toBe(false);
+		expect(send.parameters.properties).not.toHaveProperty("force");
 		const ask = f.tools.get("herdr_ask")!;
 		expect(ask.parameters.$id).toBe("HerdrAskParams");
 		expect(ask.parameters.required).toEqual(["to", "text"]);
@@ -515,7 +520,8 @@ describe("extension glue", () => {
 	it("herdr_send / herdr_ask through the glue: the framed text reaches the receiver, the answer is its turn; a blocked receiver is an error, nothing is typed (D27)", async () => {
 		fake = await startFakeHerdr();
 		const f = fakePi();
-		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, ...AGENT });
+		// NUT-191: this session sits in beta's cwd — the cwd rule admits it; from another directory the send is refused (the admission test below).
+		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/home/kx/dev/nyx", ...AGENT });
 		const sent = await f.tools.get("herdr_send")!.execute("s1", { to: "beta", text: "para cuando" });
 		expect(sent.content).toEqual([{ type: "text", text: "Sent to beta (w2:p1, idle): delivered — it processes it as a new turn." }]);
 		expect(sent.details).toMatchObject({ to: "beta", target: "beta", paneId: "w2:p1", sent: "[Message from alpha w1:p1] para cuando" });
@@ -535,6 +541,34 @@ describe("extension glue", () => {
 		const promptsBefore = fake.requests.filter((r) => r.method === "agent.prompt").length;
 		await expect(f.tools.get("herdr_send")!.execute("s2", { to: "beta", text: "cuando puedas" })).rejects.toThrow(/^herdr-tools: herdr_send to "beta" — beta \(w2:p1, blocked\) — is blocked .*nothing typed \(D27/);
 		expect(fake.requests.filter((r) => r.method === "agent.prompt").length).toBe(promptsBefore);
+	});
+
+	it("NUT-191: who may reach whom through the glue — a receiver whose record sits in another session's file is refused before anything is typed (the caller elsewhere), the same call reaches what this session launched, and `force: true` is rejected by pi as an unknown argument", async () => {
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake);
+		// Another session's file (w2:p2 is the claude agent of the sample tree, so its session is live): it holds beta's record.
+		const dir = join(cacheRootOf!, "herdr-tools", "launches");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "w2:p2.json"), JSON.stringify({ version: 1, records: [{ name: "beta", topology: "tab", targetId: "w2:p1", paneId: "w2:p1", tabId: "w2:t1", workspaceId: "w2", cwd: "/home/kx/dev/nyx", createdAt: 1, status: "live" }], openings: [] }));
+		// This session (w1:p1, cwd /tmp) is neither beta's launcher nor seated with it: refused, and herdr is asked nothing beyond its snapshot.
+		const before = fake.requests.length;
+		await expect(f.tools.get("herdr_send")!.execute("s1", { to: "beta", text: "hola" })).rejects.toThrow('herdr-tools: herdr_send to "beta" — NOT admitted — beta (w2:p1) was launched by w2:p2; ask it to relay, or its orchestrator');
+		expect(fake.requests.slice(before).filter((r) => r.method !== "ping" && r.method !== "session.snapshot")).toEqual([]);
+		// What this session launched is in its own file: reached by name, delivered — seated elsewhere, so it is the record that admits.
+		const elsewhere = mkdtempSync(join(tmpdir(), "herdr-launched-"));
+		CACHES.push(elsewhere);
+		const launched = await f.tools.get("herdr_launch")!.execute("l1", { cwd: elsewhere });
+		const name = (launched.details as { name: string }).name;
+		expect(launchFileNames(cacheRootOf!)).toEqual([name]);
+		const sent = await f.tools.get("herdr_send")!.execute("s2", { to: name, text: "a empezar" });
+		expect(text(sent)).toMatch(new RegExp(`^Sent to ${name} \\(w1:p\\d+, idle\\): delivered — it processes it as a new turn\\.$`));
+		expect(fake.requests.filter((r) => r.method === "agent.prompt").map((r) => r.params.target)).toEqual([name]);
+		// `force` is not an argument of herdr_send: pi's own validator (the one that runs before execute) rejects it as unknown, and passes the real ones through.
+		const send = f.tools.get("herdr_send")!;
+		const tool: Tool = JSON.parse(JSON.stringify({ name: send.name, description: send.description, parameters: send.parameters }));
+		const call = (args: ToolCall["arguments"]): ToolCall => ({ type: "toolCall", id: "c", name: "herdr_send", arguments: args });
+		expect(() => validateToolArguments(tool, call({ to: "beta", text: "hola", force: true }))).toThrow(/force/);
+		expect(validateToolArguments(tool, call({ to: "beta", text: "hola" }))).toEqual({ to: "beta", text: "hola" });
 	});
 
 	it("inside herdr: nothing at start, no subscription ever; the read tools return the tree / the clean lines", async () => {

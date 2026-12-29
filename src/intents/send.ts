@@ -9,10 +9,16 @@
  *   - `blocked`, or still launching → an error of this call, nothing typed (D27: «the sender decides»
  *     — retry later, or tell a human). The same when herdr answers `agent_blocked` / `agent_not_ready`
  *     because the state changed under the call: the message is NOT sent, and the error says so.
+ *
+ * NUT-191 (spec NUT-61): before any of that, one admission question — *may this caller reach this target?*
+ * (src/session/admission.ts) — answered live from the session files under the cache root and the tree: admitted
+ * when the receiver's record is in this session's file (it launched or opened it) or the receiver is seated in
+ * this session's cwd; nobody else, and there is no `force`. A refusal is one line naming the legitimate path.
  */
 import { type HerdrClient } from "../client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
 import type { AgentInfo, AgentStatus } from "../herdr-types.ts";
+import { mayReach, readSessionRecords } from "../session/admission.ts";
 import { describeState, resolveReceiver, type Receiver } from "./receiver.ts";
 import { messageFrame, orchestratorIdentity, type Identity } from "./identity.ts";
 
@@ -27,6 +33,12 @@ export interface SendArgs {
 export interface SendEnv {
 	/** This pi's environment: `HERDR_PANE_ID` is who sends. */
 	env: Record<string, string | undefined>;
+	/** NUT-191: this session's cwd — the admission's rule (2) compares it with the receiver's (default: the process cwd). */
+	cwd?: string;
+	/** NUT-191: the cache root the session files live under (`XDG_CACHE_HOME`, else `~/.cache`); absent → no record admits anybody, only the cwd rule does. */
+	cacheRoot?: string;
+	/** NUT-191: the panes this session created that no file holds (its run panes, memory only): its own, by rule (1). */
+	ownPanes?: readonly string[];
 }
 
 export interface SendResult {
@@ -47,6 +59,9 @@ export async function send(client: HerdrClient, args: SendArgs, env: SendEnv): P
 	if (typeof args.text !== "string" || args.text.trim() === "") throw HerdrToolsError.validation("herdr_send text", "empty — pass the message");
 	const snapshot = await client.snapshot();
 	const receiver = resolveReceiver(snapshot, { to, tool: "herdr_send", env: env.env });
+	// NUT-191: who may reach whom, asked before anything else — nothing typed, nothing asked of the receiver.
+	const admission = mayReach({ paneId: (env.env.HERDR_PANE_ID ?? "").trim(), cwd: env.cwd ?? process.cwd(), ownPanes: env.ownPanes }, receiver.agent, readSessionRecords(env.cacheRoot), snapshot);
+	if (!admission.admitted) throw HerdrToolsError.validation(what, admission.refusal);
 	const sent = messageFrame(senderOf(snapshot, env.env, what), args.text.trim());
 	const identity = { target: receiver.target, paneId: receiver.agent.pane_id, sent };
 	const state = await client.getAgent(receiver.target);

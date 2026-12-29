@@ -24,6 +24,11 @@
  * the remainder of their clocks. Its notices (SETTLED/BLOCKED/GONE/TIMEOUT) are messages that
  * start this session's turn. The extension starts no pi-monitor job (D28, #94): the
  * mailbox is direct.
+ *
+ * Who may reach whom (the spec NUT-61): a mutating tool asks `src/session/admission.ts` whether its caller —
+ * the session's pane, `HERDR_PANE_ID` — may reach its target, read live at every call from the session files under
+ * the cache root and the herdr tree: what this session launched or opened, and who is seated in its cwd; nobody
+ * else, and no `force`. `herdr_send` asks it since NUT-191; `herdr_close` keeps its own rule.
  */
 import { join } from "node:path";
 import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -334,7 +339,8 @@ const SendParams = Type.Object(
 		to: Type.String({ description: "Agent name or pane_id (w1:p2) of the receiver, as herdr_status prints them." }),
 		text: Type.String({ description: "The message. It arrives with the frame `[Message from <you> <your pane>]` in front: the receiver knows who is talking." }),
 	},
-	{ $id: "HerdrSendParams" },
+	// NUT-191: closed on purpose — there is no `force` on send (spec NUT-61, D-B), and pi rejects an unknown argument only when the schema says so.
+	{ $id: "HerdrSendParams", additionalProperties: false },
 );
 
 const AskParams = Type.Object(
@@ -631,12 +637,14 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"`to` = agent name or pane_id (w1:p2), as herdr_status prints them; if it does not exist, the error lists the agents. " +
 			"The receiver's state is verified before typing: idle|done → a new turn; working → steering (it processes it when the tool call in course ends, within that same turn — verified live: it replaces the instruction that turn was still holding). " +
 			"blocked or starting → error (D27: no queue — the sender decides whether to retry or tell a human); the error says the receiver's state. " +
+			"A target of another session — neither launched nor opened by this one, nor seated in your cwd — is refused before anything is typed: ask its orchestrator to relay (there is no force). " +
 			"It is not RPC: the other one decides what to do with the message.",
 		promptSnippet: "leave a message to another herdr agent without waiting for an answer",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: SendParams,
 		async execute(_id, params) {
-			const result = await send(client, params, { env });
+			// NUT-191: the admission's sources — this session's cwd, the cache root of the session files, and its run panes (memory only: in no file).
+			const result = await send(client, params, { env, cwd, cacheRoot, ownPanes: owned.live().filter((r) => r.kind === "run").map((r) => r.paneId) });
 			return { content: [{ type: "text", text: result.text }], details: { to: params.to, target: result.target, paneId: result.paneId, sent: result.sent } };
 		},
 	});
