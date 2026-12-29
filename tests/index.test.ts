@@ -187,7 +187,7 @@ describe("the tool list (#65): stateless", () => {
 	it("NUT-169: the same for a worktree launch — after the /reload herdr_close by name removes the worktree and closes its workspace, without force, and the file goes", async () => {
 		fake = await startFakeHerdr();
 		const cacheRoot = freshCache();
-		// A real repo with one commit: the launch's cwd, so the launch goes into a worktree (the fake's, in its snapshot).
+		// A real repo with one commit: the launch's cwd; the worktree is asked (NUT-179: no key, no worktree), and the fake creates it (in its snapshot).
 		const repo = mkdtempSync(join(tmpdir(), "herdr-gone-repo-"));
 		const git = (...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo, encoding: "utf8" });
 		git("init", "-q", "-b", "main");
@@ -197,7 +197,7 @@ describe("the tool list (#65): stateless", () => {
 			const agent = { cwd: repo, ...AGENT, cacheRoot, watchPollMs: 20 };
 			const first = fakePi();
 			extension(first.pi, { env, ...agent });
-			const launched = await first.tools.get("herdr_launch")!.execute("l1", { task: "responde solo OK", topology: "workspace" });
+			const launched = await first.tools.get("herdr_launch")!.execute("l1", { task: "responde solo OK", worktree: true, topology: "workspace" });
 			const { name, paneId, workspaceId } = launched.details as { name: string; paneId: string; workspaceId: string };
 			expect(launched.details).toMatchObject({ branch: name });
 			await first.handlers.get("session_shutdown")!({ reason: "reload" }, undefined);
@@ -384,11 +384,11 @@ describe("extension glue", () => {
 		expect(agentTool.description).toMatch(/presets\.json/);
 		expect(agentTool.description).toMatch(/sin reload/);
 		expect(agentTool.description).toMatch(/idle/);
-		// NUT-148: the builder recipe is the rule, said once (BUILDER_RECIPE) wherever the model reads about the worktree — herdr_launch's parameter and description, herdr_agent's parameter and description. Its three claims are pinned here, never its wording copied.
+		// NUT-148, NUT-179: the builder recipe is the rule, said once (BUILDER_RECIPE) wherever the model reads about the worktree — herdr_launch's parameter and description, herdr_agent's parameter and description. Its clauses are pinned here by meaning, never its wording copied.
 		const claims: [string, RegExp][] = [
-			["from the main checkout", /checkout principal/],
-			["nested under the launcher's", /anidada bajo la del orquestador/],
-			["never by hand", /nunca crees worktrees a mano/],
+			["with the worker preset, from the main checkout", /preset `worker`[\s\S]*checkout principal/],
+			["its own worktree, nested workspace", /worktree propio[\s\S]*anidada/],
+			["never by hand", /nunca (\S+ )+worktrees a mano/],
 		];
 		for (const [claim, re] of claims) expect(BUILDER_RECIPE, claim).toMatch(re);
 		const said: [string, string | undefined][] = [
@@ -398,6 +398,12 @@ describe("extension glue", () => {
 			["herdr_agent description", agentTool.description],
 		];
 		for (const [where, text] of said) expect(text, where).toContain(BUILDER_RECIPE);
+		// NUT-179: a raw launch creates no worktree unless asked — said where the model reads the flag, never as on by default.
+		expect(properties.worktree?.description).toMatch(/`false` por defecto — una tab de la workspace de esta sesión/);
+		expect(properties.worktree?.description).toMatch(/solo cuando la llamada dice `worktree: true`|`true` da al agente un worktree propio/);
+		expect(launch.description).toMatch(/la excepción, para un rol sin preset/);
+		expect(launch.description).toMatch(/solo cuando la llamada dice `worktree: true`/);
+		for (const [where, text] of said.filter(([where]) => where.startsWith("herdr_launch"))) expect(text, where).not.toMatch(/worktree[^.]*\(por defecto|por defecto cuando cwd|por defecto si cwd/);
 		expect(JSON.stringify([...f.tools.values()].map((t) => t.description))).not.toMatch(/herdr-tools\.json|`\/herdr`|herdr_dispatch|herdr_unwatch/);
 		// No model-facing text cites a ticket: the numbers mean nothing to the model (descriptions and every parameter's).
 		const modelFacing = [...f.tools.values()].flatMap((t) => [t.description, ...Object.values((t.parameters.properties ?? {}) as Record<string, { description?: string }>).map((p) => p.description ?? "")]);
@@ -587,8 +593,8 @@ describe("extension glue: herdr_launch through the tool", () => {
 		expect(JSON.stringify(tool.parameters.properties?.topology)).toMatch(/tab \(default/);
 		const result = await tool.execute("call-1", { task: "responde solo OK", cwd: "/tmp" });
 		expect(text(result)).toMatch(/^Lanzado responde-solo en w1:p\d+ \(tab w1:t\d+ en la workspace w1 · cwd \/tmp\)/);
-		// #59: /tmp is not a git repo (the real git runner says so through the glue) → a normal launch, said in the note.
-		expect(result.details).toEqual({ name: "responde-solo", paneId: expect.stringMatching(/^w1:p\d+$/), tabId: expect.stringMatching(/^w1:t\d+$/), workspaceId: "w1", cwd: "/tmp", blocked: false, note: "/tmp no está en un repo git: lanzamiento normal sin worktree" });
+		// #59 → NUT-179: /tmp is not a git repo, and without the key the real git runner is never asked: a plain launch, no note.
+		expect(result.details).toEqual({ name: "responde-solo", paneId: expect.stringMatching(/^w1:p\d+$/), tabId: expect.stringMatching(/^w1:t\d+$/), workspaceId: "w1", cwd: "/tmp", blocked: false });
 		expect(methods()).toContain("tab.create");
 		expect(methods()).not.toContain("workspace.create");
 		expect(methods()).toContain("agent.prompt");

@@ -5,8 +5,8 @@
  * close it by name without `force` and `herdr_status` can hint who launched it.
  *
  * The steps are those of a launch, without a lifecycle (#65: the v1 dispatch is gone):
- * validate → detect the repo (R-59b, before anything is created) → snapshot → name → create
- * the worktree (when `cwd` is in a git repo, the default) or the topology → run the setup in
+ * validate → detect the repo (R-59b, before anything is created; only when the worktree is asked — NUT-179) → snapshot → name →
+ * create the worktree (when the call says `worktree: true`, or a preset carries it) or the topology → run the setup in
  * the worktree's pane, before the agent (#59, spec D7) → start the agent → wait until it is
  * interactive → prompt it (when there is a task). A failed step undoes what the previous ones
  * created (R-59a: the agent is never started when the setup failed). The session's record is the
@@ -80,7 +80,7 @@ export interface LaunchArgs {
 	tier?: string;
 	model?: string;
 	thinking?: string;
-	/** #59: a worktree of the repo `cwd` is in (the default there); `false` → a normal launch. */
+	/** #59: a worktree of the repo `cwd` is in — `true` only when the call says so (NUT-179: a preset may carry it); absent or `false` → a normal launch, git never asked. */
 	worktree?: boolean;
 	/** #59: the one line run in the worktree's pane before the agent starts; absent or `"auto"` → what the lockfile says; `"none"` → nothing. */
 	setupCommand?: string;
@@ -133,7 +133,7 @@ export interface LaunchResult {
 	branch?: string;
 	/** #59: the setup that ran before the agent, or "none" (asked, or no known lockfile). */
 	setup?: string;
-	/** What was asked and did not apply: `topology` passed with a worktree, the flag outside a repo… */
+	/** What was asked and did not apply: `topology` passed with a worktree, a `label` with one… */
 	note?: string;
 	text: string;
 }
@@ -384,30 +384,31 @@ async function resolveWorktreeName({ plan, snapshot, env, tool, wt }: WorktreeNa
 }
 
 /**
- * R-59b: `worktree: true` outside a repo is a validation error, before anything is created; without the
- * flag a `cwd` outside a repo is a normal launch (said in a note). A setup without a worktree is an error
- * too: running it in the real directory is an effect nobody asked for. A `cwd` that is itself a linked
+ * R-59b: `worktree: true` outside a repo is a validation error, before anything is created. NUT-179 (D7 of the decision log: the presets
+ * are the rule, a raw launch the exception): the worktree comes only when the call says so — `worktree: true`, or a preset that carries it
+ * (the `worker`) — and without it git is never asked: a normal launch, nothing said (the note about a cwd outside a repo went with the
+ * default: no call can produce it any more, ruling of 2026-12-29 on NUT-179). A setup without a worktree is an error too: running it in
+ * the real directory is an effect nobody asked for. A `cwd` that is itself a linked
  * worktree is refused with the fix (#94): herdr would refuse it later, after the topology was opened — unless
  * this session launched that worktree and its record is live: then the agent joins it (NUT-149, one workspace
  * per feature; probe: `docs/probe-149.md`). NUT-149: the join also comes by NAME, from wherever the launch is —
  * a `name` (or the task's slug) that is the branch of a live launch joins that worktree before any git is asked:
- * never a second worktree, never a `-2` on the branch (`worktree: false` is an explicit normal launch, never a join).
+ * never a second worktree, never a `-2` on the branch (`worktree: false`, or no key, is a normal launch, never a join).
  */
-async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): Promise<{ worktree?: WorktreePlan; note?: string; shared?: SharedWorktree }> {
-	const asked = plan.worktree === true;
-	const refused = plan.worktree === false;
-	if (refused && plan.setupCommand !== undefined) {
-		throw HerdrToolsError.validation(`${tool} setupCommand ${JSON.stringify(plan.setupCommand)}`, "solo aplica con un worktree (quita worktree:false para lanzar en uno)");
+async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): Promise<{ worktree?: WorktreePlan; shared?: SharedWorktree }> {
+	if (plan.worktree !== true) {
+		if (plan.setupCommand !== undefined) {
+			throw HerdrToolsError.validation(`${tool} setupCommand ${JSON.stringify(plan.setupCommand)}`, "solo aplica con un worktree (pasa worktree:true para lanzar en uno)");
+		}
+		return {};
 	}
-	if (refused) return {};
 	// NUT-149: one workspace per feature — the name asked (explicit, or the task's slug) is the branch of a live launch of this session: join its worktree, wherever this launch comes from (the main checkout included).
 	const key = plan.name ?? (slugify(plan.task) || LAUNCH_DEFAULT_NAME);
 	const byName = env.launches.live().find((r) => r.branch === key && r.targetId !== "");
 	if (byName !== undefined) return { shared: { cwd: byName.cwd, owner: byName, key } };
 	const repo = await findRepoRoot(env.git, plan.cwd);
 	if (repo === undefined) {
-		if (asked) throw HerdrToolsError.validation(`${tool} worktree`, `${plan.cwd} no está en un repo git (worktree:true lo requiere); quita el flag para un lanzamiento normal`);
-		return { note: `${plan.cwd} no está en un repo git: lanzamiento normal sin worktree` };
+		throw HerdrToolsError.validation(`${tool} worktree`, `${plan.cwd} no está en un repo git (worktree:true lo requiere); quita el flag para un lanzamiento normal`);
 	}
 	// herdr refuses to nest a worktree inside a linked one (`linked_worktree_source`, #94): said here, before anything is created.
 	if (repo.mainCheckout !== undefined && repo.mainCheckout !== repo.root) {
@@ -426,7 +427,7 @@ async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): 
  */
 /** `tool` signs every refusal of the launch: herdr_launch by default, herdr_agent when a preset is behind it (#93). */
 export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchEnv, tool = "herdr_launch"): Promise<LaunchResult> {
-	const { name, created, plan, record, text, wt, note, beside, capped } = await launchWithoutPrompt({ client, args, env, tool });
+	const { name, created, plan, record, text, wt, beside, capped } = await launchWithoutPrompt({ client, args, env, tool });
 	let blocked = false;
 	if (text) {
 		try {
@@ -439,7 +440,7 @@ export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchE
 	}
 	// #92: what the watcher seeds from — prompted means working from the start, its clock counting from the prompt; a kept blocked launch is not taken for working.
 	env.launches.markPrompted(record, text !== "" && !blocked ? Date.now() : undefined);
-	return launchResult(name, { record, plan, wt, created, blocked, note, beside, capped });
+	return launchResult(name, { record, plan, wt, created, blocked, beside, capped });
 }
 
 /** A launch up to an interactive agent, before anything is submitted — the first half of `launchAgent`, which then prompts. */
@@ -451,8 +452,6 @@ interface PreparedLaunch {
 	cwd: string;
 	/** #59: the worktree it launched in (absent: a normal launch). */
 	wt?: WorktreePlan;
-	/** #59: what did not apply — the `worktree` flag outside a repo (absent: nothing to say). */
-	note?: string;
 	record: LaunchRecord;
 	/** The task with the mailbox trailer when the child carries this extension ("" without a task). */
 	text: string;
@@ -483,7 +482,7 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 	const promptsDir = plan.promptText === undefined ? undefined : env.promptsDir;
 	if (plan.promptText !== undefined && promptsDir === undefined) throw HerdrToolsError.validation(`${tool} appendSystemPrompt`, "sin cache root (XDG_CACHE_HOME, si no HOME/.cache) — no hay dónde escribir el fichero del prompt");
 	if (promptsDir !== undefined) ensurePromptsDir(promptsDir, tool);
-	// The repo is detected first (R-59b): a `worktree:true` outside one never reaches herdr.
+	// The repo is detected first (R-59b), when the worktree is asked: a `worktree:true` outside one never reaches herdr.
 	const place = await resolveWorktree(plan, env, tool);
 	const wt = place.worktree;
 	const shared = place.shared;
@@ -562,7 +561,7 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 		// The trailer names the orchestrator as herdr sees it now; ruling #40 as in v1: no pane of its own, no trailer.
 		const self = orchestratorIdentity(snapshot, env.env);
 		const text = plan.carriesSelf && self.paneId && plan.task ? `${plan.task}\n\n${launchTrailer(self)}` : plan.task;
-		return { name, created, plan, cwd, record, text, ...(wt ? { wt } : {}), ...(place.note ? { note: place.note } : {}), ...(capped ? { capped } : beside ? { beside } : {}) };
+		return { name, created, plan, cwd, record, text, ...(wt ? { wt } : {}), ...(capped ? { capped } : beside ? { beside } : {}) };
 	} catch (cause) {
 		return rollbackLaunch({ client, env, record, failure: { kind: "start", cause }, repoRoot: wt?.repo.root, tool }); // always throws: the error says what was undone
 	}
@@ -576,7 +575,7 @@ function sharedNote(shared: SharedWorktree, name: string): string {
 }
 
 /** The result of a launch that came up: the record plus what the model reads. */
-function launchResult(name: string, ctx: { record: LaunchRecord; plan: LaunchPlan; wt: WorktreePlan | undefined; created: CreatedTopology; blocked: boolean; note: string | undefined; beside: Beside | undefined; capped: CappedTab | undefined }): LaunchResult {
+function launchResult(name: string, ctx: { record: LaunchRecord; plan: LaunchPlan; wt: WorktreePlan | undefined; created: CreatedTopology; blocked: boolean; beside: Beside | undefined; capped: CappedTab | undefined }): LaunchResult {
 	const { record, plan, wt, created, blocked } = ctx;
 	// The agent's cwd: the worktree herdr just created, else the record's (a normal launch: the plan's; NUT-149: the shared worktree's root).
 	const cwd = hasWorktree(created) ? created.worktree.path : record.cwd;
@@ -588,7 +587,7 @@ function launchResult(name: string, ctx: { record: LaunchRecord; plan: LaunchPla
 		: shared
 			? [plan.topologyGiven ? "topology se ignora: el agente vive en un tab de la workspace del worktree compartido" : undefined, plan.setupCommand !== undefined ? "setupCommand se ignora: el worktree compartido ya tiene su setup" : undefined].filter((n): n is string => n !== undefined)
 			: [];
-	const note = ignored.length > 0 ? [record.note ?? "", ...ignored].filter((n) => n !== "").join("; ") : (ctx.note ?? record.note);
+	const note = ignored.length > 0 ? [record.note ?? "", ...ignored].filter((n) => n !== "").join("; ") : record.note;
 	const setup = wt ? ("command" in wt.setup ? wt.setup.command : "none") : undefined;
 	const state = blocked ? "blocked" : plan.task ? "prompted" : "none";
 	return { name, ...created, cwd, blocked, ...(record.branch ? { branch: record.branch } : {}), ...(setup ? { setup } : {}), ...(note ? { note } : {}), text: launchedText(name, { cwd, topology: record.topology, setup: wt?.setup, note, timeout: plan.timeout, close: plan.close, beside: ctx.beside, capped: ctx.capped }, created, state) };
