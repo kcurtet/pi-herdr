@@ -60,7 +60,7 @@ export const LAUNCH_DEFAULT_TOPOLOGY: Topology = "tab";
 /** NUT-178: the size of the pane split beside the agent that works in the launch's cwd. */
 export const BESIDE_RATIO = 0.45;
 /** NUT-180: a tab holds at most three panes from this session's launches — the builder and two neighbours; a full tab is not split again. */
-export const BESIDE_PANES_CAP = 3;
+const BESIDE_PANES_CAP = 3;
 /** Without a task there is no slug to name the agent after. */
 const LAUNCH_DEFAULT_NAME = "pi";
 
@@ -309,9 +309,9 @@ export function resolveBesidePane(snapshot: SessionSnapshot, cwd: string, ownPan
  * NUT-180: whether the tab of the agent a launch lands beside is full — `BESIDE_PANES_CAP` panes or more (the builder
  * and two neighbours from this session's launches) — and then where the launch goes: a new tab of the builder's
  * workspace, never a third split (slivers of slivers). The snapshot tells how many panes a tab has, not their sizes,
- * so panes are counted. Undefined when the tab is not full (the split of NUT-178 stays) or the pane is gone.
+ * so panes are counted. Undefined when the tab is not full (the split of NUT-178 stays).
  */
-export function fullTabOf(snapshot: SessionSnapshot, beside: Beside): CappedTab | undefined {
+function fullTabOf(snapshot: SessionSnapshot, beside: Beside): CappedTab | undefined {
 	const pane = snapshot.panes.find((p) => p.pane_id === beside.paneId);
 	if (pane === undefined) return undefined;
 	const paneCount = snapshot.panes.filter((p) => p.tab_id === pane.tab_id).length;
@@ -704,8 +704,11 @@ function launchedText(
 	// NUT-178: beside another agent, the split names its tab and the agent (unnamed: its pane alone) — the record is a pane's, closed by its own id.
 	const beside = plan.beside ? `tab ${created.tabId} de la workspace ${created.workspaceId}, junto ${plan.beside.name ? `a ${plan.beside.name} (${plan.beside.paneId})` : `al agente de ${plan.beside.paneId}`}` : undefined;
 	// NUT-180: a full tab sends the launch to a new tab of the builder's workspace — the builder, and why.
-	const builder = plan.capped?.beside;
-	const capped = plan.capped ? `tab nueva ${created.tabId} en la workspace ${created.workspaceId} ${builder?.name ? `de ${builder.name} (${builder.paneId})` : `del agente de ${builder?.paneId}`}: su tab ya tenía ${plan.capped.paneCount} paneles` : undefined;
+	let capped: string | undefined;
+	if (plan.capped) {
+		const { beside: builder, paneCount } = plan.capped;
+		capped = `tab nueva ${created.tabId} en la workspace ${created.workspaceId} ${builder.name ? `de ${builder.name} (${builder.paneId})` : `del agente de ${builder.paneId}`}: su tab ya tenía ${paneCount} paneles`;
+	}
 	const where = plan.topology === "workspace" ? `workspace ${created.workspaceId} "${name}" · tab ${created.tabId}` : capped ?? beside ?? (plan.topology === "tab" ? `tab ${created.tabId} en la workspace ${created.workspaceId}` : `panel ${created.paneId} junto al tuyo`);
 	const setup = setupText(plan.setup);
 	const head = `Lanzado ${name} en ${created.paneId} (${where} · cwd ${plan.cwd}).${setup ? ` ${setup}` : ""}${plan.note ? ` ${plan.note}.` : ""}`;
