@@ -492,6 +492,24 @@ describe("a moved agent is followed by name (NUT-64)", () => {
 		expect(s.client.closeWorkspace).not.toHaveBeenCalled();
 		expect(launches.live()).toEqual([]);
 	});
+
+	it("a move into another tab of the SAME workspace keeps the pane id: MOVED with the pane twice, the record's tab follows, and the close goes to the pane it is in — never to the tab it left", async () => {
+		const s = stub("working");
+		const launches = new LaunchRegistry();
+		record(launches, { prompted: true, close: true });
+		const notices: string[] = [];
+		createWatcher({ client: s.client, launches, deliver: (text) => notices.push(text), git: NO_GIT }).start();
+		await tick();
+		s.where = { pane_id: PANE, tab_id: "w2:t9", workspace_id: "w2" };
+		await tick();
+		expect(notices).toEqual(["MOVED worker w2:p1 w2:p1"]);
+		expect(launches.find("worker")).toMatchObject({ topology: "pane", targetId: PANE, paneId: PANE, tabId: "w2:t9", workspaceId: "w2" });
+		s.status = "idle";
+		await tick();
+		expect(notices[1].split("\n").at(-1)).toBe("CLOSED pane w2:p1");
+		expect(s.client.closePane).toHaveBeenCalledWith(PANE);
+		expect(s.client.closeTab).not.toHaveBeenCalled();
+	});
 });
 
 

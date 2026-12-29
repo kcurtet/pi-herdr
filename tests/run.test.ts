@@ -389,7 +389,7 @@ describe("herdr_run on a pane that was moved with its agent (NUT-64)", () => {
 		expect(calls(fake, "pane.send_text")).toEqual([]);
 	});
 
-	it("a pane gone that no live record explains stays as it was: «no existe» with what exists, the wire's error mid-wait", async () => {
+	it("a pane gone that no live record explains stays as it was: «no existe» with what exists before typing, and the wire's own error mid-wait", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		// A record whose agent is gone too explains nothing.
@@ -397,5 +397,14 @@ describe("herdr_run on a pane that was moved with its agent (NUT-64)", () => {
 		r.launches.markCreated(rec, { paneId: "w9:p9", tabId: "w9:t9", workspaceId: "w9" });
 		await expect(r.run({ command: "ls", pane: "w9:p9", waitOutput: { match: "x" } })).rejects.toThrow(/^herdr-tools: herdr_run pane "w9:p9" — no existe; paneles sin agente: /);
 		await expect(r.run({ command: "ls", pane: "w9:p9" })).rejects.toThrow(/^herdr-tools: herdr_run pane "w9:p9" — no existe; /);
+		// Mid-wait, nothing of this session's explains the pane: herdr's `pane_not_found` travels as it came (no registry entry, no MOVED).
+		r.setClock(0);
+		let reads = 0;
+		fake.after("pane.read", (req) => {
+			if (req.params.pane_id === "w2:p1" && ++reads === 2) fake!.removePane("w2:p1");
+		});
+		await expect(r.run({ command: "make", pane: "w2:p1", waitOutput: { match: "never appears", timeoutMs: 10_000 } })).rejects.toThrow(/^herdr-tools: herdr pane\.read: pane_not_found — /);
+		expect(reads).toBe(3);
+		expect(r.clockMs()).toBe(2 * POLL_MS);
 	});
 });

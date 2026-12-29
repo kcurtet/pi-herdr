@@ -120,9 +120,10 @@ async function watchOne(ctx: PollContext, state: Watched, rec: LaunchRecord): Pr
 	const read = async (): Promise<AgentStatus | undefined> => {
 		try {
 			const info = await ctx.client.getAgent(rec.name);
-			// NUT-64: answered at another pane — the agent was moved (`herdr_layout move` renumbers it). Told first, then the
-			// record follows: the settle below, the reads and herdr_close use the id it has now. GONE is the name's alone.
-			if (info.pane_id !== rec.paneId) {
+			// NUT-64: answered at another pane or tab — the agent was moved (`herdr_layout move`: another tab of the same
+			// workspace keeps the pane id, another workspace renumbers it). Told first — the pane twice when only the tab
+			// changed — then the record follows: the settle below, the reads and herdr_close use where it is now. GONE is the name's alone.
+			if (info.pane_id !== rec.paneId || info.tab_id !== rec.tabId) {
 				if (ctx.active()) ctx.deliver(`MOVED ${rec.name} ${rec.paneId} ${info.pane_id}`);
 				ctx.launches.markMoved(rec, { paneId: info.pane_id, tabId: info.tab_id, workspaceId: info.workspace_id });
 			}

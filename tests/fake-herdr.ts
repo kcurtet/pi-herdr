@@ -110,7 +110,7 @@ export interface FakeHerdr {
 	removePane(paneId: string): void;
 	/** The pane stays but its agent is gone (pi exited, shell left behind). */
 	removeAgent(paneId: string): void;
-	/** NUT-64: the pane moves to a new tab of another workspace, as `pane.move` with a `new_tab` destination does it (herdr 0.9.5, verified live): renumbered, its agent and its output with it, the tab it left closed when it was its last pane. Answers the new pane id. */
+	/** NUT-64: the pane moves to a new tab of `workspaceId`, as `pane.move` with a `new_tab` destination does it (herdr 0.9.5, verified live): renumbered when it crosses workspaces (the id stays inside one), its agent and its output with it, the tab it left closed when it was its last pane. Answers the pane's id now. */
 	movePane(paneId: string, workspaceId: string): string;
 	/** pi's editor of that pane (#40, verified live): the text an `esc` left unsent after aborting the turn, until an `enter` submits it. */
 	editorText(paneId: string): string | undefined;
@@ -922,13 +922,16 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			const from = state.snapshot.workspaces.find((w) => w.workspace_id === target.workspace_id)!;
 			const to = state.snapshot.workspaces.find((w) => w.workspace_id === workspaceId)!;
 			const tabId = nextId(`${workspaceId}:t`, state.snapshot.tabs.map((t) => t.tab_id));
-			const newPaneId = nextId(`${workspaceId}:p`, state.snapshot.panes.map((p) => p.pane_id));
+			// Herdr numbers panes per workspace: the id stays inside one, across it the pane is renumbered.
+			const newPaneId = workspaceId === target.workspace_id ? paneId : nextId(`${workspaceId}:p`, state.snapshot.panes.map((p) => p.pane_id));
 			const newIds = { pane_id: newPaneId, tab_id: tabId, workspace_id: workspaceId, terminal_id: `term_${newPaneId}` };
 			Object.assign(target, newIds);
 			const agent = state.snapshot.agents.find((a) => a.pane_id === paneId);
 			if (agent) Object.assign(agent, newIds);
-			state.reads[newPaneId] = state.reads[paneId] ?? "";
-			delete state.reads[paneId];
+			if (newPaneId !== paneId) {
+				state.reads[newPaneId] = state.reads[paneId] ?? "";
+				delete state.reads[paneId];
+			}
 			state.snapshot.tabs.push({ tab_id: tabId, workspace_id: workspaceId, number: state.snapshot.tabs.length + 1, label: "", focused: false, pane_count: 1, agent_status: target.agent_status });
 			to.tab_count++;
 			to.pane_count++;

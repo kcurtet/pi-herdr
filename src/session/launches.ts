@@ -176,7 +176,8 @@ export class LaunchRegistry {
 	}
 
 	/**
-	 * NUT-64: herdr answered the agent at another pane — `herdr_layout move` renumbers a pane that crosses workspaces. The
+	 * NUT-64: herdr answered the agent at another pane or tab — `herdr_layout move` renumbers a pane that crosses workspaces and
+	 * keeps the id inside one. The
 	 * record follows, written: `herdr_status` marks it and `herdr_close` by name finds it where it is now. What a plain
 	 * launch closes becomes the pane it is in (what herdr empties with it is herdr's to report, never a tab or a
 	 * workspace of somebody else's); a worktree launch keeps its worktree's workspace as what it closes (D7's cleanup
