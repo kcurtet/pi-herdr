@@ -199,6 +199,21 @@ describe("the launch store (NUT-169): the file", () => {
 		launches.markGone(other);
 		expect(written().records.map((r) => [r.name, r.status])).toEqual([["other", "gone"]]);
 	});
+
+	it("NUT-64: markMoved writes the new location through — a plain launch closes by the pane it is in now, a worktree launch keeps its worktree's workspace — and the previous pane id survives the reload", () => {
+		const launches = new LaunchRegistry(store());
+		const rec = launch(launches, { name: "worker", promptedAt: 100 });
+		launches.markMoved(rec, { paneId: "w5Q:p6W", tabId: "w5Q:t6W", workspaceId: "w5Q" });
+		expect(rec).toMatchObject({ status: "live", paneId: "w5Q:p6W", tabId: "w5Q:t6W", workspaceId: "w5Q", topology: "pane", targetId: "w5Q:p6W", previousPaneId: "w9:p1" });
+		expect(written().records[0]).toMatchObject({ name: "worker", paneId: "w5Q:p6W", tabId: "w5Q:t6W", workspaceId: "w5Q", topology: "pane", targetId: "w5Q:p6W", previousPaneId: "w9:p1", promptedAt: 100 });
+		const reloaded = new LaunchRegistry(store());
+		expect(reloaded.find("worker")).toMatchObject({ paneId: "w5Q:p6W", previousPaneId: "w9:p1", topology: "pane", targetId: "w5Q:p6W" });
+		// A worktree launch: the pane follows, what it closes does not (D7 needs the worktree's workspace).
+		const wt = launches.add({ name: "builder", topology: "workspace", cwd: "/wt/builder", createdAt: 1, branch: "builder", base: "main", mainCheckout: "/repo" });
+		launches.markCreated(wt, { paneId: "w3:p1", tabId: "w3:t1", workspaceId: "w3" });
+		launches.markMoved(wt, { paneId: "w5Q:p7W", tabId: "w5Q:t7W", workspaceId: "w5Q" });
+		expect(wt).toMatchObject({ paneId: "w5Q:p7W", tabId: "w3:t1", workspaceId: "w3", topology: "workspace", targetId: "w3", previousPaneId: "w3:p1" });
+	});
 });
 
 /** The herdr the re-adoption asks: who lives (by name), and what `agent.get` answers for `worker`. */

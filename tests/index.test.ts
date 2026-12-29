@@ -631,4 +631,26 @@ describe("extension glue: herdr_launch through the tool", () => {
 		await f.tools.get("herdr_launch")!.execute("call-1", { cwd: "/tmp" });
 		expect([...f.handlers.keys()]).toEqual([]);
 	});
+
+	it("NUT-64: a launched agent moved with its pane to another workspace is followed by name — MOVED with the new pane, the launch file follows, herdr_status marks it there and herdr_close by name closes the pane it is in now", async () => {
+		fake = await startFakeHerdr();
+		const f = fakePi();
+		const cacheRoot = freshCache();
+		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/tmp", ...AGENT, cacheRoot, watchPollMs: 20 });
+		const launched = await f.tools.get("herdr_launch")!.execute("call-1", { task: "responde solo OK", cwd: "/tmp" });
+		const { name, paneId } = launched.details as { name: string; paneId: string };
+		// The fake's agent is idle from its start: the settle is told at the first poll, with the pane it was launched in.
+		await until(() => f.sent.length > 0);
+		expect(f.sent[0]!.message.content.split("\n")[0]).toBe(`SETTLED idle ${name} ${paneId}`);
+		const movedTo = fake.movePane(paneId, "w2");
+		await until(() => f.sent.length > 1);
+		expect(f.sent[1]).toMatchObject({ message: { customType: "herdr-tools", content: `MOVED ${name} ${paneId} ${movedTo}` }, options: { triggerTurn: true } });
+		expect(JSON.parse(readFileSync(launchFile(cacheRoot), "utf8")).records[0]).toMatchObject({ name, paneId: movedTo, tabId: expect.stringMatching(/^w2:t\d+$/), workspaceId: "w2", topology: "pane", targetId: movedTo, previousPaneId: paneId, status: "live" });
+		expect(text(await f.tools.get("herdr_status")!.execute("s1", { lines: 0 }))).toMatch(new RegExp(`^\\s*● ${name} pi ${movedTo} .*\\(launched by this session\\)$`, "m"));
+		const closed = await f.tools.get("herdr_close")!.execute("c1", { targets: [name] });
+		expect(text(closed)).toBe(`${name} closed (pane ${movedTo})`);
+		expect(fake.requests.filter((r) => r.method === "pane.close").map((r) => r.params)).toEqual([{ pane_id: movedTo }]);
+		expect(fake.snapshot().agents.some((a) => a.name === name)).toBe(false);
+		expect(existsSync(launchFile(cacheRoot))).toBe(false);
+	});
 });

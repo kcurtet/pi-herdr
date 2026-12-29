@@ -11,7 +11,9 @@
  * (`idle`|`done`|`blocked`, after working since the command) with nothing matched —
  * «no match; the agent ended up <state>»; the deadline — `timedOut:true`, the command
  * WAS sent, so the answer says timeout, how long it waited and what the pane shows. Any other failure of the wait (the pane gone, herdr
- * unreachable) travels as it came, after the own pane's cleanup.
+ * unreachable) travels as it came, after the own pane's cleanup — except a given pane gone because its
+ * agent, launched by this session, was moved (NUT-64): that one is answered `MOVED <old> <new>` with where
+ * the agent is, before anything is typed or as soon as the wait finds the pane gone.
  *
  * A pane this call opened is closed when the call is over (success, timeout or a
  * failed wait), unless `keep:true`; a failed close is reported and the pane stays
@@ -23,8 +25,9 @@ import type { HerdrClient } from "../client/herdr.ts";
 import { RUN_WAIT_DEFAULT_MS, RUN_WAIT_MAX_MS } from "../client/herdr.ts";
 import { RUN_POLL_MS, paneAgentOf, type PaneAgent, type SettledStatus, type WaitOutcome } from "../client/pane.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
-import { isRecord, type OutputMatch } from "../herdr-types.ts";
+import { isRecord, type OutputMatch, type SessionSnapshot } from "../herdr-types.ts";
 import { OwnedRegistry } from "../session/owned.ts";
+import type { LaunchRegistry } from "../session/launches.ts";
 import { describeAvailable, parseLines } from "./format.ts";
 
 export const RUN_WAIT_DEFAULT_LINES = 40;
@@ -43,6 +46,8 @@ export interface RunDeps {
 	/** The orchestrator's cwd: default `cwd` of the throwaway pane. */
 	cwd: string;
 	owned: OwnedRegistry;
+	/** NUT-64: the agents this session launched — a given pane that no longer exists because its agent was moved is answered MOVED, with where it is (absent → «no existe» before, the wire's error mid-wait, as before). */
+	launches?: Pick<LaunchRegistry, "live" | "markMoved">;
 	/** Clock of the wait (default `Date.now`): tests inject one. */
 	now?: () => number;
 	/** The wait's pause between two polls (default a real `setTimeout`): tests advance their clock here instead. */
@@ -140,6 +145,9 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 		}
 		const snapshot = await client.snapshot();
 		if (!snapshot.panes.some((p) => p.pane_id === plan.pane)) {
+			// NUT-64: gone because its agent was moved — said so, with where it is; nothing is typed into a pane that is not there.
+			const moved = movedFrom(deps.launches, snapshot, plan.pane);
+			if (moved) throw HerdrToolsError.validation(`herdr_run pane "${plan.pane}"`, `${moved}; nothing was typed — use that pane id`);
 			throw HerdrToolsError.validation(
 				`herdr_run pane "${plan.pane}"`,
 				`does not exist; ${describeAvailable(snapshot)}`,
@@ -194,6 +202,14 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 		// The original error travels with its `code`; the close is a note on its message, never a second ` — `.
 		const closedPane = own && !plan.keep ? await closeOwn(client, deps.owned, record) : undefined;
 		if (err instanceof HerdrMethodError && closedPane) throw new HerdrMethodError(err.method, err.code, `${err.herdrMessage}; ${closedPane.note}`);
+		// NUT-64: a given pane the wait found gone because its agent was moved — the command was typed before and keeps running there.
+		if (!own && err instanceof HerdrMethodError && err.code === PANE_GONE_CODE) {
+			const moved = await client.snapshot().then(
+				(snapshot) => movedFrom(deps.launches, snapshot, paneId),
+				() => undefined,
+			);
+			if (moved) throw HerdrToolsError.validation(`herdr_run pane "${paneId}"`, `${moved}; the command was typed before the move and keeps running there — wait again on that pane id`);
+		}
 		throw err;
 	}
 	const waitedMs = Math.max(0, now() - started);
@@ -223,6 +239,20 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 		output: lines,
 		text: [head, "", ...(lines.length > 0 ? lines : ["(no output captured)"]), ...(notes.length > 0 ? ["", ...notes.map((n) => `(${n})`)] : [])].join("\n"),
 	};
+}
+
+/**
+ * NUT-64: why the pane `paneId` is no longer in `snapshot` — this session's agent there was moved (`herdr_layout move`
+ * renumbers it): the record, followed when the watcher has not got there yet, and the line `MOVED <old> <new>` with where
+ * the agent is. `undefined` when no live record explains it: the pane is simply gone, and the caller says so as before.
+ */
+function movedFrom(launches: RunDeps["launches"], snapshot: SessionSnapshot, paneId: string): string | undefined {
+	if (!launches) return undefined;
+	const rec = launches.live().find((r) => r.paneId === paneId || r.previousPaneId === paneId);
+	const now = rec && snapshot.agents.find((a) => a.name === rec.name);
+	if (!rec || !now || now.pane_id === paneId) return undefined;
+	if (rec.paneId === paneId) launches.markMoved(rec, { paneId: now.pane_id, tabId: now.tab_id, workspaceId: now.workspace_id });
+	return `MOVED ${paneId} ${now.pane_id} — the pane was moved (herdr_layout move); the agent ${rec.name} is at ${now.pane_id}`;
 }
 
 /**
