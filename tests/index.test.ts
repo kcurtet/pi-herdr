@@ -2,7 +2,7 @@ import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import extension from "../index.ts";
+import extension, { BUILDER_RECIPE } from "../index.ts";
 import { HerdrUnavailableError } from "../src/errors.ts";
 import { socketTransport, type Transport } from "../src/transport/socket.ts";
 import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
@@ -158,15 +158,20 @@ describe("extension glue", () => {
 		expect(agentTool.description).toMatch(/presets\.json/);
 		expect(agentTool.description).toMatch(/sin reload/);
 		expect(agentTool.description).toMatch(/idle/);
-		// NUT-148: the builder recipe is the rule, said in the same words wherever the model reads about the worktree — herdr_launch's parameter and description, herdr_agent's parameter and description.
-		const RECIPE = "Los builders se lanzan desde el checkout principal del repo con el worktree activado: herdr crea el worktree y el agente aparece como una workspace anidada bajo la del orquestador; nunca crees worktrees a mano";
+		// NUT-148: the builder recipe is the rule, said once (BUILDER_RECIPE) wherever the model reads about the worktree — herdr_launch's parameter and description, herdr_agent's parameter and description. Its three claims are pinned here, never its wording copied.
+		const claims: [string, RegExp][] = [
+			["from the main checkout", /checkout principal/],
+			["nested under the launcher's", /anidada bajo la del orquestador/],
+			["never by hand", /nunca crees worktrees a mano/],
+		];
+		for (const [claim, re] of claims) expect(BUILDER_RECIPE, claim).toMatch(re);
 		const said: [string, string | undefined][] = [
 			["herdr_launch worktree", properties.worktree?.description],
 			["herdr_launch description", launch.description],
 			["herdr_agent worktree", agentProps.worktree?.description],
 			["herdr_agent description", agentTool.description],
 		];
-		for (const [where, text] of said) expect(text, where).toContain(RECIPE);
+		for (const [where, text] of said) expect(text, where).toContain(BUILDER_RECIPE);
 		expect(JSON.stringify([...f.tools.values()].map((t) => t.description))).not.toMatch(/herdr-tools\.json|`\/herdr`|herdr_dispatch|herdr_unwatch/);
 		// No model-facing text cites a ticket: the numbers mean nothing to the model (descriptions and every parameter's).
 		const modelFacing = [...f.tools.values()].flatMap((t) => [t.description, ...Object.values((t.parameters.properties ?? {}) as Record<string, { description?: string }>).map((p) => p.description ?? "")]);

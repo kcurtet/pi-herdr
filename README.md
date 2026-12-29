@@ -42,7 +42,7 @@ cd ~/dev/<repo>                                  # the main checkout, never a wo
 # then, from pi: herdr_agent({ preset: "worker", name: "t12-fix", task: "…" })
 ```
 
-The launch answers `Lanzado t12-fix en w9H:p1 (workspace w9H "t12-fix" · tab w9H:t1 · cwd <home>/.local/share/herdr/worktrees/pi-herdr/t12-fix). Setup "npm ci" terminó OK antes de arrancar. …`: one name for the agent, its workspace, its branch (the `branch` of the result's details) and its directory. `herdr_status` shows the same shape — the launcher in the main checkout, the builder in a workspace of its own, labelled with its name:
+The launch answers `Lanzado t12-fix en w9H:p1 (workspace w9H "t12-fix" · tab w9H:t1 · cwd <home>/.local/share/herdr/worktrees/pi-herdr/t12-fix). Setup "npm ci" terminó OK antes de arrancar. …`: one name for the agent, its workspace, its branch (the `branch` of the result's details) and its directory. `herdr_status` (`lines: 0`) shows the same shape — the launcher in the main checkout, the builder in a workspace of its own, labelled with its name:
 
 ```
 herdr 0.9.5 · 2 workspaces · 2 paneles · 2 agentes · foco w5Q:p1
@@ -55,7 +55,7 @@ workspace w9H "t12-fix" · 1 tab · 1 paneles · working
     ● t12-fix pi w9H:p1 working ~/.local/share/herdr/worktrees/pi-herdr/t12-fix (lanzado por esta sesión)
 ```
 
-In herdr's own tree that workspace hangs under the launcher's — the connection the rule is after; the tree of `herdr_status` lists workspaces flat, so what it proves is the names and the two `cwd`s. A builder launched otherwise shows no such thing: with a `git worktree add` of the orchestrator's own and `worktree: false`, or with `worktree: false` and `topology: "tab"`, herdr created nothing — a plain launch in its `cwd`, nothing showing it connected and no worktree for `herdr_close` to clean up. The worktree itself — the setup and its lockfile detection, the cleanup at close — is in [Worktree](#worktree-default-inside-a-git-repo).
+In herdr's own tree that workspace hangs under the launcher's — the connection the rule is after; the tree of `herdr_status` lists workspaces flat, so what it proves is the names and the two `cwd`s. A builder launched otherwise shows no such thing: with a `git worktree add` of the orchestrator's own and `worktree: false`, or with `worktree: false` (a tab by default), herdr created no worktree — a plain launch in its `cwd`, nothing showing it connected and no worktree for `herdr_close` to clean up. The worktree itself — the setup and its lockfile detection, the cleanup at close — is in [Worktree](#worktree-default-inside-a-git-repo).
 
 ## The tools
 
