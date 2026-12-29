@@ -238,7 +238,7 @@ const LaunchParams = Type.Object(
 		setupCommand: Type.Optional(
 			Type.String({
 				description:
-					"Solo con worktree. Comando de preparación de UNA línea que corre en el panel del worktree antes de arrancar el agente (el shell interactivo del usuario lo teclea tal cual). Ausente o \"auto\": se detecta por el lockfile (pnpm-lock.yaml → pnpm install --frozen-lockfile, bun.lock/bun.lockb → bun install, yarn.lock → yarn install --immutable, uv.lock → uv sync --locked, package-lock.json → npm ci; sin lockfile conocido, nada — el resultado lo dice). \"none\": sin setup. Sin `;` (un comando anterior podría fallar y dar OK igual), sin empezar por `#` (comentario). Máximo 10 min y sin comillas sin cerrar; si falla o no termina, todo se deshace y el agente no arranca.",
+					"Solo con worktree. Comando de preparación de UNA línea que corre en el panel del worktree antes de arrancar el agente (el shell interactivo del usuario lo teclea tal cual). Ausente o \"auto\": se detecta por el lockfile (pnpm-lock.yaml → pnpm install --frozen-lockfile, bun.lock/bun.lockb → bun install, yarn.lock → yarn install --immutable, uv.lock → uv sync --locked, package-lock.json → npm ci; sin lockfile conocido, nada — el resultado lo dice). \"none\": sin setup. Sin `;` (un comando anterior podría fallar y dar OK igual), sin empezar por `#` (comentario), y sin `&`: un comando en segundo plano no se puede certificar (`&&` sí encadena). Máximo 10 min y sin comillas sin cerrar; si falla o no termina, todo se deshace y el agente no arranca.",
 			}),
 		),
 		timeout: Type.Optional(

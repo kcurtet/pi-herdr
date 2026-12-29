@@ -310,6 +310,8 @@ describe("extension glue", () => {
 		expect(properties.extensions?.description).not.toMatch(/force:true por su id|no reporta su estado/);
 		// #65: no config file and no `/herdr` command left in the model-facing text.
 		expect(JSON.stringify(launch.parameters)).not.toMatch(/herdr-tools\.json|`\/herdr`/);
+		// NUT-183: the setup line refuses a background `&` — said by meaning (the `&`, a background command, no certification), never by wording. herdr_agent has no setupCommand parameter: its setup is the lockfile's.
+		expect(properties.setupCommand?.description).toMatch(/`&`[^.]*segundo plano[^.]*certifica/);
 		// herdr_agent (#93): the preset is the one required field; what it may pass on top is little.
 		const agentTool = f.tools.get("herdr_agent")!;
 		expect(agentTool.parameters.$id).toBe("HerdrAgentParams");

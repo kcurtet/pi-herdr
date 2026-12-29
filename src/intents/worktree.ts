@@ -172,8 +172,10 @@ export function lockfileNames(): string[] {
 /**
  * One literal setup line, as the pane's shell will run it (surrounding whitespace and a trailing `;`
  * dropped: `cmd ; && printf …` is a syntax error in every shell). A line with line breaks, ending in a
- * connector (`&`, `|`, `\`), with a `;` inside or starting with `#` → error: the pane types ONE complete
- * line in the user's interactive shell, and only its END can be certified.
+ * connector (`&`, `|`, `\`), with a `;` inside, with a background `&` (one that is not part of `&&`;
+ * NUT-183) or starting with `#` → error: the pane types ONE complete line in the user's interactive
+ * shell, and only its END can be certified — a backgrounded command outlives that end, so the sentinel
+ * would print while it still runs. No quoting-aware parsing: a `&` inside quotes is refused too.
  */
 export function assertSetupLiteral(raw: string, tool: string): string {
 	const literal = raw.trim().replace(/(?:\s*;)+$/, "");
@@ -190,6 +192,12 @@ export function assertSetupLiteral(raw: string, tool: string): string {
 	const open = literal.match(/(&&|\|\||[&|\\])$/)?.[1];
 	if (open !== undefined) {
 		throw HerdrToolsError.validation(`${tool} setupCommand ${quoted}`, `termina en "${open}": el comando queda incompleto y no se puede certificar su fin`);
+	}
+	// NUT-183: an `&` that is not part of `&&` backgrounds a command — typed as `npm ci & echo started &&
+	// printf … OK`, the sentinel prints while npm ci still runs. Checked AFTER the trailing connector, so
+	// `cmd &` keeps its incomplete-command message; `&&` is stripped first, so it never counts.
+	if (literal.replace(/&&/g, "").includes("&")) {
+		throw HerdrToolsError.validation(`${tool} setupCommand ${quoted}`, 'lleva "&" (no &&): un comando en segundo plano no se puede certificar (npm ci & echo ok daría OK mientras npm ci sigue corriendo) — quita el "&" o encadena con &&');
 	}
 	return literal;
 }
