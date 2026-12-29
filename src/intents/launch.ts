@@ -186,7 +186,7 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan 
 	const topologyGiven = args.topology !== undefined && args.topology.trim() !== "";
 	const topology = topologyGiven ? parseTopology(args.topology ?? "", tool) : LAUNCH_DEFAULT_TOPOLOGY;
 	if (topology === "tab" && !env.env.HERDR_WORKSPACE_ID) {
-		// The default is a tab now (D28): outside herdr the anchor is missing like everything else — `sin herdr` is said first, as for every tool (README: before any other validation).
+		// The default is a tab (D28): the tab branch says `sin herdr` before the missing anchor — outside herdr the anchor is missing like everything else.
 		assertHerdrEnv(env.env);
 		throw HerdrToolsError.validation(`${tool} topology tab`, "HERDR_WORKSPACE_ID ausente — no se puede anclar la tab a la workspace de esta sesión");
 	}
