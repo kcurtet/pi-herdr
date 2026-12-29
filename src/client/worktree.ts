@@ -15,11 +15,15 @@
  * `trust_repository` is optional per call (#59): the launch passes `true` — the
  * repository is the caller's own cwd. `force` is sent by the launch's undo only
  * (intents/launch.ts, when the agent was never started).
+ *
+ * A malformed answer is a `MalformedCreateError` like those of the other three creations (#69): it carries
+ * the ids the reply did have, so the launch's undo locates and removes the worktree instead of assuming nothing
+ * was created (NUT-177).
  */
 import { HerdrToolsError } from "../errors.ts";
 import { isRecord, peek } from "../herdr-types.ts";
 import type { Transport } from "../transport/socket.ts";
-import { type CreatedTopology, requiredString } from "./topology.ts";
+import { createdId, malformed, type CreatedTopology } from "./topology.ts";
 
 export interface CreateWorktreeOptions {
 	/** The repository (herdr resolves its root; its main checkout or any linked worktree of it). */
@@ -68,13 +72,13 @@ export async function createWorktree(transport: Transport, opts: CreateWorktreeO
 		...(opts.trustRepository ? { trust_repository: true } : {}),
 	});
 	if (!isRecord(result) || result.type !== "worktree_created" || !isRecord(result.workspace) || !isRecord(result.tab) || !isRecord(result.root_pane) || !isRecord(result.worktree)) {
-		throw HerdrToolsError.validation("herdr worktree.create", `respuesta malformada (esperado worktree_created.workspace + tab + root_pane + worktree): ${peek(result)}`);
+		throw malformed("worktree.create", `respuesta malformada (esperado worktree_created.workspace + tab + root_pane + worktree): ${peek(result)}`, result);
 	}
 	return {
-		paneId: requiredString(result.root_pane, "pane_id", "worktree.create"),
-		tabId: requiredString(result.tab, "tab_id", "worktree.create"),
-		workspaceId: requiredString(result.workspace, "workspace_id", "worktree.create"),
-		worktree: { path: requiredString(result.worktree, "path", "worktree.create"), branch: requiredString(result.worktree, "branch", "worktree.create") },
+		paneId: createdId(result.root_pane, "pane_id", "worktree.create", result),
+		tabId: createdId(result.tab, "tab_id", "worktree.create", result),
+		workspaceId: createdId(result.workspace, "workspace_id", "worktree.create", result),
+		worktree: { path: createdId(result.worktree, "path", "worktree.create", result), branch: createdId(result.worktree, "branch", "worktree.create", result) },
 	};
 }
 
