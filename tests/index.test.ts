@@ -194,6 +194,10 @@ describe("extension glue", () => {
 		expect(run.parameters.$id).toBe("HerdrRunParams");
 		expect(run.parameters.required).toEqual(["command"]);
 		expect(run.description).toMatch(/TIMEOUT/);
+		// NUT-57: the wait matches the clean lines (herdr_read's cleaning), ends at the agent's settle, and points a longer wait at `monitor`.
+		expect(run.description).toMatch(/misma limpieza que herdr_read/);
+		expect(run.description).toMatch(/no coincidió; el agente quedó <estado>/);
+		expect(run.description).toMatch(/`monitor` sobre un agente lanzado/);
 		const keys = f.tools.get("herdr_keys")!;
 		expect(keys.parameters.$id).toBe("HerdrKeysParams");
 		expect(keys.parameters.required).toEqual(["target", "keys"]);

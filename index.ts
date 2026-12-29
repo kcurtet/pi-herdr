@@ -538,7 +538,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Ejecuta un comando en un panel de herdr (uno dado con `pane`, que debe existir y no se cierra; u otro nuevo, un split a la derecha del panel de esta sesión, que se cierra solo al terminar salvo `keep:true`). " +
 			"Sin `waitOutput`: lo teclea con enter y vuelve enseguida (fire-and-forget; el pane propio queda abierto, ciérralo con herdr_close). " +
 			"Con `waitOutput` (exactamente uno de `match` = substring o `regex`): espera hasta `timeoutMs` (default 600000) a que una línea de su salida coincida y devuelve la línea y las últimas `lines` limpias (default 40). " +
-			"Si se agota el tiempo NO es un error: la respuesta dice TIMEOUT, cuánto esperó y la salida hasta ese momento (el comando puede seguir corriendo). " +
+			"La espera casa contra las líneas limpias del panel (la misma limpieza que herdr_read: una regex anclada `^…$` casa con lo que el agente imprimió); si el panel tiene agente y queda idle|done sin coincidir nada, la espera acaba ahí (no coincidió; el agente quedó <estado>). " +
+			"Si se agota el tiempo NO es un error: la respuesta dice TIMEOUT, cuánto esperó y la salida hasta ese momento (el comando puede seguir corriendo); para una espera más larga, `monitor` sobre un agente lanzado, no una espera síncrona. " +
 			"Ojo (verificado en real): la línea del comando tecleado (`❯ echo FIN`) también es salida reciente — un `match` que aparezca en el propio comando coincide al instante; usa una regex anclada (`^FIN$`) o un texto que no esté en el comando. " +
 			"Valida todo antes de teclear nada (comando vacío, match+regex a la vez, regex inválida, pane inexistente con los paneles disponibles).",
 		promptSnippet: "ejecutar un comando en un panel de herdr y (opcionalmente) esperar una línea de su salida",
@@ -548,7 +549,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			const result = await runCommand(client, params, { env, cwd, owned });
 			return {
 				content: [{ type: "text", text: result.text }],
-				details: { paneId: result.paneId, own: result.own, closed: result.closed, timedOut: result.timedOut, waitedMs: result.waitedMs, matchedLine: result.matchedLine },
+				details: { paneId: result.paneId, own: result.own, closed: result.closed, timedOut: result.timedOut, settled: result.settled, waitedMs: result.waitedMs, matchedLine: result.matchedLine },
 			};
 		},
 	});
