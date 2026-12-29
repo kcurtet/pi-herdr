@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { runCommand, type RunResult } from "../src/intents/run.ts";
 import { OwnedRegistry } from "../src/session/owned.ts";
+import { LaunchRegistry } from "../src/session/launches.ts";
 import { isRecord, type AgentInfo, type AgentStatus, type SessionSnapshot } from "../src/herdr-types.ts";
 import { rawWindowFor } from "../src/readclean.ts";
 import { CHROME_READ, sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
@@ -20,26 +21,33 @@ const POLL_MS = 250;
 interface Rig {
 	client: HerdrClient;
 	owned: OwnedRegistry;
+	/** NUT-64: the agents this session launched — none, until a test adds one. */
+	launches: LaunchRegistry;
 	env: Record<string, string | undefined>;
 	run(args: Record<string, unknown>): Promise<RunResult>;
 	/** The clock the wait runs on: `sleep` advances it by what it was asked to wait. */
 	setClock(startMs: number): void;
+	/** The wait's clock as the injected `now` sees it. */
+	clockMs(): number;
 }
 
 function rig(server: FakeHerdr): Rig {
 	const herdrEnv = { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath };
 	const client = createClient({ env: herdrEnv });
 	const owned = new OwnedRegistry();
+	const launches = new LaunchRegistry();
 	const clock = { now: 0 };
 	return {
 		client,
 		owned,
+		launches,
 		env: herdrEnv,
 		run: (args) =>
 			runCommand(client, args, {
 				env: herdrEnv,
 				cwd: "/tmp",
 				owned,
+				launches,
 				now: () => clock.now,
 				sleep: async (ms) => {
 					clock.now += ms;
@@ -49,6 +57,7 @@ function rig(server: FakeHerdr): Rig {
 		setClock: (startMs) => {
 			clock.now = startMs;
 		},
+		clockMs: () => clock.now,
 	};
 }
 
@@ -332,5 +341,70 @@ describe("herdr_run", () => {
 		});
 		await expect(r2.run({ command: "npm test", waitOutput: { match: "never appears", timeoutMs: 10_000 } })).rejects.toThrow(/^herdr-tools: herdr pane\.read: pane_not_found — pane w1:p3 not found; pane propio w1:p3 ya estaba cerrado$/);
 		expect(r2.owned.find("w1:p3")).toBeUndefined();
+	});
+});
+
+describe("herdr_run on a pane that was moved with its agent (NUT-64)", () => {
+	/** The fake's `beta` (w2:p1) as a pane launch of this session: a record whose agent the move renumbers. */
+	function launchedBeta(r: Rig) {
+		const rec = r.launches.add({ name: "beta", topology: "pane", cwd: "/tmp", createdAt: 1, prompted: true });
+		r.launches.markCreated(rec, { paneId: "w2:p1", tabId: "w2:t1", workspaceId: "w2" });
+		return rec;
+	}
+	const MOVED = /^herdr-tools: herdr_run pane "w2:p1" — MOVED w2:p1 (w1:p\d+) — the pane was moved \(herdr_layout move\); the agent beta is at w1:p\d+/;
+
+	it("moved while waiting: the wait ends at the poll that finds the pane gone — MOVED <old> <new>, never a wait to the timeout — and the record follows when the watcher has not got there yet", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		r.setClock(0);
+		launchedBeta(r);
+		let reads = 0;
+		fake.after("pane.read", (req) => {
+			if (req.params.pane_id === "w2:p1" && ++reads === 2) fake!.movePane("w2:p1", "w1");
+		});
+		const failure = await r.run({ command: "make", pane: "w2:p1", waitOutput: { match: "never appears", timeoutMs: 10_000 } }).then(
+			() => undefined,
+			(err: Error) => err,
+		);
+		expect(failure?.message).toMatch(MOVED);
+		expect(failure?.message).toMatch(/; the command was typed before the move and keeps running there — wait again on that pane id$/);
+		// The poll after the move found the pane gone: two pauses of the clock, not the 10 s deadline.
+		expect(reads).toBe(3);
+		expect(r.clockMs()).toBe(2 * POLL_MS);
+		expect(r.launches.find("beta")).toMatchObject({ paneId: expect.stringMatching(/^w1:p\d+$/), previousPaneId: "w2:p1", topology: "pane" });
+	});
+
+	it("moved before the call: the pane no longer exists when the command is about to be typed — MOVED <old> <new> instead of «no existe», nothing typed, the record followed", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		launchedBeta(r);
+		fake.movePane("w2:p1", "w1");
+		const movedTo = fake.snapshot().agents.find((a) => a.name === "beta")!.pane_id;
+		await expect(r.run({ command: "make", pane: "w2:p1", waitOutput: { match: "FIN" } })).rejects.toThrow(/^herdr-tools: herdr_run pane "w2:p1" — MOVED w2:p1 w1:p\d+ — the pane was moved \(herdr_layout move\); the agent beta is at w1:p\d+; nothing was typed — use that pane id$/);
+		expect(calls(fake, "pane.send_text")).toEqual([]);
+		expect(calls(fake, "pane.send_keys")).toEqual([]);
+		expect(r.launches.find("beta")).toMatchObject({ paneId: movedTo, previousPaneId: "w2:p1" });
+		// Once the watcher followed, the old id is still answered MOVED — with a wait or without one.
+		await expect(r.run({ command: "make", pane: "w2:p1" })).rejects.toThrow(/^herdr-tools: herdr_run pane "w2:p1" — MOVED w2:p1 w1:p\d+ — the pane was moved/);
+		expect(calls(fake, "pane.send_text")).toEqual([]);
+	});
+
+	it("a pane gone that no live record explains stays as it was: «no existe» with what exists before typing, and the wire's own error mid-wait", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		// A record whose agent is gone too explains nothing.
+		const rec = r.launches.add({ name: "gamma", topology: "pane", cwd: "/tmp", createdAt: 1, prompted: true });
+		r.launches.markCreated(rec, { paneId: "w9:p9", tabId: "w9:t9", workspaceId: "w9" });
+		await expect(r.run({ command: "ls", pane: "w9:p9", waitOutput: { match: "x" } })).rejects.toThrow(/^herdr-tools: herdr_run pane "w9:p9" — no existe; paneles sin agente: /);
+		await expect(r.run({ command: "ls", pane: "w9:p9" })).rejects.toThrow(/^herdr-tools: herdr_run pane "w9:p9" — no existe; /);
+		// Mid-wait, nothing of this session's explains the pane: herdr's `pane_not_found` travels as it came (no registry entry, no MOVED).
+		r.setClock(0);
+		let reads = 0;
+		fake.after("pane.read", (req) => {
+			if (req.params.pane_id === "w2:p1" && ++reads === 2) fake!.removePane("w2:p1");
+		});
+		await expect(r.run({ command: "make", pane: "w2:p1", waitOutput: { match: "never appears", timeoutMs: 10_000 } })).rejects.toThrow(/^herdr-tools: herdr pane\.read: pane_not_found — /);
+		expect(reads).toBe(3);
+		expect(r.clockMs()).toBe(2 * POLL_MS);
 	});
 });

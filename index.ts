@@ -599,7 +599,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: RunParams,
 		async execute(_id, params) {
-			const result = await runCommand(client, params, { env, cwd, owned });
+			const result = await runCommand(client, params, { env, cwd, owned, launches });
 			return {
 				content: [{ type: "text", text: result.text }],
 				details: { paneId: result.paneId, own: result.own, closed: result.closed, timedOut: result.timedOut, settled: result.settled, waitedMs: result.waitedMs, matchedLine: result.matchedLine },

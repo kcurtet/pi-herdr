@@ -2,7 +2,7 @@
  * The extension's own watcher (#92; spec D25): ONE in-process timer asks `herdr agent get`
  * for every live launch of this session and a state transition (v1's rules, transitions.ts)
  * delivers a message that starts the launcher's turn — the protocol line (`SETTLED <idle|done>
- * <name> <pane>` · `BLOCKED` · `GONE` · `TIMEOUT`) and at most `WATCHER_LINES` clean lines.
+ * <name> <pane>` · `BLOCKED` · `MOVED` · `GONE` · `TIMEOUT`) and at most `WATCHER_LINES` clean lines.
  * Nothing waits inside a tool, nothing is persisted here: what the watcher needs to resume — the
  * record with its prompt's stamp and its timeout — is the registry's to keep (NUT-169), and a reloaded
  * session re-arms on what it re-adopts. §6.3 anti-blip stays: a settle candidate is confirmed with a
@@ -25,7 +25,7 @@ export type WatcherClient = Pick<HerdrClient, "getAgent" | "readAgent" | "readPa
 
 export interface WatcherDependencies {
 	client: WatcherClient;
-	launches: Pick<LaunchRegistry, "live" | "pending" | "markClosed" | "markGone" | "sharingWith">;
+	launches: Pick<LaunchRegistry, "live" | "pending" | "markClosed" | "markGone" | "markMoved" | "sharingWith">;
 	/** Gets each notice: the session delivers it as a message that starts the launcher's turn. */
 	deliver: (text: string) => void;
 	/** #94: a worktree launch is judged with git when it closes (D7). */
@@ -119,7 +119,15 @@ function isGone(err: unknown): boolean {
 async function watchOne(ctx: PollContext, state: Watched, rec: LaunchRecord): Promise<void> {
 	const read = async (): Promise<AgentStatus | undefined> => {
 		try {
-			return (await ctx.client.getAgent(rec.name)).agent_status;
+			const info = await ctx.client.getAgent(rec.name);
+			// NUT-64: answered at another pane or tab — the agent was moved (`herdr_layout move`: another tab of the same
+			// workspace keeps the pane id, another workspace renumbers it). Told first — the pane twice when only the tab
+			// changed — then the record follows: the settle below, the reads and herdr_close use where it is now. GONE is the name's alone.
+			if (info.pane_id !== rec.paneId || info.tab_id !== rec.tabId) {
+				if (ctx.active()) ctx.deliver(`MOVED ${rec.name} ${rec.paneId} ${info.pane_id}`);
+				ctx.launches.markMoved(rec, { paneId: info.pane_id, tabId: info.tab_id, workspaceId: info.workspace_id });
+			}
+			return info.agent_status;
 		} catch (err) {
 			if (!isGone(err)) return undefined;
 			// NUT-169: the record says gone — written, so it is never polled again (followable says no), by this instance or the next, and still closable by name.
