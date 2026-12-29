@@ -318,4 +318,13 @@ describe("herdr_agent: scratch, and the two fields the launch is given (#93)", (
 		expect(launchArgs(worker, { skills: ["verification-before-completion", "typescript-clean-code"] }, "/o").skills).toEqual([...PROCESS_SKILLS, "typescript-clean-code"]);
 		expect(launchArgs(worker, {}, "/o").skills).toEqual(PROCESS_SKILLS);
 	});
+
+	// NUT-177: the malformed-create undo signs its rollback with the calling tool too, like the setup's and the start's (#93).
+	it("a creation that answers malformed → the rollback's error is signed `herdr_agent`, never `herdr_launch`", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake, { extensions: ["pi-herdr"], skills: PROCESS_SKILLS });
+		fake.after("workspace.create", (_req, reply) => ({ result: { type: "workspace_created", workspace: (reply as unknown as { result: { workspace: Record<string, unknown> } }).result.workspace } }));
+		await expect(r.run({ preset: "worker", task: "x", name: "wk", cwd: "/tmp", worktree: false })).rejects.toThrow(/^herdr-tools: herdr_agent rollback \(workspace w\d+ · wk\) — herdr workspace\.create — respuesta malformada \(esperado workspace_created\.workspace \+ tab \+ root_pane\): .*; workspace w\d+ · wk cerrado$/);
+		expect(methods()).not.toContain("agent.start");
+	});
 });

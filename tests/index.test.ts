@@ -2,7 +2,7 @@ import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import extension from "../index.ts";
+import extension, { BUILDER_RECIPE } from "../index.ts";
 import { HerdrUnavailableError } from "../src/errors.ts";
 import { socketTransport, type Transport } from "../src/transport/socket.ts";
 import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
@@ -158,6 +158,20 @@ describe("extension glue", () => {
 		expect(agentTool.description).toMatch(/presets\.json/);
 		expect(agentTool.description).toMatch(/sin reload/);
 		expect(agentTool.description).toMatch(/idle/);
+		// NUT-148: the builder recipe is the rule, said once (BUILDER_RECIPE) wherever the model reads about the worktree — herdr_launch's parameter and description, herdr_agent's parameter and description. Its three claims are pinned here, never its wording copied.
+		const claims: [string, RegExp][] = [
+			["from the main checkout", /checkout principal/],
+			["nested under the launcher's", /anidada bajo la del orquestador/],
+			["never by hand", /nunca crees worktrees a mano/],
+		];
+		for (const [claim, re] of claims) expect(BUILDER_RECIPE, claim).toMatch(re);
+		const said: [string, string | undefined][] = [
+			["herdr_launch worktree", properties.worktree?.description],
+			["herdr_launch description", launch.description],
+			["herdr_agent worktree", agentProps.worktree?.description],
+			["herdr_agent description", agentTool.description],
+		];
+		for (const [where, text] of said) expect(text, where).toContain(BUILDER_RECIPE);
 		expect(JSON.stringify([...f.tools.values()].map((t) => t.description))).not.toMatch(/herdr-tools\.json|`\/herdr`|herdr_dispatch|herdr_unwatch/);
 		// No model-facing text cites a ticket: the numbers mean nothing to the model (descriptions and every parameter's).
 		const modelFacing = [...f.tools.values()].flatMap((t) => [t.description, ...Object.values((t.parameters.properties ?? {}) as Record<string, { description?: string }>).map((p) => p.description ?? "")]);
@@ -336,17 +350,21 @@ describe("extension glue", () => {
 });
 
 describe("extension glue: herdr_launch through the tool", () => {
-	it("a workspace of its own, the agent working, details carry the ids; herdr_status hints it; herdr_close closes it by name", async () => {
+	it("a tab of this session's workspace (the default, D28), the agent working, details carry the ids; herdr_status hints it; herdr_close closes it by name — its tab, never the workspace", async () => {
 		fake = await startFakeHerdr();
 		const f = inHerdr(fake);
 		const tool = f.tools.get("herdr_launch")!;
 		expect(tool.parameters.$id).toBe("HerdrLaunchParams");
 		expect(tool.parameters.required).toBeUndefined();
-		expect(tool.description).toMatch(/workspace/);
+		// The texts say the default: the description, and the schema's topology.
+		expect(tool.description).toMatch(/Default: tab nueva en la workspace de esta sesión/);
+		expect(JSON.stringify(tool.parameters.properties?.topology)).toMatch(/tab \(default/);
 		const result = await tool.execute("call-1", { task: "responde solo OK", cwd: "/tmp" });
-		expect(text(result)).toMatch(/^Lanzado responde-solo en w\d+:p\d+ \(workspace \w+ "responde-solo"/);
+		expect(text(result)).toMatch(/^Lanzado responde-solo en w1:p\d+ \(tab w1:t\d+ en la workspace w1 · cwd \/tmp\)/);
 		// #59: /tmp is not a git repo (the real git runner says so through the glue) → a normal launch, said in the note.
-		expect(result.details).toEqual({ name: "responde-solo", paneId: expect.stringMatching(/^w\d+:p\d+$/), tabId: expect.stringMatching(/^w\d+:t\d+$/), workspaceId: expect.stringMatching(/^w\d+$/), cwd: "/tmp", blocked: false, note: "/tmp no está en un repo git: lanzamiento normal sin worktree" });
+		expect(result.details).toEqual({ name: "responde-solo", paneId: expect.stringMatching(/^w1:p\d+$/), tabId: expect.stringMatching(/^w1:t\d+$/), workspaceId: "w1", cwd: "/tmp", blocked: false, note: "/tmp no está en un repo git: lanzamiento normal sin worktree" });
+		expect(methods()).toContain("tab.create");
+		expect(methods()).not.toContain("workspace.create");
 		expect(methods()).toContain("agent.prompt");
 		// Nothing waits and nothing follows it: no agent.wait, no subscription for it.
 		expect(methods()).not.toContain("agent.wait");
@@ -354,8 +372,9 @@ describe("extension glue: herdr_launch through the tool", () => {
 		const status = await f.tools.get("herdr_status")!.execute("call-2", { scope: (result.details as { paneId: string }).paneId, lines: 0 });
 		expect(text(status)).toContain("(lanzado por esta sesión)");
 		const closed = await f.tools.get("herdr_close")!.execute("call-3", { targets: [(result.details as { name: string }).name] });
-		expect(text(closed)).toBe(`responde-solo cerrado (workspace ${(result.details as { workspaceId: string }).workspaceId})`);
-		expect(fake!.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: (result.details as { workspaceId: string }).workspaceId }]);
+		expect(text(closed)).toBe(`responde-solo cerrado (tab ${(result.details as { tabId: string }).tabId})`);
+		expect(fake!.requests.filter((q) => q.method === "tab.close").map((q) => q.params)).toEqual([{ tab_id: (result.details as { tabId: string }).tabId }]);
+		expect(methods()).not.toContain("workspace.close");
 	});
 
 	it("#92: a prompted launch arms the watcher — one handler, session_shutdown, which stops it", async () => {

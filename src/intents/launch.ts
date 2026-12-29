@@ -23,6 +23,7 @@ import { buildPiArgs } from "../piargs.ts";
 import { effectiveTiers } from "../tiers.ts";
 import { type LaunchRecord, LaunchRegistry, targetFor } from "../session/launches.ts";
 import { OwnedRegistry } from "../session/owned.ts";
+import { assertHerdrEnv } from "../transport/resolve.ts";
 import { PANE_READY_RETRY_MS, PANE_READY_WAIT_MS, PROMPT_RETRY_MS, PROMPT_WAIT_MS, READY_POLL_MS, promptWhenReady, startWhenPaneReady, waitInteractive } from "./agent-start.ts";
 import { closeEmptyWorkspace } from "./close.ts";
 import { formatDuration } from "./format.ts";
@@ -51,8 +52,11 @@ import {
 	type Repo,
 } from "./worktree.ts";
 
-/** Spec D8: the agent gets a workspace of its own, labelled with its name. */
-export const LAUNCH_DEFAULT_TOPOLOGY: Topology = "workspace";
+/**
+ * D28 (NUT-175): without a worktree an agent opens a tab of the launcher's workspace — a new workspace
+ * (D8, `topology: "workspace"`) only when asked. A worktree always lives in a workspace of herdr's own, whatever this says.
+ */
+export const LAUNCH_DEFAULT_TOPOLOGY: Topology = "tab";
 /** Without a task there is no slug to name the agent after. */
 const LAUNCH_DEFAULT_NAME = "pi";
 
@@ -184,6 +188,8 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan 
 	const topologyGiven = args.topology !== undefined && args.topology.trim() !== "";
 	const topology = topologyGiven ? parseTopology(args.topology ?? "", tool) : LAUNCH_DEFAULT_TOPOLOGY;
 	if (topology === "tab" && !env.env.HERDR_WORKSPACE_ID) {
+		// The default is a tab (D28): the tab branch says `sin herdr` before the missing anchor — outside herdr the anchor is missing like everything else.
+		assertHerdrEnv(env.env);
 		throw HerdrToolsError.validation(`${tool} topology tab`, "HERDR_WORKSPACE_ID ausente — no se puede anclar la tab a la workspace de esta sesión");
 	}
 	if (topology === "pane" && !env.env.HERDR_PANE_ID) {
@@ -426,7 +432,7 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 				: await createTopology(client, plan, { name, env: env.env, label: plan.label });
 	} catch (cause) {
 		// #69: the creation RAN but its answer cannot be parsed — a workspace / tab / pane may exist. Undo what the answer lets us locate.
-		if (cause instanceof MalformedCreateError) await undoMalformedCreate({ client, env, record, cause, repo: wt ? { before: snapshot, exclude: cause.ids.workspaceId ?? "", repoName: wt.repo.name } : undefined }); // always throws
+		if (cause instanceof MalformedCreateError) await undoMalformedCreate({ client, env, record, cause, tool, repo: wt ? { before: snapshot, exclude: cause.ids.workspaceId ?? "", repoName: wt.repo.name, root: wt.repo.root } : undefined }); // always throws
 		// Otherwise nothing was created — except (NUT-151) the workspace herdr opens for a repository it did not know, before the worktree's.
 		// The record ends here whatever follows (nothing of the worktree exists).
 		env.launches.markClosed(record);
@@ -536,7 +542,7 @@ interface RollbackCommand {
  * error in its note, so `herdr_close` resolves it by name. Either way the error names the step and what became of
  * the topology — the «TAMBIÉN falló al cerrar» wording when the close fails too.
  */
-async function undoMalformedCreate({ client, env, record, cause, repo }: { client: HerdrClient; env: LaunchEnv; record: LaunchRecord; cause: MalformedCreateError; repo?: { before: SessionSnapshot; exclude: string; repoName: string } }): Promise<never> {
+async function undoMalformedCreate({ client, env, record, cause, repo, tool = "herdr_launch" }: { client: HerdrClient; env: LaunchEnv; record: LaunchRecord; cause: MalformedCreateError; repo?: { before: SessionSnapshot; exclude: string; repoName: string; root: string }; tool?: string }): Promise<never> {
 	const partial = (key: keyof CreatedTopology): string => cause.ids[key] ?? "";
 	const ids = { paneId: partial("paneId"), tabId: partial("tabId"), workspaceId: partial("workspaceId") };
 	const targetId = targetFor(record.topology, ids);
@@ -544,9 +550,10 @@ async function undoMalformedCreate({ client, env, record, cause, repo }: { clien
 		env.launches.markCreated(record, ids);
 		// NUT-151: a worktree's rollback closes the repository's workspace too — its id is learned here like after a parsed creation.
 		if (repo) await rememberRepoWorkspace({ client, record, ...repo });
-		return rollbackLaunch({ client, env, record, failure: { kind: "start", cause } }); // always throws: the error says what was undone
+		// The worktree's rollback deletes its branch from the repository's root (the checkout goes first, as in any worktree rollback).
+		return rollbackLaunch({ client, env, record, failure: { kind: "start", cause }, repoRoot: repo?.root, tool }); // always throws: the error says what was undone
 	}
-	// NUT-151: unlocated — the repository's workspace (if herdr opened one) stays: nothing tells its id, and herdr_close resolves this record by the AGENT's label, never the repo's. A human closes it.
+	// NUT-151: unlocated — the repository's workspace (if herdr opened one) stays: herdr_close resolves by the AGENT's label, never the repo's, and without the agent's record nothing finds that workspace again. A human closes it.
 	const where = `${record.topology} · ${record.name}`;
 	const why = withoutPrefix(cause);
 	env.launches.markUnlocated(record, why);

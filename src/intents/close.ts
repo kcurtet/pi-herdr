@@ -318,7 +318,9 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: { dep
 	const { client, git } = deps;
 	const branch = rec.branch ?? "";
 	const where = `${target.topology} ${target.targetId} · ${rec.name}`;
-	const byHand = `a mano: herdr worktree remove --force --workspace ${rec.workspaceId} y git branch -d ${branch}`;
+	// #69: an unlocated record carries no id of its own — the worktree's workspace is the one `herdr_close` found by its label (`target`).
+	const worktreeWorkspace = target.targetId;
+	const byHand = `a mano: herdr worktree remove --force --workspace ${worktreeWorkspace} y git branch -d ${branch}`;
 	// NUT-149: the guard before any judgement — a shared worktree stays while a live record still uses it. It ignores `force` on purpose, as D7's rule does: the sharers are live agents this session launched, not this close's to kill — they are closed by name first, one by one.
 	const sharing = launches.sharingWith(rec);
 	if (sharing.length > 0) {
@@ -338,10 +340,10 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: { dep
 		}
 		let gone: string | undefined;
 		try {
-			await client.removeWorktree(rec.workspaceId);
+			await client.removeWorktree(worktreeWorkspace);
 		} catch (err) {
 			if (!(err instanceof HerdrMethodError && err.code === "workspace_not_found")) throw err;
-			gone = rec.workspaceId;
+			gone = worktreeWorkspace;
 		}
 		const deleted = main !== undefined ? await deleteBranch(git, main, branch) : { deleted: false, reason: "git no dijo cuál es el checkout principal" };
 		launches.markClosed(rec);
