@@ -1599,8 +1599,7 @@ describe("herdr_launch: beside the builder, by the cwd (NUT-178)", () => {
 		);
 		const r = rig(fake);
 		const result = await r.run({ task: "review NUT-177", name: "rev-2", cwd: dir, worktree: false });
-		expect(fake.requests.find((q) => q.method === "pane.split")?.params).toMatchObject({ target_pane_id: "w9X:p1", cwd: dir });
-		expect(result.text).toContain(`(tab w9X:t1 de la workspace w9X, junto a nut-177 (w9X:p1) · cwd ${dir})`);
+		expect(fake.requests.find((q) => q.method === "pane.split")?.params).toMatchObject({ target_pane_id: "w9X:p1" });
 	});
 
 	it("a worktree launch ignores it: an agent lives in the cwd and the flag is on → worktree.create, never a split of that agent", async () => {

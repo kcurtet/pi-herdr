@@ -271,7 +271,7 @@ const AgentParams = Type.Object(
 		taskRef: AGENT_PARAMS.taskRef,
 		cwd: AGENT_PARAMS.cwd,
 		name: LaunchParams.properties.name,
-		worktree: Type.Optional(Type.Boolean({ description: "Gana al del preset: true → worktree propio (como en herdr_launch), false → lanzamiento normal con la topology del preset. " + BUILDER_RECIPE + " (el preset worker lo trae activado)." })),
+		worktree: Type.Optional(Type.Boolean({ description: "Gana al del preset: true → worktree propio (como en herdr_launch), false → lanzamiento normal (la topology la decide el lanzamiento: tab o junto al agente de ese cwd). " + BUILDER_RECIPE + " (el preset worker lo trae activado)." })),
 		timeout: Type.Optional(Type.String({ description: `Gana al del preset. Una duración: ${DURATION_FORMS} (un número entero son segundos).` })),
 		skills: Type.Optional(
 			Type.Array(Type.String(), {
@@ -529,7 +529,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		label: "Herdr Launch",
 		description:
 			"Lanza un agente en herdr en UNA llamada y vuelve enseguida: no espera nada, no lo cierra luego (salvo `close: true`), no persiste nada en la sesión. " +
-			"Sin encargo (ni task ni taskRef) el agente arranca idle. Default: tab nueva en la workspace de esta sesión (D28), con label = nombre del agente (slug de la task; sin task, pi); una workspace nueva solo si pides topology workspace; también pane (split a la derecha del tuyo). Sin topology y sin worktree, si otro agente vivo ya trabaja en ese cwd (un reviewer sobre el worktree de su builder), el nuevo cae a su lado — split de su panel en su tab: la topology la decide el cwd, nadie la elige; un topology explícito gana. " +
+			"Sin encargo (ni task ni taskRef) el agente arranca idle. Default: tab nueva en la workspace de esta sesión (D28), con label = nombre del agente (slug de la task; sin task, pi); una workspace nueva solo si pides topology workspace; también pane (split a la derecha del tuyo). " +
 			"Devuelve sus ids (name, paneId, tabId, workspaceId, cwd) y `blocked`: true cuando herdr rechazó el encargo con agent_blocked — nada se envió y el agente se queda, esperando a un humano en su panel. Si un paso falla, se deshace lo creado y el error nombra el paso y el motivo de herdr. " +
 			"Cómo arranca el pi hijo se controla con skills, extensions, contextFiles, appendSystemPrompt y tier/model/thinking (con kind ≠ pi son error; tiers builtin solamente) y con worktree/setupCommand. " +
 			BUILDER_RECIPE + " — `worktree: false` es la excepción (un checkout existente que deba compartirse), no la regla. " +
@@ -551,7 +551,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		label: "Herdr Agent",
 		description:
 			"Lanza un agente con un preset (D26) y vuelve enseguida, como herdr_launch: `preset` obligatorio — master, orchestrator, worker, reviewer o scratch, o uno del fichero del usuario ~/.pi/agent/herdr-tools/presets.json (leído en cada llamada: sin reload; uno desconocido es error con los disponibles y no se lanza nada). " +
-			"El preset fija extensions y skills (listas cerradas; scratch hereda el perfil completo), contextFiles, model/thinking y un system prompt corto, y los defaults de worktree, topology, label y timeout; lo que pases explícito (worktree, timeout) gana; `skills` se añade a las del preset, no las sustituye. " +
+			"El preset fija extensions y skills (listas cerradas; scratch hereda el perfil completo), contextFiles, model/thinking y un system prompt corto, y los defaults de worktree, label y timeout, y topology si lo trae; lo que pases explícito (worktree, timeout) gana; `skills` se añade a las del preset, no las sustituye. " +
 			BUILDER_RECIPE + " (el preset worker lo trae activado). " +
 			"Sin encargo (ni task ni taskRef) el agente arranca idle. cwd y name como en herdr_launch; el resultado es el de herdr_launch (ids, blocked, rollback) y lo lanzado queda en memoria de esta sesión: herdr_close lo cierra por nombre sin force.",
 		promptSnippet: "lanzar un agente con un preset (master, orchestrator, worker, reviewer, scratch) sin esperar",

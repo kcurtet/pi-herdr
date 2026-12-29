@@ -671,7 +671,7 @@ function launchedText(
 	state: "none" | "prompted" | "blocked",
 ): string {
 	// NUT-178: beside another agent, the split names its tab and the agent (unnamed: its pane alone) — the record is a pane's, closed by its own id.
-	const beside = plan.beside ? `tab ${created.tabId} de la workspace ${created.workspaceId}, junto a ${plan.beside.name ? `${plan.beside.name} (${plan.beside.paneId})` : `el agente de ${plan.beside.paneId}`}` : undefined;
+	const beside = plan.beside ? `tab ${created.tabId} de la workspace ${created.workspaceId}, junto ${plan.beside.name ? `a ${plan.beside.name} (${plan.beside.paneId})` : `al agente de ${plan.beside.paneId}`}` : undefined;
 	const where = plan.topology === "workspace" ? `workspace ${created.workspaceId} "${name}" · tab ${created.tabId}` : beside ?? (plan.topology === "tab" ? `tab ${created.tabId} en la workspace ${created.workspaceId}` : `panel ${created.paneId} junto al tuyo`);
 	const setup = setupText(plan.setup);
 	const head = `Lanzado ${name} en ${created.paneId} (${where} · cwd ${plan.cwd}).${setup ? ` ${setup}` : ""}${plan.note ? ` ${plan.note}.` : ""}`;
