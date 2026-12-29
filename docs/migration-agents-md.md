@@ -38,7 +38,7 @@ The wording is a proposal: it is global instructions loaded into every session, 
 
 ## 2. Other residual references found by grep (outside the repo)
 
-Search run on 2026-12-28 (read-only): `grep -rn -E 'herdr_dispatch|herdr_delegate|herdr_watch|herdr_unwatch|/herdr\b|pi-dispatch|keepOpen' --include='*.md'` over `~/.pi/agent`, without `sessions/`, `install/`, `git/`, `npm/`, `archive-pi-memory/`, the `.retired-*` / `.recovery-*` backups and `herdr-tools/briefs/`. The bare `dispatch` is also the ordinary noun in Spanish and English notes, so it was left out of the pattern; the `dispatch_*` names of pi-dispatch are history (USER.md:1011 already says so).
+Search run on 2026-12-28 (read-only): `grep -rn -E 'herdr_dispatch|herdr_delegate|herdr_watch|herdr_unwatch|/herdr\b|pi-dispatch|keepOpen' --include='*.md'` over `~/.pi/agent`, without `sessions/`, `install/`, `git/`, `npm/`, `archive-pi-memory/`, the `.retired-*` / `.recovery-*` backups and `herdr-tools/briefs/`. The bare `dispatch` is also the ordinary noun in Spanish and English notes, so it was left out of the pattern; the `dispatch_*` names of pi-dispatch are history (USER.md:1011 already says so). The tables quote the user's notes as they are written — in Spanish, verbatim, so that each line can be found by grep; the proposed appends are in English.
 
 ### Active instructions (a name that no longer exists after 3.0.0)
 
@@ -46,7 +46,7 @@ Search run on 2026-12-28 (read-only): `grep -rn -E 'herdr_dispatch|herdr_delegat
 |---|---|---|
 | `~/.pi/agent/AGENTS.md:46` | `agent dispatched via \`herdr_dispatch\`` | section 1 above |
 | `~/.pi/agent/AGENTS.md:51` | the 1.x section (`herdr_dispatch`, `herdr_watch` / `herdr_unwatch`, `/herdr`) | section 1 above |
-| `~/.pi/agent/pi-hermes-memory/USER.md:57` | «Delegación de reviews/checks/builder-checks: usar `herdr_dispatch` (agente visible en pane) por defecto, no `pi -p` vía monitor» — a preference loaded into every session | append: «2026-12-28: `herdr_dispatch` → `herdr_agent({ preset: "reviewer" | "worker", task })`; el settle llega solo (SETTLED)» |
+| `~/.pi/agent/pi-hermes-memory/USER.md:57` | «Delegación de reviews/checks/builder-checks: usar `herdr_dispatch` (agente visible en pane) por defecto, no `pi -p` vía monitor» — a preference loaded into every session | append: «2026-12-28: `herdr_dispatch` → `herdr_agent({ preset: "reviewer" | "worker", task })`; the settle arrives by itself (SETTLED)» |
 
 ### The user's v2 decisions that 3.0.0 superseded (history — append, do not rewrite)
 
@@ -57,7 +57,7 @@ These notes record decisions for the 2.0 draft that v3 replaced (#91–#94). Rew
 | `USER.md:1077`, `:1081`, `:1093` | `herdr_delegate` is a BATCH — `tasks: [{ task \| taskRef, …overrides }]` with top-level defaults and per-item overrides | `herdr_delegate` is gone (#94): one `herdr_launch` or `herdr_agent` per agent; the settle of each arrives by itself (the extension's watcher) — nothing to batch |
 | `USER.md:1229`, `:1241` | a `progress` option for `herdr_delegate` — a pulse for the orchestrator | not built; with the watcher every settle, `BLOCKED`, `GONE` and `TIMEOUT` is a message, and `herdr_status({ scope })` / `herdr_read` are the pulse on demand |
 | `USER.md:1181`, `:1201`, `:1225` | `keepOpen` to keep an agent for another round | `keepOpen` is gone: `close: false` is the default (the agent stays; `herdr_send` / `herdr_ask` for another round, `herdr_close` when done); `close: true` closes on a clean settle |
-| `USER.md:1011` | «Correspondencia de nombres tras herdr-tools v1 (2026-12-27): la extensión pi-dispatch dejó de existir…» | append: «2026-12-28, 3.0.0: `herdr_dispatch` → `herdr_launch` / `herdr_agent`; `herdr_watch` / `herdr_unwatch` / `herdr_delegate` → nada (el watcher de la extensión); `/herdr` y `herdr-tools.json` → los presets» |
+| `USER.md:1011` | «Correspondencia de nombres tras herdr-tools v1 (2026-12-27): la extensión pi-dispatch dejó de existir…» | append: «2026-12-28, 3.0.0: `herdr_dispatch` → `herdr_launch` / `herdr_agent`; `herdr_watch` / `herdr_unwatch` / `herdr_delegate` → nothing (the extension's watcher); `/herdr` and `herdr-tools.json` → the presets» |
 
 ### Not re-checked in this pass
 
