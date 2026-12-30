@@ -23,7 +23,8 @@ export interface GitResult {
  * `show-ref` (does the branch exist), and — when a launch is closed by the D7 rule —
  * `status --porcelain` (is the checkout clean) and `merge-base --is-ancestor` (is the branch
  * in its base); plus `branch -d` in the undo of a failed launch and in that close (never `-D`;
- * a refusal is a note, not a failure). `gitRunner` (src/git.ts) satisfies it.
+ * a refusal is a note, not a failure), and `worktree remove` (NUT-212: the checkout alone, the workspace
+ * kept). `gitRunner` (src/git.ts) satisfies it.
  */
 export interface Git {
 	run(args: string[], opts: { cwd: string }): Promise<GitResult>;
@@ -131,6 +132,21 @@ export async function deleteBranch(git: Git, repoRoot: string, branch: string): 
 	if (res.code === 0) return { deleted: true };
 	const reason = res.stderr.trim().split("\n")[0] || res.stdout.trim().split("\n")[0] || `git exited with code ${res.code}`;
 	return { deleted: false, reason };
+}
+
+/** What `git worktree remove` (unforced) said: the checkout removed, or git's reason for keeping it (first line). */
+export type CheckoutRemoval = { removed: true } | { removed: false; reason: string };
+
+/**
+ * NUT-212: the checkout goes through git, from the main checkout, while herdr keeps the workspace — what
+ * `herdr worktree remove` cannot do (it closes the workspace with the checkout, whatever lives in it). Unforced,
+ * like herdr's own: a dirty checkout is git's refusal, an answer and not a throw.
+ */
+export async function removeCheckout(git: Git, repoRoot: string, path: string): Promise<CheckoutRemoval> {
+	const res = await git.run(["worktree", "remove", path], { cwd: repoRoot });
+	if (res.code === 0) return { removed: true };
+	const reason = res.stderr.trim().split("\n")[0] || res.stdout.trim().split("\n")[0] || `git exited with code ${res.code}`;
+	return { removed: false, reason };
 }
 
 /** Whether a worktree directory of that name is already there (left by an earlier launch, or mounted). */
