@@ -21,6 +21,7 @@ import { durationError, parseDuration } from "../duration.ts";
 import { HerdrToolsError } from "../errors.ts";
 import { peek } from "../herdr-types.ts";
 import { loadPresets, resolveLabel, type Preset, resolvePreset, userPresetsFile } from "../presets.ts";
+import { readProfile } from "../profiles.ts";
 import { launch, type LaunchArgs, type LaunchEnv, type LaunchResult } from "./launch.ts";
 
 export interface AgentArgs {
@@ -55,6 +56,8 @@ export async function agent(client: HerdrClient, args: AgentArgs, env: AgentEnv)
 	const preset = resolvePreset(args.preset, loadPresets({ dir: env.presetsDir, userFile: userPresetsFile(env.agentDir) }), what);
 	// The call's role first, else the preset's (NUT-205). A blank name is not "no profile": it travels trimmed and the launch refuses it, as herdr_launch does — never a silent launch without one.
 	const profile = args.profile === undefined ? preset.profile : args.profile.trim();
+	// A role the preset names is checked here, naming the preset: the launch would refuse it too, but as a call's — without the file that named it.
+	if (args.profile === undefined && profile !== undefined) readProfile(profile, env.agentDir, `${what} "${args.preset}"`);
 	return launch(client, launchArgs(preset, args, env.cwd, profile), env, "herdr_agent");
 }
 
@@ -65,7 +68,7 @@ export async function agent(client: HerdrClient, args: AgentArgs, env: AgentEnv)
  * `model` and `thinking` travel for the launch to check against the role (the model overrides, the level must equal);
  * the call's `skills` then travels as given, to narrow the role's. `$project` resolves against the agent's cwd, as the launch takes it.
  */
-export function launchArgs(preset: Preset, args: AgentArgs, defaultCwd: string, profile: string | undefined = preset.profile): AgentLaunchArgs {
+export function launchArgs(preset: Preset, args: AgentArgs, defaultCwd: string, profile: string | undefined): AgentLaunchArgs {
 	const cwd = (args.cwd ?? "").trim() || defaultCwd;
 	const timeout = args.timeout ?? preset.timeout;
 	// What the role declares is the role file's: the preset's lists and prompt do not reach the launch, so none wins over the profile.
