@@ -636,7 +636,7 @@ describe("extension glue: herdr_launch through the tool", () => {
 		expect(tool.parameters.required).toBeUndefined();
 		// The texts say the default (NUT-234): the description, and the schema's cwd and topology.
 		expect(tool.description).toMatch(/Default: a tab — in this session's workspace, or in the workspace of the live agent whose linked worktree is the cwd — with label = agent name/);
-		expect(JSON.stringify(tool.parameters.properties?.topology)).toMatch(/tab \(default; a new tab — in this session's workspace/);
+		expect(JSON.stringify(tool.parameters.properties?.topology)).toMatch(/tab \(default; a new tab in this session's workspace — without a topology, rather in the workspace of the live agent whose linked worktree is the cwd, said \(the builder's\) in the result\)/);
 		expect(JSON.stringify(tool.parameters.properties?.cwd)).toMatch(/in a linked worktree where a live agent \(its builder\) works, the new one opens a tab in that agent's workspace/);
 		const result = await tool.execute("call-1", { task: "responde solo OK", cwd: "/tmp" });
 		expect(text(result)).toMatch(/^Launched responde-solo in w1:p\d+ \(tab w1:t\d+ in workspace w1 · cwd \/tmp\)/);

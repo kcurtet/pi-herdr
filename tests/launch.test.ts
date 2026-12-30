@@ -1760,6 +1760,18 @@ describe("herdr_launch: where an agent opens (NUT-234)", () => {
 		expect(git.calls).toEqual([]);
 	});
 
+	it("an explicit topology tab wins over the builder's worktree → a tab of THIS session's workspace, no split, nothing said about the builder", async () => {
+		const dir = checkout();
+		fake = await rigged(builders("w9X", dir, [{ paneId: "w9X:p1", name: "nut-177" }]));
+		const r = rig(fake, {}, { git: checkoutGit({ linked: dir }) });
+		const result = await r.run({ task: "review NUT-177", name: "review", cwd: dir, worktree: false, topology: "tab" });
+		expect(creations(fake)).toEqual([["tab.create", { cwd: dir, label: "review", workspace_id: "w1", focus: false }]]);
+		expect(result).toMatchObject({ workspaceId: "w1" });
+		expect(result).not.toHaveProperty("inWorkspaceOf");
+		expect(result.text).toContain(`(tab ${result.tabId} in workspace w1 · cwd ${dir})`);
+		expect(result.text).not.toMatch(/builder's|launcher's|beside/);
+	});
+
 	it("topology pane, asked by hand → a split of the LAUNCHER's own pane, whatever lives in the cwd; topology workspace → a workspace of its own", async () => {
 		const dir = checkout();
 		fake = await rigged(builders("w9X", dir, [{ paneId: "w9X:p1", name: "nut-177" }]));

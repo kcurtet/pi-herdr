@@ -260,7 +260,7 @@ const LaunchParams = Type.Object(
 		topology: Type.Optional(
 			Type.Union([Type.Literal("workspace"), Type.Literal("tab"), Type.Literal("pane")], {
 				description:
-					"tab (default; a new tab — in this session's workspace, or in the workspace of the live agent whose linked worktree is the cwd: the builder's, said as (the builder's) in the result) | workspace (a new workspace with label = agent name) | pane (split to the right of this session's pane, at 0.45). An explicit topology always wins.",
+					"tab (default; a new tab in this session's workspace — without a topology, rather in the workspace of the live agent whose linked worktree is the cwd, said (the builder's) in the result) | workspace (a new workspace with label = agent name) | pane (split to the right of this session's pane, at 0.45). An explicit topology always wins.",
 			}),
 		),
 		worktree: Type.Optional(
