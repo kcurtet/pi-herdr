@@ -382,6 +382,10 @@ describe("extension glue", () => {
 		const agentProps = agentTool.parameters.properties as Record<string, { description?: string; type?: string; items?: { type: string }; minItems?: number }>;
 		expect(agentProps.profile?.description).toContain(PROFILE_RULE);
 		expect(agentProps.profile?.description).toMatch(/the preset keeps the launch shape/);
+		// NUT-205: a preset carries its role — the default of `profile`; the call's wins; the role file is the one home of the thinking level.
+		expect(agentTool.description).toMatch(/Every shipped preset names its role/);
+		expect(agentProps.profile?.description).toMatch(/defaults to the preset's own role/);
+		expect(agentTool.description).toMatch(/The role file is the one home of the thinking level/);
 		expect(agentProps.skills).toMatchObject({ type: "array", items: { type: "string" }, minItems: 1 });
 		// It is herdr_launch's list arm exactly — the arm found by its shape, never by position, so its disappearance throws instead of comparing the wrong one.
 		const listArm = properties.skills?.anyOf?.find((arm) => arm.type === "array")!;
