@@ -39,12 +39,12 @@ describe("the shipped presets (#93)", () => {
 		expect([...loadPresets(SHIPPED).keys()]).toEqual(["master", "orchestrator", "reviewer", "scratch", "worker"]);
 	});
 
-	it("the ruling: three roles in a workspace of their own and the reviewer with no topology of its own (the cwd decides, NUT-178); only the worker gets a worktree; master and orchestrator carry the project's name", () => {
+	it("the ruling: three roles in a workspace of their own and the reviewer with no topology of its own (the cwd decides, NUT-234); only the worker gets a worktree; master and orchestrator carry the project's name", () => {
 		const presets = loadPresets(SHIPPED);
 		for (const name of ["master", "orchestrator", "worker"]) expect(presets.get(name)?.topology, name).toBe("workspace");
 		expect(presets.get("worker")).toMatchObject({ worktree: true, contextFiles: false });
 		expect(presets.get("worker")?.label).toBeUndefined();
-		// NUT-178: the preset is the role, not the placement — no topology of its own: beside the agent whose cwd it takes, else a tab (D28).
+		// NUT-234: the preset is the role, not the placement — no topology of its own: a tab of the launcher's workspace, or of the builder's when the cwd is its linked worktree.
 		expect(presets.get("reviewer")).toMatchObject({ worktree: false });
 		expect(presets.get("reviewer")?.topology).toBeUndefined();
 		expect(presets.get("reviewer")?.label).toBeUndefined();

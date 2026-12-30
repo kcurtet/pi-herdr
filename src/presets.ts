@@ -29,7 +29,7 @@ export interface Preset {
 	/** NUT-205: the role the preset launches with (`profiles/<role>.md`), when it has one — the call's `profile` wins over it (`launchArgs`). With a role, what the role declares is the role file's, the preset's prompt included. Absent: the preset as it stands. */
 	profile?: string;
 	worktree: boolean;
-	/** Absent → the launch decides (D28 / NUT-178: a tab, or beside the agent whose cwd it takes) — the preset is the role, not the placement. */
+	/** Absent → the launch decides (D28 / NUT-234: a tab of the launcher's workspace, or of the builder's when the cwd is its linked worktree) — the preset is the role, not the placement. */
 	topology?: Topology;
 	/** The workspace/tab label: a literal, or `"$project"` for the basename of the agent's cwd. */
 	label?: string;
@@ -139,7 +139,7 @@ class PresetFields {
 		return value;
 	}
 
-	/** The topology; absent → `undefined`: the launch decides (D28's tab, or NUT-178's beside) — not the preset's business. */
+	/** The topology; absent → `undefined`: the launch decides (D28's tab — the launcher's, or the builder's workspace by the cwd, NUT-234) — not the preset's business. */
 	topology(): Topology | undefined {
 		const value = this.raw.topology;
 		if (value === undefined) return undefined;

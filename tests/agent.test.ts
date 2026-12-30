@@ -134,12 +134,21 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 		expect(result.text).toMatch(/^Launched rev in w1:p\d+ \(tab w1:t\d+ in workspace w1 · cwd \/tmp\)\. Profile reviewer applied \(thinking high; /);
 	});
 
-	// NUT-178: the preset is the role, not the placement — the reviewer lands beside the agent whose cwd it takes, in one call.
-	it("reviewer with the cwd of a live agent → beside it: the preset carries no topology, so the launch splits that agent's pane in its tab", async () => {
+	// NUT-234: the preset is the role, not the placement — the cwd decides: in the builder's LINKED worktree, a tab of the builder's workspace.
+	it("reviewer with the cwd of a live agent in a LINKED worktree → a tab of that agent's workspace: the preset carries no topology, so the launch opens one there, never a split", async () => {
 		fake = await startFakeHerdr();
-		const r = rig(fake, { extensions: ["pi-herdr"], skills: REVIEW_SKILLS });
 		const dir = mkdtempSync(join(tmpdir(), "herdr-agent-checkout-"));
 		tmpDirs.push(dir);
+		// A git that says the builder's cwd is a linked worktree of /repo/main.
+		const git: Git = {
+			run: async (args, opts) =>
+				args[0] === "rev-parse" && args[1] === "--show-toplevel" && opts.cwd === dir
+					? { code: 0, stdout: `${dir}\n`, stderr: "" }
+					: args[0] === "rev-parse" && args[1] === "--path-format=absolute" && opts.cwd === dir
+						? { code: 0, stdout: "/repo/main/.git\n", stderr: "" }
+						: { code: 128, stdout: "", stderr: "" },
+		};
+		const r = rig(fake, { extensions: ["pi-herdr"], skills: REVIEW_SKILLS }, git);
 		const sample = sampleSnapshot();
 		const builderPane = { pane_id: "w9X:p1", terminal_id: "term_w9X:p1", workspace_id: "w9X", tab_id: "w9X:t1", focused: false, cwd: dir, agent: "pi", agent_status: "working" as const, revision: 3 };
 		fake.setSnapshot({
@@ -150,10 +159,10 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 			agents: [...sample.agents, { ...builderPane, name: "nut-177", interactive_ready: true, state_change_seq: 12 }],
 		});
 		const result = await r.run({ preset: "reviewer", task: "revisa src/x.ts", name: "rev", cwd: dir });
-		expect(methods().slice(0, 4)).toEqual(["ping", "session.snapshot", "pane.split", "agent.start"]);
-		expect(fake.requests[2]?.params).toEqual({ direction: "right", cwd: dir, target_pane_id: "w9X:p1", focus: false, ratio: 0.45 });
-		expect(result).toMatchObject({ name: "rev", tabId: "w9X:t1", workspaceId: "w9X", cwd: dir });
-		expect(result.text).toContain("beside nut-177 (w9X:p1)");
+		expect(methods().slice(0, 4)).toEqual(["ping", "session.snapshot", "tab.create", "agent.start"]);
+		expect(fake.requests[2]?.params).toEqual({ cwd: dir, label: "rev", workspace_id: "w9X", focus: false });
+		expect(result).toMatchObject({ name: "rev", tabId: "w9X:t2", workspaceId: "w9X", cwd: dir, inWorkspaceOf: { name: "nut-177", paneId: "w9X:p1" } });
+		expect(result.text).toContain("tab w9X:t2 in workspace w9X (the builder's)");
 	});
 
 	it("worker (a worktree by default) with worktree: false → the call wins: a normal launch in cwd, no worktree, the builder's role (NUT-205) — --thinking low, its three process skills and no other, the role's body as the prompt", async () => {

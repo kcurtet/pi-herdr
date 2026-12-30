@@ -10,10 +10,19 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 
-import type { GitResult } from "./intents/worktree.ts";
+import type { GitResult, Repo } from "./intents/worktree.ts";
 
 /** One git call's outcome: exit code and both streams (declared once, in `intents/worktree.ts`). */
 export type { GitResult };
+
+/**
+ * Whether a repository found from a cwd is a LINKED worktree (NUT-234): git names a main checkout other than the
+ * toplevel. The one home of the answer — the worktree launch's refusal to nest one inside another (#94) and the
+ * launch's placement (a linked worktree is the builder's code; a main checkout is nobody's) both ask it.
+ */
+export function isLinkedWorktree(repo: Repo): boolean {
+	return repo.mainCheckout !== undefined && repo.mainCheckout !== repo.root;
+}
 
 export interface GitOptions {
 	cwd?: string;
