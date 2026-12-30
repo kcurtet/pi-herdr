@@ -147,7 +147,7 @@ describe("herdr_close of a worktree launch: the repo workspace closes only if no
 		expect(closed(fake)).toEqual([]);
 	});
 
-	it("the snapshot is refused → the workspace stays, the line says why, nothing is closed", async () => {
+	it("the snapshot is refused (NUT-212: the close reads it first, for who lives beside the launch) → nothing goes, the record stays live for a retry; the retry goes through and judges the repo workspace", async () => {
 		fake = await startFakeHerdr();
 		const path = "/nowhere/wk";
 		const repoWs = await repoWorkspaceIn(fake);
@@ -155,8 +155,13 @@ describe("herdr_close of a worktree launch: the repo workspace closes only if no
 		const { launches, rec } = launched(path, repoWs);
 		fake.failOnce("session.snapshot", { code: "internal_error", message: "boom" });
 
-		expect(await closeWorktree({ deps: { client, git: gitReal }, launches, rec })).toBe(`worktree wk removed (branch wk deleted); workspace ${repoWs} (the repo's) kept — herdr session.snapshot: internal_error — boom${TAIL}`);
+		expect(await closeWorktree({ deps: { client, git: gitReal }, launches, rec })).toBe("wk NOT closed — herdr session.snapshot: internal_error — boom; it is still this session's: retry");
 		expect(closed(fake)).toEqual([]);
+		expect(asked(fake, "worktree.remove")).toBe(0);
+		expect(rec.status).toBe("live");
+
+		expect(await closeWorktree({ deps: { client, git: gitReal }, launches, rec })).toBe(`worktree wk removed (branch wk deleted); workspace ${repoWs} (the repo's) closed${TAIL}`);
+		expect(asked(fake, "session.snapshot")).toBe(2);
 		expect(rec.status).toBe("closed");
 	});
 
@@ -198,7 +203,7 @@ describe("herdr_close of a worktree launch: the repo workspace closes only if no
 
 		expect(await closeWorktree({ deps: { client: liveLike.client, git: gitReal }, launches, rec })).toBe(`worktree wk removed (branch wk deleted); wk closed (workspace ${wtWs} · wk)`);
 		expect(removals).toEqual([wtWs]);
-		expect(asked(fake, "session.snapshot")).toBe(0);
+		expect(asked(fake, "session.snapshot")).toBe(1); // NUT-212: who lives beside the launch — once, before the removal
 		expect(closed(fake).filter((id) => id !== wtWs)).toEqual([]); // the one close is the removal's own
 		expect((await c.snapshot()).workspaces.map((w) => w.workspace_id)).toContain(bare);
 		expect((await c.snapshot()).workspaces.map((w) => w.workspace_id)).not.toContain(wtWs);
