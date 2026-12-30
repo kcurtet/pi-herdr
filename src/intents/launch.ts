@@ -144,7 +144,7 @@ export interface LaunchResult {
 	/** NUT-199: the role applied at launch, when one was asked. */
 	profile?: string;
 	/** NUT-234: the agent on whose checkout the launch works — the live one whose cwd is the launch's, in a LINKED worktree; the tab opened in ITS workspace and the result says so. Absent: the launcher's workspace, a split, a workspace of its own, a worktree or a shared one. */
-	inWorkspaceOf?: Beside;
+	inWorkspaceOf?: { name?: string; paneId: string };
 	/** What was asked and did not apply: `topology` passed with a worktree, a `label` with one… */
 	note?: string;
 	text: string;
@@ -168,11 +168,13 @@ interface SharedWorktree {
 	key?: string;
 }
 
-/** NUT-234: the live agent a launch opens a tab beside in ITS workspace — the one whose cwd is the launch's, in a linked worktree (the builder whose checkout it reads). */
-export interface Beside {
+/** NUT-234: the live agent that owns the checkout a launch works on — the one whose cwd is the launch's — and the workspace its pane is in. */
+export interface CheckoutOwner {
 	/** Its name in herdr (absent for an unnamed agent: the pane id then says who). */
 	name?: string;
 	paneId: string;
+	/** Its pane's workspace: where a launch on its checkout opens its tab. */
+	workspaceId: string;
 }
 
 interface LaunchPlan {
@@ -381,20 +383,20 @@ function liveNames(agents: AgentInfo[], env: LaunchEnv): Set<string> {
  * NUT-234: the live agent on whose checkout a launch works — the live one whose `cwd` is the launch's (both normalized: the real
  * path, no trailing slash), never this session's own pane. Two of them — a builder and a second reviewer on one checkout — → the first in pane order.
  */
-export function resolveBesidePane(snapshot: SessionSnapshot, cwd: string, ownPaneId: string): Beside | undefined {
+export function resolveCheckoutOwner(snapshot: SessionSnapshot, cwd: string, ownPaneId: string): CheckoutOwner | undefined {
 	const noSlash = (p: string): string => (p.length > 1 ? p.replace(/\/+$/, "") : p);
 	const byPane = new Map(snapshot.agents.map((a) => [a.pane_id, a] as const));
 	for (const pane of snapshot.panes) {
 		if (pane.pane_id === ownPaneId) continue;
 		const agent = byPane.get(pane.pane_id);
-		if (agent?.cwd && sameCheckout(noSlash(agent.cwd), noSlash(cwd))) return { paneId: agent.pane_id, ...(agent.name ? { name: agent.name } : {}) };
+		if (agent?.cwd && sameCheckout(noSlash(agent.cwd), noSlash(cwd))) return { paneId: agent.pane_id, workspaceId: pane.workspace_id, ...(agent.name ? { name: agent.name } : {}) };
 	}
 	return undefined;
 }
 
 /** NUT-234: whose workspace a launch without `topology` opens its tab in. */
 const IN_LAUNCHER = { kind: "launcher" } as const;
-type Placement = { kind: "builder"; agent: Beside; workspaceId: string } | typeof IN_LAUNCHER;
+type Placement = { kind: "builder"; agent: CheckoutOwner } | typeof IN_LAUNCHER;
 
 /**
  * NUT-234: whose workspace a launch without `topology` opens its tab in. The workspace is decided by who owns the code:
@@ -403,12 +405,10 @@ type Placement = { kind: "builder"; agent: Beside; workspaceId: string } | typeo
  * Git is asked only once a live agent is seen in the cwd (NUT-179: without one, never).
  */
 async function resolveInWorkspaceOf(snapshot: SessionSnapshot, cwd: string, ownPaneId: string, env: LaunchEnv): Promise<Placement | undefined> {
-	const owner = resolveBesidePane(snapshot, cwd, ownPaneId);
+	const owner = resolveCheckoutOwner(snapshot, cwd, ownPaneId);
 	if (owner === undefined) return undefined;
 	const repo = await findRepoRoot(env.git, cwd);
-	if (repo === undefined || !isLinkedWorktree(repo)) return IN_LAUNCHER;
-	const pane = snapshot.panes.find((p) => p.pane_id === owner.paneId);
-	return pane === undefined ? IN_LAUNCHER : { kind: "builder", agent: owner, workspaceId: pane.workspace_id };
+	return repo !== undefined && isLinkedWorktree(repo) ? { kind: "builder", agent: owner } : IN_LAUNCHER;
 }
 
 interface NameCommand {
@@ -582,7 +582,7 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 			: shared
 				? await client.createTab({ cwd, label: plan.label ?? name, workspaceId: shared.owner.workspaceId })
 				: inWorkspaceOf?.kind === "builder"
-					? await client.createTab({ cwd: plan.cwd, label: plan.label ?? name, workspaceId: inWorkspaceOf.workspaceId })
+					? await client.createTab({ cwd: plan.cwd, label: plan.label ?? name, workspaceId: inWorkspaceOf.agent.workspaceId })
 					: await createTopology(client, { cwd: plan.cwd, topology }, { name, env: env.env, label: plan.label, ...(topology === "pane" ? { ratio: BESIDE_RATIO } : {}) });
 	} catch (cause) {
 		// #69: the creation RAN but its answer cannot be parsed — a workspace / tab / pane may exist. Undo what the answer lets us locate.
@@ -659,7 +659,7 @@ function launchResult(name: string, ctx: { record: LaunchRecord; plan: LaunchPla
 	const setup = wt ? ("command" in wt.setup ? wt.setup.command : "none") : undefined;
 	const state = blocked ? "blocked" : plan.task ? "prompted" : "none";
 	const { profile } = plan;
-	return { name, ...created, cwd, blocked, ...(record.branch ? { branch: record.branch } : {}), ...(setup ? { setup } : {}), ...(profile ? { profile: profile.name } : {}), ...(ctx.inWorkspaceOf?.kind === "builder" ? { inWorkspaceOf: ctx.inWorkspaceOf.agent } : {}), ...(note ? { note } : {}), text: launchedText(name, { cwd, topology: record.topology, setup: wt?.setup, note, timeout: plan.timeout, close: plan.close, inWorkspaceOf: ctx.inWorkspaceOf, profile: profile?.summary }, created, state) };
+	return { name, ...created, cwd, blocked, ...(record.branch ? { branch: record.branch } : {}), ...(setup ? { setup } : {}), ...(profile ? { profile: profile.name } : {}), ...(ctx.inWorkspaceOf?.kind === "builder" ? { inWorkspaceOf: { paneId: ctx.inWorkspaceOf.agent.paneId, ...(ctx.inWorkspaceOf.agent.name ? { name: ctx.inWorkspaceOf.agent.name } : {}) } } : {}), ...(note ? { note } : {}), text: launchedText(name, { cwd, topology: record.topology, setup: wt?.setup, note, timeout: plan.timeout, close: plan.close, inWorkspaceOf: ctx.inWorkspaceOf, profile: profile?.summary }, created, state) };
 }
 
 /**
