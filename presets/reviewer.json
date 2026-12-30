@@ -1,6 +1,6 @@
 {
 	"profile": "reviewer",
-	"description": "Reviews code: bugs, risks, file:line. No worktree and no topology of its own: it lands beside the agent whose cwd it takes (its builder) and, when nobody lives in that cwd, in a tab of the launcher's workspace.",
+	"description": "Reviews code: bugs, risks, file:line. No worktree and no topology of its own: with the builder's linked worktree as cwd it opens a tab of the builder's workspace; anywhere else, a tab of the launcher's workspace.",
 	"contextFiles": false,
 	"worktree": false
 }
