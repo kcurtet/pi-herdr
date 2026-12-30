@@ -8,6 +8,9 @@
  * timeout, contextFiles — and yields to the role's file what the role declares: skills, extensions, thinking, model
  * and the prompt (the role's body is the prompt). The profile is then the base: the call's `skills` only narrows it,
  * checked by the launch (`profiles.ts`).
+ * NUT-205: a preset names its role (`profile` in `presets/*.json` or the user's file); the call's `profile` wins over it, else the
+ * preset's is the launch's. With a role the preset's `model` / `thinking` still travel — the role file is the one home of the level, so the
+ * launch refuses a `thinking` other than the role's and lets the `model` override, as for a call's (`profiles.ts`).
  * Everything else — the task, `cwd`, `name`, the result, the rollback — is `herdr_launch`'s, untouched:
  * it is reached only through its argument object.
  */
@@ -33,7 +36,7 @@ export interface AgentArgs {
 	timeout?: string;
 	/** Added to the preset's `skills` (NUT-171): never a replacement. With a `profile`, a narrowing of the role's (NUT-196). Resolved by the launch, as `herdr_launch`'s. */
 	skills?: string[];
-	/** NUT-199: a role by name — the preset keeps the launch shape and yields what the role declares to the role's file. */
+	/** NUT-199: a role by name — the preset keeps the launch shape and yields what the role declares to the role's file. NUT-205: wins over the preset's own role, which is the default. */
 	profile?: string;
 }
 
@@ -50,22 +53,23 @@ export async function agent(client: HerdrClient, args: AgentArgs, env: AgentEnv)
 	if (typeof args.preset !== "string" || args.preset.trim() === "") throw HerdrToolsError.validation(what, `the preset name is required (received ${peek(args.preset)})`);
 	if (args.timeout !== undefined && parseDuration(args.timeout) === undefined) throw durationError("herdr_agent timeout", args.timeout);
 	const preset = resolvePreset(args.preset, loadPresets({ dir: env.presetsDir, userFile: userPresetsFile(env.agentDir) }), what);
-	// A blank name is not "no profile": it travels trimmed and the launch refuses it, as herdr_launch does — never a silent launch without one.
-	const profile = args.profile === undefined ? undefined : args.profile.trim();
+	// The call's role first, else the preset's (NUT-205). A blank name is not "no profile": it travels trimmed and the launch refuses it, as herdr_launch does — never a silent launch without one.
+	const profile = args.profile === undefined ? preset.profile : args.profile.trim();
 	return launch(client, launchArgs(preset, args, env.cwd, profile), env, "herdr_agent");
 }
 
 /**
  * The launch's argument object: the preset as defaults, the call's explicit fields on top — `skills` aside, which is added.
- * With a `profile` (NUT-196) the preset yields what the role declares — skills, extensions, thinking, model and
- * prompt: the role's file is the base, read by the launch — and keeps the launch shape; the call's `skills` then
- * travels as given, to narrow the role's. `$project` resolves against the agent's cwd, as the launch takes it.
+ * With a `profile` (NUT-196; the call's, else the preset's — NUT-205) the preset yields what the role declares —
+ * skills, extensions and prompt: the role's file is the base, read by the launch — and keeps the launch shape; its
+ * `model` and `thinking` travel for the launch to check against the role (the model overrides, the level must equal);
+ * the call's `skills` then travels as given, to narrow the role's. `$project` resolves against the agent's cwd, as the launch takes it.
  */
-export function launchArgs(preset: Preset, args: AgentArgs, defaultCwd: string, profile?: string): AgentLaunchArgs {
+export function launchArgs(preset: Preset, args: AgentArgs, defaultCwd: string, profile: string | undefined = preset.profile): AgentLaunchArgs {
 	const cwd = (args.cwd ?? "").trim() || defaultCwd;
 	const timeout = args.timeout ?? preset.timeout;
-	// What the role declares is the role file's: the preset's values do not reach the launch, so none wins over the profile.
-	const layer = profile === undefined ? preset : { ...preset, skills: [], extensions: undefined, model: undefined, thinking: undefined, appendSystemPrompt: undefined };
+	// What the role declares is the role file's: the preset's lists and prompt do not reach the launch, so none wins over the profile.
+	const layer = profile === undefined ? preset : { ...preset, skills: [], extensions: undefined, appendSystemPrompt: undefined };
 	return {
 		task: args.task,
 		taskRef: args.taskRef,
