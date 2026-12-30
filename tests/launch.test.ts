@@ -1742,7 +1742,10 @@ describe("herdr_launch: where an agent opens (NUT-234)", () => {
 				{ paneId: "w9X:p1", name: "nut-177" },
 				{ paneId: "w9X:p2", name: "rev-1" },
 				{ paneId: "w9X:p3", name: "rev-2" },
-			]),
+			],
+			// herdr lists the agents in another order than the panes: the owner is still the first in PANE order.
+			true,
+		),
 		);
 		const r = rig(fake, {}, { git: checkoutGit({ linked: dir }) });
 		const result = await r.run({ task: "review NUT-177", name: "rev-3", cwd: dir, worktree: false });
