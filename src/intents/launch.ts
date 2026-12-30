@@ -482,7 +482,7 @@ async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): 
 		throw HerdrToolsError.validation(`${tool} worktree`, `${plan.cwd} is not inside a git repo (worktree:true requires one); remove the flag for a normal launch`);
 	}
 	// herdr refuses to nest a worktree inside a linked one (`linked_worktree_source`, #94): said here, before anything is created.
-	if (repo.mainCheckout !== undefined && repo.mainCheckout !== repo.root) {
+	if (isLinkedWorktree(repo)) {
 		// NUT-149: a worktree this session launched and still holds is joined, not recreated — herdr itself refuses a second checkout of the same branch (probe 1).
 		const owner = env.launches.live().find((r) => r.branch !== undefined && r.targetId !== "" && sameCheckout(r.cwd, repo.root));
 		if (owner !== undefined) return { shared: { cwd: repo.root, owner } };

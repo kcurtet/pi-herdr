@@ -1663,7 +1663,7 @@ const checkout = (): string => {
 	return dir;
 };
 /** The sample snapshot plus a workspace `ws` of one tab whose panes, in this order, carry the named agents working in `cwd`. */
-const builders = (ws: string, cwd: string, panes: { paneId: string; name: string | null }[]): SessionSnapshot => {
+const builders = (ws: string, cwd: string, panes: { paneId: string; name: string | null }[], agentsReversed = false): SessionSnapshot => {
 	const tabId = `${ws}:t1`;
 	const paneOf = ({ paneId, name }: { paneId: string; name: string | null }): PaneInfo => ({ pane_id: paneId, terminal_id: `term_${paneId}`, workspace_id: ws, tab_id: tabId, focused: false, cwd, agent: name === null ? null : "pi", agent_status: name === null ? "unknown" : "working", revision: 3 });
 	const agentOf = ({ paneId, name }: { paneId: string; name: string | null }): AgentInfo | undefined => (name === null ? undefined : { ...paneOf({ paneId, name }), name, interactive_ready: true, state_change_seq: 12 });
@@ -1675,7 +1675,7 @@ const builders = (ws: string, cwd: string, panes: { paneId: string; name: string
 		workspaces: [...sample.workspaces, { workspace_id: ws, number: 9, label: ws, focused: false, pane_count: newPanes.length, tab_count: 1, active_tab_id: tabId, agent_status: "working" }],
 		tabs: [...sample.tabs, { tab_id: tabId, workspace_id: ws, number: 1, label: "nut-177", focused: false, pane_count: newPanes.length, agent_status: "working" }],
 		panes: [...sample.panes, ...newPanes],
-		agents: [...sample.agents, ...newAgents],
+		agents: [...sample.agents, ...(agentsReversed ? newAgents.reverse() : newAgents)],
 	};
 };
 /** A fake serving the given snapshot: assigned to `fake` by the test (so it is narrowed there, as everywhere in this file). */
