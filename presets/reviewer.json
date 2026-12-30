@@ -1,8 +1,6 @@
 {
 	"profile": "reviewer",
 	"description": "Reviews code: bugs, risks, file:line. No worktree and no topology of its own: it lands beside the agent whose cwd it takes (its builder) and, when nobody lives in that cwd, in a tab of the launcher's workspace.",
-	"extensions": ["pi-herdr"],
-	"skills": ["code-review", "verification-before-completion"],
 	"contextFiles": false,
 	"worktree": false
 }

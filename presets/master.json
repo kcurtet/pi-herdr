@@ -1,8 +1,6 @@
 {
 	"profile": "master",
 	"description": "The user's pi: writes specs and tickets and delegates with herdr. No worktree; its workspace carries the project's name.",
-	"extensions": ["pi-herdr", "pi-monitor"],
-	"skills": ["to-spec", "to-tickets", "writing-for-agents"],
 	"contextFiles": false,
 	"worktree": false,
 	"topology": "workspace",

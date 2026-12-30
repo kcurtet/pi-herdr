@@ -61,11 +61,8 @@ function writeProfiles(agentDir: string): void {
 	mkdirSync(dir, { recursive: true });
 	for (const role of ["builder", "reviewer", "general"]) writeFileSync(join(dir, `${role}.md`), readFileSync(join(import.meta.dirname, "fixtures", "profiles", `${role}.md`)));
 }
-/** The preset without its role: a user's own, as before NUT-205. */
-function withoutRole(preset: Preset): Preset {
-	const { profile: _profile, ...rest } = preset;
-	return rest;
-}
+/** A user preset WITHOUT a role, as before NUT-205: the shipped ones all name one. */
+const NO_ROLE: Preset = parsePreset({ description: "no role", extensions: ["pi-herdr"], skills: PROCESS_SKILLS, worktree: true, topology: "workspace", appendSystemPrompt: "You are a worker: no role." }, "mine");
 /** The body of a fixture role file: its prompt. */
 const roleBody = (role: string): string => readFileSync(join(import.meta.dirname, "fixtures", "profiles", `${role}.md`), "utf8").split("\n---\n").slice(1).join("\n---\n").trim();
 
@@ -319,12 +316,11 @@ describe("herdr_agent: a role by name — the preset keeps the launch shape and 
 	});
 
 	it("launchArgs: with a profile the preset keeps the launch shape (worktree, topology, label, timeout, contextFiles) and yields skills, extensions and prompt; the call's `skills` travels as given", () => {
-		const worker = { ...SHIPPED().get("worker")!, timeout: "1h" };
-		delete worker.profile;
+		const worker = { ...NO_ROLE, timeout: "1h" };
 		const withProfile = launchArgs(worker, { task: "t", skills: ["code-review"] }, "/o", "builder");
 		expect(withProfile).toEqual({ task: "t", taskRef: undefined, cwd: undefined, name: undefined, profile: "builder", skills: ["code-review"], contextFiles: false, topology: "workspace", worktree: true, timeout: "1h" });
-		// Without a profile: as before (NUT-171) — the preset's lists travel; its prompt is the role file's now (NUT-205), so none is checked here.
-		expect(launchArgs(worker, { task: "t", skills: ["code-review"] }, "/o")).toMatchObject({ skills: [...PROCESS_SKILLS, "code-review"], extensions: ["pi-herdr"] });
+		// Without a profile: as before (NUT-171) — the preset's lists and prompt travel.
+		expect(launchArgs(worker, { task: "t", skills: ["code-review"] }, "/o")).toMatchObject({ skills: [...PROCESS_SKILLS, "code-review"], extensions: ["pi-herdr"], appendSystemPrompt: "You are a worker: no role." });
 		expect(launchArgs(worker, { task: "t" }, "/o")).not.toHaveProperty("profile");
 	});
 });
@@ -348,7 +344,7 @@ describe("herdr_agent: a preset carries its role — the preset's `profile` is t
 		// The call's role reaches `launchArgs` resolved (agent() picks the call's over the preset's).
 		expect(launchArgs(mine, { task: "t" }, "/o", "reviewer")).toMatchObject({ profile: "reviewer" });
 		// A preset without a role launches as before: no profile, its prompt its own.
-		expect(launchArgs(withoutRole(SHIPPED().get("worker")!), { task: "t" }, "/o")).not.toHaveProperty("profile");
+		expect(launchArgs(NO_ROLE, { task: "t" }, "/o")).not.toHaveProperty("profile");
 	});
 
 	it("a user preset with `profile: builder` → the argv is the role's: --thinking low, the builder's skills and extensions, the ROLE's body as the prompt — never the preset's; the preset's worktree and topology stay", async () => {
@@ -489,8 +485,7 @@ describe("herdr_agent: scratch, and the two fields the launch is given (#93)", (
 	});
 
 	it("launchArgs: the preset's timeout travels to the launch, and the call's wins; a worker has no label", () => {
-		const worker = { ...SHIPPED().get("worker")!, timeout: "2h" };
-		delete worker.profile;
+		const worker = { ...NO_ROLE, timeout: "2h" };
 		expect(launchArgs(worker, { task: "t", name: "n" }, "/o")).toMatchObject({ name: "n", worktree: true, topology: "workspace", timeout: "2h" });
 		expect(launchArgs(worker, { task: "t" }, "/o").label).toBeUndefined();
 		expect(launchArgs(worker, { task: "t", timeout: "45m", worktree: false }, "/o")).toMatchObject({ timeout: "45m", worktree: false });
@@ -508,11 +503,11 @@ describe("herdr_agent: scratch, and the two fields the launch is given (#93)", (
 
 	// NUT-171: the call's `skills` is added to the preset's, never replaces it — `worktree` and `timeout` keep winning. On presets WITHOUT a role (NUT-205: with one, the call's list narrows the role's).
 	it("launchArgs: a preset that inherits skills (`true`) plus a list stays `true`: everything installed already includes the named ones", () => {
-		expect(launchArgs(withoutRole(SHIPPED().get("scratch")!), { skills: ["code-review"] }, "/o").skills).toBe(true);
+		expect(launchArgs(parsePreset({ skills: true }, "mine"), { skills: ["code-review"] }, "/o").skills).toBe(true);
 	});
 
 	it("launchArgs: a preset with a list plus the call's list → the preset's first, the call's after, none twice; without the call's, the preset's as given", () => {
-		const worker = withoutRole(SHIPPED().get("worker")!);
+		const worker = NO_ROLE;
 		expect(launchArgs(worker, { skills: ["verification-before-completion", "typescript-clean-code"] }, "/o").skills).toEqual([...PROCESS_SKILLS, "typescript-clean-code"]);
 		expect(launchArgs(worker, {}, "/o").skills).toEqual(PROCESS_SKILLS);
 	});

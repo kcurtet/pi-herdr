@@ -1,8 +1,6 @@
 {
 	"profile": "builder",
 	"description": "Builds a ticket in a worktree of its own, inside a workspace only for it. Loads pi-herdr and the process skills (test-driven-development, verification-before-completion, systematic-debugging).",
-	"extensions": ["pi-herdr"],
-	"skills": ["test-driven-development", "verification-before-completion", "systematic-debugging"],
 	"contextFiles": false,
 	"worktree": true,
 	"topology": "workspace"
