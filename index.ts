@@ -297,7 +297,7 @@ const LaunchParams = Type.Object(
 	{ $id: "HerdrLaunchParams" },
 );
 
-/** `herdr_agent` (#93, D26): a preset by name, plus the few fields the call may pass on top of it — `worktree` and `timeout` winning, `skills` added (NUT-171); and a role by name (`profile`, NUT-199), to which the preset yields what the role declares. The rest comes from the preset. */
+/** `herdr_agent` (#93, D26): a preset by name, plus the few fields the call may pass on top of it — `worktree` and `timeout` winning, `skills` added (NUT-171); and a role by name (`profile`, NUT-199), to which the preset yields what the role declares — the preset's own role by default (NUT-205), the call's when given. The rest comes from the preset. */
 const AgentParams = Type.Object(
 	{
 		preset: Type.String({
@@ -314,14 +314,14 @@ const AgentParams = Type.Object(
 			Type.Array(Type.String(), {
 				minItems: 1,
 				description:
-					"List of names or paths ADDED to the preset's skills (never replacing them): the preset's first, then these in the order given, without repeating one already present; a preset that inherits (scratch) keeps inheriting. They are resolved at launch as in herdr_launch (an unknown name is an error and nothing is created). With a `profile`, the list narrows the role's instead of being added.",
+					"List of names or paths ADDED to the preset's skills (never replacing them): the preset's first, then these in the order given, without repeating one already present; a preset that inherits keeps inheriting. They are resolved at launch as in herdr_launch (an unknown name is an error and nothing is created). With a role (the preset's or the one you pass), the list narrows the role's instead of being added.",
 			}),
 		),
 	profile: Type.Optional(
 		Type.String({
 			description:
 				PROFILE_WHERE +
-				"With herdr_agent the preset keeps the launch shape (worktree, topology, label, timeout) and yields to the role what the role declares. " +
+				"With herdr_agent the preset keeps the launch shape (worktree, topology, label, timeout) and yields to the role what the role declares; this param defaults to the preset's own role (`profile` in its file — every shipped one has one) and wins over it when given. " +
 				PROFILE_RULE +
 				PROFILE_REFUSALS,
 		}),
@@ -614,8 +614,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		label: "Herdr Agent",
 		description:
 			"Launches an agent with a preset (D26) and returns at once, like herdr_launch: `preset` required — master, orchestrator, worker, reviewer or scratch, or one from the user's file ~/.pi/agent/herdr-tools/presets.json (read on every call: no reload; an unknown one is an error with the available ones and nothing is launched). " +
-			"The preset fixes extensions and skills (closed lists; scratch inherits the whole profile), contextFiles, model/thinking and a short system prompt, and the defaults of worktree, label and timeout, and the topology if it carries one; what you pass explicitly (worktree, timeout) wins; `skills` is added to the preset's, it does not replace them. " +
-			"With a `profile` (a role by name: its file under the agent directory, read on the call) the preset keeps only the launch shape and yields to the role — thinking, tools, model, skills, extensions and the role's prompt come from the role's file, and `skills` then only narrows the role's. " +
+			"Every shipped preset names its role (worker → builder, reviewer → reviewer, orchestrator → orchestrator, master → master, scratch → general): the role's file (`profiles/<role>.md` under the agent directory, read on the call) is the base of the child's flags — thinking, tools, model, skills, extensions and the role's prompt, the role's body — and the preset keeps only the launch shape: worktree, topology, label, timeout and contextFiles; `profile` on the call replaces the preset's role, and `skills` then only narrows the role's. The role file is the one home of the thinking level; a preset's own `model` overrides the role's and its `thinking` may only equal the role's. A preset without a role (the user's own, in ~/.pi/agent/herdr-tools/presets.json) launches as it stands: its extensions and skills (closed lists; absent inherits the whole profile), contextFiles, model/thinking and its prompt. What you pass explicitly (worktree, timeout) wins; `skills` is added to the preset's without a role, and narrows the role's with one. " +
 			BUILDER_RECIPE + " (the worker preset carries it on). " +
 			"Without a task (neither task nor taskRef) the agent starts idle. cwd and name as in herdr_launch; the result is herdr_launch's (ids, blocked, rollback) and what was launched stays in this session's memory: herdr_close closes it by name without force.",
 		promptSnippet: "launch an agent with a preset (master, orchestrator, worker, reviewer, scratch) without waiting",

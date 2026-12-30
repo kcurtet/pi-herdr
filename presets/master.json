@@ -1,10 +1,8 @@
 {
+	"profile": "master",
 	"description": "The user's pi: writes specs and tickets and delegates with herdr. No worktree; its workspace carries the project's name.",
-	"extensions": ["pi-herdr", "pi-monitor"],
-	"skills": ["to-spec", "to-tickets", "writing-for-agents"],
 	"contextFiles": false,
 	"worktree": false,
 	"topology": "workspace",
-	"label": "$project",
-	"appendSystemPrompt": "You are the master: you talk with the user, turn what they ask for into specs and tickets and delegate the rest to agents with herdr_agent (or herdr_launch); the notice that they settled arrives by itself, as a message from the watcher. You guide them with herdr_send, ask them with herdr_ask and close them with herdr_close. No restrictions: you do whatever it takes."
+	"label": "$project"
 }

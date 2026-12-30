@@ -42,68 +42,34 @@ describe("the shipped presets (#93)", () => {
 	it("the ruling: three roles in a workspace of their own and the reviewer with no topology of its own (the cwd decides, NUT-178); only the worker gets a worktree; master and orchestrator carry the project's name", () => {
 		const presets = loadPresets(SHIPPED);
 		for (const name of ["master", "orchestrator", "worker"]) expect(presets.get(name)?.topology, name).toBe("workspace");
-		expect(presets.get("worker")).toMatchObject({ worktree: true, extensions: ["pi-herdr"], skills: ["test-driven-development", "verification-before-completion", "systematic-debugging"], contextFiles: false });
+		expect(presets.get("worker")).toMatchObject({ worktree: true, contextFiles: false });
 		expect(presets.get("worker")?.label).toBeUndefined();
 		// NUT-178: the preset is the role, not the placement — no topology of its own: beside the agent whose cwd it takes, else a tab (D28).
 		expect(presets.get("reviewer")).toMatchObject({ worktree: false });
 		expect(presets.get("reviewer")?.topology).toBeUndefined();
 		expect(presets.get("reviewer")?.label).toBeUndefined();
-		for (const name of ["master", "orchestrator"]) {
-			expect(presets.get(name), name).toMatchObject({ worktree: false, topology: "workspace", label: PROJECT_LABEL, contextFiles: false });
-			expect(presets.get(name)?.extensions, name).toEqual(["pi-herdr", "pi-monitor"]);
-		}
-		// D26b: a preset cuts context, it does not restrict — no field of the schema can restrict anything, and every role keeps its own prompt, in English (the worker's and the reviewer's were born in English, NUT-187; NUT-185 translated the master's and the orchestrator's).
-		for (const name of ["master", "orchestrator"]) expect(presets.get(name)?.appendSystemPrompt, name).toMatch(/^You are the (master|orchestrator):/);
-		expect(presets.get("worker")?.appendSystemPrompt).toMatch(/^You are a worker:/);
-		expect(presets.get("reviewer")?.appendSystemPrompt).toMatch(/^You are the reviewer:/);
+		for (const name of ["master", "orchestrator"]) expect(presets.get(name), name).toMatchObject({ worktree: false, topology: "workspace", label: PROJECT_LABEL, contextFiles: false });
+		// D26b: a preset cuts context, it does not restrict — no field of the schema can restrict anything; the prompts are the role files' (NUT-205).
+		for (const [, preset] of presets) expect(preset.appendSystemPrompt).toBeUndefined();
 	});
 
-	// NUT-187 (the pins are on meaning, not wording): the worker asks its orchestrator in codemode instead of guessing and knows what a reviewer's messages are; the reviewer introduces itself to its builder, watches its HEAD and answers with a verdict.
-	it("NUT-187: the worker's prompt asks the orchestrator in codemode (tools.herdr_ask) and says a reviewer may introduce itself; the reviewer's introduces itself (tools.herdr_send), watches the builder's HEAD and ends in VERDICT:", () => {
-		const worker = loadPresets(SHIPPED).get("worker")?.appendSystemPrompt ?? "";
-		expect(worker).toContain("tools.herdr_ask(");
-		expect(worker).toContain("introduce itself");
-		// A reviewer's findings are work: answered to the reviewer, done and not done, through the herdr tools in codemode.
-		expect(worker).toContain("tools.herdr_send(");
-		expect(worker).toMatch(/done: .* · not done:/);
-		// The orchestrator's address is the trailer's pane, not a name baked into the preset.
-		expect(worker).toContain("[herdr]");
-
-		const reviewer = loadPresets(SHIPPED).get("reviewer")?.appendSystemPrompt ?? "";
-		expect(reviewer).toContain("tools.herdr_send(");
-		expect(reviewer).toContain("introduce yourself");
-		expect(reviewer).toContain("tools.herdr_ask(");
-		expect(reviewer).toContain("[herdr]");
-		// Continuous mode: the builder's HEAD watched, each commit reviewed, the two verdicts when asked.
-		expect(reviewer).toMatch(/git rev-parse HEAD/);
-		for (const verdict of ["VERDICT: MERGE", "VERDICT: FIX"]) expect(reviewer).toContain(verdict);
-		expect(reviewer).toMatch(/VERDICT: (MERGE|FIX)[^\n]*$/);
-	});
-
-	// NUT-171: the process skills travel with the preset — the worker tests first, verifies before claiming, debugs systematically; the reviewer verifies too. Exactly these.
-	it("worker carries the three process skills and the reviewer code-review plus verification — exactly, in this order; master, orchestrator and scratch untouched", () => {
+	// NUT-205: a shipped preset carries its role — the role file is the one home of the level, the lists and the prompt, so the preset carries none of them.
+	it("NUT-205: every shipped preset names its role and carries no prompt of its own — the role's body is the prompt", () => {
 		const presets = loadPresets(SHIPPED);
-		expect(presets.get("worker")?.skills).toEqual(["test-driven-development", "verification-before-completion", "systematic-debugging"]);
-		expect(presets.get("reviewer")?.skills).toEqual(["code-review", "verification-before-completion"]);
-		expect(presets.get("master")?.skills).toEqual(["to-spec", "to-tickets", "writing-for-agents"]);
-		expect(presets.get("orchestrator")?.skills).toEqual(["writing-for-agents", "code-review", "finishing-a-development-branch"]);
-		expect(presets.get("scratch")?.skills).toBe(true);
+		expect(Object.fromEntries([...presets].map(([name, { profile }]) => [name, profile]))).toEqual({ master: "master", orchestrator: "orchestrator", reviewer: "reviewer", scratch: "general", worker: "builder" });
+		for (const [name, preset] of presets) expect(preset.appendSystemPrompt, `${name}.appendSystemPrompt`).toBeUndefined();
 	});
 
-	// NUT-63: a list owns the list — nothing of ours is injected behind it — so a role whose prompt relies on the herdr tools must name `pi-herdr` itself.
-	it("every shipped preset whose prompt names a herdr tool lists `pi-herdr` in its own extensions (D1: a list owns the list); scratch inherits everything", () => {
-		const presets = loadPresets(SHIPPED);
-		for (const [name, preset] of presets) {
-			if (preset.appendSystemPrompt === undefined || !/herdr_[a-z]+/.test(preset.appendSystemPrompt)) continue;
-			expect(preset.extensions === true || preset.extensions?.includes("pi-herdr"), `${name}: its prompt uses the herdr tools`).toBe(true);
+	// NUT-205: with a role the lists are the role file's (the launch drops a preset's), so a shipped preset carries none — dead data drifts (the master role lists linear-cli; the preset did not).
+	it("no shipped preset carries `skills`, `extensions` or `thinking`: the role file is their one home", () => {
+		for (const [name, preset] of loadPresets(SHIPPED)) {
+			expect(preset.skills, `${name}.skills`).toEqual([]);
+			for (const key of ["extensions", "thinking", "model"]) expect(preset, `${name}.${key}`).not.toHaveProperty(key);
 		}
-		// The worker asks with herdr_ask and reports with herdr_send (to its orchestrator and to its reviewer, NUT-187); the reviewer and the orchestrator are talked to the same way.
-		for (const name of ["master", "orchestrator", "worker", "reviewer"]) expect(loadPresets(SHIPPED).get(name)?.extensions, name).toContain("pi-herdr");
-		expect(loadPresets(SHIPPED).get("scratch")?.extensions).toBe(true);
 	});
 
 	it("no shipped preset tells the model a tool that no longer exists: not herdr_delegate, herdr_watch, herdr_unwatch, herdr_dispatch, not pi-monitor", () => {
-		// The prompt and the description both reach the model (the description in the unknown-preset listing).
+		// The description reaches the model in the unknown-preset listing (the prompt is the role file's since NUT-205, and stays in the condition).
 		for (const [name, preset] of loadPresets(SHIPPED)) {
 			for (const field of ["description", "appendSystemPrompt"] as const) {
 				const text = preset[field] ?? "";
@@ -112,8 +78,8 @@ describe("the shipped presets (#93)", () => {
 		}
 	});
 
-	it("scratch: a bare pi with the user's whole profile — inherits extensions and skills, reads its context files, no worktree, a tab here", () => {
-		expect(loadPresets(SHIPPED).get("scratch")).toMatchObject({ extensions: true, skills: true, contextFiles: true, worktree: false, topology: "tab" });
+	it("scratch: the `general` role — the user's whole profile inherited through it; reads its context files, no worktree, a tab here", () => {
+		expect(loadPresets(SHIPPED).get("scratch")).toEqual({ profile: "general", description: expect.any(String), skills: [], contextFiles: true, worktree: false, topology: "tab" });
 	});
 });
 
@@ -131,7 +97,14 @@ describe("the schema: one for the shipped files and the user's", () => {
 	});
 
 	it("an unknown key is refused with the path inside the file and the valid keys", () => {
-		expect(why(() => parsePreset({ extensions: [], readOnly: true }, "presets/x.json"))).toBe("presets/x.json: readOnly — unknown key (valid: description, extensions, skills, contextFiles, model, thinking, appendSystemPrompt, worktree, topology, label, timeout)");
+		expect(why(() => parsePreset({ extensions: [], readOnly: true }, "presets/x.json"))).toBe("presets/x.json: readOnly — unknown key (valid: description, extensions, skills, contextFiles, model, thinking, appendSystemPrompt, profile, worktree, topology, label, timeout)");
+	});
+
+	// NUT-205: a preset names its role; the name is checked where the roles are (the launch's `readProfile`, which lists the known ones) — here it is a non-empty string or nothing.
+	it("NUT-205: `profile` is the role the preset launches with — a non-empty role name, absent by default", () => {
+		expect(parsePreset({ profile: "builder" }, "f", "x")).toEqual({ description: "", profile: "builder", skills: [], contextFiles: false, worktree: false });
+		expect(why(() => parsePreset({ profile: "" }, "f", "x"))).toBe('f: x.profile — must be a non-empty string (received "")');
+		expect(why(() => parsePreset({ profile: 42 }, "f", "x"))).toBe("f: x.profile — must be a non-empty string (received 42)");
 	});
 
 	it("a wrong value names the field (and the entry, the index) and shows what came", () => {
