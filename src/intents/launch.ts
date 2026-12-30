@@ -18,6 +18,7 @@
  */
 
 import { AGENT_BLOCKED, AGENT_READY_WAIT_MS, type HerdrClient } from "../client/herdr.ts";
+import { isLinkedWorktree } from "../git.ts";
 import { type CreatedTopology, MalformedCreateError, closeTopology, createTopology } from "../client/topology.ts";
 import { hasWorktree } from "../client/worktree.ts";
 import { durationError, parseDuration } from "../duration.ts";
@@ -64,10 +65,8 @@ import {
  * (D8, `topology: "workspace"`) only when asked. A worktree always lives in a workspace of herdr's own, whatever this says.
  */
 export const LAUNCH_DEFAULT_TOPOLOGY: Topology = "tab";
-/** NUT-178: the size of the pane split beside the agent that works in the launch's cwd. */
+/** NUT-234: the size of the pane split asked by hand (`topology: "pane"`) — the only split a launch makes. */
 export const BESIDE_RATIO = 0.45;
-/** NUT-180: a tab holds at most three panes from this session's launches — the builder and two neighbours; a full tab is not split again. */
-const BESIDE_PANES_CAP = 3;
 /** Without a task there is no slug to name the agent after. */
 const LAUNCH_DEFAULT_NAME = "pi";
 
@@ -144,6 +143,8 @@ export interface LaunchResult {
 	setup?: string;
 	/** NUT-199: the role applied at launch, when one was asked. */
 	profile?: string;
+	/** NUT-234: the agent on whose checkout the launch works — the live one whose cwd is the launch's, in a LINKED worktree; the tab opened in ITS workspace and the result says so. Absent: the launcher's workspace, a split, a workspace of its own, a worktree or a shared one. */
+	inWorkspaceOf?: Beside;
 	/** What was asked and did not apply: `topology` passed with a worktree, a `label` with one… */
 	note?: string;
 	text: string;
@@ -167,21 +168,11 @@ interface SharedWorktree {
 	key?: string;
 }
 
-/** NUT-178: the live agent a launch landed beside — the one whose cwd is the launch's; its pane was split, in its tab. */
+/** NUT-234: the live agent a launch opens a tab beside in ITS workspace — the one whose cwd is the launch's, in a linked worktree (the builder whose checkout it reads). */
 export interface Beside {
 	/** Its name in herdr (absent for an unnamed agent: the pane id then says who). */
 	name?: string;
 	paneId: string;
-}
-
-/** NUT-180: the tab of the agent a launch would land beside is full — three panes or more — so the launch opens a new tab of ITS workspace instead of a third split. */
-interface CappedTab {
-	/** The agent it would have landed beside (NUT-178): the workspace is its pane's, the result names it. */
-	beside: Beside;
-	/** The builder's workspace: where the new tab goes. */
-	workspaceId: string;
-	/** How many panes its tab held — said in the result. */
-	paneCount: number;
 }
 
 interface LaunchPlan {
@@ -387,9 +378,8 @@ function liveNames(agents: AgentInfo[], env: LaunchEnv): Set<string> {
 }
 
 /**
- * NUT-178: the agent a launch lands beside — the live one whose `cwd` is the launch's (both normalized: the real
- * path, no trailing slash), never this session's own pane (launching in one's own checkout stays a tab unless
- * `topology: "pane"` is asked). Two of them — a builder and a second reviewer on one checkout — → the first in pane order.
+ * NUT-234: the live agent on whose checkout a launch works — the live one whose `cwd` is the launch's (both normalized: the real
+ * path, no trailing slash), never this session's own pane. Two of them — a builder and a second reviewer on one checkout — → the first in pane order.
  */
 export function resolveBesidePane(snapshot: SessionSnapshot, cwd: string, ownPaneId: string): Beside | undefined {
 	const noSlash = (p: string): string => (p.length > 1 ? p.replace(/\/+$/, "") : p);
@@ -402,17 +392,23 @@ export function resolveBesidePane(snapshot: SessionSnapshot, cwd: string, ownPan
 	return undefined;
 }
 
+/** NUT-234: whose workspace a launch without `topology` opens its tab in. */
+const IN_LAUNCHER = { kind: "launcher" } as const;
+type Placement = { kind: "builder"; agent: Beside; workspaceId: string } | typeof IN_LAUNCHER;
+
 /**
- * NUT-180: whether the tab of the agent a launch lands beside is full — `BESIDE_PANES_CAP` panes or more (the builder
- * and two neighbours from this session's launches) — and then where the launch goes: a new tab of the builder's
- * workspace, never a third split (slivers of slivers). The snapshot tells how many panes a tab has, not their sizes,
- * so panes are counted. Undefined when the tab is not full (the split of NUT-178 stays).
+ * NUT-234: whose workspace a launch without `topology` opens its tab in. The workspace is decided by who owns the code:
+ * a cwd that is a LINKED worktree where a live agent works is that agent's (the builder's) checkout → its workspace, named;
+ * a MAIN checkout where a live agent works is nobody's → the launcher's, said. Anything else → the default tab, unsaid.
+ * Git is asked only once a live agent is seen in the cwd (NUT-179: without one, never).
  */
-function fullTabOf(snapshot: SessionSnapshot, beside: Beside): CappedTab | undefined {
-	const pane = snapshot.panes.find((p) => p.pane_id === beside.paneId);
-	if (pane === undefined) return undefined;
-	const paneCount = snapshot.panes.filter((p) => p.tab_id === pane.tab_id).length;
-	return paneCount >= BESIDE_PANES_CAP ? { beside, workspaceId: pane.workspace_id, paneCount } : undefined;
+async function resolveInWorkspaceOf(snapshot: SessionSnapshot, cwd: string, ownPaneId: string, env: LaunchEnv): Promise<Placement | undefined> {
+	const owner = resolveBesidePane(snapshot, cwd, ownPaneId);
+	if (owner === undefined) return undefined;
+	const repo = await findRepoRoot(env.git, cwd);
+	if (repo === undefined || !isLinkedWorktree(repo)) return IN_LAUNCHER;
+	const pane = snapshot.panes.find((p) => p.pane_id === owner.paneId);
+	return pane === undefined ? IN_LAUNCHER : { kind: "builder", agent: owner, workspaceId: pane.workspace_id };
 }
 
 interface NameCommand {
@@ -502,7 +498,7 @@ async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): 
  */
 /** `tool` signs every refusal of the launch: herdr_launch by default, herdr_agent when a preset is behind it (#93). */
 export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchEnv, tool = "herdr_launch"): Promise<LaunchResult> {
-	const { name, created, plan, record, text, wt, beside, capped } = await launchWithoutPrompt({ client, args, env, tool });
+	const { name, created, plan, record, text, wt, inWorkspaceOf } = await launchWithoutPrompt({ client, args, env, tool });
 	let blocked = false;
 	if (text) {
 		try {
@@ -515,7 +511,7 @@ export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchE
 	}
 	// #92: what the watcher seeds from — prompted means working from the start, its clock counting from the prompt; a kept blocked launch is not taken for working.
 	env.launches.markPrompted(record, text !== "" && !blocked ? Date.now() : undefined);
-	return launchResult(name, { record, plan, wt, created, blocked, beside, capped });
+	return launchResult(name, { record, plan, wt, created, blocked, inWorkspaceOf });
 }
 
 /** A launch up to an interactive agent, before anything is submitted — the first half of `launchAgent`, which then prompts. */
@@ -530,10 +526,8 @@ interface PreparedLaunch {
 	record: LaunchRecord;
 	/** The task with the mailbox trailer when the child carries this extension ("" without a task). */
 	text: string;
-	/** NUT-178: the live agent it landed beside (absent: a tab, a workspace of its own, a worktree or a shared one). */
-	beside?: Beside;
-	/** NUT-180: the agent it would have landed beside has a full tab, so it went to a new tab of that agent's workspace (absent: everything else). */
-	capped?: CappedTab;
+	/** NUT-234: whose workspace the tab opened in (absent: a split, a workspace of its own, a worktree or a shared one). */
+	inWorkspaceOf?: Placement;
 }
 
 /**
@@ -564,12 +558,11 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 	const snapshot = await client.snapshot();
 	const name = wt ? await resolveWorktreeName({ plan, snapshot, env, tool, wt }) : shared?.key !== undefined ? freeName(shared.key, liveNames(snapshot.agents, env), `${tool} name "${shared.key}"`) : resolveName({ plan, snapshot, env, tool });
 	// A worktree always lives in a workspace of its own; an agent joining one lives in a tab of that workspace (NUT-149).
-	// NUT-178: a normal launch with no `topology` lands beside the live agent that works in its cwd — the builder whose
-	// checkout a reviewer reads; the cwd decides, nobody chooses. An explicit `topology` wins; no match → the default (D28).
-	const beside = wt || shared || plan.topologyGiven ? undefined : resolveBesidePane(snapshot, plan.cwd, env.env.HERDR_PANE_ID ?? "");
-	// NUT-180: the builder's tab holds at most three panes from this session's launches; a full one gets a new tab of its workspace, not a third split.
-	const capped = beside ? fullTabOf(snapshot, beside) : undefined;
-	const topology: Topology = wt ? "workspace" : shared || capped ? "tab" : beside ? "pane" : plan.topology;
+	// NUT-234: a normal launch with no `topology` opens a tab — in the workspace of the live agent that owns the cwd when
+	// that cwd is a linked worktree (the builder's), else in the launcher's; never a split, never a workspace of its own.
+	// An explicit `topology` wins.
+	const inWorkspaceOf = wt || shared || plan.topologyGiven ? undefined : await resolveInWorkspaceOf(snapshot, plan.cwd, env.env.HERDR_PANE_ID ?? "", env);
+	const topology: Topology = wt ? "workspace" : shared || inWorkspaceOf?.kind === "builder" ? "tab" : plan.topology;
 	const cwd = wt ? conventionWorktreePathFor(wt.repo.name, name) : shared ? shared.cwd : plan.cwd;
 	// The record is the watcher's source (#92): a prompted launch is followed, with its clock and its close — every launch is, so there is no flag.
 	const record = env.launches.add({
@@ -588,9 +581,9 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 			? await client.createWorktree({ cwd: wt.repo.root, branch: name, base: wt.base, path: cwd, label: name, trustRepository: true })
 			: shared
 				? await client.createTab({ cwd, label: plan.label ?? name, workspaceId: shared.owner.workspaceId })
-				: capped
-					? await client.createTab({ cwd: plan.cwd, label: plan.label ?? name, workspaceId: capped.workspaceId })
-					: await createTopology(client, { cwd: plan.cwd, topology }, { name, env: env.env, label: plan.label, ...(beside ? { targetPaneId: beside.paneId, ratio: BESIDE_RATIO } : {}) });
+				: inWorkspaceOf?.kind === "builder"
+					? await client.createTab({ cwd: plan.cwd, label: plan.label ?? name, workspaceId: inWorkspaceOf.workspaceId })
+					: await createTopology(client, { cwd: plan.cwd, topology }, { name, env: env.env, label: plan.label, ...(topology === "pane" ? { ratio: BESIDE_RATIO } : {}) });
 	} catch (cause) {
 		// #69: the creation RAN but its answer cannot be parsed — a workspace / tab / pane may exist. Undo what the answer lets us locate.
 		if (cause instanceof MalformedCreateError) await undoMalformedCreate({ client, env, record, cause, tool, repo: wt ? { before: snapshot, exclude: cause.ids.workspaceId ?? "", repoName: wt.repo.name, root: wt.repo.root } : undefined }); // always throws
@@ -636,7 +629,7 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 		// The trailer names the orchestrator as herdr sees it now; ruling #40 as in v1: no pane of its own, no trailer.
 		const self = orchestratorIdentity(snapshot, env.env);
 		const text = plan.carriesSelf && self.paneId && plan.task ? `${plan.task}\n\n${launchTrailer(self)}` : plan.task;
-		return { name, created, plan, cwd, record, text, ...(wt ? { wt } : {}), ...(capped ? { capped } : beside ? { beside } : {}) };
+		return { name, created, plan, cwd, record, text, ...(wt ? { wt } : {}), ...(inWorkspaceOf ? { inWorkspaceOf } : {}) };
 	} catch (cause) {
 		return rollbackLaunch({ client, env, record, failure: { kind: "start", cause }, repoRoot: wt?.repo.root, tool }); // always throws: the error says what was undone
 	}
@@ -650,7 +643,7 @@ function sharedNote(shared: SharedWorktree, name: string): string {
 }
 
 /** The result of a launch that came up: the record plus what the model reads. */
-function launchResult(name: string, ctx: { record: LaunchRecord; plan: LaunchPlan; wt: WorktreePlan | undefined; created: CreatedTopology; blocked: boolean; beside: Beside | undefined; capped: CappedTab | undefined }): LaunchResult {
+function launchResult(name: string, ctx: { record: LaunchRecord; plan: LaunchPlan; wt: WorktreePlan | undefined; created: CreatedTopology; blocked: boolean; inWorkspaceOf: Placement | undefined }): LaunchResult {
 	const { record, plan, wt, created, blocked } = ctx;
 	// The agent's cwd: the worktree herdr just created, else the record's (a normal launch: the plan's; NUT-149: the shared worktree's root).
 	const cwd = hasWorktree(created) ? created.worktree.path : record.cwd;
@@ -666,7 +659,7 @@ function launchResult(name: string, ctx: { record: LaunchRecord; plan: LaunchPla
 	const setup = wt ? ("command" in wt.setup ? wt.setup.command : "none") : undefined;
 	const state = blocked ? "blocked" : plan.task ? "prompted" : "none";
 	const { profile } = plan;
-	return { name, ...created, cwd, blocked, ...(record.branch ? { branch: record.branch } : {}), ...(setup ? { setup } : {}), ...(profile ? { profile: profile.name } : {}), ...(note ? { note } : {}), text: launchedText(name, { cwd, topology: record.topology, setup: wt?.setup, note, timeout: plan.timeout, close: plan.close, beside: ctx.beside, capped: ctx.capped, profile: profile?.summary }, created, state) };
+	return { name, ...created, cwd, blocked, ...(record.branch ? { branch: record.branch } : {}), ...(setup ? { setup } : {}), ...(profile ? { profile: profile.name } : {}), ...(ctx.inWorkspaceOf?.kind === "builder" ? { inWorkspaceOf: ctx.inWorkspaceOf.agent } : {}), ...(note ? { note } : {}), text: launchedText(name, { cwd, topology: record.topology, setup: wt?.setup, note, timeout: plan.timeout, close: plan.close, inWorkspaceOf: ctx.inWorkspaceOf, profile: profile?.summary }, created, state) };
 }
 
 /**
@@ -815,19 +808,18 @@ async function rollbackLaunch({ client, env, record, failure, tool = "herdr_laun
 /** What became of the launch: no task (idle), prompted (the watcher tells its settle, #92), or kept blocked (R2). */
 function launchedText(
 	name: string,
-	plan: { cwd: string; topology: Topology; setup: LaunchSetup | undefined; note: string | undefined; timeout: string | undefined; close: boolean; beside: Beside | undefined; capped: CappedTab | undefined; profile: string | undefined },
+	plan: { cwd: string; topology: Topology; setup: LaunchSetup | undefined; note: string | undefined; timeout: string | undefined; close: boolean; inWorkspaceOf: Placement | undefined; profile: string | undefined },
 	created: CreatedTopology,
 	state: "none" | "prompted" | "blocked",
 ): string {
-	// NUT-178: beside another agent, the split names its tab and the agent (unnamed: its pane alone) — the record is a pane's, closed by its own id.
-	const beside = plan.beside ? `tab ${created.tabId} of workspace ${created.workspaceId}, beside ${plan.beside.name ? `${plan.beside.name} (${plan.beside.paneId})` : `the agent of ${plan.beside.paneId}`}` : undefined;
-	// NUT-180: a full tab sends the launch to a new tab of the builder's workspace — the builder, and why.
-	let capped: string | undefined;
-	if (plan.capped) {
-		const { beside: builder, paneCount } = plan.capped;
-		capped = `new tab ${created.tabId} in workspace ${created.workspaceId} of ${builder.name ? `${builder.name} (${builder.paneId})` : `the agent of ${builder.paneId}`}: its tab already had ${paneCount} panes`;
-	}
-	const where = plan.topology === "workspace" ? `workspace ${created.workspaceId} "${name}" · tab ${created.tabId}` : capped ?? beside ?? (plan.topology === "tab" ? `tab ${created.tabId} in workspace ${created.workspaceId}` : `pane ${created.paneId} beside yours`);
+	// NUT-234: the tab says whose workspace it opened in — the builder's (the result's `inWorkspaceOf` names it) or the launcher's.
+	const whose = plan.inWorkspaceOf?.kind === "builder" ? " (the builder's)" : plan.inWorkspaceOf?.kind === "launcher" ? " (the launcher's)" : "";
+	const where =
+		plan.topology === "workspace"
+			? `workspace ${created.workspaceId} "${name}" · tab ${created.tabId}`
+			: plan.topology === "tab"
+				? `tab ${created.tabId} in workspace ${created.workspaceId}${whose}`
+				: `pane ${created.paneId} beside yours`;
 	const setup = setupText(plan.setup);
 	// NUT-199: a role applied at launch says so — what it fixed for the child.
 	const head = `Launched ${name} in ${created.paneId} (${where} · cwd ${plan.cwd}).${plan.profile ? ` ${plan.profile}` : ""}${setup ? ` ${setup}` : ""}${plan.note ? ` ${plan.note}.` : ""}`;
