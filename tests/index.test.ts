@@ -82,10 +82,10 @@ const fileRecord = (cacheRoot: string, name: string): { name: string; status: st
 };
 
 // v3 (#65, #94): the stateless tools — v1's nine stateless ones + herdr_layout (#57) + herdr_launch (#56) + herdr_agent (#93), in registration order. No job tool (D28).
-const TOOL_NAMES = ["herdr_status", "herdr_read", "herdr_close", "herdr_open", "herdr_layout", "herdr_launch", "herdr_agent", "herdr_run", "herdr_keys", "herdr_send", "herdr_ask"];
+const TOOL_NAMES = ["herdr_status", "herdr_read", "herdr_close", "herdr_open", "herdr_layout", "herdr_launch", "herdr_agent", "herdr_revive", "herdr_run", "herdr_keys", "herdr_send", "herdr_ask"];
 
 describe("the tool list (#65): stateless", () => {
-	it("loads with the eleven tools and nothing else: no herdr_dispatch / herdr_unwatch / herdr_delegate / herdr_watch, no /herdr command, no session handler, no message, nothing read or written under the agent dir — an old config file is ignored", () => {
+	it("loads with the twelve tools and nothing else: no herdr_dispatch / herdr_unwatch / herdr_delegate / herdr_watch, no /herdr command, no session handler, no message, nothing read or written under the agent dir — an old config file is ignored", () => {
 		const agentDir = agentDirWithOldConfig();
 		const cacheRoot = freshCache();
 		try {
@@ -336,7 +336,7 @@ describe("extension glue: NUT-150, one pane of an opened workspace", () => {
 });
 
 describe("extension glue", () => {
-	it("registers the eleven tools with $id schemas and model-facing descriptions", () => {
+	it("registers the twelve tools with $id schemas and model-facing descriptions", () => {
 		const f = fakePi();
 		extension(f.pi, { env: {}, ...AGENT });
 		expect([...f.tools.keys()]).toEqual(TOOL_NAMES);
@@ -458,6 +458,20 @@ describe("extension glue", () => {
 		expect(run.description).toMatch(/the same cleaning as herdr_read/);
 		expect(run.description).toMatch(/after working since the command, it is idle\|done\|blocked with nothing matched, the wait ends there \(no match; the agent ended up <state>\)/);
 		expect(run.description).toMatch(/`monitor` over a launched agent/);
+		// NUT-237: the revive — the record is the source, the session exact, never --continue, one frame in front of the text, the watcher re-armed.
+		const reviveTool = f.tools.get("herdr_revive")!;
+		expect(reviveTool.parameters.$id).toBe("HerdrReviveParams");
+		expect(reviveTool.parameters.required).toEqual(["name", "text"]);
+		expect(Object.keys(reviveTool.parameters.properties).sort()).toEqual(["name", "session", "text", "timeout"]);
+		expect(reviveTool.parameters.additionalProperties).toBe(false);
+		expect(reviveTool.description).toMatch(/record of `name` is the source/);
+		expect(reviveTool.description).toMatch(/never a new worktree/);
+		expect(reviveTool.description).toMatch(/SAME name/);
+		expect(reviveTool.description).toMatch(/--session <sessionId>` resumes the exact session/);
+		expect(reviveTool.description).toMatch(/never `--continue`/);
+		expect(reviveTool.description).toMatch(/\[revived by <you>/);
+		expect(reviveTool.description).toMatch(/old clock does not carry over/);
+		expect(reviveTool.description).toMatch(/names the branch's merge/);
 		const keys = f.tools.get("herdr_keys")!;
 		expect(keys.parameters.$id).toBe("HerdrKeysParams");
 		expect(keys.parameters.required).toEqual(["target", "keys"]);
@@ -542,6 +556,8 @@ describe("extension glue", () => {
 		await expect(f.tools.get("herdr_send")!.execute("c5", { to: "beta", text: "hola" })).rejects.toThrow("herdr-tools: no herdr (HERDR_ENV absent)");
 		await expect(f.tools.get("herdr_ask")!.execute("c6", { to: "beta", text: "¿?" })).rejects.toThrow("herdr-tools: no herdr (HERDR_ENV absent)");
 		await expect(f.tools.get("herdr_launch")!.execute("c7", { cwd: "/tmp" })).rejects.toThrow("herdr-tools: no herdr (HERDR_ENV absent)");
+		// NUT-237: the revive reads the record first; without herdr it is refused like every launch, nothing closed.
+		await expect(f.tools.get("herdr_revive")!.execute("c8", { name: "builder", text: "continue" })).rejects.toThrow(/herdr-tools: herdr_revive name "builder" — no launch of this session is named "builder"/);
 		expect(f.sendMessage).not.toHaveBeenCalled();
 	});
 

@@ -46,6 +46,7 @@ import { deliveriesFor } from "./src/session/deliveries.ts";
 import { openPanel } from "./src/intents/open.ts";
 import { launch, type LaunchResult } from "./src/intents/launch.ts";
 import { agent } from "./src/intents/agent.ts";
+import { revive } from "./src/intents/revive.ts";
 import { DURATION_FORMS } from "./src/duration.ts";
 import { presetsDirFor } from "./src/presets.ts";
 import { runCommand } from "./src/intents/run.ts";
@@ -388,6 +389,17 @@ const SendParams = Type.Object(
 	{ $id: "HerdrSendParams", additionalProperties: false },
 );
 
+/** `herdr_revive` (NUT-237): the dead agent's name, the orchestrator's text, the new clock and whether the session resumes. */
+const ReviveParams = Type.Object(
+	{
+		name: Type.String({ description: "Agent name of the launch to revive, as herdr_status prints it (^[a-z][a-z0-9_-]{0,31}$) — this session's record of it is the source (cwd, workspace, session); the revived agent keeps the name." }),
+		text: Type.String({ description: "What happened and where to continue (required): the agent's task on return, e.g. «a 429 cut you at …; continue NUT-215 from `git status --short` and `git log main..HEAD`; the brief at …». One line goes in front: `[revived by <you> — your previous run stopped; your context is the session's]`." }),
+		timeout: Type.Optional(Type.String({ description: "The watcher's clock while the revived agent works: a duration — 30s, 45m, 2h, 1h30m, or a lone integer in a string (seconds). When it runs out you get TIMEOUT <name> <pane> with its last lines; what was launched STAYS in herdr. Default none; the old record's clock does not carry over (a revive is a new run)." })),
+		session: Type.Optional(Type.Boolean({ description: "Default true: the record's session is resumed exactly (`--session <sessionId>`) and the agent comes back with its context; a record without one (launched before sessions were recorded) starts fresh and the result says so. `false`: a fresh session in the same checkout, when a clean start is wanted. `--continue` is never used: two sessions can share a worktree." })),
+	},
+	{ $id: "HerdrReviveParams", additionalProperties: false },
+);
+
 const AskParams = Type.Object(
 	{
 		to: Type.String({ description: "Agent name or pane_id (w1:p2) you ask, as herdr_status prints them." }),
@@ -648,6 +660,25 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			const result = await agent(client, params, { env, cwd, agentDir, selfExtension, launches, promptsDir, git: { run: gitRunner }, presetsDir });
 			armWatcher();
 			return { content: [{ type: "text", text: result.text }], details: launchDetails(result) };
+		},
+	});
+
+	pi.registerTool({
+		name: "herdr_revive",
+		label: "Herdr Revive",
+		description:
+			"Brings a dead agent back in its checkout, with its session and the watch re-armed (NUT-237): for a builder that stopped mid-work (quota 429, a crash) — its pane still open with no agent in it or pi sitting on the error, or its pane closed while the checkout is on disk (closed by hand, herdr restarted, the record says `gone`). " +
+			"The record of `name` is the source — its cwd, workspace, prompt file, argv and session id — never a new worktree: whatever is left of the old pane is closed first (a close that fails because it is already gone is fine and said), then a new agent is launched with the SAME name (the dead record is replaced, no `-2`) in a tab of the record's workspace (the launcher's when that one is gone), cwd = the record's, started with the dead run's argv — the session flag swapped: `--session <sessionId>` resumes the exact session (never guessed), a fresh `--session-id` when the record has none or `session: false` asks for a clean start; never `--continue`. " +
+			"`text` is submitted as its task with one line in front (`[revived by <you> — your previous run stopped; your context is the session's]`), and the watcher follows the new record as after herdr_launch: SETTLED <state> <name> <pane> with its last lines, BLOCKED, GONE or TIMEOUT (`timeout` as in herdr_launch, default none — the old clock does not carry over). " +
+			"Refused before anything is closed, with nothing launched: a name without a record of this session, a record being closed (herdr_close in course), an agent of that name still working or blocked (it is not dead: herdr_send, or close it first), a checkout that is gone (the worktree was removed at close — clean and merged: nothing to return to; the error names the branch's merge), an empty `text`, a malformed `timeout`. If the launch fails after the old pane closed, the record is given back for a retry. " +
+			"The result is herdr_launch's (ids, blocked) plus `session` (`{kind: resumed|fresh, id, note}`); herdr_status and herdr_read answer on the name as before.",
+		promptSnippet: "bring a dead builder back in its worktree, with its session and the watch re-armed",
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+		parameters: ReviveParams,
+		async execute(_id, params) {
+			const result = await revive(client, params, { env, cwd, agentDir, selfExtension, launches, promptsDir, git: { run: gitRunner } });
+			armWatcher();
+			return { content: [{ type: "text", text: result.text }], details: { ...launchDetails(result), session: result.session } };
 		},
 	});
 
