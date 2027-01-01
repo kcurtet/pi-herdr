@@ -127,15 +127,17 @@ describe("NUT-237: herdr_revive, case 1 — the agent stopped but its pane is st
 		}
 	});
 
-	it("pi sitting on the error (status unknown): the agent starts in its pane the same way, nothing closed", async () => {
+	it("pi sitting on the error (status unknown): a live agent of the record's name gets a new turn in its pane — one prompt with the frame, no start, nothing closed (NUT-246)", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		const { first } = await deadBuilder(r, "pi on the error");
+		const { first, result: old } = await deadBuilder(r, "pi on the error");
+		const before = fake.requests.length;
 		const result = await r.revive({ name: "builder", text: "continue" });
-		expect(fake.requests.filter((q) => q.method === "agent.start").at(-1)?.params).toMatchObject({ pane_id: first.paneId });
+		expect(fake.requests.slice(before).map((q) => q.method).filter((m) => m !== "session.snapshot")).toEqual(["agent.prompt"]);
+		expect(lastPrompt()).toBe(`[revived by alpha — your previous run settled; the text below is a new turn in this pane]\ncontinue\n\n${TRAILER}`);
+		expect(result.paneId).toBe(old.paneId);
 		expect(fake.requests.filter((q) => q.method === "pane.close" || q.method === "tab.close")).toEqual([]);
-		expect(lastStarted().slice(0, 2)).toEqual(["--session", first.sessionId]);
-		expect(result.name).toBe("builder");
+		expect(r.launches.live()).toEqual([first]);
 	});
 });
 
@@ -255,13 +257,20 @@ describe("NUT-237: herdr_revive refusals — nothing closed, nothing launched", 
 		expect(fake!.requests.slice(before).map((q) => q.method).filter((m) => m !== "ping" && m !== "session.snapshot")).toEqual([]);
 	};
 
-	it("a live agent with that name (working) is an error as today: the record stays", async () => {
+	it("a live agent with that name, blocked, is an error as today: the record stays; a working one takes the text as steering, in place", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		const { first, result } = await deadBuilder(r, "pi on the error");
-		fake.setStatus(result.paneId, "working");
-		await refusal(r, { name: "builder", text: "continue" }, /a live agent with that name already exists \(working in/);
+		const { first, result } = await settledBuilder(r);
+		fake.setStatus(result.paneId, "blocked");
+		await refusal(r, { name: "builder", text: "continue" }, /a live agent with that name already exists \(blocked in/);
 		expect(first.status).toBe("live");
+		fake.setStatus(result.paneId, "working");
+		const before = fake.requests.length;
+		const revived = await r.revive({ name: "builder", text: "continue" });
+		expect(fake.requests.slice(before).map((q) => q.method).filter((m) => m !== "session.snapshot")).toEqual(["agent.prompt"]);
+		expect(lastPrompt()).toContain("[revived by alpha — your previous run settled; the text below is a new turn in this pane]\ncontinue");
+		expect(revived.text).toContain("new turn in its pane");
+		expect(fake.requests.filter((q) => q.method === "agent.start")).toHaveLength(1);
 	});
 
 	it("R1: a record launched as a kind ≠ pi is refused by name and kind — no start with the wrong binary, no note", async () => {
