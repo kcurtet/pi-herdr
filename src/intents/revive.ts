@@ -48,24 +48,26 @@ export interface ReviveResult extends LaunchResult {
 
 const ALIVE: ReadonlySet<string> = new Set(["working", "blocked"]);
 
-export async function revive(client: HerdrClient, args: ReviveArgs, env: ReviveEnv, tool = "herdr_revive"): Promise<ReviveResult> {
+const TOOL = "herdr_revive";
+
+export async function revive(client: HerdrClient, args: ReviveArgs, env: ReviveEnv): Promise<ReviveResult> {
 	const rawName = (args.name ?? "").trim();
-	const name = assertValidName(rawName, `${tool} name "${rawName}"`);
+	const name = assertValidName(rawName, `${TOOL} name "${rawName}"`);
 	const text = (args.text ?? "").trim();
-	if (text === "") throw HerdrToolsError.validation(`${tool} text`, "the text is required — it says what happened and where to continue (the agent's task)");
-	const timeoutMs = args.timeout === undefined ? undefined : parseLaunchTimeout(args.timeout, tool);
+	if (text === "") throw HerdrToolsError.validation(`${TOOL} text`, "the text is required — it says what happened and where to continue (the agent's task)");
+	const timeoutMs = args.timeout === undefined ? undefined : parseLaunchTimeout(args.timeout, TOOL);
 	const rec = env.launches.live().find((r) => r.name === name);
 	if (rec === undefined) {
 		const closed = env.launches.closed(name);
-		throw HerdrToolsError.validation(`${tool} name "${name}"`, closed === undefined ? `no launch of this session is named "${name}" — the record is the source of a revive (cwd, workspace, session); launch it anew` : endedText(closed));
+		throw HerdrToolsError.validation(`${TOOL} name "${name}"`, closed === undefined ? `no launch of this session is named "${name}" — the record is the source of a revive (cwd, workspace, session); launch it anew` : endedText(closed));
 	}
-	if ((rec.kind ?? "pi") !== "pi") throw HerdrToolsError.validation(`${tool} name "${name}"`, `${name} was launched as ${rec.kind}: only pi is revived (its session is pi's) — launch a new agent of that kind if the work goes on`);
-	if (rec.status === "closing") throw HerdrToolsError.validation(`${tool} name "${name}"`, `herdr_close is removing ${name} right now — a closing record is not revived; let the close end first`);
-	if (!existsSync(rec.cwd)) throw HerdrToolsError.validation(`${tool} name "${name}"`, endedText(rec, true));
+	if ((rec.kind ?? "pi") !== "pi") throw HerdrToolsError.validation(`${TOOL} name "${name}"`, `${name} was launched as ${rec.kind}: only pi is revived (its session is pi's) — launch a new agent of that kind if the work goes on`);
+	if (rec.status === "closing") throw HerdrToolsError.validation(`${TOOL} name "${name}"`, `herdr_close is removing ${name} right now — a closing record is not revived; let the close end first`);
+	if (!existsSync(rec.cwd)) throw HerdrToolsError.validation(`${TOOL} name "${name}"`, endedText(rec, true));
 	const snapshot = await client.snapshot();
 	const alive = snapshot.agents.find((a) => a.name === name);
 	if (alive && ALIVE.has(alive.agent_status)) {
-		throw HerdrToolsError.validation(`${tool} name "${name}"`, `a live agent with that name already exists (${alive.agent_status} in ${alive.pane_id}); it is not dead — write to it with herdr_send, or close it first`);
+		throw HerdrToolsError.validation(`${TOOL} name "${name}"`, `a live agent with that name already exists (${alive.agent_status} in ${alive.pane_id}); it is not dead — write to it with herdr_send, or close it first`);
 	}
 	// Whatever is left of the old pane goes first (the name must be free for `agent.start`): the pane alone, never the tab or the worktree's workspace.
 	// Only a pane the record still owns — the one carrying `name` in the snapshot; the record's pane id alone is not proof (herdr renumbers ids, a stranger may sit there).
@@ -84,7 +86,7 @@ export async function revive(client: HerdrClient, args: ReviveArgs, env: ReviveE
 	}
 	const ownWorkspace = snapshot.workspaces.some((w) => w.workspace_id === rec.workspaceId);
 	const workspaceId = ownWorkspace ? rec.workspaceId : env.env.HERDR_WORKSPACE_ID?.trim() || "";
-	if (workspaceId === "") throw HerdrToolsError.validation(`${tool} name "${name}"`, `the record's workspace ${rec.workspaceId} is gone and this session has none to open the tab in`);
+	if (workspaceId === "") throw HerdrToolsError.validation(`${TOOL} name "${name}"`, `the record's workspace ${rec.workspaceId} is gone and this session has none to open the tab in`);
 	const where = ownWorkspace ? `workspace ${workspaceId}` : `the launcher's workspace ${workspaceId} (its own, ${rec.workspaceId}, is gone)`;
 	// The session is exact, never guessed: the record's id resumed, or a fresh one — never `--continue`.
 	const resumed = args.session !== false && rec.sessionId !== undefined;
@@ -101,7 +103,7 @@ export async function revive(client: HerdrClient, args: ReviveArgs, env: ReviveE
 	env.launches.replace(rec);
 	let result: LaunchResult;
 	try {
-		result = await launch(client, { task: text, name, cwd: rec.cwd, ...(timeoutMs !== undefined ? { timeout: args.timeout } : {}) }, env, tool, { piArgs, workspaceId, frame, sessionId: id, ...(rec.branch !== undefined ? { worktree: { branch: rec.branch, base: rec.base ?? "main", mainCheckout: rec.mainCheckout } } : {}) } satisfies LaunchOverride);
+		result = await launch(client, { task: text, name, cwd: rec.cwd, ...(timeoutMs !== undefined ? { timeout: args.timeout } : {}) }, env, { tool: TOOL, override: { piArgs, workspaceId, frame, sessionId: id, carriesSelf: rec.carriesSelf === true, ...(rec.branch !== undefined ? { worktree: { branch: rec.branch, base: rec.base ?? "main", mainCheckout: rec.mainCheckout } } : {}) } });
 	} catch (err) {
 		env.launches.unreplace(rec, was);
 		throw err;
@@ -116,9 +118,9 @@ export async function revive(client: HerdrClient, args: ReviveArgs, env: ReviveE
 	return { ...result, text: `${head} ${body}`, session };
 }
 
-/** The argv of a record older than NUT-237 (none stored): the builtin defaults, as a plain launch would pass them. */
-function defaultPiArgs(env: ReviveEnv, tool: string): string[] {
-	return buildPiArgs({ skills: false, extensions: false, contextFiles: false, tiers: effectiveTiers() }, { agentDir: env.agentDir, home: env.env.HOME, cwd: env.cwd, selfExtension: env.selfExtension, tool }).args;
+/** The argv of a record older than NUT-237 (none stored): the builtin flags, as a plain launch would pass them. */
+function defaultPiArgs(env: ReviveEnv): string[] {
+	return buildPiArgs(defaultPiFlags(), { agentDir: env.agentDir, home: env.env.HOME, cwd: env.cwd, selfExtension: env.selfExtension, tool: TOOL }).args;
 }
 
 /** Why a name cannot be revived when its record ended. A closed record is only «closed» — what its close found (clean, merged) is not on the record; a checkout that is gone names the branch and its base, where the work went if it went anywhere. */
