@@ -220,7 +220,8 @@ const LayoutParams = Type.Object(
 		label: Type.Optional(Type.String({ description: "rename: the new label (required). move + newTab: the new tab's label." })),
 		cwd: Type.Optional(Type.String({ description: "split: cwd of the new pane (default: the split pane's)." })),
 	},
-	{ $id: "HerdrLayoutParams" },
+	// NUT-194: closed on purpose, as herdr_keys's — there is no `force` on layout (spec NUT-61, D-B), and pi rejects an unknown argument only when the schema says so.
+	{ $id: "HerdrLayoutParams", additionalProperties: false },
 );
 
 /** What both launch tools return as `details`: the ids and the outcome of a launch. */
@@ -459,7 +460,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	const store = launchFile === undefined ? undefined : fileLaunchStore(launchFile);
 	// Panes without an agent that this session opened (#37): herdr_open's and herdr_run's own. The openings outlive the instance (NUT-150); the run panes are memory only.
 	const owned = new OwnedRegistry(store);
-	// The admission's sources beyond the environment and this session's cwd (NUT-191/193): the cache root of the session files, and the run panes (memory only: in no file).
+	// The admission's sources beyond the environment and this session's cwd (NUT-191/193/194): the cache root of the session files, and the run panes (memory only: in no file).
 	const admissionSources = (): Pick<ReachEnv, "cacheRoot" | "ownPanes"> => ({ cacheRoot, ownPanes: owned.live().filter((r) => r.kind === "run").map((r) => r.paneId) });
 	// Agents this session launched with herdr_launch (#56). Memory, and the launch file: the records outlive the instance.
 	const launches = new LaunchRegistry(store);
@@ -584,12 +585,13 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"resize (`direction`, `amount`), zoom (`mode` on|off|toggle), split (new pane in the `direction` of `pane`), rename and focus (of a pane, a tab or a workspace). " +
 			"One herdr command per action, a one-line reply with the resulting ids (a move between workspaces renumbers the pane: the line says the new and the former one; " +
 			"if the move empties a tab, herdr closes it and the line says so). An id of another kind or nonexistent → the server's reason plus the valid ids of the expected kind. " +
-			"Never closes, restarts or interrupts anything (to close, herdr_close); the zoom does put the focus on the pane (that is how herdr works). Outside herdr: no herdr.",
+			"Never closes, restarts or interrupts anything (to close, herdr_close); the zoom does put the focus on the pane (that is how herdr works). " +
+			"A pane of another session — `pane` and `targetPane`, in every action: neither launched nor opened by this one, nor seated in your cwd — is refused before anything moves: ask its orchestrator to relay (there is no force); a tab or a workspace is never asked. Outside herdr: no herdr.",
 		promptSnippet: "move, swap, resize, zoom, split, rename or focus herdr panes, tabs and workspaces",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: LayoutParams,
 		async execute(_id, params) {
-			const result = await layout(client, params, { env, owned, launches });
+			const result = await layout(client, params, { env, cwd, owned, launches, ...admissionSources() });
 			return { content: [{ type: "text", text: result.text }], details: { action: result.action } };
 		},
 	});
