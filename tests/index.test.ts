@@ -647,7 +647,6 @@ describe("extension glue", () => {
 	it("NUT-194: who may reach whom through the glue on herdr_layout — another session's agent as `pane` or `targetPane` is refused before anything moves, the own pane moves into another workspace's tab as today, `force: true` is rejected by pi as an unknown argument", async () => {
 		fake = await startFakeHerdr();
 		const f = fakePi();
-		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/tmp", ...AGENT, cacheRoot: cacheRootOf });
 		// This session is w1:p1 in its own cwd: w2's panes are in no file of its and seated elsewhere — refused, herdr asked nothing but its snapshot.
 		fake.on("pane.move", (req) => ({ result: { type: "pane_move", move_result: { changed: true, previous_pane_id: req.params.pane_id, pane: { pane_id: req.params.pane_id, tab_id: "w2:t1", workspace_id: "w2" } } } }));
 		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/home/kx/dev/pi-herdr", ...AGENT, cacheRoot: cacheRootOf });
