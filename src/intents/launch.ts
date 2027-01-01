@@ -466,6 +466,16 @@ interface NameCommand {
 	tool: string;
 }
 
+/** The name of the launch: a worktree's convention, a revive's own (NUT-245: it replaces the settled agent in its pane, so the name is not «taken»), a shared checkout's, else explicit or slugged. */
+async function nameOf(ctx: { plan: LaunchPlan; snapshot: SessionSnapshot; env: LaunchEnv; tool: string; wt?: WorktreePlan; shared?: SharedWorktree; override?: LaunchOverride }): Promise<string> {
+	const { plan, snapshot, env, tool, wt, shared, override } = ctx;
+	if (wt) return resolveWorktreeName({ plan, snapshot, env, tool, wt });
+	// NUT-245: a revive in the dead pane keeps its name — a settled agent there is the one it replaces (revive() refused any other holder).
+	if (override?.reusePane) return plan.name ?? LAUNCH_DEFAULT_NAME;
+	if (shared?.key !== undefined) return freeName(shared.key, liveNames(snapshot.agents, env), `${tool} name "${shared.key}"`);
+	return resolveName({ plan, snapshot, env, tool });
+}
+
 /** Explicit: validated, and a collision is an error with the `-2` suggestion. Default: slug of the task (or `pi`), then `-2`..`-99`. */
 function resolveName({ plan, snapshot, env, tool }: NameCommand): string {
 	const taken = liveNames(snapshot.agents, env);
@@ -584,7 +594,7 @@ async function reserveLaunch({ plan, client, env, tool = "herdr_launch", overrid
 	// NUT-235: a folder holds one workspace — a `topology: "workspace"` on a cwd a live workspace already sits in is refused
 	// before anything is created (a worktree lives in a checkout of its own, never in a folder that exists).
 	if (!wt && !shared && plan.topology === "workspace") refuseSecondWorkspace(snapshot, plan.cwd);
-	const name = wt ? await resolveWorktreeName({ plan, snapshot, env, tool, wt }) : override?.reusePane ? plan.name ?? "pi" : shared?.key !== undefined ? freeName(shared.key, liveNames(snapshot.agents, env), `${tool} name "${shared.key}"`) : resolveName({ plan, snapshot, env, tool }); // NUT-245: a revive in the dead pane keeps its name — a settled agent there is the one it replaces (revive() refused any other holder)
+	const name = await nameOf({ plan, snapshot, env, tool, wt, shared, override });
 	// A worktree always lives in a workspace of its own; an agent joining one lives in a tab of that workspace (NUT-149).
 	// NUT-234: a normal launch with no `topology` opens a tab — in the workspace of the live agent that owns the cwd when
 	// that cwd is a linked worktree (the builder's), else in the launcher's; never a split, never a workspace of its own.
