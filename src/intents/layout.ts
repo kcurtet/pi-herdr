@@ -10,11 +10,19 @@
  * `move` of a recorded pane that herdr renumbers updates the record; a reply without the new id leaves it as it
  * was and the line says so — nothing is guessed. NUT-214: a launched agent's record follows a `move` of its pane the
  * same way, from the reply, so an idle one (no watcher) stays closable by name.
+ *
+ * NUT-194 (spec NUT-61): before anything is sent, every pane the call names as `pane` or `targetPane` — in the seven
+ * actions alike, `split` included (a split adds a pane beside the target) — is asked the admission question of
+ * src/session/admission.ts: this session launched or opened it, or it is seated in this session's cwd; nobody else,
+ * and no `force`. A destination `tab` or `workspace` is never asked: nobody owns a tab or a workspace (shared
+ * workspaces and builder+reviewer tabs are the norm), so the caller's own pane moves into another workspace's tab as
+ * today. A target the tree does not have is «does not exist», as before — nothing is asked here.
  */
 import type { HerdrClient } from "../client/herdr.ts";
 import type { PaneMoveDestination, PaneMoveResult, PaneZoomResult, TabMoveDestination, TargetKind } from "../client/layout.ts";
 import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
 import { looksLikePaneId, type SessionSnapshot } from "../herdr-types.ts";
+import { admitOrThrow, reachTargetOf, type ReachEnv } from "../session/admission.ts";
 import type { OwnedRecord, OwnedRegistry } from "../session/owned.ts";
 import type { LaunchRegistry } from "../session/launches.ts";
 
@@ -63,14 +71,16 @@ export interface LayoutResult {
 export interface LayoutContext {
 	client: HerdrClient;
 	snapshotOf: () => Promise<SessionSnapshot>;
+	/** NUT-194: the caller the admission answers for, and its sources. */
+	env: ReachEnv;
 	/** NUT-150: absent (a test, a caller without a session) → nothing is recorded and nothing is followed. */
 	owned?: OwnedRegistry;
 	/** NUT-214: the session's launches — a `move` of a launched agent's pane updates its record from the reply. */
 	launches?: Pick<LaunchRegistry, "find" | "markMoved">;
 }
 
-export interface LayoutDeps {
-	env: Record<string, string | undefined>;
+/** NUT-194: the admission's `ReachEnv` — this pi's environment, its cwd, the cache root of the session files and its run panes (memory only). */
+export interface LayoutDeps extends ReachEnv {
 	/** NUT-150: the session's openings — a `split` inside one records the new pane, a `move` of a recorded pane updates it. */
 	owned?: OwnedRegistry;
 	/** NUT-214: the session's launches — a `move` of a launched agent updates its record. */
@@ -80,7 +90,7 @@ export interface LayoutDeps {
 export async function layout(client: HerdrClient, args: LayoutArgs, deps: LayoutDeps): Promise<LayoutResult> {
 	await client.ensureAvailable();
 	const action = parseAction(args.action);
-	const ctx: LayoutContext = { client, snapshotOf: lazySnapshot(client), owned: deps.owned, launches: deps.launches };
+	const ctx: LayoutContext = { client, snapshotOf: lazySnapshot(client), env: deps, owned: deps.owned, launches: deps.launches };
 	try {
 		return { action, text: await run(action, ctx, args) };
 	} catch (err) {
@@ -119,21 +129,27 @@ function lazySnapshot(client: HerdrClient): () => Promise<SessionSnapshot> {
 
 // ---- targets ----
 
-/** The pane an action works on: its id, or the pane of the agent with that name (herdr_status's snapshot). */
-async function paneTarget(target: string | undefined, action: LayoutAction, snapshotOf: () => Promise<SessionSnapshot>): Promise<string> {
+/**
+ * A pane the call names — `pane` or `targetPane`: its id, or the pane of the agent with that name (herdr_status's
+ * snapshot) — admitted for this caller (NUT-194) before it is sent anywhere. `what` names the argument in the refusal.
+ */
+async function paneTarget(target: string | undefined, action: LayoutAction, ctx: LayoutContext, what: string): Promise<string> {
 	if (!target) throw HerdrToolsError.validation(`herdr_layout ${action}`, "the pane is missing (pane id or agent name)");
-	if (looksLikePaneId(target)) return target;
-	const agent = (await snapshotOf()).agents.find((a) => a.name === target);
-	return agent ? agent.pane_id : target;
+	const snapshot = await ctx.snapshotOf();
+	const paneId = looksLikePaneId(target) ? target : (snapshot.agents.find((a) => a.name === target)?.pane_id ?? target);
+	// What the tree does not have is «does not exist», as before (the server's reason, then the valid ids): nothing is asked here.
+	const reached = reachTargetOf(snapshot, paneId);
+	if (reached) admitOrThrow(ctx.env, reached, snapshot, `herdr_layout ${action} ${what} "${target}"`);
+	return paneId;
 }
 
 /** Exactly one of pane | tab | workspace (rename, focus). */
-async function singleTarget(args: LayoutArgs, action: LayoutAction, snapshotOf: () => Promise<SessionSnapshot>): Promise<{ kind: TargetKind; id: string }> {
+async function singleTarget(args: LayoutArgs, action: LayoutAction, ctx: LayoutContext): Promise<{ kind: TargetKind; id: string }> {
 	const given = (["pane", "tab", "workspace"] as const).filter((kind) => args[kind] !== undefined);
 	if (given.length === 0) throw HerdrToolsError.validation(`herdr_layout ${action}`, "the target is missing: pane, tab or workspace (one)");
 	if (given.length > 1) throw HerdrToolsError.validation(`herdr_layout ${action}`, `${given.slice(0, 2).join(" and ")} at once: one single target`);
 	const kind = given[0];
-	return { kind, id: kind === "pane" ? await paneTarget(args.pane, action, snapshotOf) : (args[kind] as string) };
+	return { kind, id: kind === "pane" ? await paneTarget(args.pane, action, ctx, "pane") : (args[kind] as string) };
 }
 
 /** A value that may be omitted (then the caller's default applies); any other value must be one of `allowed`. */
@@ -174,8 +190,12 @@ async function move(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
 	const given = (names: Record<string, unknown>) => Object.keys(names).filter((name) => names[name] !== undefined);
 	if (args.newTab) refuseBesides("newTab", given({ tab: args.tab, targetPane: args.targetPane, direction: args.direction, ratio: args.ratio }));
 	else refuseBesides("tab", given({ workspace: args.workspace, label: args.label }));
-	const paneId = await paneTarget(args.pane, "move", ctx.snapshotOf);
-	const destination = args.newTab ? newTabDestination(args) : await tabDestination(args, ctx.snapshotOf);
+	// The arguments are validated before any pane is resolved: a slip is told as such, whoever the caller is.
+	const way = args.newTab ? undefined : oneOf(args.direction, SPLIT_DIRECTIONS, "move", "direction");
+	const size = ratio(args.ratio, "move");
+	if (!args.newTab && !args.tab) throw HerdrToolsError.validation("herdr_layout move", "the destination is missing: tab (tab id) or newTab: true");
+	const paneId = await paneTarget(args.pane, "move", ctx, "pane");
+	const destination = args.newTab ? newTabDestination(args) : await tabDestination(args, ctx, { split: way ?? "right", ratio: size });
 	const result = await ctx.client.movePane({ paneId, destination });
 	// NUT-150: a recorded pane that herdr renumbered is recorded under its new id; a reply without it keeps the old one, said here.
 	const followed = ctx.owned?.recordMove(paneId, { changed: result.changed, paneId: paneIdOf(result) });
@@ -200,14 +220,12 @@ function followLaunched(launches: NonNullable<LayoutContext["launches"]>, oldPan
 	if (rec) launches.markMoved(rec, { paneId: now, tabId, workspaceId });
 }
 
-/** `--tab <id> --split <right|down>`: herdr 0.9.5 always splits inside the destination tab (right unless told otherwise). */
-async function tabDestination(args: LayoutArgs, snapshotOf: () => Promise<SessionSnapshot>): Promise<TabMoveDestination> {
-	if (!args.tab) throw HerdrToolsError.validation("herdr_layout move", "the destination is missing: tab (tab id) or newTab: true");
-	const destination: TabMoveDestination = { type: "tab", tab_id: args.tab, split: oneOf(args.direction, SPLIT_DIRECTIONS, "move", "direction") ?? "right" };
+/** `--tab <id> --split <right|down>`: herdr 0.9.5 always splits inside the destination tab (right unless told otherwise); `anchor` carries the already validated split and ratio. */
+async function tabDestination(args: LayoutArgs, ctx: LayoutContext, anchor: { split: "right" | "down"; ratio: number | undefined }): Promise<TabMoveDestination> {
+	const destination: TabMoveDestination = { type: "tab", tab_id: args.tab as string, split: anchor.split };
 	// `targetPane` is a pane like any other (D10): an id, or the pane of the agent with that name.
-	if (args.targetPane !== undefined) destination.target_pane_id = await paneTarget(args.targetPane, "move", snapshotOf);
-	const size = ratio(args.ratio, "move");
-	if (size !== undefined) destination.ratio = size;
+	if (args.targetPane !== undefined) destination.target_pane_id = await paneTarget(args.targetPane, "move", ctx, "targetPane");
+	if (anchor.ratio !== undefined) destination.ratio = anchor.ratio;
 	return destination;
 }
 
@@ -264,15 +282,15 @@ async function swap(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
 	if (!hasDirection && !hasTarget) throw HerdrToolsError.validation("herdr_layout swap", "direction (left|right|up|down) or targetPane is missing");
 	if (hasDirection && hasTarget) throw HerdrToolsError.validation("herdr_layout swap", "direction and targetPane at once: one of the two");
 	const result = hasTarget
-		? await ctx.client.swapPane({ sourcePaneId: await paneTarget(args.pane, "swap", ctx.snapshotOf), targetPaneId: await paneTarget(args.targetPane, "swap", ctx.snapshotOf) })
-		: await ctx.client.swapPane({ paneId: await paneTarget(args.pane, "swap", ctx.snapshotOf), direction: requiredDirection(args.direction, ANY_DIRECTIONS, "swap") });
+		? await ctx.client.swapPane({ sourcePaneId: await paneTarget(args.pane, "swap", ctx, "pane"), targetPaneId: await paneTarget(args.targetPane, "swap", ctx, "targetPane") })
+		: await ctx.client.swapPane({ paneId: await paneTarget(args.pane, "swap", ctx, "pane"), direction: requiredDirection(args.direction, ANY_DIRECTIONS, "swap") });
 	if (!result.changed) return `pane ${result.sourcePaneId} not swapped (${result.reason ?? "no change"})`;
 	return `pane ${result.sourcePaneId} swapped with ${result.targetPaneId ?? result.reason ?? "?"}`;
 }
 
 async function resize(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
-	const paneId = await paneTarget(args.pane, "resize", ctx.snapshotOf);
 	const way = requiredDirection(args.direction, ANY_DIRECTIONS, "resize");
+	const paneId = await paneTarget(args.pane, "resize", ctx, "pane");
 	const result = await ctx.client.resizePane({ paneId, direction: way, amount: args.amount });
 	if (!result.changed) return `pane ${result.paneId} unchanged (${result.reason ?? "no change"})`;
 	return `pane ${result.paneId} resized ${way}${args.amount !== undefined ? ` (${args.amount})` : ""}`;
@@ -281,8 +299,8 @@ async function resize(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
 // ---- zoom ----
 
 async function zoom(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
-	const paneId = await paneTarget(args.pane, "zoom", ctx.snapshotOf);
 	const mode = oneOf(args.mode, ZOOM_MODES, "zoom", "mode") ?? "toggle";
+	const paneId = await paneTarget(args.pane, "zoom", ctx, "pane");
 	return zoomLine(await ctx.client.zoomPane({ paneId, mode }));
 }
 
@@ -295,9 +313,9 @@ function zoomLine(result: PaneZoomResult): string {
 // ---- split ----
 
 async function split(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
-	const origin = await paneTarget(args.pane, "split", ctx.snapshotOf);
 	const way = oneOf(args.direction, SPLIT_DIRECTIONS, "split", "direction") ?? "right";
 	const size = ratio(args.ratio, "split");
+	const origin = await paneTarget(args.pane, "split", ctx, "pane");
 	// NUT-150: which opening, if any, holds the pane being split — asked of the snapshot only when this session has one.
 	const opening = ctx.owned?.hasOpenings() ? await openingOf(ctx, origin) : undefined;
 	const created = await ctx.client.splitPane({ targetPaneId: origin, direction: way, ratio: size, cwd: args.cwd });
@@ -315,13 +333,13 @@ async function openingOf(ctx: LayoutContext, paneId: string): Promise<OwnedRecor
 
 async function rename(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
 	if (!args.label) throw HerdrToolsError.validation("herdr_layout rename", "label is missing");
-	const { kind, id } = await singleTarget(args, "rename", ctx.snapshotOf);
+	const { kind, id } = await singleTarget(args, "rename", ctx);
 	const target = await ctx.client.renameTarget({ kind, id, label: args.label });
 	return `${kind} ${target.id} renamed${quoted(target.label)}`;
 }
 
 async function focus(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
-	const { kind, id } = await singleTarget(args, "focus", ctx.snapshotOf);
+	const { kind, id } = await singleTarget(args, "focus", ctx);
 	const target = await ctx.client.focusTarget(kind, id);
 	return `focus on ${kind} ${target.id}`;
 }

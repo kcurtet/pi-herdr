@@ -69,12 +69,20 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}): R
 		owned,
 		launches,
 		open: (args) => openPanel(client, args, { env: herdrEnv, cwd: "/tmp", owned }),
-		layout: (args: LayoutArgs) => layout(client, args, { env: herdrEnv, owned, launches }).then((r) => r.text),
+		// NUT-194: the admission's sources, as index.ts wires them — the session sits in ~/dev/pi-herdr (rule 2), its file under the cache root (rule 1).
+		layout: (args: LayoutArgs) => layout(client, args, { env: herdrEnv, cwd: "/home/kx/dev/pi-herdr", cacheRoot: cache, owned, launches }).then((r) => r.text),
 		close: (args) => closeTargets({ client, owned, launches, env: herdrEnv, git: NO_GIT }, args),
 	};
 }
 
 /** The `pane.move` reply of a cross-workspace move (herdr 0.9.5, verified live): the pane AS IT IS NOW, the id it had before. */
+/** A launch record of beta (w2:p1) in this session's file: the admission admits the pane by it (NUT-194). */
+function launchedBeta(r: Rig, topology: "tab" | "pane" = "tab") {
+	const rec = r.launches.add({ name: "beta", topology, cwd: "/tmp", createdAt: 1 });
+	r.launches.markCreated(rec, { paneId: "w2:p1", tabId: "w2:t1", workspaceId: "w2" });
+	return rec;
+}
+
 function moveResult(paneId: string, tabId: string, previous: string): Record<string, unknown> {
 	return { type: "pane_move", move_result: { changed: true, previous_pane_id: previous, previous_tab_id: "w3:t1", pane: { pane_id: paneId, tab_id: tabId, workspace_id: tabId.split(":")[0] }, focused_pane_id: "w1:p1" } };
 }
@@ -157,6 +165,8 @@ describe("NUT-150: herdr_layout split records the new pane", () => {
 	it("a split outside any opening of this session (a launched agent's pane, a workspace opened by hand) records nothing: closing the new pane takes force, as today", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
+		// A launched agent's pane: admitted for this session (its record), though its split records nothing — the launch's workspace is the record's.
+		launchedBeta(r);
 		expect(await r.layout({ action: "split", pane: "w2:p1" })).toBe("pane w2:p3 created to the right of w2:p1 in tab w2:t1, without focus");
 		expect(r.owned.findPane("w2:p3")).toBeUndefined();
 		expect(await r.close({ targets: ["w2:p3"] })).toBe("w2:p3 NOT closed — this session did not create it (pane w2:p3) and something lives in there: a pane without an agent (a shell); use force:true to close it anyway");
@@ -216,12 +226,6 @@ describe("NUT-150: herdr_layout move updates the record (a cross-workspace move 
 
 describe("NUT-214: a launched agent moved with herdr_layout is closed where it lives now", () => {
 	/** The fake's idle `beta` (w2:p1) as a tab launch of this session — the record a watcher never corrects: launched idle, nothing polls it. */
-	function launchedBeta(r: Rig, topology: "tab" | "pane" = "tab") {
-		const rec = r.launches.add({ name: "beta", topology, cwd: "/tmp", createdAt: 1 });
-		r.launches.markCreated(rec, { paneId: "w2:p1", tabId: "w2:t1", workspaceId: "w2" });
-		return rec;
-	}
-
 	it("moved by hand (no watcher): herdr_close by name closes the pane the agent is in now, the record follows and ends — never «closed by hand?» for an agent the tree still shows", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
