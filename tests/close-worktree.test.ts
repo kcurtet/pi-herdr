@@ -86,7 +86,6 @@ function launched(path: string, ws = "w9"): { launches: LaunchRegistry; rec: Ret
 }
 
 const KEPT_UNMERGED = "wk NOT closed — worktree kept: branch wk has commits unmerged into main; its workspace stays open (workspace w9 · wk) and is still this session's; when you have reviewed it: by hand: herdr worktree remove --force --workspace w9 and git branch -d wk";
-const ALREADY_GONE = (path: string) => `workspace w9 no longer existed (the checkout may remain: git worktree remove --force ${path}); branch wk deleted; wk closed (workspace w9 · wk)`;
 
 afterEach(() => {
 	for (const dir of tmpDirs.splice(0)) spawnSync("rm", ["-rf", dir]);
@@ -127,12 +126,60 @@ describe("herdr_close of a worktree launch: the D7 rule (#94)", () => {
 		expect(rec.status).toBe("live");
 	});
 
-	it("the workspace no longer exists → the checkout may stay (said so), the branch is deleted, the record ends", async () => {
+	it("the workspace no longer exists while the checkout is still there → removed by its path once, the branch deleted once, the record ends (NUT-243)", async () => {
+		const { repo, path } = repoWithWorktree();
+		const { launches, rec } = launched(path);
+		const runs: string[][] = [];
+		const counting: Git = { run: async (args, opts) => {
+			runs.push(args);
+			return gitReal.run(args, opts);
+		} };
+
+		expect(await closeWorktree({ deps: { client: gone(), git: counting }, launches, rec })).toBe("worktree wk removed by its path (branch wk deleted); wk closed (workspace w9 · wk)");
+		expect(existsSync(path)).toBe(false);
+		expect(branchExists(repo)).toBe("");
+		expect(rec.status).toBe("closed");
+		expect(runs.filter((a) => a[0] === "worktree" && a[1] === "remove")).toEqual([["worktree", "remove", path]]);
+		expect(runs.filter((a) => a[0] === "branch" && a[1] === "-d")).toEqual([["branch", "-d", "wk"]]);
+	});
+
+	it("the workspace no longer exists and the checkout is dirty → kept, no removal, the reason (NUT-243)", async () => {
+		const { repo, path } = repoWithWorktree();
+		writeFileSync(join(path, "scratch.txt"), "uncommitted\n");
+		const { launches, rec } = launched(path);
+		const runs: string[][] = [];
+		const counting: Git = { run: async (args, opts) => {
+			runs.push(args);
+			return gitReal.run(args, opts);
+		} };
+
+		expect(await closeWorktree({ deps: { client: gone(), git: counting }, launches, rec })).toBe(
+			`wk NOT closed — worktree kept: the checkout has uncommitted changes (1 entry in ${path}); its workspace stays open (workspace w9 · wk) and is still this session's; when you have reviewed it: by hand: herdr worktree remove --force --workspace w9 and git branch -d wk`,
+		);
+		expect(existsSync(path)).toBe(true);
+		expect(rec.status).toBe("live");
+		expect(runs.some((a) => a[0] === "worktree")).toBe(false);
+	});
+
+	it("the workspace no longer exists and git refuses the removal by path → the worktree and the branch stay, the record stays live, the two commands are named (NUT-243)", async () => {
+		const { repo, path } = repoWithWorktree();
+		const { launches, rec } = launched(path);
+		const refusing: Git = { run: async (args, opts) => (args[0] === "worktree" ? { code: 1, stdout: "", stderr: "fatal: cannot be reached\n" } : gitReal.run(args, opts)) };
+
+		expect(await closeWorktree({ deps: { client: gone(), git: refusing }, launches, rec })).toBe(
+			`wk NOT closed — worktree kept: workspace w9 no longer exists and git refused the removal: fatal: cannot be reached; it is still this session's; when you have reviewed it: by hand: git worktree remove --force ${path} and git branch -d wk`,
+		);
+		expect(existsSync(path)).toBe(true);
+		expect(branchExists(repo)).toBe("wk");
+		expect(rec.status).toBe("live");
+	});
+
+	it("the workspace no longer exists, the checkout gone already → nothing is removed, the branch is deleted, the record ends", async () => {
 		const { repo, path } = repoWithWorktree();
 		git(repo, "worktree", "remove", path);
 		const { launches, rec } = launched(path);
 
-		expect(await closeWorktree({ deps: { client: gone(), git: gitReal }, launches, rec })).toBe(ALREADY_GONE(path));
+		expect(await closeWorktree({ deps: { client: gone(), git: gitReal }, launches, rec })).toBe(`workspace w9 no longer existed and the checkout is gone already; branch wk deleted; wk closed (workspace w9 · wk)`);
 		expect(branchExists(repo)).toBe("");
 		expect(rec.status).toBe("closed");
 	});
@@ -142,7 +189,7 @@ describe("herdr_close of a worktree launch: the D7 rule (#94)", () => {
 		git(repo, "worktree", "remove", "--force", path);
 		const { launches, rec } = launched(path);
 
-		expect(await closeWorktree({ deps: { client: gone(), git: gitReal }, launches, rec })).toBe(ALREADY_GONE(path));
+		expect(await closeWorktree({ deps: { client: gone(), git: gitReal }, launches, rec })).toBe(`workspace w9 no longer existed and the checkout is gone already; branch wk deleted; wk closed (workspace w9 · wk)`);
 		expect(branchExists(repo)).toBe("");
 		expect(rec.status).toBe("closed");
 	});

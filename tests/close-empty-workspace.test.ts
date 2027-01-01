@@ -98,7 +98,7 @@ describe("herdr_close of a worktree launch: the repo workspace closes only if no
 		});
 		const { launches, rec } = launched(path, repoWs);
 
-		expect(await closeWorktree({ deps: { client, git: gitReal }, launches, rec })).toBe(`workspace w9 no longer existed (the checkout may remain: git worktree remove --force ${path}); branch wk deleted; workspace ${repoWs} (the repo's) closed${TAIL}`);
+		expect(await closeWorktree({ deps: { client, git: gitReal }, launches, rec })).toBe(`workspace w9 no longer existed and the checkout is gone already; branch wk deleted; workspace ${repoWs} (the repo's) closed${TAIL}`);
 		expect(closed(fake)).toEqual([repoWs]);
 		expect(rec.status).toBe("closed");
 	});
