@@ -90,13 +90,17 @@ export function sameCheckout(a: string, b: string): boolean {
 	return real(a) === real(b);
 }
 
+/** A path without its trailing slashes (a cwd as herdr reports one, `…/`, against one as given). */
+export function noSlash(p: string): string {
+	return p.length > 1 ? p.replace(/\/+$/, "") : p;
+}
+
 /**
  * NUT-235: a folder holds one workspace per herdr session — a second workspace on a cwd a live workspace already sits in
  * (any of its panes has that cwd, both normalized like `sameCheckout`) is refused, before anything is created: the error
  * names the workspace and its label.
  */
 export function refuseSecondWorkspace(snapshot: SessionSnapshot, cwd: string): void {
-	const noSlash = (p: string): string => (p.length > 1 ? p.replace(/\/+$/, "") : p);
 	const pane = snapshot.panes.find((p) => typeof p.cwd === "string" && p.cwd !== "" && sameCheckout(noSlash(p.cwd), noSlash(cwd)));
 	const existing = snapshot.workspaces.find((w) => w.workspace_id === pane?.workspace_id);
 	if (existing !== undefined) {

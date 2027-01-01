@@ -52,6 +52,7 @@ import {
 	SETUP_SENTINEL_RE,
 	SETUP_TIMEOUT_MS,
 	launchSetup,
+	noSlash,
 	sameCheckout,
 	setupCommandLine,
 	setupOutputTail,
@@ -385,7 +386,6 @@ function liveNames(agents: AgentInfo[], env: LaunchEnv): Set<string> {
  * path, no trailing slash), never this session's own pane. Two of them — a builder and a second reviewer on one checkout — → the first in pane order.
  */
 export function resolveCheckoutOwner(snapshot: SessionSnapshot, cwd: string, ownPaneId: string): CheckoutOwner | undefined {
-	const noSlash = (p: string): string => (p.length > 1 ? p.replace(/\/+$/, "") : p);
 	const byPane = new Map(snapshot.agents.map((a) => [a.pane_id, a] as const));
 	for (const pane of snapshot.panes) {
 		if (pane.pane_id === ownPaneId) continue;
