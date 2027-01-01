@@ -271,6 +271,18 @@ describe("NUT-214: a launched agent moved with herdr_layout is closed where it l
 		expect({ ...rec }).toEqual(before);
 		expect(await r.close({ targets: ["beta"] })).toBe("beta closed (tab w2:t1)");
 	});
+
+	it("the record's pane still in the tree (its agent left, the pane reused by a shell; a new agent carries the name elsewhere) → no follow: what closes is what the record says", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const rec = launchedBeta(r);
+		fake.removeAgent("w2:p1");
+		await r.client.startAgent({ name: "beta", kind: "pi", paneId: "w1:p2", args: [], timeoutMs: 3000 });
+		expect(await r.close({ targets: ["beta"] })).toBe("beta closed (tab w2:t1)");
+		expect(closes(fake)).toEqual([{ method: "tab.close", id: "w2:t1" }]);
+		expect(rec).toMatchObject({ topology: "tab", targetId: "w2:t1", paneId: "w2:p1", status: "closed" });
+		expect(fake.snapshot().agents.some((a) => a.name === "beta" && a.pane_id === "w1:p2")).toBe(true);
+	});
 });
 
 describe("NUT-150: the openings live in the launch file (one file, one loader) and survive a /reload", () => {
