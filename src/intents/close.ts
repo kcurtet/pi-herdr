@@ -471,7 +471,7 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: Close
 		// NUT-241: the agent's pane outside the worktree's workspace goes first — refused while it works or waits for a human.
 		const moved = movedPane(around, rec.paneId, worktreeWorkspace);
 		if (moved.agent && moved.agent.agent_status !== "idle" && moved.agent.agent_status !== "done") {
-			return `${rec.name} NOT closed — ${moved.agent.name ?? rec.name} is ${moved.agent.agent_status} in ${moved.pane?.pane_id} (workspace ${moved.pane?.workspace_id}), outside the worktree's workspace, and only an idle or done agent's pane closes there; nothing was closed: the worktree, its workspace and its branch are still this session's`;
+			return `${rec.name} NOT closed — ${moved.agent.name ?? rec.name} is ${moved.agent.agent_status} in ${moved.pane?.pane_id} (workspace ${moved.pane?.workspace_id}), outside the worktree's workspace, and only an idle or done agent's pane closes there; nothing was closed: the worktree, its workspace and its branch are still this session's; when it settles (idle or done), herdr_close ${rec.name} again`;
 		}
 		launches.markClosing(rec);
 		try {

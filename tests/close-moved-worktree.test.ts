@@ -111,7 +111,7 @@ describe("NUT-241: herdr_close of a worktree launch moved out of its workspace",
 		const r = await movedLaunch();
 		try {
 			r.settle("working");
-			expect(await r.close()).toBe(`wk NOT closed — wk is working in ${r.now} (workspace w1), outside the worktree's workspace, and only an idle or done agent's pane closes there; nothing was closed: the worktree, its workspace and its branch are still this session's`);
+			expect(await r.close()).toBe(`wk NOT closed — wk is working in ${r.now} (workspace w1), outside the worktree's workspace, and only an idle or done agent's pane closes there; nothing was closed: the worktree, its workspace and its branch are still this session's; when it settles (idle or done), herdr_close wk again`);
 			expect(r.asked("pane.close")).toEqual([]);
 			expect(r.asked("worktree.remove")).toEqual([]);
 			expect(r.asked("workspace.close")).toEqual([]);
