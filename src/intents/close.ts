@@ -213,8 +213,8 @@ function freedUnlocated(launches: LaunchRegistry, found: Found, ownWorkspace: st
  * NUT-214: a launched agent that was moved with `herdr_layout` after its record was written — an idle one has no
  * watcher to tell `MOVED`, so the record still names the pane it left. When that pane is gone from the tree and an
  * agent of the record's name lives elsewhere (the name is unique among live agents), the record follows through
- * `markMoved`, as the watcher makes it: what gets closed is the pane it is in now. A worktree launch keeps D7's path:
- * only its pane id follows — the worktree's workspace and checkout are what close. A
+ * `markMoved`, as the watcher makes it: what gets closed is the pane it is in now. A worktree launch follows its pane
+ * id too: `closeWorktree` closes that pane where it lives, before the workspace and the checkout (NUT-241). A
  * snapshot that cannot be read corrects nothing — the close goes on with what the record says.
  */
 async function followMoved(deps: CloseAllDeps, rec: LaunchRecord, snapshotOf: () => Promise<SessionSnapshot>): Promise<void> {
@@ -419,6 +419,9 @@ async function runClose({ deps, launches, rec, target = rec }: CloseLaunchArgs):
  * with the removal (or when herdr no longer has the workspace), and stays live while the worktree stays.
  * NUT-149: while other live records joined that worktree (agents in tabs of its workspace), the worktree is
  * never removed — herdr takes the whole workspace down with it, unforced (probe 4, `docs/probe-149.md`).
+ * NUT-241: an agent moved OUT of the worktree's workspace would survive the removal on a deleted cwd — that pane
+ * closes first, wherever it lives; only `idle` or `done` goes, a working or blocked one refuses the close, and a
+ * pane gone already is no error.
  */
 export async function closeWorktree({ deps, launches, rec, target = rec }: CloseLaunchArgs): Promise<string> {
 	const { client, git } = deps;
@@ -435,6 +438,8 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: Close
 		return `${rec.name} NOT closed — worktree shared with ${names} (living in its ${where}) and herdr would take ${one ? "it" : "them"} with the worktree; close ${one ? "it" : "them"} first (herdr_close ${names}); the worktree and its workspace stay there and are still this session's`;
 	}
 	const was = beforeClosing(rec);
+	// NUT-241: the moved pane once it is closed — before the worktree goes, so a failed removal still says it.
+	let closedPane = "";
 	try {
 		// The checkout can be gone already (closed by hand): nothing to judge then.
 		const present = existsSync(rec.cwd);
@@ -464,8 +469,22 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: Close
 		}
 		let gone: string | undefined;
 		// NUT-204: from the first removal step until markClosed the record is `closing` — the watcher does not follow it, so a poll already out never tells GONE for this pane; a refusal below makes it what it was (live, or gone) again.
+		// NUT-241: the agent's pane outside the worktree's workspace goes first — refused while it works or waits for a human.
+		const moved = movedPane(around, rec.paneId, worktreeWorkspace);
+		if (moved.agent && moved.agent.agent_status !== "idle" && moved.agent.agent_status !== "done") {
+			return `${rec.name} NOT closed — ${moved.agent.name ?? rec.name} is ${moved.agent.agent_status} in ${moved.pane?.pane_id} (workspace ${moved.pane?.workspace_id}), outside the worktree's workspace, and only an idle or done agent's pane closes there; nothing was closed: the worktree, its workspace and its branch are still this session's; when it settles (idle or done), herdr_close ${rec.name} again`;
+		}
 		launches.markClosing(rec);
 		try {
+			if (moved.pane) {
+				try {
+					await client.closePane(moved.pane.pane_id);
+					closedPane = `pane ${moved.pane.pane_id} closed in ${moved.pane.workspace_id}`;
+				} catch (err) {
+					// Gone already (closed by hand): not an error — the workspace and the checkout go on as today.
+					if (!(err instanceof HerdrMethodError && NOT_FOUND.has(err.code))) throw err;
+				}
+			}
 			await client.removeWorktree(worktreeWorkspace);
 		} catch (err) {
 			if (!(err instanceof HerdrMethodError && err.code === "workspace_not_found")) throw err;
@@ -476,11 +495,20 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: Close
 		const branchNote = deleted.deleted ? `branch ${branch} deleted` : `branch ${branch} kept: ${deleted.reason}`;
 		// D2 (NUT-151): the workspace herdr opened for the repository, if any — only while nothing lives in it (a note either way; never fails the close).
 		const emptied = rec.repoWorkspaceId !== undefined ? await closeEmptyWorkspace(client, rec.repoWorkspaceId, around) : "";
-		return gone ? `workspace ${gone} no longer existed (the checkout may remain: git worktree remove --force ${rec.cwd}); ${branchNote}${emptied}; ${rec.name} closed (${where})` : `worktree ${rec.name} removed (${branchNote})${emptied}; ${rec.name} closed (${where})`;
+		const paneNote = closedPane === "" ? "" : `${closedPane}; `;
+		return paneNote + (gone ? `workspace ${gone} no longer existed (the checkout may remain: git worktree remove --force ${rec.cwd}); ${branchNote}${emptied}; ${rec.name} closed (${where})` : `worktree ${rec.name} removed (${branchNote})${emptied}; ${rec.name} closed (${where})`);
 	} catch (err) {
 		launches.markNotClosed(rec, was);
-		return `${rec.name} NOT closed — ${withoutPrefix(err)}; it is still this session's; if it persists: ${byHand}`;
+		// NUT-241: the pane went before the removal failed — said in front, so a retry (or the remedy) knows it is gone.
+		return `${closedPane === "" ? "" : `${closedPane} — `}${rec.name} NOT closed — ${withoutPrefix(err)}; it is still this session's; if it persists: ${byHand}`;
 	}
+}
+
+/** NUT-241: the record's pane when it sits outside the worktree's workspace (moved there by hand or by `herdr_layout`), with the agent in it if any — `pane: undefined` when it is gone already or still inside (it goes with the workspace). */
+function movedPane(snapshot: SessionSnapshot, paneId: string, worktreeWorkspace: string): { pane: PaneInfo | undefined; agent: AgentInfo | undefined } {
+	if (paneId === "") return { pane: undefined, agent: undefined };
+	const pane = snapshot.panes.find((p) => p.pane_id === paneId && p.workspace_id !== worktreeWorkspace);
+	return { pane, agent: pane && snapshot.agents.find((a) => a.pane_id === paneId) };
 }
 
 /** NUT-212: the agents that live in `workspaceId` beside the pane `own`, read off the snapshot taken before the close. The launch's own agent is not a neighbour. */

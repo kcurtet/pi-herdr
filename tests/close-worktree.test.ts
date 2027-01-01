@@ -38,16 +38,18 @@ function repoWithWorktree(): { repo: string; path: string } {
 	return { repo, path };
 }
 
-/** The snapshot with only workspace `w2` in it, its first pane (beta, `w2:p1`) the launch's own: nothing beside it (NUT-212: the close reads the snapshot first). */
+/** The snapshot with only the worktree's workspace `w9` in it, its first pane (beta, `w9:p1`) the launch's own: nothing beside it (NUT-212: the close reads the snapshot first). The sample has no `w9`: its second workspace (`w2`, beta's) is read under that id — ids and the label go together. */
 function aloneIn(): SessionSnapshot {
-	const one = (p: { workspace_id: string }) => p.workspace_id === "w2";
-	const s = sampleSnapshot();
+	// The sample's `w2` under the worktree's id: every `w2…` id of a workspace, tab, pane or agent becomes `w9…`.
+	const asW9 = <T>(p: T): T => JSON.parse(JSON.stringify(p).replaceAll("w2:", "w9:").replaceAll('"workspace_id":"w2"', '"workspace_id":"w9"')) as T;
+	const one = (p: { workspace_id: string }) => p.workspace_id === "w9";
+	const s = asW9(sampleSnapshot());
 	return {
 		...s,
 		workspaces: s.workspaces.filter(one),
 		tabs: s.tabs.filter(one),
-		panes: s.panes.filter((p) => p.pane_id === "w2:p1"),
-		agents: s.agents.filter((a) => a.pane_id === "w2:p1"),
+		panes: s.panes.filter((p) => p.pane_id === "w9:p1"),
+		agents: s.agents.filter((a) => a.pane_id === "w9:p1"),
 	};
 }
 
@@ -79,7 +81,7 @@ function launched(path: string, ws = "w9"): { launches: LaunchRegistry; rec: Ret
 	const rec = launches.add({ name: "wk", topology: "workspace", cwd: path, branch: "wk", base: "main", mainCheckout: dirname(path), createdAt: 0 });
 	rec.targetId = ws;
 	rec.workspaceId = ws;
-	rec.paneId = ws === "w9" ? "w2:p1" : `${ws}:p1`;
+	rec.paneId = `${ws}:p1`;
 	return { launches, rec };
 }
 
