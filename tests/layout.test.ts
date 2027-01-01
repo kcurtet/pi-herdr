@@ -488,9 +488,8 @@ describe("herdr_layout swap, resize, split", () => {
 	it("swap pane by agent name + targetPane by id → the pair (source resolved, target as given), one snapshot then exactly one command", async () => {
 		fake = await startFakeHerdr();
 		fake.on("pane.swap", () => ({ result: { type: "pane_swap", swap: { changed: true, source_pane_id: "w1:p1", target_pane_id: "w2:p1", focused_pane_id: "w1:p1" } } }));
-		const { client, deps } = rig(fake);
-		const { client: c, deps: d } = rig(fake, {}, launchedBeta());
-		const out = await layout(c, { action: "swap", pane: "alpha", targetPane: "w2:p1" }, d);
+		const { client, deps } = rig(fake, {}, launchedBeta());
+		const out = await layout(client, { action: "swap", pane: "alpha", targetPane: "w2:p1" }, deps);
 		expect(out.text).toBe("pane w1:p1 swapped with w2:p1");
 		expect(methods(fake)).toEqual(["session.snapshot", "pane.swap"]);
 		expect(commands(fake)).toEqual([{ method: "pane.swap", params: { source_pane_id: "w1:p1", target_pane_id: "w2:p1" } }]);
