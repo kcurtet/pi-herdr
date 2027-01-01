@@ -533,7 +533,7 @@ async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): 
  * created; the error names the step, herdr's reason and what was undone.
  */
 /** `tool` signs every refusal of the launch: herdr_launch by default, herdr_agent when a preset is behind it (#93). */
-export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchEnv, tool = "herdr_launch", override?: LaunchOverride): Promise<LaunchResult> {
+export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchEnv, { tool = "herdr_launch", override }: { tool?: string; override?: LaunchOverride } = {}): Promise<LaunchResult> {
 	const { name, created, plan, record, text, wt, inWorkspaceOf } = await launchWithoutPrompt({ client, args, env, tool, override });
 	let blocked = false;
 	if (text) {

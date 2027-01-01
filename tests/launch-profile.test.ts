@@ -56,7 +56,7 @@ function rig(server: FakeHerdr, opts: { profiles?: boolean } = {}): Rig {
 	const client = createClient({ env });
 	const promptsDir = join(base, "prompts");
 	const launchEnv: LaunchEnv = { env, cwd: "/tmp", launches: new LaunchRegistry(), agentDir, selfExtension, git: noRepo(), promptsDir };
-	return { run: (args) => launch(client, args, launchEnv, "herdr_launch"), agentDir, promptsDir };
+	return { run: (args) => launch(client, args, launchEnv, { tool: "herdr_launch" }), agentDir, promptsDir };
 }
 
 /** Writes a role file in the rig's profiles dir. */
@@ -267,7 +267,7 @@ describe("herdr_launch: a profile that cannot be read is a refusal naming the fi
 		fake.requests.length = 0;
 		const client = createClient({ env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath } });
 		const launchEnv: LaunchEnv = { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/tmp", launches: new LaunchRegistry(), agentDir: r.agentDir, selfExtension: join(r.agentDir, "..", "self", "index.ts"), git: noRepo(), promptsDir: r.promptsDir };
-		expect(await error(() => launch(client, { profile: "builder", task: "t", cwd: "/tmp" }, launchEnv, "herdr_agent"))).toMatch(/^herdr_agent profile — .* does not exist — /);
+		expect(await error(() => launch(client, { profile: "builder", task: "t", cwd: "/tmp" }, launchEnv, { tool: "herdr_agent" }))).toMatch(/^herdr_agent profile — .* does not exist — /);
 	});
 });
 
