@@ -69,7 +69,7 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}): R
 		owned,
 		launches,
 		open: (args) => openPanel(client, args, { env: herdrEnv, cwd: "/tmp", owned }),
-		layout: (args: LayoutArgs) => layout(client, args, { env: herdrEnv, owned }).then((r) => r.text),
+		layout: (args: LayoutArgs) => layout(client, args, { env: herdrEnv, owned, launches }).then((r) => r.text),
 		close: (args) => closeTargets({ client, owned, launches, env: herdrEnv, git: NO_GIT }, args),
 	};
 }
@@ -242,6 +242,23 @@ describe("NUT-214: a launched agent moved with herdr_layout is closed where it l
 		expect(await r.close({ targets: ["beta"] })).toBe("beta no longer exists in herdr (closed by hand?) — marked closed");
 		expect(closes(fake)).toEqual([{ method: "pane.close", id: "w2:p1" }]);
 		expect(rec.status).toBe("closed");
+	});
+
+	it("herdr_layout move updates the record from the reply: the pane it is in now is what gets closed, tab and workspace follow, and the close by name finds it at once", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		launchedBeta(r);
+		let now = "";
+		let tabId = "";
+		fake.on("pane.move", (req) => {
+			now = fake!.movePane(String(req.params.pane_id), "w1");
+			tabId = fake!.snapshot().panes.find((p) => p.pane_id === now)!.tab_id;
+			return { result: moveResult(now, tabId, "w2:p1") };
+		});
+		expect(await r.layout({ action: "move", pane: "beta", newTab: true })).toBe(`pane ${now} moved to new tab ${tabId} (workspace w1) (before w2:p1)`);
+		expect(r.launches.find("beta")).toMatchObject({ topology: "pane", targetId: now, paneId: now, tabId, workspaceId: "w1" });
+		expect(await r.close({ targets: ["beta"] })).toBe(`beta closed (pane ${now})`);
+		expect(closes(fake)).toEqual([{ method: "pane.close", id: now }]);
 	});
 });
 

@@ -15,6 +15,7 @@ import type { PaneMoveDestination, PaneMoveResult, PaneZoomResult, TabMoveDestin
 import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
 import { looksLikePaneId, type SessionSnapshot } from "../herdr-types.ts";
 import type { OwnedRecord, OwnedRegistry } from "../session/owned.ts";
+import type { LaunchRegistry } from "../session/launches.ts";
 
 export const LAYOUT_ACTIONS = ["move", "swap", "resize", "zoom", "split", "rename", "focus"] as const;
 export type LayoutAction = (typeof LAYOUT_ACTIONS)[number];
@@ -63,18 +64,22 @@ export interface LayoutContext {
 	snapshotOf: () => Promise<SessionSnapshot>;
 	/** NUT-150: absent (a test, a caller without a session) → nothing is recorded and nothing is followed. */
 	owned?: OwnedRegistry;
+	/** NUT-214: the session's launches — a `move` of a launched agent's pane updates its record from the reply. */
+	launches?: Pick<LaunchRegistry, "find" | "markMoved">;
 }
 
 export interface LayoutDeps {
 	env: Record<string, string | undefined>;
 	/** NUT-150: the session's openings — a `split` inside one records the new pane, a `move` of a recorded pane updates it. */
 	owned?: OwnedRegistry;
+	/** NUT-214: the session's launches — a `move` of a launched agent updates its record. */
+	launches?: Pick<LaunchRegistry, "find" | "markMoved">;
 }
 
 export async function layout(client: HerdrClient, args: LayoutArgs, deps: LayoutDeps): Promise<LayoutResult> {
 	await client.ensureAvailable();
 	const action = parseAction(args.action);
-	const ctx: LayoutContext = { client, snapshotOf: lazySnapshot(client), owned: deps.owned };
+	const ctx: LayoutContext = { client, snapshotOf: lazySnapshot(client), owned: deps.owned, launches: deps.launches };
 	try {
 		return { action, text: await run(action, ctx, args) };
 	} catch (err) {
@@ -173,6 +178,8 @@ async function move(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
 	const result = await ctx.client.movePane({ paneId, destination });
 	// NUT-150: a recorded pane that herdr renumbered is recorded under its new id; a reply without it keeps the old one, said here.
 	const followed = ctx.owned?.recordMove(paneId, { changed: result.changed, paneId: paneIdOf(result) });
+	// NUT-214: a launched agent's record follows the move at once, from the reply — an idle agent has no watcher to tell MOVED later.
+	ctx.launches && followLaunched(ctx.launches, paneId, result);
 	const kept = followed?.kind === "kept" ? `this session's record kept under its former id (${followed.oldPaneId}): the answer did not carry the pane's new id` : undefined;
 	return movedLine(result, destination, kept);
 }
@@ -181,6 +188,15 @@ async function move(ctx: LayoutContext, args: LayoutArgs): Promise<string> {
 function paneIdOf(result: PaneMoveResult): string | undefined {
 	const id = result.pane?.pane_id;
 	return typeof id === "string" && id !== "" ? id : undefined;
+}
+
+/** NUT-214: the record of the launched agent whose pane `oldPaneId` was, when the reply names the pane as it is now (its tab and workspace too) — followed through `markMoved`, the watcher's own. Nothing guessed from a reply that says less. */
+function followLaunched(launches: NonNullable<LayoutContext["launches"]>, oldPaneId: string, result: PaneMoveResult): void {
+	const now = paneIdOf(result);
+	const { tab_id: tabId, workspace_id: workspaceId } = result.pane ?? {};
+	if (!result.changed || now === undefined || tabId === undefined || workspaceId === undefined) return;
+	const rec = launches.find(oldPaneId);
+	if (rec) launches.markMoved(rec, { paneId: now, tabId, workspaceId });
 }
 
 /** `--tab <id> --split <right|down>`: herdr 0.9.5 always splits inside the destination tab (right unless told otherwise). */
