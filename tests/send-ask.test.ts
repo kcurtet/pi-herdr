@@ -466,6 +466,16 @@ describe("herdr_ask asks who may reach whom before anything is typed (NUT-192, s
 		expect(prompts(server)).toEqual([]);
 	});
 
+	it("a record whose session has no live agent in the tree → `which is gone; ask the user` at once, nothing typed, no wait (the snapshot ask hands to mayReach decides it)", async () => {
+		const server = await startFakeHerdr({ snapshot: gammaTree(false) });
+		fake = server;
+		const r = rig(server, { ...STRANGER, cacheRoot: cacheWithGammaLaunchedBy("w5Q:p1") });
+		const err = await ask(r.client, { to: "gamma", text: "¿?" }, askDeps(r)).catch((e: unknown) => e);
+		expect((err as HerdrToolsError).message).toBe('herdr-tools: herdr_ask to "gamma" — NOT admitted — gamma (w3:p1) was launched by w5Q:p1, which is gone; ask the user');
+		expect(touched(server)).toEqual([]);
+		expect(server.requests.filter((r2) => r2.method === "agent.wait")).toEqual([]);
+	});
+
 	it("the session that launched it asks, seated elsewhere → the question is delivered as today and the answer returns (today's pins)", async () => {
 		const server = await startFakeHerdr({ snapshot: gammaTree() });
 		fake = server;
