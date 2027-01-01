@@ -586,6 +586,7 @@ async function reserveLaunch({ plan, client, env, tool = "herdr_launch", overrid
 		...(wt ? { branch: name, base: wt.base, mainCheckout: wt.repo.mainCheckout } : {}),
 		...(shared ? { sharedWith: shared.owner.name, note: sharedNote(shared, name) } : {}),
 		createdAt: Date.now(),
+		...(plan.kind !== DEFAULT_KIND ? { kind: plan.kind } : {}),
 		timeoutMs: plan.timeoutMs,
 		close: plan.close || undefined,
 		// NUT-237: the session pi opens with, for a revive to resume; the argv is stored once it is final (below, after the prompt file).

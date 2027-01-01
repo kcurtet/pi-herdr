@@ -59,6 +59,7 @@ export async function revive(client: HerdrClient, args: ReviveArgs, env: ReviveE
 		const closed = env.launches.closed(name);
 		throw HerdrToolsError.validation(`${tool} name "${name}"`, closed === undefined ? `no launch of this session is named "${name}" — the record is the source of a revive (cwd, workspace, session); launch it anew` : endedText(closed));
 	}
+	if ((rec.kind ?? "pi") !== "pi") throw HerdrToolsError.validation(`${tool} name "${name}"`, `${name} was launched as ${rec.kind}: only pi is revived (its session is pi's) — launch a new agent of that kind if the work goes on`);
 	if (rec.status === "closing") throw HerdrToolsError.validation(`${tool} name "${name}"`, `herdr_close is removing ${name} right now — a closing record is not revived; let the close end first`);
 	if (!existsSync(rec.cwd)) throw HerdrToolsError.validation(`${tool} name "${name}"`, endedText(rec, true));
 	const snapshot = await client.snapshot();
@@ -67,21 +68,24 @@ export async function revive(client: HerdrClient, args: ReviveArgs, env: ReviveE
 		throw HerdrToolsError.validation(`${tool} name "${name}"`, `a live agent with that name already exists (${alive.agent_status} in ${alive.pane_id}); it is not dead — write to it with herdr_send, or close it first`);
 	}
 	// Whatever is left of the old pane goes first (the name must be free for `agent.start`): the pane alone, never the tab or the worktree's workspace.
-	const paneId = alive?.pane_id ?? rec.paneId;
+	// Only a pane the record still owns — the one carrying `name` in the snapshot; the record's pane id alone is not proof (herdr renumbers ids, a stranger may sit there).
+	const own = alive?.pane_id;
 	let closedNote: string;
-	if (snapshot.panes.some((p) => p.pane_id === paneId)) {
+	if (own === undefined) closedNote = `no pane carries ${name} in herdr — nothing to close (the record's pane ${rec.paneId} is not closed: it is not ${name}'s any more)`;
+	else if (!snapshot.panes.some((p) => p.pane_id === own)) closedNote = `pane ${own} was already gone`;
+	else {
 		try {
-			await client.closePane(paneId);
-			closedNote = `pane ${paneId} closed`;
+			await client.closePane(own);
+			closedNote = `pane ${own} closed`;
 		} catch (err) {
 			if (!(err instanceof HerdrMethodError && (err.code === "pane_not_found" || err.code === "agent_not_found"))) throw err;
-			closedNote = `pane ${paneId} was already gone`;
+			closedNote = `pane ${own} was already gone`;
 		}
-	} else closedNote = `pane ${paneId} was already gone`;
-	const own = snapshot.workspaces.some((w) => w.workspace_id === rec.workspaceId);
-	const workspaceId = own ? rec.workspaceId : env.env.HERDR_WORKSPACE_ID?.trim() || "";
+	}
+	const ownWorkspace = snapshot.workspaces.some((w) => w.workspace_id === rec.workspaceId);
+	const workspaceId = ownWorkspace ? rec.workspaceId : env.env.HERDR_WORKSPACE_ID?.trim() || "";
 	if (workspaceId === "") throw HerdrToolsError.validation(`${tool} name "${name}"`, `the record's workspace ${rec.workspaceId} is gone and this session has none to open the tab in`);
-	const where = own ? `workspace ${workspaceId}` : `the launcher's workspace ${workspaceId} (its own, ${rec.workspaceId}, is gone)`;
+	const where = ownWorkspace ? `workspace ${workspaceId}` : `the launcher's workspace ${workspaceId} (its own, ${rec.workspaceId}, is gone)`;
 	// The session is exact, never guessed: the record's id resumed, or a fresh one — never `--continue`.
 	const resumed = args.session !== false && rec.sessionId !== undefined;
 	const fresh = randomUUID();

@@ -82,7 +82,7 @@ describe("NUT-237: herdr_launch opens a session and the record keeps its id", ()
 });
 
 describe("NUT-237: herdr_revive, case 1 — the agent stopped but its pane is still open", () => {
-	it("agent gone, pane open: the pane is closed, the same name is launched in the same workspace and cwd, the text goes with the frame, the record is replaced, SETTLED arrives", async () => {
+	it("agent gone, pane open: no pane carries the name, so nothing is closed (R2); the same name is launched in the same workspace and cwd, the text goes with the frame, the record is replaced, SETTLED arrives", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		const delivered: string[] = [];
@@ -92,9 +92,8 @@ describe("NUT-237: herdr_revive, case 1 — the agent stopped but its pane is st
 			const { first, result: old } = await deadBuilder(r);
 			const before = fake.requests.length;
 			const result = await r.revive({ name: "builder", text: "a 429 cut you; continue NUT-215 from git status --short" });
-			expect(methods(fake).slice(before)).toEqual(["session.snapshot", "pane.close", "session.snapshot", "tab.create", "agent.start", "agent.get", "agent.prompt"]);
-			expect(fake.requests[before + 1]?.params).toEqual({ pane_id: old.paneId });
-			expect(fake.requests[before + 3]?.params).toEqual({ cwd: "/tmp", label: "builder", workspace_id: "w1", focus: false });
+			expect(methods(fake).slice(before)).toEqual(["session.snapshot", "session.snapshot", "tab.create", "agent.start", "agent.get", "agent.prompt"]);
+			expect(fake.requests[before + 2]?.params).toEqual({ cwd: "/tmp", label: "builder", workspace_id: "w1", focus: false });
 			// The dead run's argv, the session flag swapped: `--session <id>` resumes the exact session.
 			const args = lastStarted();
 			expect(args.slice(2)).toEqual(withoutSession(started()));
@@ -103,7 +102,7 @@ describe("NUT-237: herdr_revive, case 1 — the agent stopped but its pane is st
 			expect(lastPrompt()).toBe(`[revived by alpha — your previous run stopped; your context is the session's]\na 429 cut you; continue NUT-215 from git status --short\n\n${TRAILER}`);
 			expect(result).toMatchObject({ name: "builder", cwd: "/tmp", workspaceId: "w1", blocked: false, session: { kind: "resumed", id: first.sessionId } });
 			// (the fake numbers panes from the lowest free id, so the new pane may be the old id again — only a live herdr says)
-			expect(result.text).toContain(`Revived builder in ${result.paneId} (tab ${result.tabId} in workspace w1 · cwd /tmp). pane ${old.paneId} closed. Session ${first.sessionId} resumed`);
+			expect(result.text).toContain(`Revived builder in ${result.paneId} (tab ${result.tabId} in workspace w1 · cwd /tmp). no pane carries builder in herdr — nothing to close (the record's pane ${old.paneId} is not closed: it is not builder's any more). Session ${first.sessionId} resumed`);
 			// The dead record is replaced: one live record, the same name, a new one.
 			const live = r.launches.live();
 			expect(live).toHaveLength(1);
@@ -140,8 +139,9 @@ describe("NUT-237: herdr_revive, case 2 — the pane is closed and the checkout 
 		first.timeoutMs = 123_000;
 		const result = await r.revive({ name: "builder", text: "continue", timeout: "45m" });
 		expect(methods(fake)).not.toContain("pane.close");
+		expect(lastStarted().slice(0, 2)).toEqual(["--session", first.sessionId]);
 		expect(fake.requests.filter((q) => q.method === "tab.create").at(-1)?.params).toEqual({ cwd: "/tmp", label: "builder", workspace_id: "w1", focus: false });
-		expect(result.text).toContain(`pane ${first.paneId} was already gone`);
+		expect(result.text).toContain("no pane carries builder in herdr — nothing to close");
 		expect(r.launches.live()[0]).toMatchObject({ name: "builder", status: "live", timeoutMs: 45 * 60_000 });
 		expect(result.text).toContain("Timeout 45m");
 	});
@@ -207,6 +207,26 @@ describe("NUT-237: herdr_revive refusals — nothing closed, nothing launched", 
 		fake.setStatus(result.paneId, "working");
 		await refusal(r, { name: "builder", text: "continue" }, /a live agent with that name already exists \(working in/);
 		expect(first.status).toBe("live");
+	});
+
+	it("R1: a record launched as a kind ≠ pi is refused by name and kind — no start with the wrong binary, no note", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await r.run({ task: "t", name: "builder", cwd: "/tmp", kind: "claude" });
+		fake.removeAgent(r.launches.live()[0].paneId);
+		await refusal(r, { name: "builder", text: "continue" }, /herdr_revive name "builder" — builder was launched as claude: only pi is revived/);
+		expect(lastStarted()).toEqual([]);
+	});
+
+	it("R2: a stranger on the record's pane id: no pane.close — the pane is not closed, the note says so", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const { first } = await deadBuilder(r);
+		// The pane now carries another name (herdr renumbers ids after a restart): the record no longer owns it.
+		fake.setSnapshot({ ...fake.snapshot(), agents: fake.snapshot().agents.map((a) => (a.pane_id === first.paneId ? { ...a, name: "stranger" } : a)) });
+		const result = await r.revive({ name: "builder", text: "continue" });
+		expect(fake.requests.filter((q) => q.method === "pane.close")).toEqual([]);
+		expect(result.text).toContain(`no pane carries builder in herdr — nothing to close`);
 	});
 
 	it("a closing record is refused with its reason", async () => {
