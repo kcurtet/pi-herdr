@@ -1808,6 +1808,20 @@ describe("herdr_launch: one workspace per folder (NUT-235)", () => {
 		expect(r.launches.live()).toEqual([]);
 	});
 
+	it("through a symlink: the workspace sits in the real folder, the launch asks for a link to it → refused (the paths compared by their realpath)", async () => {
+		const dir = checkout();
+		const linked = join(tmpdir(), `herdr-launch-link-${process.pid}`);
+		tmpDirs.push(linked);
+		symlinkSync(dir, linked, "dir");
+		fake = await rigged(builders("w9X", dir, [{ paneId: "w9X:p1", name: "nut-177" }]));
+		const r = rig(fake);
+		await expect(r.run({ task: "third orchestrator", name: "orch-3", cwd: linked, topology: "workspace", worktree: false })).rejects.toThrow(
+			`herdr-tools: workspace for ${linked} already exists: w9X "w9X-label" — launch a tab there (no topology) or close it first`,
+		);
+		expect(creations(fake)).toEqual([]);
+		expect(r.launches.live()).toEqual([]);
+	});
+
 	it("topology workspace on a DIFFERENT cwd → created; topology tab on the taken cwd → never refused", async () => {
 		const taken = checkout();
 		const other = checkout();
