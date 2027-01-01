@@ -486,6 +486,27 @@ describe("herdr_ask asks who may reach whom before anything is typed (NUT-192, s
 		expect(out.text).toBe("Answer from gamma (w3:p1, done):\n\nLisboa");
 	});
 
+	it("rule (3): a launched agent asks its launcher (NUT-242) — the caller's record in the target's file, the question is typed into the launcher's pane and the answer returns", async () => {
+		const server = await startFakeHerdr({ snapshot: gammaTree() });
+		fake = server;
+		// gamma's own file holds nothing; orch's file holds gamma — gamma reaches orch by that alone (its cwd is the worktree-like `/home/kx/dev/gamma`, not orch's).
+		const root = mkdtempSync(join(tmpdir(), "herdr-admission-ask3-"));
+		caches.push(root);
+		mkdirSync(join(root, "herdr-tools", "launches"), { recursive: true });
+		writeFileSync(join(root, "herdr-tools", "launches", "w5Q:p1.json"), JSON.stringify({ version: 1, records: [{ name: "gamma", topology: "tab", targetId: "w3:p1", paneId: "w3:p1", tabId: "w3:t1", workspaceId: "w3", cwd: GAMMA.cwd, createdAt: 1, status: "gone" }], openings: [] }));
+		const question = "[Question from gamma w3:p1 — answer briefly now; your answer is delivered to gamma] ¿Sigo con el plan?";
+		server.setReads({ ...server.reads(), "w5Q:p1": paneAfterQuestion(question, "Sí") });
+		const r = rig(server, { env: { HERDR_PANE_ID: "w3:p1" }, cwd: GAMMA.cwd, cacheRoot: root });
+		const pending = ask(r.client, { to: "orch", text: "¿Sigo con el plan?" }, askDeps(r));
+		await requested(server, "agent.prompt");
+		server.setStatus("w5Q:p1", "working");
+		server.setStatus("w5Q:p1", "done");
+		const out = await pending;
+		expect(prompts(server)).toEqual([{ target: "orch", text: question, wait: { until: ["idle", "done", "blocked"], timeout_ms: ASK_TIMEOUT_MS } }]);
+		expect(out).toMatchObject({ outcome: "answered", target: "orch", paneId: "w5Q:p1", state: "done" });
+		expect(out.text).toBe("Answer from orch (w5Q:p1, done):\n\nSí");
+	});
+
 	it("a session without HERDR_PANE_ID asks anything → the refusal for the target's owner, nothing typed (even seated in its cwd)", async () => {
 		const server = await startFakeHerdr({ snapshot: gammaTree() });
 		fake = server;

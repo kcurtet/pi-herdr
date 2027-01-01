@@ -50,7 +50,7 @@ const gammaByOrch = () => launchesOf("w5Q:p1", [{ name: "gamma", paneId: "w3:p1"
 /** A third session: pane `w7B:p1`, cwd `/home/kx/dev/other` — neither gamma's launcher nor seated with it. */
 const STRANGER = { paneId: "w7B:p1", cwd: "/home/kx/dev/other" };
 
-describe("mayReach: the two admitted cases and the three refusals (NUT-191, spec D-A…D-F)", () => {
+describe("mayReach: the three admitted cases and the three refusals (NUT-191, NUT-242, spec D-A…D-F)", () => {
 	it("rule (1): the record in the caller's file — the session that launched it is admitted, wherever the agent sits", () => {
 		expect(mayReach({ paneId: "w5Q:p1", cwd: "/home/kx/dev/main" }, gamma, [gammaByOrch()], GAMMA)).toEqual({ admitted: true });
 		// A `gone` record is still its launcher's (herdr_close's rule, unchanged): nothing else changes for it.
@@ -92,6 +92,26 @@ describe("mayReach: the two admitted cases and the three refusals (NUT-191, spec
 		expect(mayReach(STRANGER, gamma, [gammaByOrch()], noOrch)).toEqual({ admitted: false, refusal: "NOT admitted — gamma (w3:p1) was launched by w5Q:p1, which is gone; ask the user" });
 		// The cwd pair still reaches it: rule (2) is judged before the owner is.
 		expect(mayReach({ paneId: "w7B:p1", cwd: "/home/kx/dev/gamma" }, gamma, [gammaByOrch()], noOrch)).toEqual({ admitted: true });
+	});
+
+	it("rule (3): the caller's own record in the TARGET's file — a launched agent reaches its launcher (NUT-242): the live pair wCM:p1 → w5Q:p1, live or `gone`", () => {
+		const WORKTREE = "/home/kx/.local/share/herdr/worktrees/pi-herdr/nut-204";
+		const live = tree({ name: "orch", paneId: "w5Q:p1", cwd: "/home/kx/dev/pi-herdr" }, { name: "nut-204", paneId: "wCM:p1", cwd: WORKTREE });
+		const orch = { pane_id: "w5Q:p1", name: "orch", cwd: "/home/kx/dev/pi-herdr" };
+		const builder = { paneId: "wCM:p1", cwd: WORKTREE };
+		const byOrch = (status: "live" | "gone"): SessionRecords => launchesOf("w5Q:p1", [{ name: "nut-204", paneId: "wCM:p1", cwd: WORKTREE, status }]);
+		// Neither rule (1) (orch's record is in no file of the builder) nor rule (2) (the worktree is not the launcher's cwd) applies: before NUT-242 this was «launched by hand; ask the user».
+		expect(mayReach(builder, orch, [byOrch("live")], live)).toEqual({ admitted: true });
+		expect(mayReach(builder, orch, [byOrch("gone")], live)).toEqual({ admitted: true });
+		// The negative: a stranger of the same name in another cwd, its record held by another session, is not the launcher's — the refusal is unchanged.
+		const stranger = tree({ name: "orch", paneId: "w5Q:p1", cwd: "/home/kx/dev/pi-herdr" }, { name: "nut-204", paneId: "wDX:p1", cwd: "/home/kx/dev/other" }, { name: "other-orch", paneId: "w7B:p1", cwd: "/home/kx/dev/other-orch" });
+		const strangerFile = launchesOf("w7B:p1", [{ name: "nut-204", paneId: "wDX:p1", cwd: "/home/kx/dev/other" }]);
+		expect(mayReach({ paneId: "wDX:p1", cwd: "/home/kx/dev/other" }, orch, [byOrch("live"), strangerFile], stranger)).toEqual({ admitted: false, refusal: "NOT admitted — orch (w5Q:p1) was launched by hand; ask the user" });
+		// A `closed` record is not a launch: the builder whose record ended does not reach its former launcher by this rule.
+		expect(mayReach(builder, orch, [launchesOf("w5Q:p1", [{ name: "nut-204", paneId: "wCM:p1", cwd: WORKTREE }])], live)).toEqual({ admitted: true });
+		const closed = launchesOf("w5Q:p1", [{ name: "nut-204", paneId: "wCM:p1", cwd: WORKTREE }]);
+		closed.records[0]!.status = "closed";
+		expect(mayReach(builder, orch, [closed], live)).toEqual({ admitted: false, refusal: "NOT admitted — orch (w5Q:p1) was launched by hand; ask the user" });
 	});
 
 	it("a session without HERDR_PANE_ID has no file: nothing is admitted to it — not even by the cwd rule — and the refusal is the one for the target's owner", () => {

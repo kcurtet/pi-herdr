@@ -9,7 +9,10 @@
  *
  * Admitted when (1) the target's record is in the CALLER's file — this session launched it or opened it, live
  * or `gone` — or (2) the target is seated in the caller's cwd (the cwd herdr reports for it is this pi's own,
- * real paths: a builder and its reviewer, NUT-178). Nobody else: a worker never reaches another session's worker.
+ * real paths: a builder and its reviewer, NUT-178) — or (3) the CALLER's record is in the TARGET's file: the target
+ * is the session that launched or opened the caller (NUT-242, a worktree builder asking its orchestrator — its
+ * worktree is not the launcher's cwd, so neither other rule applies), live or `gone` as in (1). Nobody else: a
+ * worker never reaches another session's worker.
  *
  * A refusal is one line (D-D and the dead-orchestrator ruling), final for the caller, naming the legitimate path:
  *
@@ -82,7 +85,9 @@ export function readSessionRecords(cacheRoot: string | undefined): SessionRecord
  * first decides nothing against the live launcher); by name alone only when the record's cwd seats with the
  * target's (an idle launch moved by hand keeps its record's old pane AND its cwd: admission follows the record,
  * NUT-64) and the caller's file is the one holder — a stale record of the same name never admits (D-F: a
- * hand-launched agent is reached through rule 2 only). Then rule (2). A refusal follows the ranking: no record
+ * hand-launched agent is reached through rule 2 only). Then rule (2), then rule (3): the caller's own record in
+ * the file of the target's pane — the reverse of rule (1), by pane id only (a record that merely carries the
+ * caller's name admits nobody: a stranger of the same name is not the launcher's). A refusal follows the ranking: no record
  * anywhere → by hand; the session of the file that ranks first has no live agent → gone; else that session.
  */
 export function mayReach(caller: ReachCaller, target: ReachTarget, sessions: readonly SessionRecords[], snapshot: SessionSnapshot): Admission {
@@ -93,6 +98,8 @@ export function mayReach(caller: ReachCaller, target: ReachTarget, sessions: rea
 	const byNameAlone = ownRank === HOLD_NAME && owner === caller.paneId && sessions.filter((s) => holdRank(s, target) === HOLD_NAME).length === 1;
 	if (known && (caller.ownPanes?.includes(target.pane_id) === true || (ownRank !== undefined && ownRank <= HOLD_OPENING) || byNameAlone)) return { admitted: true };
 	if (known && seated(target.cwd, caller.cwd)) return { admitted: true };
+	// Rule (3): the target is the session whose file holds the caller's own record (its launcher, NUT-242) — by pane id, whatever the caller's name.
+	if (known && launchedBy(sessions, target.pane_id, caller.paneId)) return { admitted: true };
 	const label = target.name ? `${target.name} (${target.pane_id})` : target.pane_id;
 	// A caller the ranking names while nothing soundly holds the target for it (a name tie it did not win alone) is told what a stranger is: by hand.
 	if (owner === undefined || owner === caller.paneId) return { admitted: false, refusal: `NOT admitted — ${label} was launched by hand; ask the user` };
@@ -126,6 +133,12 @@ export function admitOrThrow(env: ReachEnv, target: ReachTarget, snapshot: Sessi
 	const caller = { paneId: (env.env.HERDR_PANE_ID ?? "").trim(), cwd: env.cwd ?? process.cwd(), ownPanes: env.ownPanes };
 	const admission = mayReach(caller, target, readSessionRecords(env.cacheRoot), snapshot);
 	if (!admission.admitted) throw HerdrToolsError.validation(what, admission.refusal);
+}
+
+/** Rule (3): `launcher`'s file holds a record (live or `gone`) for the agent seated at `paneId` now. */
+function launchedBy(sessions: readonly SessionRecords[], launcher: string, paneId: string): boolean {
+	const file = sessions.find((s) => s.paneId === launcher);
+	return file !== undefined && file.records.some((r) => r.status !== "closed" && r.paneId === paneId);
 }
 
 /** How a file holds the target, best first: the pane it sits in now (a launch record, then an opening), then its name. */
