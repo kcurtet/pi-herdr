@@ -134,21 +134,6 @@ export async function deleteBranch(git: Git, repoRoot: string, branch: string): 
 	return { deleted: false, reason };
 }
 
-/** What `git worktree remove` (unforced) said: the checkout removed, or git's reason for keeping it (first line). */
-export type CheckoutRemoval = { removed: true } | { removed: false; reason: string };
-
-/**
- * NUT-212: the checkout goes through git, from the main checkout, while herdr keeps the workspace — what
- * `herdr worktree remove` cannot do (it closes the workspace with the checkout, whatever lives in it). Unforced,
- * like herdr's own: a dirty checkout is git's refusal, an answer and not a throw.
- */
-export async function removeCheckout(git: Git, repoRoot: string, path: string): Promise<CheckoutRemoval> {
-	const res = await git.run(["worktree", "remove", path], { cwd: repoRoot });
-	if (res.code === 0) return { removed: true };
-	const reason = res.stderr.trim().split("\n")[0] || res.stdout.trim().split("\n")[0] || `git exited with code ${res.code}`;
-	return { removed: false, reason };
-}
-
 /** Whether a worktree directory of that name is already there (left by an earlier launch, or mounted). */
 export function worktreeDirExists(path: string): boolean {
 	return existsSync(path);

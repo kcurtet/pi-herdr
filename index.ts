@@ -397,7 +397,7 @@ const CloseParams = Type.Object(
 	{
 		targets: Type.Array(Type.String(), {
 			description:
-				"Agents launched by this session (name or pane_id) or panes/tabs/workspaces by id or label: those this session created (herdr_agent, herdr_launch, herdr_open, herdr_run) close without more; anything else requires force. A launch with a branch loses its worktree only if the checkout is clean and the branch is at its base; otherwise it stays open with the reason and the record stays live (… NOT closed — worktree kept: …).",
+				"Agents launched by this session (name or pane_id) or panes/tabs/workspaces by id or label: those this session created (herdr_agent, herdr_launch, herdr_open, herdr_run) close without more; anything else requires force. A launch with a branch loses its worktree only if the checkout is clean and the branch is at its base; otherwise it stays open with the reason and the record stays live (… NOT closed — worktree kept: …); it also stays while another agent lives there, whatever its state — see «When the workspace closes» in the README.",
 		}),
 		force: Type.Optional(
 			Type.Boolean({
@@ -541,7 +541,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		description:
 			"Closes what this session created — agents launched with herdr_agent or herdr_launch (name or pane_id), panes/tabs/workspaces of herdr_open and the own kept panes of herdr_run — by id or label, without more. " +
 			"A pane of an opened workspace or a tab this session opened (the one herdr_open left, or one created with herdr_layout split inside) closes alone by its pane_id, without force; the workspace closes whole by its id or label. " +
-			"A launch with a branch loses its worktree only if the checkout is clean and the branch is at its base; otherwise it stays open with the reason and the record stays live (… NOT closed — worktree kept: …). " +
+			"A launch with a branch loses its worktree only if the checkout is clean and the branch is at its base; otherwise it stays open with the reason and the record stays live (… NOT closed — worktree kept: …). A worktree goes only when no other agent lives in its workspace: another agent lives there, whatever its state, and the worktree stays (README: «When the workspace closes»). " +
 			"Anything else (opened by hand, by another pi, another session's launch) only with force:true: without force the reply does NOT close it and tells you what lives there (agents or a shell without an agent). " +
 			"A blocked agent can be closed like this. Your own pane is never closed. Idempotent, one line per target (closed / NOT closed with the reason / does not exist with what is available).",
 		promptSnippet: "close launched agents, panes or tabs of this session (or alien ones with force)",
