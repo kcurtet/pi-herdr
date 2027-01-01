@@ -14,10 +14,14 @@
  * `keys` is always an array on the wire (a bare string is `invalid_request`).
  * herdr stays the last word: what this grammar lets through and herdr refuses
  * travels as `herdr … send_keys: invalid_key — unsupported key X`.
+ *
+ * NUT-193 (spec NUT-61): before anything is typed, the admission question of src/session/admission.ts — this session
+ * launched or opened the target (a pane counts), or it is seated in this session's cwd; nobody else, and no `force`.
  */
 import type { HerdrClient } from "../client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { looksLikePaneId } from "../herdr-types.ts";
+import { mayReach, readSessionRecords, reachTargetOf } from "../session/admission.ts";
 import { describeAvailable } from "./format.ts";
 
 export const KEY_NAMES = ["enter", "return", "esc", "escape", "tab", "backspace", "bs", "space", "up", "down", "left", "right", "minus", "plus", "comma", "period", "semicolon", "slash", "backslash", "quote"] as const;
@@ -36,8 +40,14 @@ export interface KeysArgs {
 }
 
 export interface KeysDeps {
-	/** This pi's environment: `HERDR_PANE_ID` is refused as a target (the model would be typing to itself). */
+	/** This pi's environment: `HERDR_PANE_ID` is refused as a target (the model would be typing to itself), and is the caller the admission answers for. */
 	env: Record<string, string | undefined>;
+	/** NUT-193: this session's cwd — the admission's rule (2) compares it with the target's (default: the process cwd). */
+	cwd?: string;
+	/** NUT-193: the cache root the session files live under; absent → no file is read, only the cwd rule and `ownPanes` admit. */
+	cacheRoot?: string;
+	/** NUT-193: the panes this session created that no file holds (its run panes, memory only): its own, by rule (1). */
+	ownPanes?: readonly string[];
 }
 
 const NAMED = new Set<string>(KEY_NAMES);
@@ -85,12 +95,19 @@ export async function sendKeys(client: HerdrClient, args: KeysArgs, deps: KeysDe
 	// Spec §4: every tool fails with `no herdr` outside herdr.
 	await client.ensureAvailable();
 	const byPaneId = looksLikePaneId(target);
+	const snapshot = await client.snapshot();
 	if (!byPaneId && own) {
 		// The name of THIS session's agent (its pane is `HERDR_PANE_ID`) would reach ourselves the same way.
-		const me = (await client.snapshot()).agents.find((a) => a.name === target);
+		const me = snapshot.agents.find((a) => a.name === target);
 		if (me?.pane_id === own) throw HerdrToolsError.validation("herdr_keys target", `it is your own pane (${own}, agent "${target}"): you do not send keys to yourself`);
 	}
 	const what = `herdr_keys target "${target}"`;
+	// NUT-193: who may reach whom, before anything is typed — a pane counts the same as an agent. What the tree does not have is «does not exist», below, as before.
+	const reached = reachTargetOf(snapshot, target);
+	if (reached) {
+		const admission = mayReach({ paneId: (deps.env.HERDR_PANE_ID ?? "").trim(), cwd: deps.cwd ?? process.cwd(), ownPanes: deps.ownPanes }, reached, readSessionRecords(deps.cacheRoot), snapshot);
+		if (!admission.admitted) throw HerdrToolsError.validation(what, admission.refusal);
+	}
 	try {
 		if (byPaneId) await client.sendKeys(target, keys);
 		else await client.sendAgentKeys(target, keys);

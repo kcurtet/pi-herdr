@@ -45,7 +45,8 @@ function rig(server: FakeHerdr): Rig {
 		run: (args) =>
 			runCommand(client, args, {
 				env: herdrEnv,
-				cwd: "/tmp",
+				// NUT-193: the caller's cwd for the admission of a given pane — the sample's w2:p1 (beta) is seated here; the own pane's default cwd is this one too now.
+				cwd: "/home/kx/dev/nyx",
 				owned,
 				launches,
 				now: () => clock.now,
@@ -96,7 +97,7 @@ describe("herdr_run", () => {
 		const r = rig(fake);
 		const result = await r.run({ command: "npm test" });
 		expect(result).toMatchObject({ paneId: "w1:p3", own: true, closed: false, timedOut: false, matchedLine: null });
-		expect(calls(fake, "pane.split")).toEqual([{ direction: "right", cwd: "/tmp", target_pane_id: "w1:p2", focus: false }]);
+		expect(calls(fake, "pane.split")).toEqual([{ direction: "right", cwd: "/home/kx/dev/nyx", target_pane_id: "w1:p2", focus: false }]);
 		expect(calls(fake, "pane.send_text")).toEqual([{ pane_id: "w1:p3", text: "npm test" }]);
 		expect(calls(fake, "pane.send_keys")).toEqual([{ pane_id: "w1:p3", keys: ["enter"] }]);
 		expect(calls(fake, "pane.read")).toEqual([]);
@@ -285,7 +286,8 @@ describe("herdr_run", () => {
 	it("pane dado: existe → se usa sin crear nada ni cerrarlo; does not exist → error que lista los panes; keep con pane dado → error", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		const given = await r.client.splitPane({ cwd: "/tmp", targetPaneId: "w1:p1" }); // an existing pane that is nobody's own
+		// NUT-193: seated in the caller's cwd, so the admission lets it through (a pane nobody opened is reached by rule 2 only).
+		const given = await r.client.splitPane({ cwd: "/home/kx/dev/nyx", targetPaneId: "w1:p1" }); // an existing pane that is nobody's own
 		fake.setReads({ ...fake.reads(), [given.paneId]: "(compilando)\nHOLA\n(done)" });
 		const result = await r.run({ command: "echo HOLA", pane: given.paneId, waitOutput: { match: "HOLA" } });
 		expect(result).toMatchObject({ paneId: given.paneId, own: false, closed: false, matchedLine: "HOLA" });

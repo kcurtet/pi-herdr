@@ -460,6 +460,13 @@ describe("extension glue", () => {
 		expect(keys.parameters.$id).toBe("HerdrKeysParams");
 		expect(keys.parameters.required).toEqual(["target", "keys"]);
 		expect(keys.description).toMatch(/ctrl\+c/);
+		// NUT-193: the one sentence of the spec on keys and run, and closed schemas — pi rejects `force` as an unknown argument only when the schema says so.
+		expect(keys.description).toMatch(/A target of another session .* ask its orchestrator to relay \(there is no force\)/);
+		expect(run.description).toMatch(/A target of another session .* ask its orchestrator to relay \(there is no force\)/);
+		for (const tool of [keys, run]) {
+			expect(tool.parameters.additionalProperties).toBe(false);
+			expect(tool.parameters.properties).not.toHaveProperty("force");
+		}
 		const send = f.tools.get("herdr_send")!;
 		expect(send.parameters.$id).toBe("HerdrSendParams");
 		expect(send.parameters.required).toEqual(["to", "text"]);
@@ -581,6 +588,39 @@ describe("extension glue", () => {
 		const call = (args: ToolCall["arguments"]): ToolCall => ({ type: "toolCall", id: "c", name: "herdr_send", arguments: args });
 		expect(() => validateToolArguments(tool, call({ to: "beta", text: "hola", force: true }))).toThrow(/force/);
 		expect(validateToolArguments(tool, call({ to: "beta", text: "hola" }))).toEqual({ to: "beta", text: "hola" });
+	});
+
+	it("NUT-193: who may reach whom through the glue on herdr_keys and herdr_run — a pane this session opened is reached, another session's opening and a shell by hand are refused before anything is typed, `force: true` is rejected by pi as an unknown argument", async () => {
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake);
+		// This session (w1:p1, cwd /tmp) opens a pane in the cache root's cwd: seated elsewhere, it is the opening's record that admits.
+		const opened = await f.tools.get("herdr_open")!.execute("o1", { topology: "tab", cwd: cacheRootOf!, label: "build" });
+		const paneId = (opened.details as { paneId: string }).paneId;
+		expect(text(await f.tools.get("herdr_keys")!.execute("k1", { target: paneId, keys: ["enter"] }))).toBe(`Keys sent to ${paneId}: enter`);
+		expect(text(await f.tools.get("herdr_run")!.execute("r1", { command: "ls", pane: paneId }))).toMatch(new RegExp(`^Ran in ${paneId}: ls `));
+		expect(fake.requests.filter((r) => r.method === "pane.send_text")).toHaveLength(1);
+		// Another session over the same tree and the same cache root (w2:p2, the claude agent, elsewhere): refused by both, naming this session's pane; nothing typed.
+		const other = fakePi();
+		extension(other.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath, HERDR_PANE_ID: "w2:p2", HERDR_WORKSPACE_ID: "w2" }, cwd: "/home/kx/dev/nyx", ...AGENT, cacheRoot: cacheRootOf });
+		const before = fake.requests.length;
+		await expect(other.tools.get("herdr_keys")!.execute("k2", { target: paneId, keys: ["enter"] })).rejects.toThrow(`herdr-tools: herdr_keys target "${paneId}" — NOT admitted — ${paneId} was launched by w1:p1; ask it to relay, or its orchestrator`);
+		await expect(other.tools.get("herdr_run")!.execute("r2", { command: "ls", pane: paneId })).rejects.toThrow(`herdr-tools: herdr_run pane "${paneId}" — NOT admitted — ${paneId} was launched by w1:p1; ask it to relay, or its orchestrator`);
+		// A shell typed by hand (the sample's w1:p2, in ~/dev/pi-herdr) from a session elsewhere: «launched by hand».
+		await expect(other.tools.get("herdr_run")!.execute("r3", { command: "ls", pane: "w1:p2" })).rejects.toThrow('herdr-tools: herdr_run pane "w1:p2" — NOT admitted — w1:p2 was launched by hand; ask the user');
+		expect(fake.requests.slice(before).filter((r) => r.method !== "ping" && r.method !== "session.snapshot")).toEqual([]);
+		// A kept run pane is this session's by rule (1), in memory only: opened elsewhere than this cwd, reached by this instance, «by hand» to another (it is in no file).
+		const kept = await f.tools.get("herdr_run")!.execute("r4", { command: "ls", cwd: cacheRootOf, keep: true });
+		const keptPane = (kept.details as { paneId: string }).paneId;
+		expect(text(await f.tools.get("herdr_keys")!.execute("k3", { target: keptPane, keys: ["enter"] }))).toBe(`Keys sent to ${keptPane}: enter`);
+		await expect(other.tools.get("herdr_keys")!.execute("k4", { target: keptPane, keys: ["enter"] })).rejects.toThrow(`herdr-tools: herdr_keys target "${keptPane}" — NOT admitted — ${keptPane} was launched by hand; ask the user`);
+		// `force` is not an argument of herdr_keys or herdr_run either: pi's own validator rejects it as unknown.
+		for (const [name, args] of [["herdr_keys", { target: paneId, keys: ["enter"] }], ["herdr_run", { command: "ls", pane: paneId }]] as const) {
+			const t = f.tools.get(name)!;
+			const tool: Tool = JSON.parse(JSON.stringify({ name: t.name, description: t.description, parameters: t.parameters }));
+			const call = (a: ToolCall["arguments"]): ToolCall => ({ type: "toolCall", id: "c", name, arguments: a });
+			expect(() => validateToolArguments(tool, call({ ...args, force: true }))).toThrow(/force/);
+			expect(validateToolArguments(tool, call(args))).toEqual(args);
+		}
 	});
 
 	it("inside herdr: nothing at start, no subscription ever; the read tools return the tree / the clean lines", async () => {
