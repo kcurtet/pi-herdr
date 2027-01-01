@@ -285,7 +285,7 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string, override?: L
 	// R1: with `extensions: true` nothing is injected, but the child inherits this package from the user's settings: it has the tools all the same.
 	// D1 (NUT-63): with an explicit list the list is the whole truth — nothing of ours is appended behind it; the child carries this extension
 	// only when the list names this very file, and only then does the task get the mailbox trailer (otherwise the child has no trailer to answer through).
-	// NUT-237: a revive carries no flags object — read off the argv: `--no-extensions` injects nothing unless it names this very file; without it the child inherits (R1).
+	// NUT-237: a revive carries no flags object — the dead run's answer is on its record (`carriesSelf`, what its launch computed); the argv alone cannot tell it.
 	const carriesSelf = override ? override.carriesSelf : piFlags.carriesSelf;
 	const task = hasTask(args) ? effectiveTask(args, { cwd: env.cwd, home: env.env.HOME }, tool) : "";
 	const name = args.name === undefined || args.name.trim() === "" ? undefined : assertValidName(args.name.trim(), `${tool} name "${args.name.trim()}"`);
