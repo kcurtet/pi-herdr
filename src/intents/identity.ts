@@ -49,15 +49,6 @@ function sender(id: Identity): string {
 }
 
 /**
- * The trailer of a dispatched task (§5.5), verbatim: who orchestrates and how to
- * reach it without blocking a human.
- */
-export function taskTrailer(id: Identity): string {
-	const to = identityAddress(id);
-	return `---\n[herdr] Orchestrator: ${identityLabel(id)}. To ask something without blocking a human: herdr_ask({to: "${to}"}). To report without waiting for an answer: herdr_send({to: "${to}"}).`;
-}
-
-/**
  * The same trailer for a launch (#56, D8): in English, the language of the v2 tools, and
  * closed by the one rule that keeps an answer short. Only for a child that carries the
  * extension — it names `herdr_ask` and `herdr_send`.
