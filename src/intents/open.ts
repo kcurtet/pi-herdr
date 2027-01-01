@@ -12,9 +12,10 @@ import { existsSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import type { HerdrClient } from "../client/herdr.ts";
 import { refuseSecondWorkspace } from "./worktree.ts";
-import { closeTopology, targetAlreadyGone, type CreatedTopology, MalformedCreateError } from "../client/topology.ts";
+import { closeTopology, targetAlreadyGone, carried, type CreatedTopology, MalformedCreateError } from "../client/topology.ts";
 import type { Topology } from "../herdr-types.ts";
 import { HerdrToolsError, withoutPrefix } from "../errors.ts";
+import { targetFor } from "../session/launches.ts";
 import { OwnedRegistry } from "../session/owned.ts";
 
 export const OPEN_TOPOLOGIES = ["tab", "pane", "workspace"] as const satisfies readonly Topology[];
@@ -109,10 +110,6 @@ function whereOpen(plan: { topology: Topology; cwd: string }, env: Record<string
 	return `cwd ${plan.cwd}`;
 }
 
-function openTargetId(topology: Topology, ids: Partial<CreatedTopology>): string {
-	return topology === "tab" ? ids.tabId ?? "" : topology === "pane" ? ids.paneId ?? "" : ids.workspaceId ?? "";
-}
-
 /**
  * NUT-182: the creation ran on herdr's side but its answer cannot be parsed. With the id of what was asked for (the
  * tab, the pane, the workspace) it is recorded like any opening and closed at once; without it nothing is closed by a
@@ -120,10 +117,10 @@ function openTargetId(topology: Topology, ids: Partial<CreatedTopology>): string
  */
 async function undoMalformedOpen(ctx: { client: HerdrClient; plan: { topology: Topology; cwd: string; label: string }; env: Record<string, string | undefined>; owned: OwnedRegistry; cause: MalformedCreateError }): Promise<HerdrToolsError> {
 	const { client, plan, env, owned, cause } = ctx;
-	const partial = (key: keyof CreatedTopology): string => cause.ids[key] ?? "";
-	const ids = { paneId: partial("paneId"), tabId: partial("tabId"), workspaceId: partial("workspaceId") };
-	const targetId = openTargetId(plan.topology, ids);
-	const what = `${plan.topology}${plan.topology === "pane" ? "" : ` ${targetId} "${plan.label}"`}`;
+	const ids = carried(cause);
+	const targetId = targetFor(plan.topology, ids);
+	// NUT-182: the id is omitted when the reply did not carry it.
+	const what = `${plan.topology}${targetId === "" ? "" : ` ${targetId}`}${plan.topology === "pane" ? "" : ` "${plan.label}"`}`;
 	const head = `herdr_open (${what}, ${whereOpen(plan, env)})`;
 	const why = withoutPrefix(cause);
 	if (targetId === "") {

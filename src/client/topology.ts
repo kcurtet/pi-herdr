@@ -41,6 +41,11 @@ export class MalformedCreateError extends HerdrToolsError {
 	}
 }
 
+/** What a malformed creation's reply carried, as the three ids with `""` where it carried none (#69, NUT-182): one locator for the undo of a launch or an opening. */
+export function carried(cause: MalformedCreateError): CreatedTopology {
+	return { paneId: cause.ids.paneId ?? "", tabId: cause.ids.tabId ?? "", workspaceId: cause.ids.workspaceId ?? "" };
+}
+
 export interface CreateTabOptions {
 	cwd: string;
 	label: string;
