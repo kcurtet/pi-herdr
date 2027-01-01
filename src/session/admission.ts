@@ -1,5 +1,5 @@
 /**
- * Who may reach whom (the spec NUT-61; NUT-191 wires it on `herdr_send`, NUT-193 on `herdr_keys` and `herdr_run`): the admission question every
+ * Who may reach whom (the spec NUT-61; NUT-191 wires it on `herdr_send`, NUT-193 on `herdr_keys` and `herdr_run`, NUT-194 on `herdr_layout`): the admission question every
  * mutating tool asks before anything is typed or moved — *may this caller reach this target?* — answered
  * live at every call from two sources, never cached (a cache of it is an anti-goal of the spec):
  *

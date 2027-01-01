@@ -644,6 +644,26 @@ describe("extension glue", () => {
 		}
 	});
 
+	it("NUT-194: who may reach whom through the glue on herdr_layout — another session's agent as `pane` or `targetPane` is refused before anything moves, the own pane moves into another workspace's tab as today, `force: true` is rejected by pi as an unknown argument", async () => {
+		fake = await startFakeHerdr();
+		const f = fakePi();
+		// This session is w1:p1 in its own cwd: w2's panes are in no file of its and seated elsewhere — refused, herdr asked nothing but its snapshot.
+		fake.on("pane.move", (req) => ({ result: { type: "pane_move", move_result: { changed: true, previous_pane_id: req.params.pane_id, pane: { pane_id: req.params.pane_id, tab_id: "w2:t1", workspace_id: "w2" } } } }));
+		extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/home/kx/dev/pi-herdr", ...AGENT, cacheRoot: cacheRootOf });
+		const before = fake.requests.length;
+		await expect(f.tools.get("herdr_layout")!.execute("l1", { action: "split", pane: "w2:p2" })).rejects.toThrow('herdr-tools: herdr_layout split pane "w2:p2" — NOT admitted — w2:p2 was launched by hand; ask the user');
+		await expect(f.tools.get("herdr_layout")!.execute("l2", { action: "swap", pane: "w1:p1", targetPane: "beta" })).rejects.toThrow('herdr-tools: herdr_layout swap targetPane "beta" — NOT admitted — beta (w2:p1) was launched by hand; ask the user');
+		expect(fake.requests.slice(before).filter((r) => r.method !== "ping" && r.method !== "session.snapshot")).toEqual([]);
+		// The own pane (seated in this session's cwd, as pi's is) moves into a tab of another workspace: the tab is never asked.
+		expect(text(await f.tools.get("herdr_layout")!.execute("l3", { action: "move", pane: "w1:p1", tab: "w2:t1" }))).toBe("pane w1:p1 moved to tab w2:t1");
+		// `force` is not an argument of herdr_layout: pi's own validator rejects it as unknown.
+		const t = f.tools.get("herdr_layout")!;
+		const tool: Tool = JSON.parse(JSON.stringify({ name: t.name, description: t.description, parameters: t.parameters }));
+		const call = (a: ToolCall["arguments"]): ToolCall => ({ type: "toolCall", id: "c", name: "herdr_layout", arguments: a });
+		expect(() => validateToolArguments(tool, call({ action: "focus", pane: "w1:p1", force: true }))).toThrow(/force/);
+		expect(validateToolArguments(tool, call({ action: "focus", pane: "w1:p1" }))).toEqual({ action: "focus", pane: "w1:p1" });
+	});
+
 	it("inside herdr: nothing at start, no subscription ever; the read tools return the tree / the clean lines", async () => {
 		fake = await startFakeHerdr();
 		const f = fakePi();
