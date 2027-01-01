@@ -1084,6 +1084,25 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		expect(r.launches.live().map((rec) => rec.branch).sort()).toEqual(["parallel", "parallel-2"]);
 	});
 
+	it("two worktree launches with one EXPLICIT name in parallel → one worktree.create; the second is a validation error naming the `-2`, no undo", async () => {
+		fake = await startFakeHerdr();
+		const r = worktreeRig(fake);
+		const run = r.git.run;
+		r.git.run = async (args, opts) => {
+			await new Promise<void>((resolve) => setTimeout(resolve, 0));
+			return run(args, opts);
+		};
+		const args = { task: "x", name: "same", cwd: r.repo, setupCommand: "none", worktree: true } as const;
+		const [first, second] = await Promise.allSettled([r.run(args), r.run(args)]);
+		expect(first.status).toBe("fulfilled");
+		expect(second.status).toBe("rejected");
+		if (second.status === "rejected") expect(second.reason?.message).toMatch(/^herdr-tools: herdr_launch name "same" — a live agent with that name already exists; try "same-2"$/);
+		expect(fake.requests.filter((q) => q.method === "worktree.create").map((q) => q.params.branch)).toEqual(["same"]);
+		expect(fake.requests.filter((q) => q.method === "agent.start")).toHaveLength(1);
+		expect(methods(fake)).not.toContain("worktree.remove");
+		expect(r.launches.live().map((rec) => rec.name)).toEqual(["same"]);
+	});
+
 	it("the setup never prints its final line → at the cap everything is undone (worktree.remove WITH force — the agent was never started — then branch -d) and the error says so (AC4)", async () => {
 		fake = await startFakeHerdr();
 		const r = worktreeRig(fake);
