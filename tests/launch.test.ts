@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1304,17 +1305,59 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		expect(r.git.calls.at(-1)).toEqual(["branch", "-d", "responde-solo"]);
 	});
 
-	it("the pane and the workspace are gone before the undo (the setup's pane vanishes; worktree.remove answers workspace_not_found) → treated as already closed: branch -d still runs, the record is closed, the error notes the checkout may remain with the command to remove it", async () => {
+	it("the pane and the workspace are gone before the undo (the setup's pane vanishes; worktree.remove answers workspace_not_found) → treated as already closed: the checkout gone already, branch -d still runs, the record is closed, the error says so", async () => {
 		fake = await startFakeHerdr();
 		const r = worktreeRig(fake);
 		// The pane vanishes while the setup runs (closed by hand, herdr cleaned it up) and the workspace with it.
 		void scriptSetupInCreatedPane(fake, "never").then((paneId) => fake?.removePane(paneId));
 		fake.failOnce("worktree.remove", { code: "workspace_not_found", message: "workspace w3 not found" });
 		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo, worktree: true }));
-		expect(err?.message).toMatch(/^herdr-tools: herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_run pane "\S+" — does not exist[\s\S]*; workspace \1 no longer existed \(the checkout may remain: git worktree remove --force \S+\); branch responde-solo deleted, workspace \1 · responde-solo closed$/);
+		expect(err?.message).toMatch(/^herdr-tools: herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr_run pane "\S+" — does not exist[\s\S]*; workspace \1 no longer existed and the checkout is gone already; branch responde-solo deleted, workspace \1 · responde-solo closed$/);
 		expect(methods(fake)).not.toContain("agent.start");
 		expect(r.git.calls.at(-1)).toEqual(["branch", "-d", "responde-solo"]);
 		expect(r.launches.live()).toEqual([]);
+	});
+
+	// NUT-244: the rollback undoes a leftover checkout by its path as `herdr_close` does since NUT-243 — real git in a tmp repository.
+	/** A real repository on `main` with one commit, git for the launch run for real, and the fake adding the checkout on disk at the convention path. */
+	function realGitRig(server: FakeHerdr): WorktreeRig & { path: string } {
+		const repo = mkdtempSync(join(tmpdir(), "herdr-launch-repo-"));
+		tmpDirs.push(repo);
+		const g = (...args: string[]): void => void execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo, stdio: "pipe" });
+		g("init", "-q", "-b", "main");
+		g("commit", "-q", "--allow-empty", "-m", "base");
+		const path = worktreesPath(basename(repo), "responde-solo");
+		tmpDirs.push(dirname(path));
+		const clock = { t: 0 };
+		const r = rig(server, {}, { git: { run: gitRunner }, setupTimeoutMs: 5_000, setupClock: { now: () => clock.t, sleep: async (ms) => void (clock.t += ms), pollMs: 250 } });
+		return { ...r, git: fakeGit({}), repo, path };
+	}
+	const BRANCH = "refs/heads/responde-solo";
+	/** Whether the checkout and the branch are still there, as git says. */
+	const leftIn = (repo: string, path: string): { checkout: boolean; branch: boolean } => ({ checkout: existsSync(path), branch: execFileSync("git", ["for-each-ref", "--format=%(refname)", BRANCH], { cwd: repo, encoding: "utf8" }).trim() === BRANCH });
+
+	it("the workspace is gone before the undo and the checkout is still mounted → removed by its path (unforced), the branch deleted, nothing left (NUT-244)", async () => {
+		fake = await startFakeHerdr({ worktreesOnDisk: true });
+		const r = realGitRig(fake);
+		fake.failOnce("agent.start", { code: "agent_start_failed", message: "pi not found" });
+		fake.failOnce("worktree.remove", { code: "workspace_not_found", message: "workspace w2 not found" });
+		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo, setupCommand: "none", worktree: true }));
+		expect(err?.message).toMatch(/^herdr-tools: herdr_launch rollback \(workspace (\S+) · responde-solo\) — herdr agent\.start: agent_start_failed — pi not found; workspace \1 no longer existed and the checkout was removed by its path; branch responde-solo deleted, workspace \1 · responde-solo closed$/);
+		expect(leftIn(r.repo, r.path)).toEqual({ checkout: false, branch: false });
+		expect(r.launches.live()).toEqual([]);
+	});
+
+	it("the workspace is gone before the undo and the checkout is dirty → kept with git's reason, the branch kept, the record stays, the remedy is the path form (NUT-244)", async () => {
+		fake = await startFakeHerdr({ worktreesOnDisk: true });
+		const r = realGitRig(fake);
+		fake.after("worktree.create", () => void writeFileSync(join(r.path, "scratch.txt"), "work in progress\n"));
+		fake.failOnce("agent.start", { code: "agent_start_failed", message: "pi not found" });
+		fake.failOnce("worktree.remove", { code: "workspace_not_found", message: "workspace w2 not found" });
+		const err = await rejection(r.run({ task: "responde solo OK", cwd: r.repo, setupCommand: "none", worktree: true }));
+		const workspaceId = r.launches.live()[0]?.workspaceId;
+		expect(workspaceId).toMatch(/^w\d+$/);
+		expect(err?.message.replace(/^herdr-tools: /, "")).toMatch(new RegExp(`; workspace ${workspaceId} · responde-solo ALSO failed to close: workspace ${workspaceId} no longer exists and git refused the removal of the checkout by its path: [^]* — it is still this session's; by hand: git worktree remove --force ${r.path.replaceAll(".", "\\.")} and git branch -d responde-solo$`));
+		expect(leftIn(r.repo, r.path)).toEqual({ checkout: true, branch: true });
 	});
 
 	it("the undo itself fails → the error names the by-hand commands (herdr_close only undoes a clean worktree whose branch is at its base, D7) and the record stays", async () => {

@@ -174,6 +174,20 @@ describe("herdr_close of a worktree launch: the D7 rule (#94)", () => {
 		expect(rec.status).toBe("live");
 	});
 
+	// NUT-244: the workspace is gone too (`worktree.remove` says so, the snapshot agrees) — the remedy is the path form, never `herdr worktree remove`.
+	it("the workspace no longer exists and the checkout is dirty → the refusal names the remedy that exists (NUT-244)", async () => {
+		const { repo, path } = repoWithWorktree();
+		writeFileSync(join(path, "scratch.txt"), "uncommitted\n");
+		const { launches, rec } = launched(path);
+		// `worktree.remove` says the workspace is gone and the snapshot agrees: nothing of `w9` is in herdr any more.
+		const dropped: CloseDeps["client"] = { ...gone(), snapshot: async () => ({ ...(await aloneIn()), workspaces: [] }) };
+
+		expect(await closeWorktree({ deps: { client: dropped, git: gitReal }, launches, rec })).toBe(
+			`wk NOT closed — worktree kept: the checkout has uncommitted changes (1 entry in ${path}); its workspace w9 is gone and the checkout is still this session's; when you have reviewed it: by hand: git worktree remove --force ${path} and git branch -d wk`,
+		);
+		expect(rec.status).toBe("live");
+	});
+
 	it("the workspace no longer exists, the checkout gone already → nothing is removed, the branch is deleted, the record ends", async () => {
 		const { repo, path } = repoWithWorktree();
 		git(repo, "worktree", "remove", path);
