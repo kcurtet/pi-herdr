@@ -472,6 +472,9 @@ describe("extension glue", () => {
 		expect(reviveTool.description).toMatch(/\[revived by <you>/);
 		expect(reviveTool.description).toMatch(/old clock does not carry over/);
 		expect(reviveTool.description).toMatch(/names the branch's merge/);
+		// R4: a settled agent is revivable; R5: both frames are said, by meaning.
+		expect(reviveTool.description).toMatch(/`idle`, `done`\) is revivable/);
+		expect((reviveTool.parameters.properties!.text as { description: string }).description).toMatch(/you start without your previous context/);
 		const keys = f.tools.get("herdr_keys")!;
 		expect(keys.parameters.$id).toBe("HerdrKeysParams");
 		expect(keys.parameters.required).toEqual(["target", "keys"]);
