@@ -99,7 +99,7 @@ export class LaunchRegistry {
 	add(rec: Omit<LaunchRecord, "status" | "targetId" | "paneId" | "tabId" | "workspaceId">): LaunchRecord {
 		const full: LaunchRecord = { ...rec, targetId: "", paneId: "", tabId: "", workspaceId: "", status: "live" };
 		this.records.push(full);
-	this.persist();
+		this.persist();
 		return full;
 	}
 
