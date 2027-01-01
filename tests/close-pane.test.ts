@@ -75,7 +75,6 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}): R
 	};
 }
 
-/** The `pane.move` reply of a cross-workspace move (herdr 0.9.5, verified live): the pane AS IT IS NOW, the id it had before. */
 /** A launch record of beta (w2:p1) in this session's file: the admission admits the pane by it (NUT-194). */
 function launchedBeta(r: Rig, topology: "tab" | "pane" = "tab") {
 	const rec = r.launches.add({ name: "beta", topology, cwd: "/tmp", createdAt: 1 });
@@ -83,6 +82,7 @@ function launchedBeta(r: Rig, topology: "tab" | "pane" = "tab") {
 	return rec;
 }
 
+/** The `pane.move` reply of a cross-workspace move (herdr 0.9.5, verified live): the pane AS IT IS NOW, the id it had before. */
 function moveResult(paneId: string, tabId: string, previous: string): Record<string, unknown> {
 	return { type: "pane_move", move_result: { changed: true, previous_pane_id: previous, previous_tab_id: "w3:t1", pane: { pane_id: paneId, tab_id: tabId, workspace_id: tabId.split(":")[0] }, focused_pane_id: "w1:p1" } };
 }
