@@ -96,7 +96,7 @@ describe("herdr_launch: tracer bullet (topology workspace, asked explicitly)", (
 		});
 		expect(methods(fake).slice(0, 6)).toEqual(["ping", "session.snapshot", "workspace.create", "agent.start", "agent.get", "agent.prompt"]);
 		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "responde-solo", focus: false });
-		// NUT-237: the argv without the session flag every launch ends with (pinned in revive.test.ts).
+		// NUT-237: the argv without the session flag every launch begins with (pinned in revive.test.ts).
 		expect(withoutSession(fake.requests[3]?.params.args as string[])).toEqual(["--no-skills", "--no-extensions", "-e", r.selfDir, "--no-context-files"]);
 		expect(fake.requests[3]?.params).toMatchObject({ name: "responde-solo", kind: "pi", pane_id: result.paneId, timeout_ms: 60_000 });
 		expect(fake.requests[4]?.params).toEqual({ target: "responde-solo" });

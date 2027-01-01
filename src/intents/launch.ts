@@ -236,7 +236,7 @@ export function withSessionArg(args: readonly string[], flag: "--session" | "--s
 		}
 		kept.push(args[i]);
 	}
-	// First in the argv: the flags that carry a value are pinned by the tests at the end of it.
+	// First in the argv; the tests that pin the other flags strip the session flag wherever it sits (`withoutSession`).
 	return flag !== undefined && id !== undefined ? [flag, id, ...kept] : kept;
 }
 
