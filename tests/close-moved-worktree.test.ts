@@ -89,6 +89,8 @@ describe("NUT-241: herdr_close of a worktree launch moved out of its workspace",
 			expect(r.asked("pane.close")).toEqual([{ pane_id: r.now }]);
 			expect(r.asked("worktree.remove")).toEqual([{ workspace_id: r.ws }]);
 			expect(r.asked("workspace.close")).toEqual([]);
+			// On the wire too: the pane before the worktree, nothing else.
+			expect(r.fake.requests.map((q) => q.method).filter((m) => m === "pane.close" || m === "worktree.remove" || m === "workspace.close")).toEqual(["pane.close", "worktree.remove"]);
 			const after = await r.client.snapshot();
 			expect(after.panes.map((p) => p.pane_id)).not.toContain(r.now);
 			expect(after.workspaces.map((w) => w.workspace_id)).not.toContain(r.ws);
