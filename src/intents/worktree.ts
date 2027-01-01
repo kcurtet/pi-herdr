@@ -10,6 +10,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
 import { HerdrToolsError } from "../errors.ts";
+import type { SessionSnapshot } from "../herdr-types.ts";
 
 export interface GitResult {
 	code: number;
@@ -87,6 +88,20 @@ export function sameCheckout(a: string, b: string): boolean {
 		}
 	};
 	return real(a) === real(b);
+}
+
+/**
+ * NUT-235: a folder holds one workspace per herdr session — a second workspace on a cwd a live workspace already sits in
+ * (any of its panes has that cwd, both normalized like `sameCheckout`) is refused, before anything is created: the error
+ * names the workspace and its label.
+ */
+export function refuseSecondWorkspace(snapshot: SessionSnapshot, cwd: string): void {
+	const noSlash = (p: string): string => (p.length > 1 ? p.replace(/\/+$/, "") : p);
+	const pane = snapshot.panes.find((p) => typeof p.cwd === "string" && p.cwd !== "" && sameCheckout(noSlash(p.cwd), noSlash(cwd)));
+	const existing = snapshot.workspaces.find((w) => w.workspace_id === pane?.workspace_id);
+	if (existing !== undefined) {
+		throw HerdrToolsError.validation(`workspace for ${cwd} already exists: ${existing.workspace_id} "${existing.label}"`, "launch a tab there (no topology) or close it first");
+	}
 }
 
 const firstLine = (text: string): string => text.trim().split("\n")[0] ?? "";

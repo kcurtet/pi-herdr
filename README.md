@@ -44,6 +44,8 @@ A role is loaded with its **preset** — `herdr_agent({ preset, task, cwd })` �
 | **anyone on a main checkout** | `herdr_launch({ task, cwd: <main checkout> })` | a new tab of **the launcher's workspace** — never beside, never a workspace of its own |
 | **the exception** — a split, asked by hand | `herdr_launch({ task, topology: "pane" })` | a split of the launcher's own tab, at 0.45 — the only split a launch makes |
 | **orchestrator**, **master** | `herdr_agent({ preset: "orchestrator" \| "master", task })` | a workspace of their own, named after the project — no worktree |
+
+A folder holds one workspace per herdr session (NUT-235): a `topology: "workspace"` — from `herdr_launch`, `herdr_agent` or `herdr_open` — on a `cwd` where a live workspace already sits is refused before anything is created, `workspace for <cwd> already exists: <workspaceId> "<label>" — launch a tab there (no topology) or close it first`; a tab is never refused.
 | **scratch** | `herdr_agent({ preset: "scratch" })` | a tab of this session's workspace, to talk |
 
 A role's own file — `profiles/<role>.md` under the agent directory, the harness's — is applied with `profile: "<role>"` on either tool, and each row's preset already names its role: the role's thinking level, tools, model, skills, extensions and prompt come from that one file, read on the call, and the explicit lists only narrow it ([A role by name](#a-role-by-name-profile)).
@@ -250,7 +252,7 @@ A shipped preset carries no `skills`, `extensions` or prompt of its own: with a 
 
 ### `herdr_open({ cwd?, label?, topology?, direction? })`
 
-Opens an **empty** workspace, tab or pane without stealing the focus. `tab` (default) in this session's workspace; `pane` = split of this session's pane, `direction` `right` (default) or `down`; `workspace` = new. `cwd` defaults to your cwd and must exist; `label` defaults to the basename of `cwd` (panes carry no label).
+Opens an **empty** workspace, tab or pane without stealing the focus. `tab` (default) in this session's workspace; `pane` = split of this session's pane, `direction` `right` (default) or `down`; `workspace` = new — refused when a live workspace already sits in `cwd` (a folder holds one workspace, NUT-235). `cwd` defaults to your cwd and must exist; `label` defaults to the basename of `cwd` (panes carry no label).
 
 ```
 Opened tab w1:t2 "nyx" (pane w1:p3, workspace w1), without focus, cwd /tmp/nyx. It is empty (no agent): run in it with herdr_run({pane:"w1:p3"}) or send keys with herdr_keys. Close it with herdr_close.

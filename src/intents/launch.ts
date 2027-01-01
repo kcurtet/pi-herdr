@@ -46,6 +46,7 @@ import {
 	deleteBranch,
 	findRepoRoot,
 	lastSetupOutcome,
+	refuseSecondWorkspace,
 	SETUP_LINES,
 	SETUP_OUTPUT_TAIL_CHARS,
 	SETUP_SENTINEL_RE,
@@ -556,6 +557,9 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 	const wt = place.worktree;
 	const shared = place.shared;
 	const snapshot = await client.snapshot();
+	// NUT-235: a folder holds one workspace — a `topology: "workspace"` on a cwd a live workspace already sits in is refused
+	// before anything is created (a worktree lives in a checkout of its own, never in a folder that exists).
+	if (!wt && !shared && plan.topology === "workspace") refuseSecondWorkspace(snapshot, plan.cwd);
 	const name = wt ? await resolveWorktreeName({ plan, snapshot, env, tool, wt }) : shared?.key !== undefined ? freeName(shared.key, liveNames(snapshot.agents, env), `${tool} name "${shared.key}"`) : resolveName({ plan, snapshot, env, tool });
 	// A worktree always lives in a workspace of its own; an agent joining one lives in a tab of that workspace (NUT-149).
 	// NUT-234: a normal launch with no `topology` opens a tab — in the workspace of the live agent that owns the cwd when

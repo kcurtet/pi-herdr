@@ -85,10 +85,11 @@ describe("herdr_open: las otras dos topologías", () => {
 	it("topology workspace → workspace.create con label por defecto = basename(cwd) y focus:false", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		const result = await r.open({ topology: "workspace", cwd: "/home/kx/dev/nyx" });
-		expect(result).toMatchObject({ topology: "workspace", workspaceId: "w3", tabId: "w3:t1", paneId: "w3:p1", label: "nyx" });
-		expect(calls(fake, "workspace.create")).toEqual([{ cwd: "/home/kx/dev/nyx", label: "nyx", focus: false }]);
-		expect(result.text).toMatch(/^Opened workspace w3 "nyx" \(tab w3:t1, pane w3:p1\), without focus/);
+		// NUT-235: a cwd no workspace holds (the sample's nyx workspace sits in /home/kx/dev/nyx).
+		const result = await r.open({ topology: "workspace", cwd: "/tmp" });
+		expect(result).toMatchObject({ topology: "workspace", workspaceId: "w3", tabId: "w3:t1", paneId: "w3:p1", label: "tmp" });
+		expect(calls(fake, "workspace.create")).toEqual([{ cwd: "/tmp", label: "tmp", focus: false }]);
+		expect(result.text).toMatch(/^Opened workspace w3 "tmp" \(tab w3:t1, pane w3:p1\), without focus/);
 		expect(r.owned.find("w3")).toMatchObject({ kind: "opening", topology: "workspace", targetId: "w3" });
 	});
 });
@@ -108,6 +109,25 @@ describe("herdr_open: validaciones before de crear nada", () => {
 		await expect(r.open({ topology: "window" })).rejects.toThrow(/herdr_open topology — must be one of tab\|pane\|workspace/);
 		await expect(r.open({ topology: "tab", direction: "down" })).rejects.toThrow(/herdr_open direction — only with topology pane/);
 		expect(calls(fake, "tab.create")).toEqual([]);
+	});
+});
+
+// NUT-235: a folder holds one workspace — the second workspace on one cwd is refused.
+describe("herdr_open: one workspace per folder (NUT-235)", () => {
+	it("topology workspace on a cwd a live workspace sits in → refused, nothing created, nothing owned; the error names the workspace and its label", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		// The sample's w2 "nyx" sits in /home/kx/dev/nyx; the trailing slash is normalized.
+		await expect(r.open({ topology: "workspace", cwd: "/home/kx/dev/nyx/" })).rejects.toThrow(
+			'herdr-tools: workspace for /home/kx/dev/nyx/ already exists: w2 "nyx" — launch a tab there (no topology) or close it first',
+		);
+		expect(calls(fake, "workspace.create")).toEqual([]);
+		expect(r.owned.find("w3")).toBeUndefined();
+		// A different cwd → created; a tab → never refused.
+		const other = await r.open({ topology: "workspace", cwd: "/tmp", label: "t235" });
+		expect(other.workspaceId).toBe("w3");
+		const tab = await r.open({ topology: "tab", cwd: "/home/kx/dev/nyx" });
+		expect(tab.workspaceId).toBe("w1");
 	});
 });
 

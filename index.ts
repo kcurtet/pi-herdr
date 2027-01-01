@@ -186,7 +186,7 @@ const OpenParams = Type.Object(
 		label: Type.Optional(Type.String({ description: "Label of the tab or workspace (default: basename of the cwd). A pane carries no label." })),
 		topology: Type.Optional(
 			Type.Union([Type.Literal("tab"), Type.Literal("pane"), Type.Literal("workspace")], {
-				description: "tab (default; a new tab in this session's workspace) | pane (split to the right of this session's pane) | workspace (new).",
+				description: "tab (default; a new tab in this session's workspace) | pane (split to the right of this session's pane) | workspace (new; refused when a live workspace already sits in `cwd` — a folder holds one workspace: launch a tab there or close it first).",
 			}),
 		),
 		direction: Type.Optional(Type.Union([Type.Literal("right"), Type.Literal("down")], { description: "Only with topology pane (default right)." })),
@@ -260,7 +260,7 @@ const LaunchParams = Type.Object(
 		topology: Type.Optional(
 			Type.Union([Type.Literal("workspace"), Type.Literal("tab"), Type.Literal("pane")], {
 				description:
-					"tab (default; a new tab in this session's workspace — without a topology, rather in the workspace of the live agent whose linked worktree is the cwd, said (the builder's) in the result) | workspace (a new workspace with label = agent name) | pane (split to the right of this session's pane, at 0.45). An explicit topology always wins.",
+					"tab (default; a new tab in this session's workspace — without a topology, rather in the workspace of the live agent whose linked worktree is the cwd, said (the builder's) in the result) | workspace (a new workspace with label = agent name; refused when a live workspace already sits in `cwd` — a folder holds one workspace) | pane (split to the right of this session's pane, at 0.45). An explicit topology always wins.",
 			}),
 		),
 		worktree: Type.Optional(
@@ -593,7 +593,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		label: "Herdr Launch",
 		description:
 			"Launches an agent in herdr in ONE call and returns at once: it waits for nothing, closes nothing later (except with `close: true`), persists nothing in the session. " +
-			"Without a task (neither task nor taskRef) the agent starts idle. Default: a tab — in this session's workspace, or in the workspace of the live agent whose linked worktree is the cwd — with label = agent name (a slug of the task; without a task, pi); a new workspace only if you ask for topology workspace; also pane (split to the right of yours). " +
+			"Without a task (neither task nor taskRef) the agent starts idle. Default: a tab — in this session's workspace, or in the workspace of the live agent whose linked worktree is the cwd — with label = agent name (a slug of the task; without a task, pi); a new workspace only if you ask for topology workspace (never on a cwd a live workspace already holds: refused, launch a tab there instead); also pane (split to the right of yours). " +
 			"Returns its ids (name, paneId, tabId, workspaceId, cwd) and `blocked`: true when herdr refused the task with agent_blocked — nothing was sent and the agent stays, waiting for a human in its pane. If a step fails, what was created is undone and the error names the step and herdr's reason. " +
 			"How the child pi starts is controlled with skills, extensions, contextFiles, appendSystemPrompt, tier/model/thinking and tools (with kind ≠ pi they are errors; builtin tiers only), with a `profile` (a role by name: its file under the agent directory fixes thinking, tools, model, skills, extensions and the role's prompt; the explicit lists only narrow it) and with worktree/setupCommand. " +
 			BUILDER_RECIPE + " — `herdr_launch` is the exception, for a role without a preset: a tab of this session's workspace, and a worktree only when the call says `worktree: true`. " +
