@@ -55,6 +55,8 @@ import {
 	launchSetup,
 	noSlash,
 	sameCheckout,
+	mainCheckoutOf,
+	removeWorktreeByPath,
 	setupCommandLine,
 	setupOutputTail,
 	worktreeDirExists,
@@ -776,8 +778,10 @@ async function runSetup(client: HerdrClient, env: LaunchEnv, ctx: { record: Laun
  * `worktree.remove` — forced only when the agent was never started (`LaunchFailure.kind === "setup"`: the
  * checkout holds nothing but the setup's leftovers, often an untracked `node_modules`) — and then its branch
  * with `branch -d` (never `-D`: unmerged work stays, said). A workspace herdr no longer knows
- * (`workspace_not_found`) is already closed: the branch is deleted and the record closed all the same, with a
- * note that the checkout may remain. When herdr refuses the undo otherwise, the error names both, the
+ * (`workspace_not_found`) is already closed: the checkout that is still mounted goes by its path (NUT-244, the
+ * `herdr_close` rule of NUT-243: `git worktree remove <path>`, unforced), then the branch. A refused removal is
+ * the undo failing: the error names git's reason and the path form of the by-hand command, and the record stays
+ * live — `herdr_close` still judges it. When herdr refuses the undo otherwise, the error names both, the
  * by-hand commands, and the record stays live — `herdr_close` still closes the workspace.
  */
 interface RollbackCommand {
@@ -865,27 +869,38 @@ async function undoRepoWorkspaceOfFailedCreate(ctx: { client: HerdrClient; recor
 async function rollbackLaunch({ client, env, record, failure, tool = "herdr_launch", repoRoot }: RollbackCommand): Promise<never> {
 	const where = `${record.topology} ${record.targetId} · ${record.name}`;
 	let undone: string;
+	// NUT-244: the workspace is gone already — the by-hand command is then git's, by the checkout's path.
+	let gone: string | undefined;
 	try {
 		if (record.branch && !record.revived) {
-			let gone: string | undefined;
 			try {
 				await client.removeWorktree(record.workspaceId, { force: failure.kind === "setup" });
 			} catch (err) {
 				if (!(err instanceof HerdrMethodError && err.code === "workspace_not_found")) throw err;
 				gone = record.workspaceId;
 			}
+			let byPath = false;
+			// NUT-244: nothing in herdr to remove the checkout that is still mounted — git does, by its path (unforced, as the close does since NUT-243).
+			if (gone !== undefined && existsSync(record.cwd)) {
+				const main = repoRoot ?? record.mainCheckout ?? (await mainCheckoutOf(env.git, record.cwd));
+				const removed = main !== undefined ? await removeWorktreeByPath(env.git, main, record.cwd) : { removed: false, reason: "git did not say which the main checkout is" };
+				if (!removed.removed) throw new Error(`workspace ${gone} no longer exists and git refused the removal of the checkout by its path: ${removed.reason}`);
+				byPath = true;
+			}
 			const branch = await deleteBranch(env.git, repoRoot ?? record.cwd, record.branch);
 			const branchNote = branch.deleted ? `branch ${record.branch} deleted` : `branch ${record.branch} kept: ${branch.reason}`;
 			// D2 (NUT-151): the repo workspace, if herdr opened one — closed only while nothing lives in it (a note either way; never fails the undo).
 			const emptied = record.repoWorkspaceId !== undefined ? await closeEmptyWorkspace(client, record.repoWorkspaceId) : "";
-			undone = gone ? `workspace ${gone} no longer existed (the checkout may remain: git worktree remove --force ${record.cwd}); ${branchNote}${emptied}, ${where} closed` : `worktree ${record.name} removed (${branchNote})${emptied}, ${where} closed`;
+			undone = gone ? `workspace ${gone} no longer existed and the checkout ${byPath ? "was removed by its path" : "is gone already"}; ${branchNote}${emptied}, ${where} closed` : `worktree ${record.name} removed (${branchNote})${emptied}, ${where} closed`;
 		} else {
 			await closeTopology(client, record);
 			undone = `${where} closed`;
 		}
 		env.launches.markClosed(record);
 	} catch (closeErr) {
-		const byHand = record.branch ? `by hand: herdr worktree remove --force --workspace ${record.workspaceId} (or git worktree remove --force ${record.cwd} if that workspace no longer exists) and git branch -d ${record.branch}` : "close it with herdr_close";
+		const byHand = record.branch
+			? `by hand: ${gone !== undefined ? `git worktree remove --force ${record.cwd}` : `herdr worktree remove --force --workspace ${record.workspaceId} (or git worktree remove --force ${record.cwd} if that workspace no longer exists)`} and git branch -d ${record.branch}`
+			: "close it with herdr_close";
 		undone = `${where} ALSO failed to close: ${withoutPrefix(closeErr)} — it is still this session's; ${byHand}`;
 	}
 	throw HerdrToolsError.validation(`${tool} rollback (${where})`, `${withoutPrefix(failure.cause)}; ${undone}`);
