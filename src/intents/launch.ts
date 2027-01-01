@@ -345,13 +345,12 @@ function promptFileText(value: string, cwd: string): string | undefined {
  * explicit prompt goes after the body). `contextFiles` is never the profile's: the call's, default false.
  */
 function piFlagsInput(args: LaunchArgs, composed: ComposedProfile | undefined): PiFlagsInput {
-	const tiers = effectiveTiers();
 	if (composed === undefined) {
-		return { skills: args.skills ?? false, extensions: args.extensions ?? false, contextFiles: args.contextFiles ?? false, appendSystemPrompt: args.appendSystemPrompt, tier: args.tier, model: args.model, thinking: args.thinking, tools: args.tools, tiers };
+		return { ...defaultPiFlags(), skills: args.skills ?? false, extensions: args.extensions ?? false, appendSystemPrompt: args.appendSystemPrompt, tier: args.tier, model: args.model, thinking: args.thinking, tools: args.tools };
 	}
 	// `all` is the inherit marker of a role file; the flag builder's is `true`.
 	const inherit = (v: typeof INHERIT_ALL | string[]): true | string[] => (v === INHERIT_ALL ? true : v);
-	return { ...composed, skills: inherit(composed.skills), extensions: inherit(composed.extensions), contextFiles: args.contextFiles ?? false, tiers };
+	return { ...composed, skills: inherit(composed.skills), extensions: inherit(composed.extensions), contextFiles: args.contextFiles ?? false, tiers: defaultPiFlags().tiers };
 }
 
 /** NUT-187: pi's own rule for `--append-system-prompt` (its resource loader) — a path that exists is read as a file, judged from the CHILD's cwd: absolute, or relative to it. Anything else is text. */
@@ -366,6 +365,11 @@ function ensurePromptsDir(dir: string, tool: string): void {
 	} catch (cause) {
 		throw HerdrToolsError.validation(`${tool} appendSystemPrompt`, `the prompts directory ${dir} cannot be created (${cause instanceof Error && "code" in cause ? String(cause.code) : String(cause)})`);
 	}
+}
+
+/** NUT-237: the builtin pi flags of a record older than this (no argv stored) — what a plain launch passes with every switch off (#65: no config file). */
+export function defaultPiFlags(): PiFlagsInput {
+	return { skills: false, extensions: false, contextFiles: false, tiers: effectiveTiers() };
 }
 
 /** #92: a given `timeout` is a duration or the shared refusal (the forms, and what was received); nothing is created before it is checked. */
