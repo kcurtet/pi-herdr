@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { gitRunner } from "../src/git.ts";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
-import type { SessionSnapshot } from "../src/herdr-types.ts";
+import type { AgentStatus, PaneInfo, SessionSnapshot } from "../src/herdr-types.ts";
 import { closeTargets } from "../src/intents/close.ts";
 import { LaunchRegistry } from "../src/session/launches.ts";
 import { OwnedRegistry } from "../src/session/owned.ts";
@@ -35,7 +35,7 @@ interface Rig {
 	now: string;
 	close(): Promise<string>;
 	/** Answers `session.snapshot` with the launch's agent in the given state. */
-	settle(status: string): void;
+	settle(status: AgentStatus): void;
 	asked(method: string): unknown[];
 }
 
@@ -67,7 +67,7 @@ async function movedLaunch(): Promise<Rig> {
 		close: () => closeTargets({ client, owned: new OwnedRegistry(), launches, env: { HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1" }, git: { run: gitRunner } }, { targets: ["wk"] }),
 		settle: (status) => {
 			const snap: SessionSnapshot = fake.snapshot();
-			const mark = (p: { pane_id: string; agent_status: string }) => (p.pane_id === now ? { ...p, agent_status: status } : p);
+			const mark = (p: PaneInfo): PaneInfo => (p.pane_id === now ? { ...p, agent_status: status } : p);
 			const settled = { ...snap, agents: snap.agents.map(mark), panes: snap.panes.map(mark) };
 			fake.setSnapshot(settled);
 		},
