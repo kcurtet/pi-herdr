@@ -413,6 +413,15 @@ async function runClose({ deps, launches, rec, target = rec }: CloseLaunchArgs):
 	return `${rec.name} closed (${target.topology} ${target.targetId})`;
 }
 
+/** Whether herdr still knows the workspace `workspaceId` — a refused snapshot counts as yes (the `herdr worktree remove` form is the one to try first). NUT-244. */
+async function workspaceThere(client: Pick<HerdrClient, "snapshot">, workspaceId: string): Promise<boolean> {
+	try {
+		return (await client.snapshot()).workspaces.some((w) => w.workspace_id === workspaceId);
+	} catch {
+		return true;
+	}
+}
+
 /**
  * D7 at close (#94): a worktree is removed only when its checkout is clean and its branch is merged into its
  * base — otherwise it stays, with its workspace open and the reason; `branch -d` never forces. The record ends
@@ -426,15 +435,6 @@ async function runClose({ deps, launches, rec, target = rec }: CloseLaunchArgs):
  * there is removed **by its path** — `git worktree remove <path>` from the main checkout, unforced, judged by D7 as
  * above — then the branch as today; a refused removal keeps both with the two commands.
  */
-/** Whether herdr still knows the workspace `workspaceId` — a refused snapshot counts as yes (the `herdr worktree remove` form is the one to try first). NUT-244. */
-async function workspaceThere(client: Pick<HerdrClient, "snapshot">, workspaceId: string): Promise<boolean> {
-	try {
-		return (await client.snapshot()).workspaces.some((w) => w.workspace_id === workspaceId);
-	} catch {
-		return true;
-	}
-}
-
 export async function closeWorktree({ deps, launches, rec, target = rec }: CloseLaunchArgs): Promise<string> {
 	const { client, git } = deps;
 	const branch = rec.branch ?? "";
