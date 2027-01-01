@@ -49,7 +49,6 @@ export interface ReviveResult extends LaunchResult {
 	session: { kind: "resumed" | "fresh"; id: string | undefined; note: string };
 }
 
-
 const TOOL = "herdr_revive";
 
 export async function revive(client: HerdrClient, args: ReviveArgs, env: ReviveEnv): Promise<ReviveResult> {

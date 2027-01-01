@@ -618,7 +618,6 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 			// NUT-246: a pane told so takes the prompt as a working phase, like a real agent's — its settle comes from `setStatus`, not at once.
 			if (turnWorks.has(found.pane_id)) {
 				setStatus(found.pane_id, "working");
-				found.agent_status = "working";
 			}
 		}
 		// With `wait` (#40) the live server holds the request until the agent reaches one of `until` and
