@@ -179,6 +179,7 @@ function parseRecords(rawRecords: unknown): LaunchRecord[] {
 				close: bool(raw.close),
 				kind: optional(raw.kind),
 			...(raw.revived === true ? { revived: true } : {}),
+			...(raw.reusedPane === true ? { reusedPane: true } : {}),
 			carriesSelf: bool(raw.carriesSelf),
 			sessionId: optional(raw.sessionId),
 				piArgs: Array.isArray(raw.piArgs) ? raw.piArgs.filter((v): v is string => typeof v === "string") : undefined,

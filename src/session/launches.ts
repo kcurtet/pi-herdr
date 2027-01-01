@@ -59,6 +59,8 @@ export interface LaunchRecord {
 	kind?: string;
 	/** NUT-237: a record written by `herdr_revive` over a worktree's dead record — it carries the branch, but its rollback only closes the pane it opened: the worktree existed before it. */
 	revived?: boolean;
+	/** NUT-245: the agent started in a pane that existed before the record (a revive in the dead one): the rollback of that launch closes nothing. */
+	reusedPane?: boolean;
 	/** NUT-237: the id pi was opened with (`--session-id <id>`), for `herdr_revive` to resume it; absent for a kind ≠ pi and on records older than this. */
 	sessionId?: string;
 	/** NUT-237: the argv the agent was started with (after the kind's binary) — what a revive reuses, so the role's flags come back with the session. */

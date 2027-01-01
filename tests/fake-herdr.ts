@@ -570,9 +570,12 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		if (!target) return { error: { code: "pane_not_found", message: `pane ${paneId} not found` } };
 		const name = String(params.name);
 		const kind = String(params.kind);
-		if (state.snapshot.agents.some((a) => a.name === name)) {
+		// NUT-245: a start in the pane of the agent that died or settled there restarts that one — its name is not taken by another pane.
+		const same = state.snapshot.agents.find((a) => a.pane_id === paneId);
+		if (state.snapshot.agents.some((a) => a.name === name && a !== same)) {
 			return { error: { code: "agent_name_taken", message: `agent name ${name} already in use` } };
 		}
+		if (same) state.snapshot.agents = state.snapshot.agents.filter((a) => a !== same);
 		const args = Array.isArray(params.args) ? params.args.map(String) : [];
 		const info = agent(name, kind, paneId, target.workspace_id, target.tab_id, target.cwd ?? null, "idle", null);
 		// Default: ready at once. `holdLaunch()` models the live socket answer (launch pending until the agent reports).
