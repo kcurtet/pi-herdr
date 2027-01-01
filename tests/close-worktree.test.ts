@@ -247,7 +247,7 @@ describe("the `closing` status of a close (NUT-204)", () => {
 // `docs/probe-149.md`). NUT-149 spares the agents that joined the worktree through a launch; an agent moved there by
 // hand (`herdr_layout`) was not seen, and went with the workspace. Now what lives beside the launch decides: with a
 // neighbour, the worktree stays (NUT-238): the checkout is its cwd, whatever its state. The worktree goes only when the
-// launch's pane is the last one in its workspace; a bare pane beside it is not an agent and goes with the workspace.
+// launch's pane is the last agent in its workspace; a bare pane beside it is not an agent and goes with the workspace.
 describe("herdr_close of a worktree launch with a neighbour in its workspace (NUT-212)", () => {
 	/** A repository on `main` with one commit, no worktree yet: the fake's `worktree.create` adds it (`worktreesOnDisk`). */
 	function repoAlone(): { repo: string; path: string } {
