@@ -1063,7 +1063,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 
 	// NUT-181: pi runs sibling tool calls in parallel; a worktree's name is resolved through awaited git calls, so two launches with one slug
 	// both found it free — the second died at agent.start and rolled back the FIRST one's worktree. The name is now reserved one launch at a time.
-	it("two worktree launches with one slug in parallel, git answering a macrotask later each call → x and x-2, two branches, two worktrees, no undo", async () => {
+	it("two worktree launches with one slug in parallel, git answering a macrotask later each call → parallel and parallel-2, two branches, two worktrees, no undo", async () => {
 		fake = await startFakeHerdr();
 		const r = worktreeRig(fake);
 		const run = r.git.run;
@@ -1071,9 +1071,9 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 			await new Promise<void>((resolve) => setTimeout(resolve, 0));
 			return run(args, opts);
 		};
-		const args = { task: "x", cwd: r.repo, setupCommand: "none", worktree: true } as const;
+		const args = { task: "parallel", cwd: r.repo, setupCommand: "none", worktree: true } as const;
 		const [first, second] = await Promise.all([r.run(args), r.run(args)]);
-		expect([first.name, second.name].sort()).toEqual(["x", "x-2"]);
+		expect([first.name, second.name].sort()).toEqual(["parallel", "parallel-2"]);
 		for (const result of [first, second]) {
 			expect(fake.requests.find((q) => q.method === "worktree.create" && q.params.branch === result.name)?.params).toMatchObject({ path: worktreesPath(basename(r.repo), result.name), label: result.name });
 			expect(fake.requests.find((q) => q.method === "agent.start" && q.params.name === result.name)?.params.pane_id).toBe(result.paneId);
@@ -1081,7 +1081,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		expect(fake.requests.filter((q) => q.method === "worktree.create")).toHaveLength(2);
 		expect(fake.requests.filter((q) => q.method === "agent.start")).toHaveLength(2);
 		expect(methods(fake)).not.toContain("worktree.remove");
-		expect(r.launches.live().map((rec) => rec.branch).sort()).toEqual(["x", "x-2"]);
+		expect(r.launches.live().map((rec) => rec.branch).sort()).toEqual(["parallel", "parallel-2"]);
 	});
 
 	it("the setup never prints its final line → at the cap everything is undone (worktree.remove WITH force — the agent was never started — then branch -d) and the error says so (AC4)", async () => {
