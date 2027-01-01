@@ -223,7 +223,7 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 		// The pane is ours and the command is in it: the pane goes, the original error travels (plus the close's, if any).
 		// The original error travels with its `code`; the close is a note on its message, never a second ` — `.
 		const closedPane = own && !plan.keep ? await closeOwn(client, deps.owned, record) : undefined;
-		if (err instanceof HerdrMethodError && closedPane) throw new HerdrMethodError(err.method, err.code, `${err.herdrMessage}; ${closedPane.note}`);
+		if (closedPane) throw withNote(err, closedPane.note);
 		// NUT-64: a given pane the wait found gone because its agent was moved — the command was typed before and keeps running there.
 		if (!own && err instanceof HerdrMethodError && err.code === PANE_GONE_CODE) {
 			const moved = await client.snapshot().then(
