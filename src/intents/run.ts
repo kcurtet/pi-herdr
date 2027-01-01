@@ -15,10 +15,9 @@
  * agent, launched by this session, was moved (NUT-64): that one is answered `MOVED <old> <new>` with where
  * the agent is, before anything is typed or as soon as the wait finds the pane gone.
  *
- * A pane this call opened is closed when the call is over (success, timeout or a
- * failed wait), unless `keep:true`; a failed close is reported and the pane stays
- * registered as this session's so `herdr_close` can retry — a pane that is already
- * gone is «was already closed», never a failure.
+ * A pane this call opened is closed when the call is over (success, timeout or a failed send or wait), unless `keep:true`; a failed
+ * close is reported and the pane stays registered as this session's so `herdr_close` can retry — a pane that is already
+ * gone is «was already closed», never a failure (NUT-182: the send is inside that cleanup too).
  *
  * NUT-193 (spec NUT-61): a GIVEN pane is asked the admission question of src/session/admission.ts first — this session
  * launched or opened it, or it is seated in this session's cwd; nobody else, nothing typed, and no `force`. The own
@@ -189,8 +188,17 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 		});
 	}
 
-	await client.sendText(paneId, plan.command);
-	await client.sendKeys(paneId, ["enter"]);
+	try {
+		await client.sendText(paneId, plan.command);
+		await client.sendKeys(paneId, ["enter"]);
+	} catch (err) {
+		// NUT-182: the command did not get submitted (nothing or half of it reached the own pane) — it goes like after a failed wait, and the error says what became of it.
+		if (!own) throw err;
+		const kept = plan.keep ? `own pane ${paneId} is still open (keep) — the command was not submitted in it; close it with herdr_close` : undefined;
+		const closedPane = kept ? { ok: false, note: kept } : await closeOwn(client, deps.owned, record);
+		if (closedPane.ok) throw withNote(err, closedPane.note);
+		throw withNoteNaming(err, closedPane.note);
+	}
 
 	const output: string[] = [];
 	const base = { paneId, own, matchedLine: null, output };
@@ -215,7 +223,7 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 		// The pane is ours and the command is in it: the pane goes, the original error travels (plus the close's, if any).
 		// The original error travels with its `code`; the close is a note on its message, never a second ` — `.
 		const closedPane = own && !plan.keep ? await closeOwn(client, deps.owned, record) : undefined;
-		if (err instanceof HerdrMethodError && closedPane) throw new HerdrMethodError(err.method, err.code, `${err.herdrMessage}; ${closedPane.note}`);
+		if (closedPane) throw withNote(err, closedPane.note);
 		// NUT-64: a given pane the wait found gone because its agent was moved — the command was typed before and keeps running there.
 		if (!own && err instanceof HerdrMethodError && err.code === PANE_GONE_CODE) {
 			const moved = await client.snapshot().then(
@@ -267,6 +275,17 @@ function movedFrom(launches: RunDeps["launches"], snapshot: SessionSnapshot, pan
 	if (!rec || !now || now.pane_id === paneId) return undefined;
 	if (rec.paneId === paneId) launches.markMoved(rec, { paneId: now.pane_id, tabId: now.tab_id, workspaceId: now.workspace_id });
 	return `MOVED ${paneId} ${now.pane_id} — the pane was moved (herdr_layout move); the agent ${rec.name} is at ${now.pane_id}`;
+}
+
+/** The original error with a note on its `herdrMessage`; an error that is not herdr's own travels untouched. */
+function withNote(err: unknown, note: string): Error {
+	if (err instanceof HerdrMethodError) return new HerdrMethodError(err.method, err.code, `${err.herdrMessage}; ${note}`);
+	return err as Error;
+}
+
+/** The same, and an error that is not herdr's own is wrapped with the note: for a pane that STAYS open, which the note names and must not be lost. */
+function withNoteNaming(err: unknown, note: string): Error {
+	return err instanceof HerdrMethodError ? withNote(err, note) : new HerdrToolsError(`${withoutPrefix(err)}; ${note}`);
 }
 
 /**

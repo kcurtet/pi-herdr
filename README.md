@@ -260,6 +260,7 @@ Opened tab w1:t2 "nyx" (pane w1:p3, workspace w1), without focus, cwd /tmp/nyx. 
 
 What it opens is registered as **this session's**: `herdr_close` closes it without `force`.
 
+A creation herdr ran but answered in a shape the client cannot read ([NUT-182](https://linear.app/issue/NUT-182)) is undone or named, never left behind: with the tab's / pane's / workspace's id in the reply it is closed at once and the error says so (`herdr-tools: herdr_open (tab w1:t2 "nyx", workspace w1) — herdr tab.create — malformed reply (…): …; tab w1:t2 "nyx" closed`); when that close fails too, the opening stays this session's (`… ALSO failed to close: … — it is still this session's; close it with herdr_close`); without the id nothing is closed by a guess (`… can't close it: the answer carried no tab_id, so it may still be in herdr — close it by hand: herdr_status + herdr_close with force:true`).
 ### `herdr_run({ command, pane?, cwd?, waitOutput?, keep? })`
 
 Types `command` + `enter` in a pane. Without `pane` it opens its own pane (split right of this session's pane, `cwd` defaults to yours) and closes it when the call is over, unless `keep: true` — nothing is asked for it; a given `pane` must exist and is never closed. Your own pane is refused (it is a pi: the command would be a prompt to yourself). Since [NUT-193](https://linear.app/issue/NUT-193) a given pane — an agent's or a bare one — is asked the admission question of [Who may reach whom](#who-may-reach-whom) first: one this session launched or opened, or seated in this session's cwd, runs as before; another session's is refused with `herdr-tools: herdr_run pane "w1:p3" — NOT admitted — w1:p3 was launched by w5Q:p1; ask it to relay, or its orchestrator` (a bare pane is named by its id alone) and nothing is typed; there is no `force`.
@@ -283,6 +284,7 @@ The wait matches the last `lines` **clean** lines of the pane (the cleaning of `
 
 In a pane that has just opened, the shell's own greeting (a banner, the last login line…) is part of the recent output the `lines` come from: raise `lines`, or anchor what you wait for.
 
+A failed send (the command, or its `enter`) gets the own pane the same cleanup as a failed wait ([NUT-182](https://linear.app/issue/NUT-182)): the pane is closed and the error ends `; own pane w1:p3 closed`; with `keep: true` it stays open and the error names it (`; own pane w1:p3 is still open (keep) — the command was not submitted in it; close it with herdr_close`); a given pane is never closed and the error travels as it came.
 **Gotcha (verified live):** the typed command line (`❯ echo FIN`) is part of the pane's recent output — a `match` that appears in the command itself matches at once. Use an anchored regex (`^FIN$`) or a text that is not in the command.
 
 ### `herdr_keys({ target, keys: string[] })`

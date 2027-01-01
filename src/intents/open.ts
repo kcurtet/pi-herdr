@@ -12,8 +12,10 @@ import { existsSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import type { HerdrClient } from "../client/herdr.ts";
 import { refuseSecondWorkspace } from "./worktree.ts";
-import { HerdrToolsError } from "../errors.ts";
+import { closeTopology, targetAlreadyGone, carried, type CreatedTopology, MalformedCreateError } from "../client/topology.ts";
 import type { Topology } from "../herdr-types.ts";
+import { HerdrToolsError, withoutPrefix } from "../errors.ts";
+import { targetFor } from "../session/launches.ts";
 import { OwnedRegistry } from "../session/owned.ts";
 
 export const OPEN_TOPOLOGIES = ["tab", "pane", "workspace"] as const satisfies readonly Topology[];
@@ -72,12 +74,19 @@ export async function openPanel(client: HerdrClient, args: OpenArgs, deps: OpenD
 	await client.ensureAvailable();
 	// NUT-235: a folder holds one workspace — the second one on it is refused before anything is created.
 	if (plan.topology === "workspace") refuseSecondWorkspace(await client.snapshot(), plan.cwd);
-	const ids =
-		plan.topology === "pane"
-			? await client.splitPane({ cwd: plan.cwd, targetPaneId: deps.env.HERDR_PANE_ID ?? "", direction: plan.direction })
-			: plan.topology === "workspace"
-				? await client.createWorkspace({ cwd: plan.cwd, label: plan.label })
-				: await client.createTab({ cwd: plan.cwd, label: plan.label, workspaceId: deps.env.HERDR_WORKSPACE_ID ?? "" });
+	let ids: CreatedTopology;
+	try {
+		ids =
+			plan.topology === "pane"
+				? await client.splitPane({ cwd: plan.cwd, targetPaneId: deps.env.HERDR_PANE_ID ?? "", direction: plan.direction })
+				: plan.topology === "workspace"
+					? await client.createWorkspace({ cwd: plan.cwd, label: plan.label })
+					: await client.createTab({ cwd: plan.cwd, label: plan.label, workspaceId: deps.env.HERDR_WORKSPACE_ID ?? "" });
+	} catch (err) {
+		// NUT-182: the creation ran on herdr's side but answered what cannot be parsed — what it made is undone or named, never left behind unregistered.
+		if (err instanceof MalformedCreateError) throw await undoMalformedOpen({ client, plan, env: deps.env, owned: deps.owned, cause: err });
+		throw err;
+	}
 	deps.owned.add({
 		kind: "opening",
 		topology: plan.topology,
@@ -92,6 +101,53 @@ export async function openPanel(client: HerdrClient, args: OpenArgs, deps: OpenD
 		...(plan.topology === "pane" ? {} : { panes: [{ paneId: ids.paneId, origin: "open" as const }] }),
 	});
 	return { topology: plan.topology, ...ids, label: plan.label, text: renderOpen(plan.topology, ids, plan, deps.env) };
+}
+
+/** `herdr_open (<what>, <where it went>)`: the tab's workspace, the pane's split target, the workspace's cwd. */
+function whereOpen(plan: { topology: Topology; cwd: string }, env: Record<string, string | undefined>): string {
+	if (plan.topology === "tab") return `workspace ${env.HERDR_WORKSPACE_ID ?? "?"}`;
+	if (plan.topology === "pane") return `a split of ${env.HERDR_PANE_ID ?? "?"}`;
+	return `cwd ${plan.cwd}`;
+}
+
+/**
+ * NUT-182: the creation ran on herdr's side but its answer cannot be parsed. With the id of what was asked for (the
+ * tab, the pane, the workspace) it is recorded like any opening and closed at once; without it nothing is closed by a
+ * guess and nothing is recorded — a human closes it. Either way the error says what herdr answered and what became of it.
+ */
+async function undoMalformedOpen(ctx: { client: HerdrClient; plan: { topology: Topology; cwd: string; label: string }; env: Record<string, string | undefined>; owned: OwnedRegistry; cause: MalformedCreateError }): Promise<HerdrToolsError> {
+	const { client, plan, env, owned, cause } = ctx;
+	const ids = carried(cause);
+	const targetId = targetFor(plan.topology, ids);
+	// NUT-182: the id is omitted when the reply did not carry it.
+	const what = `${plan.topology}${targetId === "" ? "" : ` ${targetId}`}${plan.topology === "pane" ? "" : ` "${plan.label}"`}`;
+	const head = `herdr_open (${what}, ${whereOpen(plan, env)})`;
+	const why = withoutPrefix(cause);
+	if (targetId === "") {
+		throw HerdrToolsError.validation(head, `${why}; can't close it: the answer carried no ${plan.topology}_id, so it may still be in herdr — close it by hand: herdr_status + herdr_close with force:true`);
+	}
+	const record = owned.add({
+		kind: "opening",
+		topology: plan.topology,
+		targetId,
+		paneId: ids.paneId,
+		tabId: ids.tabId,
+		workspaceId: ids.workspaceId,
+		label: plan.label,
+		cwd: plan.cwd,
+		createdAt: Date.now(),
+		// NUT-150, as after a parsed creation: the pane a tab / workspace opening left is this session's too (a pane opening is its own record).
+		...(plan.topology === "pane" || ids.paneId === "" ? {} : { panes: [{ paneId: ids.paneId, origin: "open" as const }] }),
+	});
+	try {
+		await closeTopology(client, { topology: plan.topology, targetId });
+	} catch (err) {
+		if (!targetAlreadyGone(err)) throw HerdrToolsError.validation(head, `${why}; ${what} ALSO failed to close: ${withoutPrefix(err)} — it is still this session's; close it with herdr_close`);
+		owned.markClosed(record);
+		throw HerdrToolsError.validation(head, `${why}; ${what} was already closed`);
+	}
+	owned.markClosed(record);
+	throw HerdrToolsError.validation(head, `${why}; ${what} closed`);
 }
 
 function renderOpen(topology: Topology, ids: { workspaceId: string; tabId: string; paneId: string }, plan: { cwd: string; direction: "right" | "down"; label: string }, env: Record<string, string | undefined>): string {

@@ -19,7 +19,7 @@
 
 import { AGENT_BLOCKED, AGENT_READY_WAIT_MS, type HerdrClient } from "../client/herdr.ts";
 import { isLinkedWorktree } from "../git.ts";
-import { type CreatedTopology, MalformedCreateError, closeTopology, createTopology } from "../client/topology.ts";
+import { type CreatedTopology, MalformedCreateError, carried, closeTopology, createTopology } from "../client/topology.ts";
 import { hasWorktree } from "../client/worktree.ts";
 import { durationError, parseDuration } from "../duration.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
@@ -743,8 +743,7 @@ interface RollbackCommand {
  * the topology — the «ALSO failed to close» wording when the close fails too.
  */
 async function undoMalformedCreate({ client, env, record, cause, repo, tool = "herdr_launch" }: { client: HerdrClient; env: LaunchEnv; record: LaunchRecord; cause: MalformedCreateError; repo?: { before: SessionSnapshot; exclude: string; repoName: string; root: string }; tool?: string }): Promise<never> {
-	const partial = (key: keyof CreatedTopology): string => cause.ids[key] ?? "";
-	const ids = { paneId: partial("paneId"), tabId: partial("tabId"), workspaceId: partial("workspaceId") };
+	const ids = carried(cause);
 	const targetId = targetFor(record.topology, ids);
 	if (targetId !== "") {
 		env.launches.markCreated(record, ids);

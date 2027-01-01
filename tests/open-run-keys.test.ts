@@ -141,6 +141,78 @@ function scriptSplitOutput(server: FakeHerdr, output: string): void {
 	});
 }
 
+// NUT-182: a creation that ran on herdr's side but answered a shape the client cannot parse — what it made is not left behind, unregistered and unnamed.
+describe("herdr_open: a malformed creation reply (NUT-182)", () => {
+	type Created = { result: Record<string, unknown> };
+	const strip = (o: unknown, key: string): unknown => {
+		if (!isRecord(o)) return o;
+		const { [key]: _gone, ...rest } = o;
+		return rest;
+	};
+
+	it("tab.create without its pane ids → the tab is closed by its id, nothing stays owned, and the error names what became of it", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.after("tab.create", (_req, reply) => {
+			const { result } = reply as unknown as Created;
+			return { result: { ...result, root_pane: strip(strip(result.root_pane, "pane_id"), "workspace_id"), tab: strip(result.tab, "workspace_id") } };
+		});
+		await expect(r.open({ label: "nyx" })).rejects.toThrow(/^herdr-tools: herdr_open \(tab (w\d+:t\d+) "nyx", workspace w1\) — herdr tab\.create — malformed reply \(pane_id missing\): [\s\S]*; tab \1 "nyx" closed$/);
+		expect(fake.requests.filter((q) => q.method === "tab.close").map((q) => q.params)).toEqual([{ tab_id: "w1:t2" }]);
+		expect((await r.client.snapshot()).tabs.some((t) => t.tab_id === "w1:t2")).toBe(false);
+		expect(r.owned.live()).toEqual([]);
+	});
+
+	it("pane.split without its pane id → nothing is closed by a guess, nothing is owned, and the error says it can't close it: what herdr answered, and where the pane went", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.answerOnce("pane.split", { result: { type: "pane_info", pane: { workspace_id: "w1", tab_id: "w1:t1" } } });
+		await expect(r.open({ topology: "pane" })).rejects.toThrow(/^herdr-tools: herdr_open \(pane, a split of w1:p2\) — herdr pane\.split — malformed reply \(pane_id missing\): [\s\S]*; can't close it: the answer carried no pane_id, so it may still be in herdr — close it by hand: herdr_status \+ herdr_close with force:true$/);
+		expect(calls(fake, "pane.close")).toEqual([]);
+		expect(r.owned.live()).toEqual([]);
+		expect((await r.client.snapshot()).panes.filter((p) => p.tab_id === "w1:t1")).toHaveLength(2);
+	});
+
+	it("pane.split with a pane_id but no tab_id → the pane is closed by it, the record had no inner pane, nothing stays owned", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		// The pane exists in the fake (the creation ran); only its answer lacks the tab id.
+		fake.after("pane.split", (_req, reply) => {
+			const { result } = reply as unknown as Created;
+			return { result: { ...result, pane: strip(result.pane, "tab_id") } };
+		});
+		await expect(r.open({ topology: "pane" })).rejects.toThrow(/^herdr-tools: herdr_open \(pane w1:p3, a split of w1:p2\) — herdr pane\.split — malformed reply \(tab_id missing\): [\s\S]*; pane w1:p3 closed$/);
+		expect(calls(fake, "pane.close")).toEqual([{ pane_id: "w1:p3" }]);
+		expect(r.owned.live()).toEqual([]);
+		// A tab whose reply carried no tab_id: the id is omitted, nothing is closed by a guess.
+		fake.answerOnce("tab.create", { result: { type: "tab_created", tab: {}, root_pane: { pane_id: "w1:p8" } } });
+		await expect(r.open({ label: "nyx" })).rejects.toThrow(/^herdr-tools: herdr_open \(tab "nyx", workspace w1\) — herdr tab\.create — malformed reply \(tab_id missing\): [\s\S]*; can't close it: the answer carried no tab_id, so it may still be in herdr — close it by hand: herdr_status \+ herdr_close with force:true$/);
+		expect(r.owned.live()).toEqual([]);
+	});
+
+	it("workspace.create answering only its workspace → closed by that id; and when the close fails too, it stays this session's and the error says so", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.after("workspace.create", (_req, reply) => ({ result: { type: "workspace_created", workspace: (reply as unknown as Created).result.workspace } }));
+		await expect(r.open({ topology: "workspace", label: "scratch" })).rejects.toThrow(/^herdr-tools: herdr_open \(workspace (w\d+) "scratch", cwd \/tmp\) — herdr workspace\.create — malformed reply \(expected workspace_created\.workspace \+ tab \+ root_pane\): [\s\S]*; workspace \1 "scratch" closed$/);
+		expect(fake.requests.filter((q) => q.method === "workspace.close")).toHaveLength(1);
+		expect(r.owned.live()).toEqual([]);
+
+		fake.failOnce("workspace.close", { code: "internal_error", message: "boom" });
+		await expect(r.open({ topology: "workspace", label: "scratch2" })).rejects.toThrow(/^herdr-tools: herdr_open \(workspace (w\d+) "scratch2", cwd \/tmp\) — herdr workspace\.create — malformed reply \(expected workspace_created\.workspace \+ tab \+ root_pane\): [\s\S]*; workspace \1 "scratch2" ALSO failed to close: herdr workspace\.close: internal_error — boom — it is still this session's; close it with herdr_close$/);
+		expect(r.owned.live()).toMatchObject([{ topology: "workspace", label: "scratch2", status: "live" }]);
+	});
+
+	it("a tab whose close finds it gone already → «was already closed», nothing stays owned", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		// Scripted, so the tab never exists in the fake: the close finds nothing left to close.
+		fake.answerOnce("tab.create", { result: { type: "tab_created", tab: { tab_id: "w1:t9", label: "nyx" } } });
+		await expect(r.open({ label: "nyx" })).rejects.toThrow(/^herdr-tools: herdr_open \(tab (w\d+:t\d+) "nyx", workspace w1\) — herdr tab\.create — malformed reply [\s\S]*; tab \1 "nyx" was already closed$/);
+		expect(r.owned.live()).toEqual([]);
+	});
+});
+
 describe("herdr_keys", () => {
 	it("target = pane_id → pane.send_keys {pane_id, keys} con la sintaxis verificada (ctrl+c, no ctrl-c)", async () => {
 		fake = await startFakeHerdr();
