@@ -871,6 +871,8 @@ async function rollbackLaunch({ client, env, record, failure, tool = "herdr_laun
 	let undone: string;
 	// NUT-244: the workspace is gone already — the by-hand command is then git's, by the checkout's path.
 	let gone: string | undefined;
+	// NUT-244: the by-hand remedy names the removal that exists — git's by the path once the workspace is gone, both while it may still be there.
+	const byHand = record.branch ? (remove: string): string => `by hand: ${remove} and git branch -d ${record.branch}` : (): string => "close it with herdr_close";
 	try {
 		if (record.branch && !record.revived) {
 			try {
@@ -898,10 +900,8 @@ async function rollbackLaunch({ client, env, record, failure, tool = "herdr_laun
 		}
 		env.launches.markClosed(record);
 	} catch (closeErr) {
-		const byHand = record.branch
-			? `by hand: ${gone !== undefined ? `git worktree remove --force ${record.cwd}` : `herdr worktree remove --force --workspace ${record.workspaceId} (or git worktree remove --force ${record.cwd} if that workspace no longer exists)`} and git branch -d ${record.branch}`
-			: "close it with herdr_close";
-		undone = `${where} ALSO failed to close: ${withoutPrefix(closeErr)} — it is still this session's; ${byHand}`;
+		const byHandText = byHand(gone !== undefined ? `git worktree remove --force ${record.cwd}` : `herdr worktree remove --force --workspace ${record.workspaceId} (or git worktree remove --force ${record.cwd} if that workspace no longer exists)`);
+		undone = `${where} ALSO failed to close: ${withoutPrefix(closeErr)} — it is still this session's; ${byHandText}`;
 	}
 	throw HerdrToolsError.validation(`${tool} rollback (${where})`, `${withoutPrefix(failure.cause)}; ${undone}`);
 }
