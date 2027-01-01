@@ -45,6 +45,8 @@ interface Rig {
 	cwd: string;
 	/** NUT-191: the cache root the session files live under; undefined = no file anywhere (every agent is «by hand»). */
 	cacheRoot: string | undefined;
+	/** NUT-190: the caller pane's delivery ledger, shared by every call made with this rig. */
+	deliveries?: import("../src/session/deliveries.ts").Deliveries;
 }
 
 function rig(server: FakeHerdr, opts: { env?: Record<string, string | undefined>; cwd?: string; cacheRoot?: string } = {}): Rig {
@@ -589,5 +591,128 @@ describe("herdr_send asks who may reach whom (NUT-191, spec NUT-61)", () => {
 		mkdirSync(join(root, "herdr-tools", "launches"), { recursive: true });
 		writeFileSync(join(root, "herdr-tools", "launches", "w5Q:p1.json"), JSON.stringify({ version: 1, records: [{ name: "gamma", topology: "tab", targetId: "w3:p1", paneId: "w3:p1", tabId: "w3:t1", workspaceId: "w3", cwd: GAMMA.cwd, createdAt: 1, status: "live" }], openings: [] }));
 		expect((await send(r.client, { to: "gamma", text: "hola" }, sendDeps(r))).text).toBe("Sent to gamma (w3:p1, idle): delivered — it processes it as a new turn.");
+	});
+});
+
+// ---- NUT-190: an idempotent requestId — a repeated call is delivered once
+
+import { deliveryFileFor, DELIVERIES_KEPT, fileDeliveries, memoryDeliveries, type Deliveries } from "../src/session/deliveries.ts";
+
+describe("requestId: a repeated herdr_send / herdr_ask is delivered once (NUT-190)", () => {
+	/** What a call is given beyond the client: the rig's, its delivery ledger included (one per rig, as one per session). */
+	function deps(r: Rig): SendEnv & AskEnv {
+		return { env: r.env, cwd: r.cwd, cacheRoot: r.cacheRoot, deliveries: r.deliveries };
+	}
+	/** A rig whose caller pane keeps its ledger in the file `root` holds for `pane`. */
+	function filed(server: FakeHerdr, root: string, pane: string): Rig {
+		const r = rig(server, { cacheRoot: root, env: { HERDR_PANE_ID: pane } });
+		return { ...r, deliveries: fileDeliveries(deliveryFileFor(root, pane)!) };
+	}
+
+	it("herdr_send: the same requestId twice → typed once; the second answer says duplicate with the time of the first delivery", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		const r = rig(server);
+		r.deliveries = memoryDeliveries();
+		const d = deps(r);
+		const first = await send(r.client, { to: "beta", text: "para cuando", requestId: "ask-1" }, d);
+		expect(first).toMatchObject({ delivery: "delivered" });
+		expect(first.text).not.toMatch(/duplicate/);
+		const again = await send(r.client, { to: "beta", text: "para cuando", requestId: "ask-1" }, d);
+		expect(prompts(server)).toHaveLength(1);
+		expect(again).toMatchObject({ delivery: "duplicate", paneId: "w2:p1" });
+		expect(again.text).toMatch(/duplicate/);
+		expect(again.deliveredAt).toBe(first.deliveredAt);
+		expect(Number.isNaN(Date.parse(again.deliveredAt!))).toBe(false);
+	});
+
+	it("herdr_ask: the same requestId twice → the question is typed once; the second call answers duplicate at once and never waits", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		const r = rig(server);
+		r.deliveries = memoryDeliveries();
+		const d = deps(r);
+		const first = ask(r.client, { to: "beta", text: "¿Capital de Portugal?", requestId: "q-1" }, d);
+		await requested(server, "agent.prompt");
+		server.setStatus("w2:p1", "done");
+		expect(await first).toMatchObject({ outcome: "answered", delivery: "delivered" });
+		const again = await ask(r.client, { to: "beta", text: "¿Capital de Portugal?", requestId: "q-1", timeoutMs: 60 }, d);
+		expect(again).toMatchObject({ outcome: "duplicate", delivery: "duplicate" });
+		expect(again.text).toMatch(/duplicate/);
+		expect(prompts(server)).toHaveLength(1);
+		// At once: the duplicate asks herdr nothing beyond the tree (no agent.get, no read, no wait).
+		const before = server.requests.filter((q) => q.method !== "session.snapshot").length;
+		await ask(r.client, { to: "beta", text: "¿Capital de Portugal?", requestId: "q-1" }, d);
+		expect(server.requests.filter((q) => q.method !== "session.snapshot").length).toBe(before);
+	});
+
+	it("a fresh requestId → delivered, typed once; and without one → today's behaviour, no `delivery` in the result", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		const r = rig(server);
+		r.deliveries = memoryDeliveries();
+		const d = deps(r);
+		await send(r.client, { to: "beta", text: "uno", requestId: "a" }, d);
+		await send(r.client, { to: "beta", text: "dos", requestId: "b" }, d);
+		const plain = await send(r.client, { to: "beta", text: "tres" }, d);
+		const plain2 = await send(r.client, { to: "beta", text: "tres" }, d);
+		expect(prompts(server)).toHaveLength(4);
+		expect(plain).not.toHaveProperty("delivery");
+		expect(plain2).not.toHaveProperty("delivery");
+	});
+
+	it("the ledger is the caller pane's file: a new instance (a reloaded session) with the same cache root answers duplicate too", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		const root = mkdtempSync(join(tmpdir(), "herdr-deliveries-"));
+		caches.push(root);
+		const r = filed(server, root, "w1:p1");
+		await send(r.client, { to: "beta", text: "hola", requestId: "r-1" }, deps(r));
+		// The next instance in the same pane: a new ledger over the same file.
+		const reloaded = { ...r, deliveries: fileDeliveries(deliveryFileFor(root, "w1:p1")!) };
+		const again = await send(r.client, { to: "beta", text: "hola", requestId: "r-1" }, deps(reloaded));
+		expect(again.delivery).toBe("duplicate");
+		// Another caller pane has its own file: the same id is fresh there.
+		const elsewhere = await send(filed(server, root, "w7:p2").client, { to: "beta", text: "hola", requestId: "r-1" }, deps(filed(server, root, "w7:p2")));
+		expect(elsewhere.delivery).toBe("delivered");
+		expect(prompts(server)).toHaveLength(2);
+	});
+
+	it("the ledger keeps the last DELIVERIES_KEPT ids per caller pane: an older one is delivered again", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		const r = rig(server);
+		r.deliveries = memoryDeliveries();
+		const d = deps(r);
+		await send(r.client, { to: "beta", text: "viejo", requestId: "old" }, d);
+		for (let i = 0; i < DELIVERIES_KEPT; i++) await send(r.client, { to: "beta", text: "lleno", requestId: `fill-${i}` }, d);
+		const out = await send(r.client, { to: "beta", text: "viejo", requestId: "old" }, d);
+		expect(out.delivery).toBe("delivered");
+	});
+
+	it("a prompt that was not typed (the receiver got blocked under the call) leaves the id free: the retry is delivered", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		const r = rig(server);
+		r.deliveries = memoryDeliveries();
+		const d = deps(r);
+		server.failOnce("agent.prompt", { code: "agent_blocked", message: "blocked now" });
+		await expect(send(r.client, { to: "beta", text: "va?", requestId: "retry" }, d)).rejects.toThrow();
+		const out = await send(r.client, { to: "beta", text: "va?", requestId: "retry" }, d);
+		expect(out.delivery).toBe("delivered");
+	});
+
+	it("not_found: with a requestId a target that is gone answers so, nothing typed; an empty requestId is refused before herdr is asked for the tree", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		const r = rig(server);
+		r.deliveries = memoryDeliveries();
+		const d = deps(r);
+		const err = await send(r.client, { to: "nadie", text: "hola", requestId: "n" }, d).catch((e: unknown) => e);
+		expect((err as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_send to "nadie" — not_found: does not exist; agents: /);
+		const err2 = await ask(r.client, { to: "nadie", text: "¿?", requestId: "n" }, d).catch((e: unknown) => e);
+		expect((err2 as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_ask to "nadie" — not_found: does not exist; agents: /);
+		expect(((await send(r.client, { to: "beta", text: "x", requestId: "  " }, d).catch((e: unknown) => e)) as Error).message).toMatch(/^herdr-tools: herdr_send requestId — empty/);
+		expect(prompts(server)).toEqual([]);
 	});
 });
