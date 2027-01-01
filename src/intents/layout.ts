@@ -8,7 +8,8 @@
  * tab of this session records the new pane with that opening (`herdr_close` closes it alone, without `force`);
  * a split anywhere else records nothing — a launched agent's workspace is the launch record's, as today. A
  * `move` of a recorded pane that herdr renumbers updates the record; a reply without the new id leaves it as it
- * was and the line says so — nothing is guessed.
+ * was and the line says so — nothing is guessed. NUT-214: a launched agent's record follows a `move` of its pane the
+ * same way, from the reply, so an idle one (no watcher) stays closable by name.
  */
 import type { HerdrClient } from "../client/herdr.ts";
 import type { PaneMoveDestination, PaneMoveResult, PaneZoomResult, TabMoveDestination, TargetKind } from "../client/layout.ts";
