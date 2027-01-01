@@ -47,6 +47,8 @@ export interface Watcher {
 
 export function createWatcher(deps: WatcherDependencies): Watcher {
 	const watched = new Map<LaunchRecord, Watched>();
+	// NUT-246: the run each watched state was seeded for — a bump (a new turn on a live record) seeds again.
+	const runs = new Map<LaunchRecord, number>();
 	// A delivery that throws (the session it reported to is gone, a handler that refuses) is swallowed: a notice nobody can
 	// receive is not an error, and an unhandled rejection would be. There is nothing to log it to.
 	const deliver = (text: string): void => {
@@ -64,7 +66,7 @@ export function createWatcher(deps: WatcherDependencies): Watcher {
 	function tick(): void {
 		if (ticking) return;
 		ticking = true;
-		void poll(ctx, watched).finally(() => {
+		void poll(ctx, watched, runs).finally(() => {
 			ticking = false;
 		});
 	}
@@ -87,13 +89,19 @@ export function createWatcher(deps: WatcherDependencies): Watcher {
 }
 
 /** One poll of every live launch: sequentially, one herdr question at a time; a failed question decides nothing. */
-async function poll(ctx: PollContext, watched: Map<LaunchRecord, Watched>): Promise<void> {
+async function poll(ctx: PollContext, watched: Map<LaunchRecord, Watched>, runs: Map<LaunchRecord, number>): Promise<void> {
 	for (const rec of ctx.launches.live()) {
 		// Checked per record: after stop() the loop ends here, and a poll in flight never reaches the next one.
 		if (!ctx.active()) return;
 		if (!followable(ctx, rec)) continue;
-		const state = watched.get(rec) ?? seed(rec);
-		watched.set(rec, state);
+		// NUT-246: a record given a new turn (`run` bumped) is seeded again — working from that prompt, its clock the call's — whatever the last poll saw.
+		const run = rec.run ?? 0;
+		let state = watched.get(rec);
+		if (state === undefined || runs.get(rec) !== run) {
+			state = seed(rec);
+			watched.set(rec, state);
+			runs.set(rec, run);
+		}
 		await watchOne(ctx, state, rec);
 	}
 }

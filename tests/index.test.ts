@@ -472,8 +472,11 @@ describe("extension glue", () => {
 		expect(reviveTool.description).toMatch(/\[revived by <you>/);
 		expect(reviveTool.description).toMatch(/old clock does not carry over/);
 		expect(reviveTool.description).toMatch(/names the branch's merge/);
-		// R4: a settled agent is revivable; R5: both frames are said, by meaning.
-		expect(reviveTool.description).toMatch(/`idle`, `done`\) is revivable/);
+		// R4 (NUT-246): idle and done agents are revivable — a new turn in their pane, said once, with its frame.
+		expect(reviveTool.description).toMatch(/idle and done agents are revivable \(a new turn in their pane\)/);
+		expect(reviveTool.description.match(/new turn in its pane <id>/g)).toHaveLength(1);
+		expect(reviveTool.description).toMatch(/your previous run settled; the text below is a new turn in this pane/);
+		expect(reviveTool.description).toMatch(/the watcher follows the record as after herdr_launch/);
 		expect((reviveTool.parameters.properties!.text as { description: string }).description).toMatch(/you start without your previous context/);
 		const keys = f.tools.get("herdr_keys")!;
 		expect(keys.parameters.$id).toBe("HerdrKeysParams");
