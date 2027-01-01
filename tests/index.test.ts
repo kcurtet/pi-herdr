@@ -354,7 +354,9 @@ describe("extension glue", () => {
 		const launch = f.tools.get("herdr_launch")!;
 		expect(launch.parameters.$id).toBe("HerdrLaunchParams");
 		expect(launch.parameters.required).toBeUndefined();
-		expect(launch.description).toMatch(/persists nothing/);
+		// NUT-169: the one thing a launch persists is its record, and it outlives a /reload.
+		expect(launch.description).toMatch(/persists is the launch record, in the launch file/);
+		expect(launch.description).toMatch(/survives a \/reload/);
 		const properties = launch.parameters.properties as Record<string, { description?: string; anyOf?: { const?: string; type?: string; items?: unknown; minItems?: number }[] }>;
 		expect(properties.tier?.anyOf?.map((v) => v.const)).toEqual(["frontier", "standard", "fast"]);
 		expect(properties.thinking?.anyOf?.map((v) => v.const)).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
