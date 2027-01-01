@@ -24,12 +24,9 @@ import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
 import type { AgentInfo, AgentStatus } from "../herdr-types.ts";
 import { admitOrThrow } from "../session/admission.ts";
 import { deliveriesFor, type Deliveries } from "../session/deliveries.ts";
-import { duplicateText, parseRequestId, requestKey, type Delivery } from "./request.ts";
+import { duplicateText, NOT_FREE, parseRequestId, requestKey, typedNothing, type Delivery } from "./request.ts";
 import { describeState, resolveReceiver, type Receiver } from "./receiver.ts";
 import { messageFrame, orchestratorIdentity } from "./identity.ts";
-
-/** herdr's codes for "nothing was typed": the receiver stopped taking prompts between the check and the prompt. */
-const NOT_FREE = new Set(["agent_blocked", "agent_not_ready"]);
 
 export interface SendArgs {
 	to?: string;
@@ -93,7 +90,8 @@ export async function send(client: HerdrClient, args: SendArgs, env: SendEnv): P
 	try {
 		await client.promptAgent({ target: receiver.target, text: sent });
 	} catch (err) {
-		if (key !== undefined) env.deliveries!.release(key);
+		// NUT-190: the claim is released only when herdr says it typed nothing; any other failure keeps it (the retry is `duplicate`).
+		if (key !== undefined && typedNothing(err)) env.deliveries!.release(key);
 		// The state changed between `agent.get` and the prompt: nothing was typed, and the error says why.
 		if (err instanceof HerdrMethodError && NOT_FREE.has(err.code)) {
 			const now = await client.getAgent(receiver.target);

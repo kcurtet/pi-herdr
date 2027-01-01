@@ -702,6 +702,24 @@ describe("requestId: a repeated herdr_send / herdr_ask is delivered once (NUT-19
 		expect(out.delivery).toBe("delivered");
 	});
 
+	it("a failure AFTER the prompt typed keeps the claim: the retry is duplicate, nothing typed twice — herdr_ask's wait failing on a working receiver, herdr_send's prompt failing with another code", async () => {
+		const server = await startFakeHerdr();
+		fake = server;
+		server.setStatus("w2:p1", "working");
+		const r = rig(server);
+		r.deliveries = memoryDeliveries();
+		const d = deps(r);
+		// The question entered as steering (typed), then the wait failed by a code that is not "no answer".
+		server.failOnce("agent.wait", { code: "agent_not_found", message: "gone under the wait" });
+		await expect(ask(r.client, { to: "beta", text: "¿?", requestId: "q-after" }, d)).rejects.toThrow();
+		await expect(ask(r.client, { to: "beta", text: "¿?", requestId: "q-after" }, d)).resolves.toMatchObject({ outcome: "duplicate" });
+		// A message typed whose call then failed on the wire (the reply lost, a transport error).
+		server.failOnce("agent.prompt", { code: "socket_error", message: "boom" });
+		await expect(send(r.client, { to: "beta", text: "va?", requestId: "m-after" }, d)).rejects.toThrow();
+		await expect(send(r.client, { to: "beta", text: "va?", requestId: "m-after" }, d)).resolves.toMatchObject({ delivery: "duplicate" });
+		expect(prompts(server)).toHaveLength(2);
+	});
+
 	it("not_found: with a requestId a target that is gone answers so, nothing typed; an empty requestId is refused before herdr is asked for the tree", async () => {
 		const server = await startFakeHerdr();
 		fake = server;
