@@ -563,6 +563,16 @@ describe("extension glue", () => {
 		expect(answered.content).toEqual([{ type: "text", text: "Answer from beta (w2:p1, done):\n\n4" }]);
 		expect(answered.details).toMatchObject({ to: "beta", outcome: "answered", state: "done", answer: "4" });
 		// NUT-190: a `requestId` makes both idempotent — through the glue, the ledger is the pane's file under the cache root.
+		// Two instances of this pane (a reload) over ONE cache root and HERDR_PANE_ID: the second knows what the first delivered.
+		const root = freshCache();
+		const first = fakePi();
+		extension(first.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/home/kx/dev/nyx", ...AGENT, cacheRoot: root });
+		await first.tools.get("herdr_send")!.execute("r1", { to: "beta", text: "hola", requestId: "w1:p1:reload-1" });
+		const second = fakePi();
+		extension(second.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/home/kx/dev/nyx", ...AGENT, cacheRoot: root });
+		const reloaded = await second.tools.get("herdr_send")!.execute("r2", { to: "beta", text: "hola", requestId: "w1:p1:reload-1" });
+		expect(reloaded.details).toMatchObject({ delivery: "duplicate" });
+		expect(fake.requests.filter((r) => r.method === "agent.prompt" && String(r.params.text).endsWith("] hola"))).toHaveLength(1);
 		const again = await f.tools.get("herdr_send")!.execute("s2", { to: "beta", text: "para cuando", requestId: "w1:p1:report-1" });
 		const typed = fake.requests.filter((r) => r.method === "agent.prompt").length;
 		const dup = await f.tools.get("herdr_send")!.execute("s3", { to: "beta", text: "para cuando", requestId: "w1:p1:report-1" });
