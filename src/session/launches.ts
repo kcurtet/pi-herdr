@@ -63,6 +63,8 @@ export interface LaunchRecord {
 	sessionId?: string;
 	/** NUT-237: the argv the agent was started with (after the kind's binary) — what a revive reuses, so the role's flags come back with the session. */
 	piArgs?: string[];
+	/** NUT-237: the dead run's child carried this extension (its task had the mailbox trailer) — what a revived run's task gets too. */
+	carriesSelf?: boolean;
 	createdAt: number;
 	/** `live`: followed by the watcher and closable. `gone` (NUT-169): herdr no longer has the agent — the watcher never polls it again, but it stays this session's, closable by name without `force`, so its worktree and workspace go through `herdr_close`. `closing` (NUT-204): `herdr_close`'s removal step is out — never polled, never told GONE (the pane is going away on purpose), a second close waits for the first; written as such but never launched: the load makes it `live` again and names it in its report (`closingAtLoad`), for `herdr_close` to finish. `closed`: ended. */
 	status: "live" | "closing" | "gone" | "closed";
@@ -145,8 +147,9 @@ export class LaunchRegistry {
 	}
 
 	/** NUT-237: the argv the agent was started with, once final — what a revive reuses. */
-	markPiArgs(rec: LaunchRecord, args: readonly string[]): void {
+	markPiArgs(rec: LaunchRecord, args: readonly string[], carriesSelf: boolean): void {
 		rec.piArgs = [...args];
+		rec.carriesSelf = carriesSelf;
 		this.persist();
 	}
 

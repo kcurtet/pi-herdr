@@ -222,6 +222,8 @@ export interface LaunchOverride {
 	sessionId: string | undefined;
 	/** A revived builder: its worktree's branch, base and main checkout from the dead record — the new record carries them, so `herdr_close` runs D7; a failed revive never removes them. */
 	worktree?: { branch: string; base: string; mainCheckout: string | undefined };
+	/** NUT-237: whether the dead run's child carried this extension (on the record) — the argv alone cannot tell: `extensions: false` claims the trailer even when the file is absent, so no `-e` names it. */
+	carriesSelf: boolean;
 }
 
 /** NUT-237: the argv with the session flag replaced — `--session <id>` resumes, `--session-id <id>` opens or creates; `undefined` strips both. */
@@ -283,7 +285,8 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string, override?: L
 	// R1: with `extensions: true` nothing is injected, but the child inherits this package from the user's settings: it has the tools all the same.
 	// D1 (NUT-63): with an explicit list the list is the whole truth — nothing of ours is appended behind it; the child carries this extension
 	// only when the list names this very file, and only then does the task get the mailbox trailer (otherwise the child has no trailer to answer through).
-	const carriesSelf = piFlags.carriesSelf;
+	// NUT-237: a revive carries no flags object — read off the argv: `--no-extensions` injects nothing unless it names this very file; without it the child inherits (R1).
+	const carriesSelf = override ? override.carriesSelf : piFlags.carriesSelf;
 	const task = hasTask(args) ? effectiveTask(args, { cwd: env.cwd, home: env.env.HOME }, tool) : "";
 	const name = args.name === undefined || args.name.trim() === "" ? undefined : assertValidName(args.name.trim(), `${tool} name "${args.name.trim()}"`);
 	const timeoutMs = args.timeout === undefined ? undefined : parseLaunchTimeout(args.timeout, tool);
@@ -691,7 +694,7 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch", o
 		piArgs = withPromptFile(plan.piArgs, file);
 	}
 	// NUT-237: the final argv on the record — what a revive reuses, its session flag swapped.
-	env.launches.markPiArgs(record, piArgs);
+	env.launches.markPiArgs(record, piArgs, plan.carriesSelf);
 	// D7: the dependency is installed in the checkout before any agent runs there (R-59a: a failed setup undoes everything and the agent never starts).
 	const setup = wt?.setup;
 	if (setup && "command" in setup) {

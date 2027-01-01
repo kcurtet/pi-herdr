@@ -17,12 +17,11 @@
  */
 import type { HerdrClient } from "../client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
-import { launch, type LaunchEnv, type LaunchOverride, type LaunchResult, parseLaunchTimeout, withSessionArg } from "./launch.ts";
+import { buildPiArgs } from "../piargs.ts";
+import { defaultPiFlags, launch, type LaunchEnv, type LaunchOverride, type LaunchResult, parseLaunchTimeout, withSessionArg } from "./launch.ts";
 import { assertValidName } from "./names.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { buildPiArgs } from "../piargs.ts";
-import { effectiveTiers } from "../tiers.ts";
 import { identityLabel, orchestratorIdentity } from "./identity.ts";
 import type { LaunchRecord, LaunchRegistry } from "../session/launches.ts";
 
@@ -92,7 +91,7 @@ export async function revive(client: HerdrClient, args: ReviveArgs, env: ReviveE
 	const resumed = args.session !== false && rec.sessionId !== undefined;
 	const fresh = randomUUID();
 	const id = resumed && rec.sessionId !== undefined ? rec.sessionId : fresh;
-	const base = rec.piArgs ?? defaultPiArgs(env, tool);
+	const base = rec.piArgs ?? defaultPiArgs(env);
 	const piArgs = withSessionArg(base, resumed ? "--session" : "--session-id", id);
 	const session = resumed
 		? { kind: "resumed" as const, id, note: `Session ${id} resumed: the agent comes back with its context` }
