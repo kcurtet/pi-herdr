@@ -413,7 +413,7 @@ Both ends must be pi agents carrying this extension (a launched pi does when its
 
 **It is not RPC.** The answer is the other agent's last turn, approximated by its last clean lines after the echo of the question; it may include its reasoning, and the other agent decides what it does with a message. Timeouts only cut deadlocks.
 
-### `herdr_send({ to, text })`
+### `herdr_send({ to, text, requestId? })`
 
 The receiver's state is **verified** (`agent.get`) before anything is typed — and before that, since [NUT-191](https://linear.app/issue/NUT-191), the admission question of [Who may reach whom](#who-may-reach-whom): a receiver of another session is refused, nothing is typed, and there is no `force`:
 
@@ -425,7 +425,7 @@ The receiver's state is **verified** (`agent.get`) before anything is typed — 
 
 If herdr itself refuses the prompt (`agent_blocked`, `agent_not_ready` arrived after the verification), the agent is read again and the error says its current state. A receiver that vanished is an unknown target. There is no `interrupt`: aborting a tool call is a decision for a human at the pane, or `herdr_keys` with `esc` once the receiver was verified working.
 
-### `herdr_ask({ to, text, timeoutMs?, lines? })`
+### `herdr_ask({ to, text, timeoutMs?, lines?, requestId? })`
 
 | Receiver (verified) | What happens |
 |---|---|
@@ -441,6 +441,20 @@ Then one `agent.get` (the authority) and a clean read: `answered` (`Answer from 
 The echo of the question is looked for in the read and the answer is what comes after it. If the echo is not found, or there is nothing after it (seen live once: the read at `done` did not carry the answer yet), the text says so with a `⚠` instead of selling you an empty answer — it may be the previous turn; read again with `herdr_read` or ask again.
 
 **What is not observable with pi on herdr 0.9.5 (ruling D-b):** a pi never reports `blocked` (its state manifest only has `working` rules), so the `blocked` path of `herdr_send` (an error of the call, D27: nothing is typed, nothing is queued) and of `herdr_ask` (immediate error) are covered by the tests against the fake server and kept by contract (`agent_blocked` is what herdr answers); they cannot be exercised live. Other agent kinds may report `blocked`.
+
+### `requestId`: a repeated call is delivered once ([NUT-190](https://linear.app/issue/NUT-190))
+
+Both tools take an optional `requestId` — the caller generates it, `<caller pane>:<slug>` — and become idempotent with it. The caller pane keeps a **delivery ledger**: the last 128 ids it had typed, with the time of each delivery, in `<cacheRoot>/herdr-tools/deliveries/<HERDR_PANE_ID>.json` (read at every call, so the next instance in the same pane — a `/reload`, a `/resume` — knows what the previous one delivered; without a pane or a cache root it lives in memory only). A retry after a timeout, or a reloaded session that asks again, is then answered instead of typed twice:
+
+| The call | What happens | What it answers |
+|---|---|---|
+| a fresh `requestId` | typed once; the id is recorded **before** the prompt | `delivered`, with `deliveredAt` (ISO) in the result and the tool's `details` |
+| a `requestId` the ledger knows | **nothing is typed**, nothing is waited or read | `herdr_send`: `Sent to …: duplicate`-shaped line, `delivery: "duplicate"`, `deliveredAt` = the time of the first delivery; `herdr_ask`: `outcome: "duplicate"` at once — read the answer with `herdr_read` |
+| a target that is gone | nothing typed | the usual error, prefixed `not_found:` |
+| the prompt herdr refuses (`agent_blocked`, `agent_not_ready`, …) | the id is **released**: nothing reached the receiver | the error of today; the retry is a first delivery |
+| no `requestId` | today's behaviour | today's result, no `delivery` key |
+
+The id is known per **target and id** (the same id to two agents is two deliveries) and per **caller pane** (two panes never mix ledgers). The ledger is a convenience: a missing, unreadable or half-shaped file is empty, a write that cannot happen is swallowed — the tools work without it. The frame typed into the receiver is unchanged.
 
 ## Who may reach whom
 

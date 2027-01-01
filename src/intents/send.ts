@@ -14,20 +14,25 @@
  * (src/session/admission.ts) — answered live from the session files under the cache root and the tree: admitted
  * when the receiver's record is in this session's file (it launched or opened it) or the receiver is seated in
  * this session's cwd; nobody else, and there is no `force`. A refusal is one line naming the legitimate path.
+ *
+ * NUT-190: an optional `requestId` (`<caller pane>:<slug>`, the caller generates it) makes the call idempotent: the caller pane's
+ * delivery ledger (src/session/deliveries.ts) keeps the last ids delivered; a repeated one is answered `duplicate` with the time of
+ * the first delivery, nothing typed, and a gone target `not_found`. Without one nothing changes.
  */
 import { type HerdrClient } from "../client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
 import type { AgentInfo, AgentStatus } from "../herdr-types.ts";
 import { admitOrThrow } from "../session/admission.ts";
+import { deliveriesFor, type Deliveries } from "../session/deliveries.ts";
+import { duplicateText, NOT_FREE, parseRequestId, requestKey, typedNothing, type Delivery } from "./request.ts";
 import { describeState, resolveReceiver, type Receiver } from "./receiver.ts";
 import { messageFrame, orchestratorIdentity } from "./identity.ts";
-
-/** herdr's codes for "nothing was typed": the receiver stopped taking prompts between the check and the prompt. */
-const NOT_FREE = new Set(["agent_blocked", "agent_not_ready"]);
 
 export interface SendArgs {
 	to?: string;
 	text?: string;
+	/** NUT-190: makes the call idempotent for this caller pane (see the module's doc). */
+	requestId?: string;
 }
 
 export interface SendEnv {
@@ -42,6 +47,8 @@ export interface SendEnv {
 	cacheRoot?: string;
 	/** NUT-191: the panes this session created that no file holds by design (its run panes, memory only): its own, by rule (1). */
 	ownPanes?: readonly string[];
+	/** NUT-190: the caller pane's delivery ledger. Absent → this call is not idempotent (no `requestId` is honoured: refused). */
+	deliveries?: Deliveries;
 }
 
 export interface SendResult {
@@ -51,6 +58,10 @@ export interface SendResult {
 	sent: string;
 	/** What the model reads. */
 	text: string;
+	/** NUT-190: only with a `requestId`: `delivered` (typed now) or `duplicate` (typed once before; `text` says when). */
+	delivery?: Delivery;
+	/** NUT-190: with a `requestId`, the ISO time of the first delivery. */
+	deliveredAt?: string;
 }
 
 export async function send(client: HerdrClient, args: SendArgs, env: SendEnv): Promise<SendResult> {
@@ -60,18 +71,27 @@ export async function send(client: HerdrClient, args: SendArgs, env: SendEnv): P
 	const what = `herdr_send to "${to}"`;
 	if (!to) throw HerdrToolsError.validation("herdr_send to", "empty — pass an agent name or a pane_id (w1:p2)");
 	if (typeof args.text !== "string" || args.text.trim() === "") throw HerdrToolsError.validation("herdr_send text", "empty — pass the message");
+	const requestId = parseRequestId(args.requestId, "herdr_send");
+	if (requestId !== undefined && env.deliveries === undefined) throw HerdrToolsError.validation("herdr_send requestId", "not supported: this call has no delivery ledger");
 	const snapshot = await client.snapshot();
-	const receiver = resolveReceiver(snapshot, { to, tool: "herdr_send", env: env.env });
+	const receiver = resolveReceiver(snapshot, { to, tool: "herdr_send", env: env.env, requestId });
 	// NUT-191: who may reach whom, asked before anything else — nothing typed, nothing asked of the receiver.
 	admitOrThrow(env, receiver.agent, snapshot, what);
 	// NUT-191: the admission refused a caller without a pane already — the identity here always has one.
 	const sent = messageFrame(orchestratorIdentity(snapshot, env.env), args.text.trim());
 	const identity = { target: receiver.target, paneId: receiver.agent.pane_id, sent };
+	// NUT-190: a request already delivered is answered so, nothing typed a second time.
+	const key = requestKey(requestId, receiver.target);
+	let deliveredAt = key === undefined ? undefined : env.deliveries!.deliveredAt(key);
+	if (deliveredAt !== undefined) return { ...identity, delivery: "duplicate", deliveredAt, text: duplicateText(receiver, deliveredAt) };
 	const state = await client.getAgent(receiver.target);
 	if (!promptable(state)) throw notFree({ what, receiver, state: state.agent_status, detail: whyDetail(state) });
+	if (key !== undefined) deliveredAt = env.deliveries!.record(key);
 	try {
 		await client.promptAgent({ target: receiver.target, text: sent });
 	} catch (err) {
+		// NUT-190: the claim is released only when herdr says it typed nothing; any other failure keeps it (the retry is `duplicate`).
+		if (key !== undefined && typedNothing(err)) env.deliveries!.release(key);
 		// The state changed between `agent.get` and the prompt: nothing was typed, and the error says why.
 		if (err instanceof HerdrMethodError && NOT_FREE.has(err.code)) {
 			const now = await client.getAgent(receiver.target);
@@ -79,7 +99,7 @@ export async function send(client: HerdrClient, args: SendArgs, env: SendEnv): P
 		}
 		throw err;
 	}
-	return { ...identity, text: deliveredText(receiver, state.agent_status) };
+	return { ...identity, text: deliveredText(receiver, state.agent_status), ...(key === undefined ? {} : { delivery: "delivered" as const, deliveredAt }) };
 }
 
 /** D27: a receiver that cannot take the prompt is an error of the call — the sender decides what to do. */

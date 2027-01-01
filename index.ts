@@ -42,6 +42,7 @@ import { sendKeys } from "./src/intents/keys.ts";
 import type { ReachEnv } from "./src/session/admission.ts";
 import { ASK_LINES, ASK_TIMEOUT_MAX_MS, ASK_TIMEOUT_MS, ask } from "./src/intents/ask.ts";
 import { send } from "./src/intents/send.ts";
+import { deliveriesFor } from "./src/session/deliveries.ts";
 import { openPanel } from "./src/intents/open.ts";
 import { launch, type LaunchResult } from "./src/intents/launch.ts";
 import { agent } from "./src/intents/agent.ts";
@@ -376,6 +377,12 @@ const SendParams = Type.Object(
 	{
 		to: Type.String({ description: "Agent name or pane_id (w1:p2) of the receiver, as herdr_status prints them." }),
 		text: Type.String({ description: "The message. It arrives with the frame `[Message from <you> <your pane>]` in front: the receiver knows who is talking." }),
+		requestId: Type.Optional(
+			Type.String({
+				description:
+					"NUT-190: makes the call idempotent — generate it (`<your pane>:<slug>`) and reuse it on a retry. The result says `delivered` (typed now) or `duplicate` (typed once before: nothing is typed a second time, the time of the first delivery is named); a target that is gone is `not_found`. Without it nothing changes.",
+			}),
+		),
 	},
 	// NUT-191: closed on purpose — there is no `force` on send (spec NUT-61, D-B), and pi rejects an unknown argument only when the schema says so.
 	{ $id: "HerdrSendParams", additionalProperties: false },
@@ -393,6 +400,12 @@ const AskParams = Type.Object(
 			}),
 		),
 		lines: Type.Optional(Type.Integer({ minimum: 1, description: `The last N clean lines of its answer (default ${ASK_LINES}; min 1).` })),
+		requestId: Type.Optional(
+			Type.String({
+				description:
+					"NUT-190: makes the ask idempotent — generate it (`<your pane>:<slug>`) and reuse it on a retry (a timeout, a reloaded session). A repeated one is answered at once with outcome `duplicate` and the time of the first delivery: nothing is typed or waited a second time; read the answer with herdr_read. A target that is gone is `not_found`. Without it nothing changes.",
+			}),
+		),
 	},
 	// NUT-192: closed on purpose, as herdr_send's — there is no `force` on ask (spec NUT-61, D-B), and pi rejects an unknown argument only when the schema says so.
 	{ $id: "HerdrAskParams", additionalProperties: false },
@@ -462,6 +475,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	const owned = new OwnedRegistry(store);
 	// The admission's sources beyond the environment and this session's cwd (NUT-191/193/194): the cache root of the session files, and the run panes (memory only: in no file).
 	const admissionSources = (): Pick<ReachEnv, "cacheRoot" | "ownPanes"> => ({ cacheRoot, ownPanes: owned.live().filter((r) => r.kind === "run").map((r) => r.paneId) });
+	// NUT-190: the delivery ledger of this caller pane — its file under the cache root, so the next instance in the pane knows what this one delivered.
+	const deliveries = deliveriesFor(cacheRoot, env.HERDR_PANE_ID);
 	// Agents this session launched with herdr_launch (#56). Memory, and the launch file: the records outlive the instance.
 	const launches = new LaunchRegistry(store);
 	// #92: the extension's own watcher — one timer over the live launches it prompted; a settle, a blocked, a gone or a timeout is a message that starts this session's turn.
@@ -685,14 +700,16 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"`to` = agent name or pane_id (w1:p2), as herdr_status prints them; if it does not exist, the error lists the agents. " +
 			"The receiver's state is verified before typing: idle|done → a new turn; working → steering (it processes it when the tool call in course ends, within that same turn — verified live: it replaces the instruction that turn was still holding). " +
 			"blocked or starting → error (D27: no queue — the sender decides whether to retry or tell a human); the error says the receiver's state. " +
+			"With a `requestId` (NUT-190) the call is idempotent: a repeated one is answered `duplicate` with the time of the first delivery, nothing typed again; a gone target is `not_found`. " +
 			"A target of another session — neither launched nor opened by this one, nor seated in your cwd — is refused before anything is typed: ask its orchestrator to relay (there is no force). " +
 			"It is not RPC: the other one decides what to do with the message.",
 		promptSnippet: "leave a message to another herdr agent without waiting for an answer",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: SendParams,
 		async execute(_id, params) {
-			const result = await send(client, params, { env, cwd, ...admissionSources() });
-			return { content: [{ type: "text", text: result.text }], details: { to: params.to, target: result.target, paneId: result.paneId, sent: result.sent } };
+			const result = await send(client, params, { env, cwd, ...admissionSources(), deliveries });
+			const delivery = { ...(result.delivery === undefined ? {} : { delivery: result.delivery, deliveredAt: result.deliveredAt }) };
+			return { content: [{ type: "text", text: result.text }], details: { to: params.to, target: result.target, paneId: result.paneId, sent: result.sent, ...delivery } };
 		},
 	});
 
@@ -706,13 +723,26 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Receiver idle|done → prompt with a server-side wait; working → the question enters as steering and is answered at its next settle (verified: it replaces the instruction pending in that turn). " +
 			"Outcomes: the answer; `blocked` (it got blocked waiting for a human: its last lines); `timeout` (`timeoutMs` cuts any deadlock: current state and last lines; the question stays in its turn). " +
 			"If it is ALREADY blocked → immediate error, no queue. Two questions to the same receiver are both accepted (the second enters as steering behind the first). " +
+			"With a `requestId` (NUT-190) the ask is idempotent: a repeated one (a retry after a timeout, a reloaded session) is answered at once, outcome `duplicate`, with the time of the first delivery — nothing typed or waited again; a gone target is `not_found`. " +
 			"A target of another session — neither launched nor opened by this one, nor seated in your cwd — is refused before anything is typed: ask its orchestrator to relay (there is no force).",
 		promptSnippet: "ask another herdr agent and get its answer",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: AskParams,
 		async execute(_id, params) {
-			const result = await ask(client, params, { env, cwd, cacheRoot, ownPanes: owned.live().filter((r) => r.kind === "run").map((r) => r.paneId) });
-			return { content: [{ type: "text", text: result.text }], details: { to: params.to, outcome: result.outcome, target: result.target, paneId: result.paneId, state: result.state, answer: result.answer, ...(result.echoFound !== undefined ? { echoFound: result.echoFound } : {}) } };
+			const result = await ask(client, params, { env, cwd, cacheRoot, ownPanes: owned.live().filter((r) => r.kind === "run").map((r) => r.paneId), deliveries });
+			return {
+				content: [{ type: "text", text: result.text }],
+				details: {
+					to: params.to,
+					outcome: result.outcome,
+					target: result.target,
+					paneId: result.paneId,
+					state: result.state,
+					answer: result.answer,
+					...(result.echoFound !== undefined ? { echoFound: result.echoFound } : {}),
+					...(result.delivery === undefined ? {} : { delivery: result.delivery, deliveredAt: result.deliveredAt }),
+				},
+			};
 		},
 	});
 }

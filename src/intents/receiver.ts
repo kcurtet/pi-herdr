@@ -22,6 +22,8 @@ export interface ReceiverQuery {
 	tool: string;
 	/** This pi's environment: its own pane is refused as a receiver. */
 	env: Record<string, string | undefined>;
+	/** NUT-190: an idempotent request names a gone target `not_found` (the caller may retry with another one); undefined = today's error. */
+	requestId?: string;
 }
 
 /** The agent `to` names. Errors: this pi's own pane; a pane without an agent (a shell: nobody would read it); no such agent. */
@@ -36,7 +38,8 @@ export function resolveReceiver(snapshot: SessionSnapshot, query: ReceiverQuery)
 	}
 	if (!agent) {
 		const bare = snapshot.panes.some((p) => p.pane_id === to);
-		throw HerdrToolsError.validation(what, `${bare ? `${to} is a pane without an agent (a shell: nobody would read it)` : "does not exist"}; agents: ${describeAgents(snapshot.agents)}`);
+		const gone = bare ? `${to} is a pane without an agent (a shell: nobody would read it)` : "does not exist";
+		throw HerdrToolsError.validation(what, `${query.requestId ? "not_found: " : ""}${gone}; agents: ${describeAgents(snapshot.agents)}`);
 	}
 	return { agent, target: agent.name ?? agent.pane_id, label: agent.name ?? agent.pane_id };
 }

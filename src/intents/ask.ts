@@ -19,6 +19,10 @@
  * reach this target?* (src/session/admission.ts, its refusals unchanged) — answered live from the session files under
  * the cache root and the tree. A refusal is the ask's answer at once: an error of the call, nothing typed, no turn
  * started on the other side, no wait. There is no `force`.
+ *
+ * NUT-190: an optional `requestId` (`<caller pane>:<slug>`, the caller generates it) makes the ask idempotent: the caller pane's
+ * delivery ledger (src/session/deliveries.ts) keeps the last ids delivered; a repeated one is answered `duplicate` with the time of
+ * the first delivery — at once, no wait — nothing typed, and a gone target `not_found`. Without one nothing changes.
  */
 import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
@@ -26,9 +30,11 @@ import type { AgentStatus } from "../herdr-types.ts";
 import { admitOrThrow } from "../session/admission.ts";
 import { lastCleanLines, rawWindowFor } from "../readclean.ts";
 import { WORKING_MARKER } from "./format.ts";
+import { duplicateText, parseRequestId, requestKey, typedNothing, type Delivery } from "./request.ts";
 import { QUESTION_FRAME_PREFIX, orchestratorIdentity, questionFrame } from "./identity.ts";
 import { renderCleanRead } from "./read.ts";
 import { describeState, resolveReceiver, type Receiver } from "./receiver.ts";
+import type { Deliveries } from "../session/deliveries.ts";
 
 /** Default wait for an answer (a question should be brief; the timeout only cuts deadlocks). */
 export const ASK_TIMEOUT_MS = 120_000;
@@ -46,6 +52,8 @@ export interface AskArgs {
 	text?: string;
 	timeoutMs?: number;
 	lines?: number;
+	/** NUT-190: makes the ask idempotent for this caller pane (see the module's doc). */
+	requestId?: string;
 }
 
 export interface AskEnv {
@@ -57,10 +65,13 @@ export interface AskEnv {
 	cacheRoot?: string;
 	/** NUT-192: the panes this session created that no file holds (its run panes, memory only): its own, by rule (1). */
 	ownPanes?: readonly string[];
+	/** NUT-190: the caller pane's delivery ledger. Absent → a `requestId` is refused: this call has no ledger to be idempotent against. */
+	deliveries?: Deliveries;
 }
 
 export interface AskResult {
-	outcome: "answered" | "blocked" | "timeout";
+	/** `duplicate` (NUT-190, only with a `requestId`): the question was typed once before, not again; `text` says when. */
+	outcome: "answered" | "blocked" | "timeout" | "duplicate";
 	target: string;
 	paneId: string;
 	/** The receiver's state when the ask ended (`agent.get`). */
@@ -71,6 +82,10 @@ export interface AskResult {
 	answer: string;
 	/** Only when `answered`: whether the echo of THIS question was found in the read. Absent otherwise (no echo was looked for); false = the answer may be the previous turn, and `text` says so. */
 	echoFound?: boolean;
+	/** NUT-190: only with a `requestId`: `delivered` (typed now) or `duplicate`. */
+	delivery?: Delivery;
+	/** NUT-190: with a `requestId`, the ISO time of the first delivery. */
+	deliveredAt?: string;
 }
 
 export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Promise<AskResult> {
@@ -82,13 +97,19 @@ export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Prom
 	if (typeof args.text !== "string" || args.text.trim() === "") throw HerdrToolsError.validation("herdr_ask text", "empty — pass the question");
 	const timeoutMs = parseTimeout(args.timeoutMs);
 	const lines = parseAnswerLines(args.lines);
+	const requestId = parseRequestId(args.requestId, "herdr_ask");
+	if (requestId !== undefined && env.deliveries === undefined) throw HerdrToolsError.validation("herdr_ask requestId", "not supported: this call has no delivery ledger");
 	const snapshot = await client.snapshot();
-	const receiver = resolveReceiver(snapshot, { to, tool: "herdr_ask", env: env.env });
+	const receiver = resolveReceiver(snapshot, { to, tool: "herdr_ask", env: env.env, requestId });
 	// NUT-192: who may reach whom, asked before anything else — the refusal is the answer at once, nothing typed, nothing asked of the receiver.
 	admitOrThrow(env, receiver.agent, snapshot, what);
 	// NUT-192: the admission refused a caller without a pane already — the identity here always has one.
 	const question = questionFrame(orchestratorIdentity(snapshot, env.env), args.text.trim());
 	const { paneId, target } = { paneId: receiver.agent.pane_id, target: receiver.target };
+	// NUT-190: a question already delivered is answered so, at once: nothing typed, no wait, no read.
+	const key = requestKey(requestId, target);
+	let deliveredAt = key === undefined ? undefined : env.deliveries!.deliveredAt(key);
+	if (deliveredAt !== undefined) return { outcome: "duplicate", target, paneId, state: receiver.agent.agent_status, answer: "", text: duplicateText(receiver, deliveredAt), delivery: "duplicate", deliveredAt };
 	const before = await client.getAgent(target);
 	const shown = (): Promise<string> => lastLines(client, receiver, lines);
 	if (before.agent_status === "blocked") {
@@ -97,23 +118,24 @@ export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Prom
 	if (before.launch_pending === true || before.interactive_ready === false) {
 		throw HerdrToolsError.validation(what, "is starting (does not take prompts yet): ask again in a few seconds");
 	}
+	if (key !== undefined) deliveredAt = env.deliveries!.record(key);
 	// herdr's word when the wait ended without an answer (the deadline, or a receiver that never started).
 	let noAnswer: string | undefined;
 	try {
 		if (before.agent_status === "working") {
-			await client.promptAgent({ target, text: question });
+			await prompt(client, { target, text: question }, key, env.deliveries);
 			await client.waitAgent({ target, until: ASK_UNTIL, timeoutMs });
 		} else {
-			await client.promptAgent({ target, text: question, wait: { until: ASK_UNTIL, timeoutMs } });
+			await prompt(client, { target, text: question, wait: { until: ASK_UNTIL, timeoutMs } }, key, env.deliveries);
 		}
 	} catch (err) {
 		if (err instanceof HerdrMethodError && NO_ANSWER.has(err.code)) noAnswer = err.code;
-		else throw err;
+		else throw err; // NUT-190: only a prompt herdr answered with "typed nothing" released the claim (in `prompt`); a wait that fails keeps it.
 	}
 	// The authority after the wait: what herdr says now (a wait answer is never acted upon).
 	const state = await currentState(client, before.agent_status, target);
 	const last = await shown();
-	const base = { target, paneId, state, answer: last };
+	const base = { target, paneId, state, answer: last, ...(key === undefined ? {} : { delivery: "delivered" as const, deliveredAt }) };
 	if (state === "blocked") {
 		return { ...base, outcome: "blocked", text: `${describeState(receiver, state)} is blocked — it did not answer: it waits for a human's approval or input in its pane. Its last lines:\n\n${last}` };
 	}
@@ -129,6 +151,16 @@ export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Prom
 			? `⚠ ${describeState(receiver, state)}: the question is in its read but there is nothing after its echo — its turn may not have finished painting when it was read: check it with herdr_read or ask again.`
 			: `Answer from ${describeState(receiver, state)}:`;
 	return { ...base, outcome: "answered", answer, echoFound, text: answer.trim() === "" ? head : `${head}\n\n${answer}` };
+}
+
+/** The prompt, with the claim's rule (NUT-190): released only when herdr typed nothing. */
+async function prompt(client: HerdrClient, params: { target: string; text: string; wait?: { until: AgentStatus[]; timeoutMs: number } }, key: string | undefined, deliveries: Deliveries | undefined): Promise<void> {
+	try {
+		await client.promptAgent(params);
+	} catch (err) {
+		if (key !== undefined && typedNothing(err)) deliveries!.release(key);
+		throw err;
+	}
 }
 
 /** `lines` of the answer: integer ≥ 1 (0 would ask for no answer at all); omitted = ASK_LINES. */
