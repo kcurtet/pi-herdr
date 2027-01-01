@@ -230,6 +230,20 @@ describe("NUT-237: herdr_revive refusals — nothing closed, nothing launched", 
 		expect(result.text).toContain(`no pane carries builder in herdr — nothing to close`);
 	});
 
+	it("R4: a settled agent (idle, done) is revivable: its pane closes, the session resumes", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const { first } = await deadBuilder(r, "pi on the error");
+		for (const state of ["idle", "done"] as const) {
+			const current = r.launches.live()[0];
+			fake.setStatus(current.paneId, state);
+			const result = await r.revive({ name: "builder", text: "continue" });
+			expect(fake.requests.filter((q) => q.method === "pane.close").at(-1)?.params).toEqual({ pane_id: current.paneId });
+			expect(lastStarted().slice(0, 2)).toEqual(["--session", first.sessionId]);
+			expect(result.text).toContain(`pane ${current.paneId} closed. Session ${first.sessionId} resumed`);
+		}
+	});
+
 	it("a closing record is refused with its reason", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
