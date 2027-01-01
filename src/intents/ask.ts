@@ -14,10 +14,16 @@
  *
  * No «one question in flight per receiver» (dropped with #63, the mailbox as jobs): two questions to
  * the same receiver are both accepted; herdr queues the second as steering behind the first.
+ *
+ * NUT-192 (spec NUT-61): before any of that, the admission question `herdr_send` asks since NUT-191 — *may this caller
+ * reach this target?* (src/session/admission.ts, its refusals unchanged) — answered live from the session files under
+ * the cache root and the tree. A refusal is the ask's answer at once: an error of the call, nothing typed, no turn
+ * started on the other side, no wait. There is no `force`.
  */
 import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
 import type { AgentStatus } from "../herdr-types.ts";
+import { mayReach, readSessionRecords } from "../session/admission.ts";
 import { lastCleanLines, rawWindowFor } from "../readclean.ts";
 import { WORKING_MARKER } from "./format.ts";
 import { QUESTION_FRAME_PREFIX, orchestratorIdentity, questionFrame } from "./identity.ts";
@@ -45,6 +51,12 @@ export interface AskArgs {
 export interface AskEnv {
 	/** This pi's environment: `HERDR_PANE_ID` is who asks. */
 	env: Record<string, string | undefined>;
+	/** NUT-192: this session's cwd — the admission's rule (2) compares it with the receiver's (default: the process cwd). */
+	cwd?: string;
+	/** NUT-192: the cache root the session files live under (`XDG_CACHE_HOME`, else `~/.cache`). Absent → no file is read, as on `herdr_send`. */
+	cacheRoot?: string;
+	/** NUT-192: the panes this session created that no file holds (its run panes, memory only): its own, by rule (1). */
+	ownPanes?: readonly string[];
 }
 
 export interface AskResult {
@@ -61,10 +73,10 @@ export interface AskResult {
 	echoFound?: boolean;
 }
 
-/** The sender: this pi's identity; without a pane there is nobody to answer to. (`herdr_ask` is not under admission yet — NUT-192 wires it; `herdr_send` refuses such a caller earlier.) */
+/** The sender: this pi's identity; without a pane the admission refuses the call before (NUT-192: nobody is admitted without `HERDR_PANE_ID`), so the identity here always has one. */
 function senderOf(snapshot: Parameters<typeof orchestratorIdentity>[0], env: Record<string, string | undefined>, what: string) {
 	const identity = orchestratorIdentity(snapshot, env);
-	if (!identity.paneId) throw HerdrToolsError.validation(what, "HERDR_PANE_ID absent — this pi does not know which pane it speaks from; the message cannot be signed");
+	if (!identity.paneId) throw HerdrToolsError.validation(what, "HERDR_PANE_ID absent — this pi does not know which pane it speaks from");
 	return identity;
 }
 
@@ -79,6 +91,9 @@ export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Prom
 	const lines = parseAnswerLines(args.lines);
 	const snapshot = await client.snapshot();
 	const receiver = resolveReceiver(snapshot, { to, tool: "herdr_ask", env: env.env });
+	// NUT-192: who may reach whom, asked before anything else — the refusal is the answer at once, nothing typed, nothing asked of the receiver.
+	const admission = mayReach({ paneId: (env.env.HERDR_PANE_ID ?? "").trim(), cwd: env.cwd ?? process.cwd(), ownPanes: env.ownPanes }, receiver.agent, readSessionRecords(env.cacheRoot), snapshot);
+	if (!admission.admitted) throw HerdrToolsError.validation(what, admission.refusal);
 	const question = questionFrame(senderOf(snapshot, env.env, what), args.text.trim());
 	const { paneId, target } = { paneId: receiver.agent.pane_id, target: receiver.target };
 	const before = await client.getAgent(target);

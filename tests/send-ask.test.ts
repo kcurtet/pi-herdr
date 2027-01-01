@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClient, ASK_WIRE_TIMEOUT_MS, type HerdrClient } from "../src/client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError } from "../src/errors.ts";
-import { ask, ASK_LINES, ASK_TIMEOUT_MAX_MS, ASK_TIMEOUT_MS } from "../src/intents/ask.ts";
+import { ask, ASK_LINES, ASK_TIMEOUT_MAX_MS, ASK_TIMEOUT_MS, type AskEnv } from "../src/intents/ask.ts";
 import { identityAddress, identityLabel, messageFrame, orchestratorIdentity, questionFrame, taskTrailer } from "../src/intents/identity.ts";
 import { send, type SendEnv } from "../src/intents/send.ts";
 import type { AgentInfo, PaneInfo, SessionSnapshot } from "../src/herdr-types.ts";
@@ -54,6 +54,11 @@ function rig(server: FakeHerdr, opts: { env?: Record<string, string | undefined>
 
 /** What `send` is given beyond the client: the environment and the admission's two sources (NUT-191). */
 function sendDeps(r: Rig): SendEnv {
+	return { env: r.env, cwd: r.cwd, cacheRoot: r.cacheRoot };
+}
+
+/** What `ask` is given beyond the client: the environment and the admission's two sources (NUT-192) — the same as `send`'s. */
+function askDeps(r: Rig): AskEnv {
 	return { env: r.env, cwd: r.cwd, cacheRoot: r.cacheRoot };
 }
 
@@ -194,7 +199,7 @@ describe("herdr_ask", () => {
 		fake = server;
 		server.setReads({ ...server.reads(), "w2:p1": paneAfterQuestion(QUESTION, "Lisboa") });
 		const r = rig(server);
-		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?" }, { env: r.env });
+		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?" }, askDeps(r));
 		await requested(server, "agent.prompt");
 		server.setStatus("w2:p1", "working");
 		server.setStatus("w2:p1", "done");
@@ -210,7 +215,7 @@ describe("herdr_ask", () => {
 		fake = server;
 		server.setReads({ ...server.reads(), "w2:p1": paneAfterQuestion(wrapped, "The user asks…\n Lisboa") });
 		const r = rig(server);
-		const pending = ask(r.client, { to: "beta", text: "¿Cuál es la capital de Portugal? Responde solo con la palabra." }, { env: r.env });
+		const pending = ask(r.client, { to: "beta", text: "¿Cuál es la capital de Portugal? Responde solo con la palabra." }, askDeps(r));
 		await requested(server, "agent.prompt");
 		server.setStatus("w2:p1", "done");
 		const out = await pending;
@@ -224,7 +229,7 @@ describe("herdr_ask", () => {
 		fake = server;
 		server.setReads({ ...server.reads(), "w2:p1": paneAfterQuestion(echo, answer) });
 		const r = rig(server);
-		const pending = ask(r.client, { to: "beta", text: "¿Cómo se escribe un bucle en Go?" }, { env: r.env });
+		const pending = ask(r.client, { to: "beta", text: "¿Cómo se escribe un bucle en Go?" }, askDeps(r));
 		await requested(server, "agent.prompt");
 		server.setStatus("w2:p1", "done");
 		const out = await pending;
@@ -239,7 +244,7 @@ describe("herdr_ask", () => {
 		server.setReads({ ...server.reads(), "w2:p1": [" turno anterior", " VIEJO", ` ${"─".repeat(80)}`, " ~/dev/nyx (main)", " ↑44k ↓19k R655k CH98.3% $0.318 4.8%/1.0M (auto)   (zai) glm-5.4 •", " high"].join("\n") });
 		const r = rig(server);
 		server.setStatus("w2:p1", "working");
-		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?", timeoutMs: 5_000 }, { env: r.env });
+		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?", timeoutMs: 5_000 }, askDeps(r));
 		await requested(server, "agent.wait");
 		server.setStatus("w2:p1", "done");
 		const out = await pending;
@@ -254,7 +259,7 @@ describe("herdr_ask", () => {
 		fake = server;
 		server.setReads({ ...server.reads(), "w2:p1": paneAfterQuestion("[Question from alpha w1:p1 — answer briefly now; your answer is delivered to alpha] ¿Otra cosa?", "VIEJO") });
 		const r = rig(server);
-		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?" }, { env: r.env });
+		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?" }, askDeps(r));
 		await requested(server, "agent.prompt");
 		server.setStatus("w2:p1", "done");
 		const out = await pending;
@@ -267,7 +272,7 @@ describe("herdr_ask", () => {
 		fake = server;
 		server.setReads({ ...server.reads(), "w2:p1": paneAfterQuestion(QUESTION, "") });
 		const r = rig(server);
-		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?" }, { env: r.env });
+		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?" }, askDeps(r));
 		await requested(server, "agent.prompt");
 		server.setStatus("w2:p1", "done");
 		const out = await pending;
@@ -283,7 +288,7 @@ describe("herdr_ask", () => {
 		server.setReads({ ...server.reads(), "w2:p1": paneAfterQuestion(QUESTION, "4") });
 		const r = rig(server);
 		server.setStatus("w2:p1", "working");
-		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?", timeoutMs: 5_000 }, { env: r.env });
+		const pending = ask(r.client, { to: "beta", text: "¿Capital de Portugal?", timeoutMs: 5_000 }, askDeps(r));
 		await requested(server, "agent.wait");
 		expect(prompts(server)).toEqual([{ target: "beta", text: QUESTION, wait: undefined }]);
 		expect(server.requests.find((q) => q.method === "agent.wait")?.params).toEqual({ target: "beta", until: ["idle", "done", "blocked"], timeout_ms: 5_000 });
@@ -298,7 +303,7 @@ describe("herdr_ask", () => {
 		fake = server;
 		const r = rig(server);
 		server.setStatus("w2:p1", "blocked");
-		const err = await ask(r.client, { to: "beta", text: "¿?" }, { env: r.env }).catch((e: unknown) => e);
+		const err = await ask(r.client, { to: "beta", text: "¿?" }, askDeps(r)).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrToolsError);
 		expect((err as HerdrToolsError).message).toBe("herdr-tools: herdr_ask to \"beta\" — is blocked (waiting for a human's approval or input): no question is asked or queued. Its last lines:\nlisto\nsin warnings");
 		expect(prompts(server)).toEqual([]);
@@ -309,7 +314,7 @@ describe("herdr_ask", () => {
 		fake = server;
 		const r = rig(server);
 		server.setStatus("w2:p1", "working");
-		const pending = ask(r.client, { to: "beta", text: "¿?" }, { env: r.env });
+		const pending = ask(r.client, { to: "beta", text: "¿?" }, askDeps(r));
 		await requested(server, "agent.wait");
 		server.setStatus("w2:p1", "blocked");
 		const out = await pending;
@@ -323,11 +328,11 @@ describe("herdr_ask", () => {
 		fake = server;
 		const r = rig(server);
 		server.setStatus("w2:p1", "working");
-		const out = await ask(r.client, { to: "beta", text: "tarda", timeoutMs: 60 }, { env: r.env });
+		const out = await ask(r.client, { to: "beta", text: "tarda", timeoutMs: 60 }, askDeps(r));
 		expect(out).toMatchObject({ outcome: "timeout", state: "working" });
 		expect(out).not.toHaveProperty("echoFound"); // no echo was looked for: only `answered` carries it
 		expect(out.text).toBe("beta (w2:p1, working) did not settle within 60 ms (current state: working). Its last lines:\n\nlisto\nsin warnings\n\nThe question stays in its turn.");
-		const again = ask(r.client, { to: "beta", text: "otra", timeoutMs: 60 }, { env: r.env });
+		const again = ask(r.client, { to: "beta", text: "otra", timeoutMs: 60 }, askDeps(r));
 		await expect(again).resolves.toMatchObject({ outcome: "timeout" });
 	});
 
@@ -336,9 +341,9 @@ describe("herdr_ask", () => {
 		fake = server;
 		const r = rig(server);
 		server.setStatus("w2:p1", "working");
-		const first = ask(r.client, { to: "beta", text: "uno", timeoutMs: 5_000 }, { env: r.env });
+		const first = ask(r.client, { to: "beta", text: "uno", timeoutMs: 5_000 }, askDeps(r));
 		await requested(server, "agent.wait");
-		const second = ask(r.client, { to: "w2:p1", text: "dos", timeoutMs: 5_000 }, { env: r.env });
+		const second = ask(r.client, { to: "w2:p1", text: "dos", timeoutMs: 5_000 }, askDeps(r));
 		await requested(server, "agent.wait", 2);
 		expect(prompts(server)).toHaveLength(2);
 		server.setStatus("w2:p1", "done");
@@ -351,7 +356,7 @@ describe("herdr_ask", () => {
 		fake = server;
 		const r = rig(server);
 		server.setStatus("w2:p1", "working");
-		const pending = ask(r.client, { to: "beta", text: "al límite", timeoutMs: ASK_TIMEOUT_MAX_MS }, { env: r.env });
+		const pending = ask(r.client, { to: "beta", text: "al límite", timeoutMs: ASK_TIMEOUT_MAX_MS }, askDeps(r));
 		await requested(server, "agent.wait");
 		expect(server.requests.find((q) => q.method === "agent.wait")?.params).toEqual({ target: "beta", until: ["idle", "done", "blocked"], timeout_ms: 300_000 });
 		expect(ASK_WIRE_TIMEOUT_MS).toBeGreaterThan(ASK_TIMEOUT_MAX_MS);
@@ -363,11 +368,11 @@ describe("herdr_ask", () => {
 		const server = await startFakeHerdr();
 		fake = server;
 		const r = rig(server);
-		const err = await ask(r.client, { to: "beta", text: "x", timeoutMs: 300_001 }, { env: r.env }).catch((e: unknown) => e);
+		const err = await ask(r.client, { to: "beta", text: "x", timeoutMs: 300_001 }, askDeps(r)).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrToolsError);
 		expect((err as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_ask timeoutMs — must be an integer between 1 and 300000/);
 		for (const lines of [-1, 0, 1.5]) {
-			const bad = await ask(r.client, { to: "beta", text: "x", lines }, { env: r.env }).catch((e: unknown) => e);
+			const bad = await ask(r.client, { to: "beta", text: "x", lines }, askDeps(r)).catch((e: unknown) => e);
 			expect(bad).toBeInstanceOf(HerdrToolsError);
 			expect((bad as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_ask lines — must be an integer ≥ 1 /);
 		}
@@ -383,7 +388,7 @@ describe("errores de mensajería", () => {
 		const err = await send(r.client, { to: "nadie", text: "hola" }, sendDeps(r)).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(HerdrToolsError);
 		expect((err as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_send to "nadie" — does not exist; agents: alpha \(w1:p1, pi, working\), beta \(w2:p1, pi, idle\), w2:p2 \(claude, done, unnamed\)/);
-		const err2 = await ask(r.client, { to: "nadie", text: "¿?" }, { env: r.env }).catch((e: unknown) => e);
+		const err2 = await ask(r.client, { to: "nadie", text: "¿?" }, askDeps(r)).catch((e: unknown) => e);
 		expect(err2).toBeInstanceOf(HerdrToolsError);
 		expect((err2 as HerdrToolsError).message).toMatch(/^herdr-tools: herdr_ask to "nadie" — does not exist; agents: /);
 	});
@@ -447,6 +452,48 @@ function cacheWithGammaLaunchedBy(pane: string): string {
 const touched = (server: FakeHerdr): string[] => server.requests.filter((r) => r.method === "agent.get" || r.method === "agent.prompt").map((r) => r.method);
 /** A third session: pane w7B:p1 in another cwd, neither gamma's launcher nor seated with it. */
 const STRANGER = { env: { HERDR_PANE_ID: "w7B:p1" }, cwd: "/home/kx/dev/other" };
+
+describe("herdr_ask asks who may reach whom before anything is typed (NUT-192, spec NUT-61)", () => {
+	it("the record in another session's file, a third session in another cwd → the refusal is the ask's answer at once: no agent.get, no prompt, no wait, no turn on the other side", async () => {
+		const server = await startFakeHerdr({ snapshot: gammaTree() });
+		fake = server;
+		const r = rig(server, { ...STRANGER, cacheRoot: cacheWithGammaLaunchedBy("w5Q:p1") });
+		const err = await ask(r.client, { to: "gamma", text: "¿sigues ahí?" }, askDeps(r)).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(HerdrToolsError);
+		expect((err as HerdrToolsError).message).toBe('herdr-tools: herdr_ask to "gamma" — NOT admitted — gamma (w3:p1) was launched by w5Q:p1; ask it to relay, or its orchestrator');
+		expect(touched(server)).toEqual([]);
+		expect(server.requests.filter((r2) => r2.method === "agent.wait")).toEqual([]);
+		expect(prompts(server)).toEqual([]);
+	});
+
+	it("the session that launched it asks, seated elsewhere → the question is delivered as today and the answer returns (today's pins)", async () => {
+		const server = await startFakeHerdr({ snapshot: gammaTree() });
+		fake = server;
+		const question = "[Question from orch w5Q:p1 — answer briefly now; your answer is delivered to orch] ¿Capital de Portugal?";
+		server.setReads({ ...server.reads(), "w3:p1": paneAfterQuestion(question, "Lisboa") });
+		const r = rig(server, { env: { HERDR_PANE_ID: "w5Q:p1" }, cwd: ORCH.cwd, cacheRoot: cacheWithGammaLaunchedBy("w5Q:p1") });
+		const pending = ask(r.client, { to: "gamma", text: "¿Capital de Portugal?" }, askDeps(r));
+		await requested(server, "agent.prompt");
+		server.setStatus("w3:p1", "working");
+		server.setStatus("w3:p1", "done");
+		const out = await pending;
+		expect(prompts(server)).toEqual([{ target: "gamma", text: question, wait: { until: ["idle", "done", "blocked"], timeout_ms: ASK_TIMEOUT_MS } }]);
+		expect(out).toMatchObject({ outcome: "answered", target: "gamma", paneId: "w3:p1", state: "done" });
+		expect(out.text).toBe("Answer from gamma (w3:p1, done):\n\nLisboa");
+	});
+
+	it("a session without HERDR_PANE_ID asks anything → the refusal for the target's owner, nothing typed (even seated in its cwd)", async () => {
+		const server = await startFakeHerdr({ snapshot: gammaTree() });
+		fake = server;
+		const stranger = rig(server, { env: { HERDR_PANE_ID: undefined }, cwd: GAMMA.cwd, cacheRoot: cacheWithGammaLaunchedBy("w5Q:p1") });
+		const err = await ask(stranger.client, { to: "gamma", text: "¿?" }, askDeps(stranger)).catch((e: unknown) => e);
+		expect((err as HerdrToolsError).message).toBe('herdr-tools: herdr_ask to "gamma" — NOT admitted — gamma (w3:p1) was launched by w5Q:p1; ask it to relay, or its orchestrator');
+		// Without any record: «launched by hand».
+		const byHand = rig(server, { env: { HERDR_PANE_ID: "" }, cwd: GAMMA.cwd });
+		expect(((await ask(byHand.client, { to: "gamma", text: "¿?" }, askDeps(byHand)).catch((e: unknown) => e)) as Error).message).toBe('herdr-tools: herdr_ask to "gamma" — NOT admitted — gamma (w3:p1) was launched by hand; ask the user');
+		expect(touched(server)).toEqual([]);
+	});
+});
 
 describe("herdr_send asks who may reach whom (NUT-191, spec NUT-61)", () => {
 	it("the record in another session's file, a third session in another cwd → nothing typed, the refusal names that session's pane", async () => {
