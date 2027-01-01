@@ -50,7 +50,7 @@ const gammaByOrch = () => launchesOf("w5Q:p1", [{ name: "gamma", paneId: "w3:p1"
 /** A third session: pane `w7B:p1`, cwd `/home/kx/dev/other` — neither gamma's launcher nor seated with it. */
 const STRANGER = { paneId: "w7B:p1", cwd: "/home/kx/dev/other" };
 
-describe("mayReach: the two admitted cases and the three refusals (NUT-191, spec D-A…D-F)", () => {
+describe("mayReach: the three admitted cases and the three refusals (NUT-191, NUT-242, spec D-A…D-F)", () => {
 	it("rule (1): the record in the caller's file — the session that launched it is admitted, wherever the agent sits", () => {
 		expect(mayReach({ paneId: "w5Q:p1", cwd: "/home/kx/dev/main" }, gamma, [gammaByOrch()], GAMMA)).toEqual({ admitted: true });
 		// A `gone` record is still its launcher's (herdr_close's rule, unchanged): nothing else changes for it.
