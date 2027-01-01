@@ -31,9 +31,9 @@ interface Seat {
 function cacheWithBetaLaunchedBy(holder: string): string {
 	const root = mkdtempSync(join(tmpdir(), "herdr-admission-layout-"));
 	caches.push(root);
-	mkdirSync(join(root, "herdr-tools", "launches"), { recursive: true });
+	mkdirSync(join(root, LAUNCHES_DIR), { recursive: true });
 	writeFileSync(
-		join(root, "herdr-tools", "launches", `${holder}.json`),
+		join(root, LAUNCHES_DIR, `${holder}.json`),
 		JSON.stringify({ version: 1, records: [{ name: "beta", topology: "tab", targetId: "w2:p1", paneId: "w2:p1", tabId: "w2:t1", workspaceId: "w2", cwd: "/home/kx/dev/nyx", createdAt: 1, status: "live" }], openings: [] }),
 	);
 	return root;
