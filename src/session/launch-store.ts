@@ -178,6 +178,7 @@ function parseRecords(rawRecords: unknown): LaunchRecord[] {
 				timeoutMs: number(raw.timeoutMs),
 				close: bool(raw.close),
 				kind: optional(raw.kind),
+			...(raw.revived === true ? { revived: true } : {}),
 			sessionId: optional(raw.sessionId),
 				piArgs: Array.isArray(raw.piArgs) ? raw.piArgs.filter((v): v is string => typeof v === "string") : undefined,
 			}),

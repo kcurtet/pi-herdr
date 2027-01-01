@@ -101,7 +101,7 @@ export async function revive(client: HerdrClient, args: ReviveArgs, env: ReviveE
 	env.launches.replace(rec);
 	let result: LaunchResult;
 	try {
-		result = await launch(client, { task: text, name, cwd: rec.cwd, ...(timeoutMs !== undefined ? { timeout: args.timeout } : {}) }, env, tool, { piArgs, workspaceId, frame, sessionId: id } satisfies LaunchOverride);
+		result = await launch(client, { task: text, name, cwd: rec.cwd, ...(timeoutMs !== undefined ? { timeout: args.timeout } : {}) }, env, tool, { piArgs, workspaceId, frame, sessionId: id, ...(rec.branch !== undefined ? { worktree: { branch: rec.branch, base: rec.base ?? "main", mainCheckout: rec.mainCheckout } } : {}) } satisfies LaunchOverride);
 	} catch (err) {
 		env.launches.unreplace(rec, was);
 		throw err;

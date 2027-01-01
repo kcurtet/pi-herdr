@@ -220,6 +220,8 @@ export interface LaunchOverride {
 	/** The line in front of the task ("" without one). */
 	frame: string;
 	sessionId: string | undefined;
+	/** A revived builder: its worktree's branch, base and main checkout from the dead record — the new record carries them, so `herdr_close` runs D7; a failed revive never removes them. */
+	worktree?: { branch: string; base: string; mainCheckout: string | undefined };
 }
 
 /** NUT-237: the argv with the session flag replaced — `--session <id>` resumes, `--session-id <id>` opens or creates; `undefined` strips both. */
@@ -587,6 +589,9 @@ async function reserveLaunch({ plan, client, env, tool = "herdr_launch", overrid
 		...(shared ? { sharedWith: shared.owner.name, note: sharedNote(shared, name) } : {}),
 		createdAt: Date.now(),
 		...(plan.kind !== DEFAULT_KIND ? { kind: plan.kind } : {}),
+		// NUT-237: a revived builder keeps its worktree's branch — and its rollback keeps the worktree (only the pane it opened closes).
+		...(override?.worktree ?? {}),
+		...(override?.worktree ? { revived: true } : {}),
 		timeoutMs: plan.timeoutMs,
 		close: plan.close || undefined,
 		// NUT-237: the session pi opens with, for a revive to resume; the argv is stored once it is final (below, after the prompt file).
@@ -854,7 +859,7 @@ async function rollbackLaunch({ client, env, record, failure, tool = "herdr_laun
 	const where = `${record.topology} ${record.targetId} · ${record.name}`;
 	let undone: string;
 	try {
-		if (record.branch) {
+		if (record.branch && !record.revived) {
 			let gone: string | undefined;
 			try {
 				await client.removeWorktree(record.workspaceId, { force: failure.kind === "setup" });

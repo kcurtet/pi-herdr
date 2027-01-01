@@ -9,6 +9,7 @@ import { launch, type LaunchEnv } from "../src/intents/launch.ts";
 import { revive } from "../src/intents/revive.ts";
 import { status } from "../src/intents/status.ts";
 import { LaunchRegistry } from "../src/session/launches.ts";
+import { OwnedRegistry } from "../src/session/owned.ts";
 import { startFakeHerdr, withoutSession, type FakeHerdr } from "./fake-herdr.ts";
 import { createWatcher } from "../src/watcher/watcher.ts";
 
@@ -268,6 +269,38 @@ describe("NUT-237: herdr_revive refusals — nothing closed, nothing launched", 
 		await deadBuilder(r);
 		await refusal(r, { name: "builder", text: "  " }, /herdr_revive text — the text is required/);
 		await refusal(r, { name: "builder", text: "continue", timeout: 30 }, /herdr_revive timeout — must be a duration: 30s, 45m or 2h/);
+	});
+
+	it("R3: a revived builder's record carries branch, base and mainCheckout from the dead one — herdr_close of it runs D7", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		await deadBuilder(r);
+		const first = r.launches.live()[0];
+		Object.assign(first, { branch: "builder", base: "main", mainCheckout: "/repo" });
+		const result = await r.revive({ name: "builder", text: "continue" });
+		const live = r.launches.live()[0];
+		expect(live).toMatchObject({ name: "builder", branch: "builder", base: "main", mainCheckout: "/repo", revived: true, status: "live" });
+		expect(result.branch).toBe("builder");
+		// D7 at close — the worktree's rule, not a plain tab close: /tmp is no repo, so the branch reads unmerged and the worktree is kept, never removed.
+		const { closeTargets } = await import("../src/intents/close.ts");
+		const line = await closeTargets({ client: r.client, owned: new OwnedRegistry(), launches: r.launches, env: r.env, git: { run: gitRunner } }, { targets: ["builder"] });
+		expect(line).toMatch(/^builder NOT closed — (worktree kept: |git )/); // D7 asked the git questions of the checkout
+		expect(fake.requests.filter((q) => q.method === "worktree.remove")).toEqual([]);
+		expect(live.status).toBe("live");
+	});
+
+	it("R3: a failed revive of a worktree builder removes neither the worktree nor the branch — only the pane it opened closes; the record is given back", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const { first } = await deadBuilder(r);
+		Object.assign(first, { branch: "builder", base: "main", mainCheckout: "/repo" });
+		fake.failOnce("agent.prompt", { code: "pane_gone", message: "prompt refused" });
+		await expect(r.revive({ name: "builder", text: "continue" })).rejects.toThrow(/prompt refused/);
+		expect(fake.requests.filter((q) => q.method === "worktree.remove")).toEqual([]);
+		expect(fake.requests.filter((q) => q.method === "tab.close" || q.method === "pane.close").length).toBeGreaterThan(0);
+		expect(first).toMatchObject({ status: "live", branch: "builder" });
+		expect(first.revived).toBeUndefined();
+		expect(r.launches.live().map((x) => x.name)).toEqual(["builder"]);
 	});
 
 	it("a launch that fails after the old pane closed gives the record back, so a retry finds it", async () => {
