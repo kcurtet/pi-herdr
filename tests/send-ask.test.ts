@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { createClient, ASK_WIRE_TIMEOUT_MS, type HerdrClient } from "../src/client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError } from "../src/errors.ts";
 import { ask, ASK_LINES, ASK_TIMEOUT_MAX_MS, ASK_TIMEOUT_MS, type AskEnv } from "../src/intents/ask.ts";
+import { deliveryFileFor, DELIVERIES_KEPT, fileDeliveries, memoryDeliveries, type Deliveries } from "../src/session/deliveries.ts";
 import { identityAddress, identityLabel, messageFrame, orchestratorIdentity, questionFrame, taskTrailer } from "../src/intents/identity.ts";
 import { send, type SendEnv } from "../src/intents/send.ts";
 import type { AgentInfo, PaneInfo, SessionSnapshot } from "../src/herdr-types.ts";
@@ -46,7 +47,7 @@ interface Rig {
 	/** NUT-191: the cache root the session files live under; undefined = no file anywhere (every agent is «by hand»). */
 	cacheRoot: string | undefined;
 	/** NUT-190: the caller pane's delivery ledger, shared by every call made with this rig. */
-	deliveries?: import("../src/session/deliveries.ts").Deliveries;
+	deliveries?: Deliveries;
 }
 
 function rig(server: FakeHerdr, opts: { env?: Record<string, string | undefined>; cwd?: string; cacheRoot?: string } = {}): Rig {
@@ -595,8 +596,6 @@ describe("herdr_send asks who may reach whom (NUT-191, spec NUT-61)", () => {
 });
 
 // ---- NUT-190: an idempotent requestId — a repeated call is delivered once
-
-import { deliveryFileFor, DELIVERIES_KEPT, fileDeliveries, memoryDeliveries, type Deliveries } from "../src/session/deliveries.ts";
 
 describe("requestId: a repeated herdr_send / herdr_ask is delivered once (NUT-190)", () => {
 	/** What a call is given beyond the client: the rig's, its delivery ledger included (one per rig, as one per session). */
