@@ -301,13 +301,16 @@ describe("NUT-237: herdr_revive refusals — nothing closed, nothing launched", 
 				const before = fake.requests.length;
 				const result = await r.revive({ name: "builder", text: `continue (${state})`, ...(state === "done" ? { timeout: "45m" } : {}) });
 				const sent = fake.requests.slice(before).filter((q) => q.method !== "session.snapshot");
-				expect(sent.map((q) => q.method)).toEqual(["agent.prompt"]);
-				expect(sent[0]!.params).toMatchObject({ target: "builder" });
-				expect(String(sent[0]!.params.text)).toBe(`[revived by alpha — your previous run settled; the text below is a new turn in this pane]\ncontinue (${state})\n\n${TRAILER}`);
+				// (the watcher's own polls are agent.get)
+				expect(sent.map((q) => q.method).filter((m) => m !== "agent.get")).toEqual(["agent.prompt"]);
+				const prompt = sent.find((q) => q.method === "agent.prompt")!;
+				expect(prompt.params).toMatchObject({ target: "builder" });
+				expect(String(prompt.params.text)).toBe(`[revived by alpha — your previous run settled; the text below is a new turn in this pane]\ncontinue (${state})\n\n${TRAILER}`);
 				expect(fake.requests.filter((q) => q.method === "agent.start").length).toBe(1); // the original launch's, only
-				expect(fake.requests.filter((q) => q.method === "pane.close" || q.method === "tab.close" || q.method === "tab.create")).toEqual([]);
+				expect(fake.requests.slice(before).filter((q) => q.method === "pane.close" || q.method === "tab.close" || q.method === "tab.create")).toEqual([]);
+				expect(fake.requests.filter((q) => q.method === "pane.close" || q.method === "tab.close")).toEqual([]);
 				expect(result).toMatchObject({ name: "builder", paneId: old.paneId, tabId: old.tabId, workspaceId: "w1", cwd: "/tmp", blocked: false, session: { kind: "resumed", id: recId } });
-				expect(result.text).toContain(`Revived builder in ${old.paneId} (tab ${old.tabId} in workspace w1 · cwd /tmp). new turn in its pane ${old.paneId}.`);
+				expect(result.text).toContain(`Revived builder in ${old.paneId} (tab ${old.tabId} in workspace w1 · cwd /tmp). new turn in its pane ${old.paneId}: the agent was ${state}`);
 				expect(result.text).toContain("its own context, nothing restarted");
 				if (state === "done") expect(result.text).toContain("Timeout 45m");
 				// The record is the same object, live, followed again: the old clock replaced by the call's.
@@ -318,7 +321,7 @@ describe("NUT-237: herdr_revive refusals — nothing closed, nothing launched", 
 				// The turn is short (shorter than the poll): SETTLED arrives for the settled state.
 				fake.setStatus(first.paneId, state);
 				await new Promise((resolve) => setTimeout(resolve, 100));
-				expect(delivered.filter((d) => d.startsWith("SETTLED "))).toEqual([expect.stringMatching(new RegExp(`^SETTLED ${state} builder ${old.paneId}\\n`))]);
+				expect(delivered.filter((d) => d.startsWith("SETTLED ")).map((d) => d.split("\n")[0])).toEqual([`SETTLED ${state} builder ${old.paneId}`]);
 			}
 		} finally {
 				watcher.stop();

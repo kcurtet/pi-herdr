@@ -67,6 +67,8 @@ export interface LaunchRecord {
 	piArgs?: string[];
 	/** NUT-237: the dead run's child carried this extension (its task had the mailbox trailer) — what a revived run's task gets too. */
 	carriesSelf?: boolean;
+	/** NUT-246: the run the watcher follows — bumped when a settled agent gets a new turn on this same record (`herdr_revive`), so the watch is armed again from the prompt. */
+	run?: number;
 	createdAt: number;
 	/** `live`: followed by the watcher and closable. `gone` (NUT-169): herdr no longer has the agent — the watcher never polls it again, but it stays this session's, closable by name without `force`, so its worktree and workspace go through `herdr_close`. `closing` (NUT-204): `herdr_close`'s removal step is out — never polled, never told GONE (the pane is going away on purpose), a second close waits for the first; written as such but never launched: the load makes it `live` again and names it in its report (`closingAtLoad`), for `herdr_close` to finish. `closed`: ended. */
 	status: "live" | "closing" | "gone" | "closed";
@@ -145,6 +147,15 @@ export class LaunchRegistry {
 	markPrompted(rec: LaunchRecord, at: number | undefined): void {
 		rec.prompted = at !== undefined;
 		if (at !== undefined) rec.promptedAt = at;
+		this.persist();
+	}
+
+	/** NUT-246: a new turn on a live record (a settled agent revived in its pane): the clock is the call's, and the run counter tells the watcher to seed again — a turn shorter than the poll is still seen as a settle. */
+	markTurn(rec: LaunchRecord, at: number, timeoutMs: number | undefined): void {
+		rec.prompted = true;
+		rec.promptedAt = at;
+		rec.timeoutMs = timeoutMs;
+		rec.run = (rec.run ?? 0) + 1;
 		this.persist();
 	}
 

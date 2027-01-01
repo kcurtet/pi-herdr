@@ -1,7 +1,9 @@
 /**
  * `herdr_revive` (NUT-237): bring a dead builder back in its worktree, with its session and the watch re-armed.
- * Two situations, one mechanic: the agent stopped but its pane is still open (pi sitting on the error), or the
- * pane is closed and the checkout is on disk (closed by hand, herdr restarted, the record says `gone`).
+ * Three situations on the record's pane (NUT-246): a live agent carrying the record's name, idle or done — it gets a NEW TURN in its
+ * pane (the text typed to it, no start: the real server refuses a second agent under a live name); the pane without an agent (pi sitting on the
+ * error, the shell where the agent died) — the agent starts there (NUT-245); the pane gone (closed by hand, herdr restarted, the record says
+ * `gone`) — a new one. A live agent of another name on that id refuses.
  *
  * The record of `name` is the source — its cwd, workspace, prompt file, argv and session id — never a new
  * worktree. No pane is closed (NUT-245): the agent starts in the record's pane when herdr still has it, else in a new tab of
@@ -23,8 +25,9 @@ import { assertValidName } from "./names.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { identityLabel, orchestratorIdentity } from "./identity.ts";
+import { identityLabel, launchTrailer, orchestratorIdentity } from "./identity.ts";
 import type { LaunchRecord, LaunchRegistry } from "../session/launches.ts";
+import type { AgentInfo, PaneInfo } from "../herdr-types.ts";
 
 export interface ReviveArgs {
 	/** The dead agent's name — the record's; the revived agent keeps it. */
@@ -47,7 +50,8 @@ export interface ReviveResult extends LaunchResult {
 }
 
 const ALIVE: ReadonlySet<string> = new Set(["working", "blocked"]);
-
+/** NUT-246: the statuses a live agent is given a new turn under; `unknown` (pi sitting on the error) is the start branch's. */
+const SETTLED: ReadonlySet<string> = new Set(["idle", "done"]);
 const TOOL = "herdr_revive";
 
 export async function revive(client: HerdrClient, args: ReviveArgs, env: ReviveEnv): Promise<ReviveResult> {
@@ -75,7 +79,6 @@ export async function revive(client: HerdrClient, args: ReviveArgs, env: ReviveE
 	const holder = snapshot.agents.find((a) => a.pane_id === rec.paneId);
 	if (oldPane !== undefined && holder !== undefined && holder.name !== name) throw HerdrToolsError.validation(`${TOOL} name "${name}"`, `pane ${rec.paneId} is ${holder.name}'s: not revived — herdr renumbers ids, another agent sits where ${name} was; close it or launch ${name} anew`);
 	const reusePane = oldPane === undefined ? undefined : { paneId: oldPane.pane_id, tabId: oldPane.tab_id, workspaceId: oldPane.workspace_id };
-	const paneNote = reusePane === undefined ? `pane ${rec.paneId} was gone: new pane` : `started in its pane ${rec.paneId}`;
 	// A reused pane is where it is (its workspace in the snapshot, not the record's); a new pane opens in the record's workspace, the launcher's when that one is gone.
 	const ownWorkspace = snapshot.workspaces.some((w) => w.workspace_id === rec.workspaceId);
 	const workspaceId = reusePane?.workspaceId ?? (ownWorkspace ? rec.workspaceId : env.env.HERDR_WORKSPACE_ID?.trim() || "");
@@ -91,6 +94,11 @@ export async function revive(client: HerdrClient, args: ReviveArgs, env: ReviveE
 		? { kind: "resumed" as const, id, note: `Session ${id} resumed: the agent comes back with its context` }
 		: { kind: "fresh" as const, id, note: args.session === false ? `Fresh session ${id} (session:false asked), same checkout` : `Revived without a session: the record has none (launched before sessions were recorded) — the agent starts fresh in the same checkout; --continue is never used` };
 	const launcher = identityLabel(orchestratorIdentity(snapshot, env.env));
+	// NUT-246: the record's pane holds a live agent of the record's name, idle or done (working and blocked are refused above) — it is not dead.
+	// The text goes to it as a new turn, in its pane: no start (the server refuses a name a live agent carries), no new pane, nothing closed,
+	// and the session flag is never touched — the agent lives on with its own context. The record stays and is followed again.
+	if (holder !== undefined && holder.name === name && oldPane !== undefined && SETTLED.has(holder.agent_status)) return turnInPlace(client, { rec, holder, pane: oldPane, text, frame: `[revived by ${launcher} — your previous run settled; the text below is a new turn in this pane]`, self: orchestratorIdentity(snapshot, env.env), timeoutMs, timeout: args.timeout, env });
+	const paneNote = reusePane === undefined ? `pane ${rec.paneId} was gone: new pane` : `started in its pane ${rec.paneId}`;
 	const frame = `[revived by ${launcher} — your previous run stopped; ${resumed ? "your context is the session's" : "you start without your previous context"}]`;
 	const was = rec.status === "gone" ? "gone" : "live";
 	env.launches.replace(rec);
@@ -110,6 +118,18 @@ carriesSelf: rec.carriesSelf ?? base.some((a, i) => a === "-e" && base[i + 1] !=
 		? `WARNING: the text was NOT sent — herdr refused it with agent_blocked: ${name} waits for a human in ${result.paneId}. Decide there; once it is idle, pass it the text with herdr_send.`
 		: `Nothing waits here: the watcher tells you as soon as it settles (idle|done) — SETTLED <state> ${name} ${result.paneId}, with its last lines — and also with BLOCKED, GONE or TIMEOUT.${args.timeout !== undefined ? ` Timeout ${args.timeout}: if it does not settle before, you get TIMEOUT and ${name} stays in herdr.` : ""} Meanwhile: herdr_status, herdr_read; close it with herdr_close.`;
 	return { ...result, text: `${head} ${body}`, session };
+}
+
+/** NUT-246: the settled agent's revive — one prompt to the live agent in its pane, then the watch re-armed on the SAME record (its clock the call's). A refused prompt throws before anything is marked: the record is as it was. */
+async function turnInPlace(client: HerdrClient, a: { rec: LaunchRecord; holder: AgentInfo; pane: PaneInfo; text: string; frame: string; self: ReturnType<typeof orchestratorIdentity>; timeoutMs: number | undefined; timeout: string | undefined; env: ReviveEnv }): Promise<ReviveResult> {
+	const { rec, holder, pane } = a;
+	const framed = `${a.frame}\n${a.text}`;
+	const text = rec.carriesSelf && a.self.paneId ? `${framed}\n\n${launchTrailer(a.self)}` : framed;
+	await client.promptAgent({ target: rec.name, text });
+	a.env.launches.markTurn(rec, Date.now(), a.timeoutMs);
+	const head = `Revived ${rec.name} in ${pane.pane_id} (tab ${pane.tab_id} in workspace ${pane.workspace_id} · cwd ${rec.cwd}). new turn in its pane ${pane.pane_id}: the agent was ${holder.agent_status}, nothing started, nothing closed. Session untouched: the agent lives on with its own context, nothing restarted. The text went with one line in front: ${a.frame}`;
+	const body = `Nothing waits here: the watcher follows the record as after herdr_launch (SETTLED <state> ${rec.name} ${pane.pane_id} with its last lines — and also BLOCKED, GONE or TIMEOUT).${a.timeout !== undefined ? ` Timeout ${a.timeout}: if it does not settle before, you get TIMEOUT and ${rec.name} stays in herdr.` : ""} Meanwhile: herdr_status, herdr_read; close it with herdr_close.`;
+	return { name: rec.name, paneId: pane.pane_id, tabId: pane.tab_id, workspaceId: pane.workspace_id, cwd: rec.cwd, blocked: false, ...(rec.branch !== undefined ? { branch: rec.branch } : {}), text: `${head} ${body}`, session: { kind: "resumed", id: rec.sessionId, note: "the agent lives on in its pane with its own context (no start, no session flag touched)" } };
 }
 
 /** The argv of a record older than NUT-237 (none stored): the builtin flags, as a plain launch would pass them. */
