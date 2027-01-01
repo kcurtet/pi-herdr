@@ -87,8 +87,8 @@ herdr-tools: no herdr (<reason>)                HERDR_ENV absent · HERDR_SOCKET
 | `herdr_agent` | Launch by preset: the argument object built for a layer (worker, reviewer, orchestrator, master, scratch) | `preset`, `task?`, `taskRef?`, `cwd?`, `name?`, `worktree?`, `timeout?`, `skills?`, `profile?` | `herdr_launch`'s | unknown preset (lists what exists); unknown or malformed role |
 | `herdr_open` | Open an empty workspace / tab / pane | `cwd?`, `label?`, `topology?` (tab), `direction?` (right) | `{workspaceId, tabId, paneId}` | `cwd` that does not exist; unknown topology |
 | `herdr_layout` | Organize what exists: move, swap, resize, zoom, split, rename, focus — one action per call | `action`, then `pane?` / `tab?` / `workspace?` / `newTab?` / `targetPane?` / `direction?` / `ratio?` / `amount?` / `mode?` / `label?` / `cwd?` | one line with the ids as they are now | id of the wrong kind (the server's reason + the valid ids); never closes anything |
-| `herdr_run` | Type a command in a pane, optionally wait for a line | `command`, `pane?`, `cwd?`, `waitOutput?`, `keep?` | the matched line + the last clean lines, or the agent's settle / TIMEOUT (not errors) | `match`+`regex` at once, invalid regex, unknown pane |
-| `herdr_keys` | Send key presses to a pane or agent | `target`, `keys: string[]` | `ok` | invalid key (lists the grammar), unknown target |
+| `herdr_run` | Type a command in a pane, optionally wait for a line | `command`, `pane?`, `cwd?`, `waitOutput?`, `keep?` | the matched line + the last clean lines, or the agent's settle / TIMEOUT (not errors) | `match`+`regex` at once, invalid regex, unknown pane; a `pane` of another session — [Who may reach whom](#who-may-reach-whom) |
+| `herdr_keys` | Send key presses to a pane or agent | `target`, `keys: string[]` | `ok` | invalid key (lists the grammar), unknown target; a target of another session — [Who may reach whom](#who-may-reach-whom) |
 | `herdr_close` | Close what this session created (anything with `force`) | `targets: string[]`, `force?` | one line per target | never throws per target; own pane is refused |
 | `herdr_send` | Leave a message to another agent, no wait | `to`, `text` | `Sent to …`: new turn, or steering when the receiver works | empty `to`/`text`; unknown receiver; receiver `blocked` or still launching (nothing typed); own pane |
 | `herdr_ask` | Ask another agent and get its answer | `to`, `text`, `timeoutMs?` (120000), `lines?` (40) | the answer, or `blocked` / `timeout` (not errors) | receiver already blocked |
@@ -262,7 +262,7 @@ What it opens is registered as **this session's**: `herdr_close` closes it witho
 
 ### `herdr_run({ command, pane?, cwd?, waitOutput?, keep? })`
 
-Types `command` + `enter` in a pane. Without `pane` it opens its own pane (split right of this session's pane, `cwd` defaults to yours) and closes it when the call is over, unless `keep: true`; a given `pane` must exist and is never closed. Your own pane is refused (it is a pi: the command would be a prompt to yourself).
+Types `command` + `enter` in a pane. Without `pane` it opens its own pane (split right of this session's pane, `cwd` defaults to yours) and closes it when the call is over, unless `keep: true` — nothing is asked for it; a given `pane` must exist and is never closed. Your own pane is refused (it is a pi: the command would be a prompt to yourself). Since [NUT-193](https://linear.app/issue/NUT-193) a given pane — an agent's or a bare one — is asked the admission question of [Who may reach whom](#who-may-reach-whom) first: one this session launched or opened, or seated in this session's cwd, runs as before; another session's is refused with `herdr-tools: herdr_run pane "w1:p3" — NOT admitted — w1:p3 was launched by w5Q:p1; ask it to relay, or its orchestrator` (a bare pane is named by its id alone) and nothing is typed; there is no `force`.
 
 - Without `waitOutput`: fire-and-forget — `Ran in w1:p3: npm test (fire-and-forget; use waitOutput if you need its output).` (an own pane stays open: close it with `herdr_close`).
 - With `waitOutput` — exactly one of `match` (substring) or `regex` (Rust regex, anywhere-match on a line); `timeoutMs` default 600000 = 10 min, also the max; `lines` default 40, min 1:
@@ -294,7 +294,7 @@ Key presses to a pane (by pane_id: `pane.send_keys`) or to an agent (by name: `a
 - `mod+…+base` with `ctrl|control|shift|alt|super|meta|cmd`: `ctrl+c`, `shift+tab`, `alt+x`; `C-c` = `ctrl+c`;
 - **no hyphens**: `ctrl-c` is invalid, it is `ctrl+c`; `home`, `end`, `insert`, `delete`, `pageup` do not exist; raw text is not a key (use `herdr_run`).
 
-`Keys sent to w2:p1: ctrl+c, up, enter`. Your own pane is refused; an unknown target lists what exists.
+`Keys sent to w2:p1: ctrl+c, up, enter`. Your own pane is refused; an unknown target lists what exists. Since [NUT-193](https://linear.app/issue/NUT-193) the target — an agent or a bare pane — is asked the admission question of [Who may reach whom](#who-may-reach-whom) first: one this session launched or opened, or seated in this session's cwd, is reached as before; another session's is refused with `herdr-tools: herdr_keys target "beta" — NOT admitted — beta (w2:p1) was launched by w5Q:p1; ask it to relay, or its orchestrator` and nothing is typed; there is no `force`.
 
 ### `herdr_close({ targets: string[], force? })`
 
@@ -442,12 +442,13 @@ The echo of the question is looked for in the read and the answer is what comes 
 
 ## Who may reach whom
 
-Every mutating tool asks one question before anything is typed or moved: *may this caller reach this target?* ([NUT-191](https://linear.app/issue/NUT-191), a slice of the spec [NUT-61](https://linear.app/issue/NUT-61); `src/session/admission.ts`). The caller is the session's pane (`HERDR_PANE_ID`), never an argument; the target is resolved first, by name for an agent and by pane id otherwise; the answer is **read live at every call** from two sources — the session files under the cache root and the herdr tree — and never cached. Admitted when either holds:
+Every mutating tool asks one question before anything is typed or moved: *may this caller reach this target?* ([NUT-191](https://linear.app/issue/NUT-191), a slice of the spec [NUT-61](https://linear.app/issue/NUT-61); `src/session/admission.ts`). Today `herdr_send`, `herdr_ask`, `herdr_keys` and `herdr_run` (with a `pane`) ask it; a bare pane counts the same as an agent, and `herdr_run` without `pane` opens its own pane without asking. The caller is the session's pane (`HERDR_PANE_ID`), never an argument; the target is resolved first, by name for an agent and by pane id otherwise; the answer is **read live at every call** from two sources — the session files under the cache root and the herdr tree — and never cached. Admitted when either holds:
 
 1. **this session launched it or opened it** — the target's record is in this session's file (`~/.cache/herdr-tools/launches/<your pane>.json`: a `herdr_launch` / `herdr_agent` record, an opening of `herdr_open` with the panes created inside it, a run pane of `herdr_run` (while it lives); live or `gone`);
 2. **the target is seated in this session's cwd** — the cwd `herdr_status` reports for it is this pi's own cwd, compared as real paths (a builder and its reviewer, [NUT-178](https://linear.app/issue/NUT-178), correct each other without the orchestrator).
 
-Nobody else: a worker never reaches another session's worker. There is **no `force`** on `herdr_send` — and none will come on `herdr_keys`, `herdr_run` or `herdr_layout` (NUT-193/194, where the same question lands next): a refusal is final for the caller and names the legitimate path. `herdr_ask` asks the same question since [NUT-192](https://linear.app/issue/NUT-192): a target of another session is refused before anything is typed, and the refusal is the ask's answer at once — the caller never waits for a question that was not typed. `herdr_close` keeps its rule of today (its own records without `force`, anything else with it). Reads stay open: `herdr_status` and `herdr_read` answer every session.
+
+Nobody else: a worker never reaches another session's worker. There is **no `force`** on `herdr_send`, `herdr_keys` or `herdr_run` ([NUT-193](https://linear.app/issue/NUT-193)) — and none will come on `herdr_layout` (NUT-194, where the same question lands next): a refusal is final for the caller and names the legitimate path. `herdr_ask` asks the same question since [NUT-192](https://linear.app/issue/NUT-192): a target of another session is refused before anything is typed, and the refusal is the ask's answer at once — the caller never waits for a question that was not typed. `herdr_close` keeps its rule of today (its own records without `force`, anything else with it). Reads stay open: `herdr_status` and `herdr_read` answer every session.
 
 A refusal is one line, as the code prints it (here with `herdr_send`'s own prefix):
 
@@ -546,7 +547,7 @@ src/session/                 what the session remembers
    launches.ts     this session's `herdr_launch` / `herdr_agent` records (name, ids, branch, promptedAt, deadline), written through the store on every change
    launch-store.ts the launch file: <cacheRoot>/herdr-tools/launches/<pane>.json, atomic (NUT-169)   readopt.ts  re-adopted at load: found by name stays live, else `gone` (kept for herdr_close); pending → unlocated
    owned.ts        openings of `herdr_open` with the panes created inside them (NUT-150, in the same file) / run panes of `herdr_run` (memory only)
-   admission.ts    who may reach whom (NUT-61): the one admission question, read live from every session's file and the tree — `herdr_send` since NUT-191
+   admission.ts    who may reach whom (NUT-61): the one admission question, read live from every session's file and the tree — `herdr_send` since NUT-191, `herdr_keys` and `herdr_run` since NUT-193
    src/presets.ts  the shipped and the user's presets, the schema     src/machine.ts  the saved machines
    src/duration.ts the one parser of `timeout`                         src/piargs.ts   the child's argv (flags, names → paths)
    src/tiers.ts    frontier / standard / fast                         src/git.ts       the only git runner (behind a `Git` interface)

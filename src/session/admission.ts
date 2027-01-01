@@ -1,5 +1,5 @@
 /**
- * Who may reach whom (the spec NUT-61; NUT-191 wires it on `herdr_send`): the admission question every
+ * Who may reach whom (the spec NUT-61; NUT-191 wires it on `herdr_send`, NUT-193 on `herdr_keys` and `herdr_run`): the admission question every
  * mutating tool asks before anything is typed or moved — *may this caller reach this target?* — answered
  * live at every call from two sources, never cached (a cache of it is an anti-goal of the spec):
  *
@@ -98,6 +98,16 @@ export function mayReach(caller: ReachCaller, target: ReachTarget, sessions: rea
 	if (owner === undefined || owner === caller.paneId) return { admitted: false, refusal: `NOT admitted — ${label} was launched by hand; ask the user` };
 	if (!snapshot.agents.some((a) => a.pane_id === owner)) return { admitted: false, refusal: `NOT admitted — ${label} was launched by ${owner}, which is gone; ask the user` };
 	return { admitted: false, refusal: `NOT admitted — ${label} was launched by ${owner}; ask it to relay, or its orchestrator` };
+}
+
+/**
+ * The target as the tree has it for what a tool names by pane id (`herdr_keys`, `herdr_run`): the agent seated there — by name first, as herdr resolves it — else the bare pane (a shell, no name). `undefined` when nothing in the tree matches: the tool says «does not exist» as before, nothing is asked here.
+ */
+export function reachTargetOf(snapshot: SessionSnapshot, target: string): ReachTarget | undefined {
+	const agent = snapshot.agents.find((a) => a.name === target) ?? snapshot.agents.find((a) => a.pane_id === target);
+	if (agent) return { pane_id: agent.pane_id, name: agent.name ?? "", cwd: agent.cwd };
+	const pane = snapshot.panes.find((p) => p.pane_id === target);
+	return pane ? { pane_id: pane.pane_id, name: "", cwd: pane.cwd } : undefined;
 }
 
 /** The environment a tool is given: the pi's env (`HERDR_PANE_ID` is the caller) and the admission's sources (`cwd`, `cacheRoot`, `ownPanes` — `SendEnv` / `AskEnv`). */

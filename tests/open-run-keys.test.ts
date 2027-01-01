@@ -32,7 +32,8 @@ interface Rig {
 	setClock(startMs: number, tickMs: number): void;
 }
 
-function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}): Rig {
+/** `seated` is the caller's cwd for the admission of a given pane (NUT-193): /tmp by default — an own pane's cwd, so a run pane just opened is reached by rule 2 as well as rule 1. */
+function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, seated = "/tmp"): Rig {
 	const herdrEnv = { ...IN_HERDR, ...env, HERDR_SOCKET_PATH: server.socketPath };
 	const client = createClient({ env: herdrEnv });
 	const owned = new OwnedRegistry();
@@ -43,8 +44,8 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}): R
 		owned,
 		env: herdrEnv,
 		open: (args) => openPanel(client, args, { env: herdrEnv, cwd: "/tmp", owned }),
-		run: (args) => runCommand(client, args, { env: herdrEnv, cwd: "/tmp", owned, now }),
-		keys: (args) => sendKeys(client, args, { env: herdrEnv }),
+		run: (args) => runCommand(client, args, { env: herdrEnv, cwd: "/tmp", owned, now, ownPanes: owned.live().filter((r) => r.kind === "run").map((r) => r.paneId) }),
+		keys: (args) => sendKeys(client, args, { env: herdrEnv, cwd: seated, ownPanes: owned.live().filter((r) => r.kind === "run").map((r) => r.paneId) }),
 		close: (args) => closeTargets({ client, owned, launches: new LaunchRegistry(), env: herdrEnv, git: { run: gitRunner } }, args),
 		setClock: (startMs, tickMs) => {
 			clock.now = startMs;
@@ -143,7 +144,8 @@ function scriptSplitOutput(server: FakeHerdr, output: string): void {
 describe("herdr_keys", () => {
 	it("target = pane_id → pane.send_keys {pane_id, keys} con la sintaxis verificada (ctrl+c, no ctrl-c)", async () => {
 		fake = await startFakeHerdr();
-		const r = rig(fake);
+		const r = rig(fake, {}, "/home/kx/dev/nyx");
+		// NUT-193: the caller sits in w2:p1's cwd (rule 2 admits it).
 		const text = await r.keys({ target: "w2:p1", keys: ["ctrl+c", "up", "enter"] });
 		expect(calls(fake, "pane.send_keys")).toEqual([{ pane_id: "w2:p1", keys: ["ctrl+c", "up", "enter"] }]);
 		expect(calls(fake, "agent.send_keys")).toEqual([]);
@@ -152,8 +154,8 @@ describe("herdr_keys", () => {
 
 	it("target = nombre de agente → agent.send_keys {target, keys}", async () => {
 		fake = await startFakeHerdr();
-		const r = rig(fake);
-		const text = await r.keys({ target: "alpha", keys: ["esc"] });
+		const r = rig(fake, {}, "/home/kx/dev/pi-herdr");
+		const text = await r.keys({ target: "alpha", keys: ["esc"] }); // NUT-193: alpha is in the caller's own cwd (w1:p2's), rule 2
 		expect(calls(fake, "agent.send_keys")).toEqual([{ target: "alpha", keys: ["esc"] }]);
 		expect(text).toBe("Keys sent to alpha: esc");
 	});

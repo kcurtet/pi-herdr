@@ -28,7 +28,7 @@
  * Who may reach whom (the spec NUT-61): a mutating tool asks `src/session/admission.ts` whether its caller —
  * the session's pane, `HERDR_PANE_ID` — may reach its target, read live at every call from the session files under
  * the cache root and the herdr tree: what this session launched or opened, and who is seated in its cwd; nobody
- * else, and no `force`. `herdr_send` asks it since NUT-191 and `herdr_ask` since NUT-192; `herdr_close` keeps its own rule.
+ * else, and no `force`. `herdr_send` asks it since NUT-191, `herdr_ask` since NUT-192, `herdr_keys` and `herdr_run` (with a `pane`) since NUT-193; `herdr_close` keeps its own rule.
  */
 import { join } from "node:path";
 import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -39,6 +39,7 @@ import { listSavedMachines, type MachineLister } from "./src/machine.ts";
 import type { Transport } from "./src/transport/socket.ts";
 import { closeTargets } from "./src/intents/close.ts";
 import { sendKeys } from "./src/intents/keys.ts";
+import type { ReachEnv } from "./src/session/admission.ts";
 import { ASK_LINES, ASK_TIMEOUT_MAX_MS, ASK_TIMEOUT_MS, ask } from "./src/intents/ask.ts";
 import { send } from "./src/intents/send.ts";
 import { openPanel } from "./src/intents/open.ts";
@@ -353,7 +354,8 @@ const RunParams = Type.Object(
 		),
 		keep: Type.Optional(Type.Boolean({ description: "Only without pane: true keeps the own pane when done (default: closed by itself after the wait or the timeout)." })),
 	},
-	{ $id: "HerdrRunParams" },
+	// NUT-193: closed on purpose — there is no `force` on run (spec NUT-61, D-B), and pi rejects an unknown argument only when the schema says so.
+	{ $id: "HerdrRunParams", additionalProperties: false },
 );
 
 const KeysParams = Type.Object(
@@ -365,7 +367,8 @@ const KeysParams = Type.Object(
 				"Keys in herdr's syntax (verified): names enter, return, esc, escape, tab, backspace, space, up, down, left, right, minus, plus…, f1..f99; a character (h, 7, +); mod+…+base with ctrl|control|shift|alt|super|meta|cmd (ctrl+c, shift+tab, alt+x); C-c = ctrl+c. NO hyphens: ctrl-c is not valid, it is ctrl+c. home/end/insert/delete/pageup do not exist. For text use herdr_run.",
 		}),
 	},
-	{ $id: "HerdrKeysParams" },
+	// NUT-193: closed on purpose — there is no `force` on keys (spec NUT-61, D-B).
+	{ $id: "HerdrKeysParams", additionalProperties: false },
 );
 
 const SendParams = Type.Object(
@@ -456,6 +459,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	const store = launchFile === undefined ? undefined : fileLaunchStore(launchFile);
 	// Panes without an agent that this session opened (#37): herdr_open's and herdr_run's own. The openings outlive the instance (NUT-150); the run panes are memory only.
 	const owned = new OwnedRegistry(store);
+	// The admission's sources beyond the environment and this session's cwd (NUT-191/193): the cache root of the session files, and the run panes (memory only: in no file).
+	const admissionSources = (): Pick<ReachEnv, "cacheRoot" | "ownPanes"> => ({ cacheRoot, ownPanes: owned.live().filter((r) => r.kind === "run").map((r) => r.paneId) });
 	// Agents this session launched with herdr_launch (#56). Memory, and the launch file: the records outlive the instance.
 	const launches = new LaunchRegistry(store);
 	// #92: the extension's own watcher — one timer over the live launches it prompted; a settle, a blocked, a gone or a timeout is a message that starts this session's turn.
@@ -639,12 +644,13 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"The wait matches against the pane's clean lines (the same cleaning as herdr_read: an anchored regex `^…$` matches what the agent printed); if the pane has an agent and, after working since the command, it is idle|done|blocked with nothing matched, the wait ends there (no match; the agent ended up <state>). " +
 			"If the time runs out it is NOT an error: the reply says TIMEOUT, how long it waited and the output until then (the command may still be running); for a longer wait, `monitor` over a launched agent, not a synchronous wait. " +
 			"Watch out (verified live): the typed command's line (`❯ echo FIN`) is recent output too — a `match` that appears in the command itself matches at once; use an anchored regex (`^FIN$`) or a text that is not in the command. " +
-			"Everything is validated before anything is typed (empty command, match+regex at once, invalid regex, nonexistent pane with the available panes).",
+			"Everything is validated before anything is typed (empty command, match+regex at once, invalid regex, nonexistent pane with the available panes). " +
+			"A target of another session — a `pane` neither launched nor opened by this one, nor seated in your cwd — is refused before anything is typed: ask its orchestrator to relay (there is no force).",
 		promptSnippet: "run a command in a herdr pane and (optionally) wait for one of its output lines",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: RunParams,
 		async execute(_id, params) {
-			const result = await runCommand(client, params, { env, cwd, owned, launches });
+			const result = await runCommand(client, params, { env, cwd, owned, launches, ...admissionSources() });
 			return {
 				content: [{ type: "text", text: result.text }],
 				details: { paneId: result.paneId, own: result.own, closed: result.closed, timedOut: result.timedOut, settled: result.settled, waitedMs: result.waitedMs, matchedLine: result.matchedLine },
@@ -658,12 +664,13 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		description:
 			"Sends key presses to a pane (by pane_id w1:p2) or an agent (by name): `keys` in herdr's syntax — names (enter, esc, up, down, tab, backspace, space, f1…), a character (h, 7, +) or mod+…+base (ctrl+c, shift+tab, alt+x, C-c). " +
 			"NO hyphens: `ctrl-c` is not valid, it is `ctrl+c`; home/end/insert/delete/pageup do not exist. For text or commands use herdr_run. " +
-			"An invalid key or a nonexistent target is an error with the list of keys or valid panes; your own pane is an error.",
+			"An invalid key or a nonexistent target is an error with the list of keys or valid panes; your own pane is an error. " +
+			"A target of another session — neither launched nor opened by this one, nor seated in your cwd — is refused before anything is typed: ask its orchestrator to relay (there is no force).",
 		promptSnippet: "send keys (enter, esc, ctrl+c, arrows…) to a herdr pane or agent",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: KeysParams,
 		async execute(_id, params) {
-			const text = await sendKeys(client, params, { env });
+			const text = await sendKeys(client, params, { env, cwd, ...admissionSources() });
 			return { content: [{ type: "text", text }], details: { target: params.target, keys: params.keys } };
 		},
 	});
@@ -682,8 +689,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: SendParams,
 		async execute(_id, params) {
-			// NUT-191: the admission's sources — this session's cwd, the cache root of the session files, and its run panes (memory only: in no file).
-			const result = await send(client, params, { env, cwd, cacheRoot, ownPanes: owned.live().filter((r) => r.kind === "run").map((r) => r.paneId) });
+			const result = await send(client, params, { env, cwd, ...admissionSources() });
 			return { content: [{ type: "text", text: result.text }], details: { to: params.to, target: result.target, paneId: result.paneId, sent: result.sent } };
 		},
 	});

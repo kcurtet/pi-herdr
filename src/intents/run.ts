@@ -19,6 +19,10 @@
  * failed wait), unless `keep:true`; a failed close is reported and the pane stays
  * registered as this session's so `herdr_close` can retry — a pane that is already
  * gone is «was already closed», never a failure.
+ *
+ * NUT-193 (spec NUT-61): a GIVEN pane is asked the admission question of src/session/admission.ts first — this session
+ * launched or opened it, or it is seated in this session's cwd; nobody else, nothing typed, and no `force`. The own
+ * pane is this session's by definition: nothing is asked of it.
  */
 import { basename } from "node:path";
 import type { HerdrClient } from "../client/herdr.ts";
@@ -29,6 +33,7 @@ import { isRecord, type OutputMatch, type SessionSnapshot } from "../herdr-types
 import { OwnedRegistry } from "../session/owned.ts";
 import type { LaunchRegistry } from "../session/launches.ts";
 import { describeAvailable, parseLines } from "./format.ts";
+import { admitOrThrow, reachTargetOf, type ReachEnv } from "../session/admission.ts";
 
 export const RUN_WAIT_DEFAULT_LINES = 40;
 
@@ -41,13 +46,17 @@ export interface RunArgs {
 }
 
 export interface RunDeps {
-	/** This pi's environment: `HERDR_PANE_ID` is where a throwaway pane is split from. */
+	/** This pi's environment: `HERDR_PANE_ID` is where a throwaway pane is split from, and the caller the admission answers for (NUT-193). */
 	env: Record<string, string | undefined>;
-	/** The orchestrator's cwd: default `cwd` of the throwaway pane. */
+	/** The orchestrator's cwd: default `cwd` of the throwaway pane, and the admission's rule 2 for a given pane. */
 	cwd: string;
 	owned: OwnedRegistry;
 	/** NUT-64: the agents this session launched — a given pane that no longer exists because its agent was moved is answered MOVED, with where it is (absent → «no existe» before, the wire's error mid-wait, as before). */
 	launches?: Pick<LaunchRegistry, "live" | "markMoved">;
+	/** NUT-193: the cache root the session files live under (the admission's rule 1 for a given pane); absent → only the cwd rule and `ownPanes` admit. */
+	cacheRoot?: string;
+	/** NUT-193: the panes this session created that no file holds (its run panes, memory only): its own, by rule (1). */
+	ownPanes?: readonly string[];
 	/** Clock of the wait (default `Date.now`): tests inject one. */
 	now?: () => number;
 	/** The wait's pause between two polls (default a real `setTimeout`): tests advance their clock here instead. */
@@ -154,6 +163,11 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 			);
 		}
 		paneId = plan.pane;
+		// NUT-193: who may reach whom, before anything is typed — the agent seated there, or the bare pane itself.
+		const reached = reachTargetOf(snapshot, paneId);
+		if (reached) {
+			admitOrThrow({ env: deps.env, cwd: deps.cwd, cacheRoot: deps.cacheRoot, ownPanes: deps.ownPanes }, reached, snapshot, `herdr_run pane "${paneId}"`);
+		}
 		// The agent as it is BEFORE the command is typed: a settle that ends the wait must come after it (client/pane.ts).
 		baseline = paneAgentOf(snapshot, paneId);
 	} else {
