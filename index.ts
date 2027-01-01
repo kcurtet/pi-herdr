@@ -601,7 +601,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"One herdr command per action, a one-line reply with the resulting ids (a move between workspaces renumbers the pane: the line says the new and the former one; " +
 			"if the move empties a tab, herdr closes it and the line says so). An id of another kind or nonexistent → the server's reason plus the valid ids of the expected kind. " +
 			"Never closes, restarts or interrupts anything (to close, herdr_close); the zoom does put the focus on the pane (that is how herdr works). " +
-			"A pane of another session — `pane` and `targetPane`, in every action: neither launched nor opened by this one, nor seated in your cwd — is refused before anything moves: ask its orchestrator to relay (there is no force); a tab or a workspace is never asked. Outside herdr: no herdr.",
+			"A pane of another session — `pane` and `targetPane`, in every action: neither launched nor opened by this one, nor seated in your cwd, nor the launcher of this one — is refused before anything moves: ask its orchestrator to relay (there is no force); a tab or a workspace is never asked. Outside herdr: no herdr.",
 		promptSnippet: "move, swap, resize, zoom, split, rename or focus herdr panes, tabs and workspaces",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: LayoutParams,
@@ -662,7 +662,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"If the time runs out it is NOT an error: the reply says TIMEOUT, how long it waited and the output until then (the command may still be running); for a longer wait, `monitor` over a launched agent, not a synchronous wait. " +
 			"Watch out (verified live): the typed command's line (`❯ echo FIN`) is recent output too — a `match` that appears in the command itself matches at once; use an anchored regex (`^FIN$`) or a text that is not in the command. " +
 			"Everything is validated before anything is typed (empty command, match+regex at once, invalid regex, nonexistent pane with the available panes). " +
-			"A target of another session — a `pane` neither launched nor opened by this one, nor seated in your cwd — is refused before anything is typed: ask its orchestrator to relay (there is no force).",
+			"A target of another session — a `pane` neither launched nor opened by this one, nor seated in your cwd, nor the launcher of this one — is refused before anything is typed: ask its orchestrator to relay (there is no force).",
 		promptSnippet: "run a command in a herdr pane and (optionally) wait for one of its output lines",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: RunParams,
@@ -682,7 +682,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Sends key presses to a pane (by pane_id w1:p2) or an agent (by name): `keys` in herdr's syntax — names (enter, esc, up, down, tab, backspace, space, f1…), a character (h, 7, +) or mod+…+base (ctrl+c, shift+tab, alt+x, C-c). " +
 			"NO hyphens: `ctrl-c` is not valid, it is `ctrl+c`; home/end/insert/delete/pageup do not exist. For text or commands use herdr_run. " +
 			"An invalid key or a nonexistent target is an error with the list of keys or valid panes; your own pane is an error. " +
-			"A target of another session — neither launched nor opened by this one, nor seated in your cwd — is refused before anything is typed: ask its orchestrator to relay (there is no force).",
+			"A target of another session — neither launched nor opened by this one, nor seated in your cwd, nor the launcher of this one — is refused before anything is typed: ask its orchestrator to relay (there is no force).",
 		promptSnippet: "send keys (enter, esc, ctrl+c, arrows…) to a herdr pane or agent",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: KeysParams,
@@ -701,7 +701,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"The receiver's state is verified before typing: idle|done → a new turn; working → steering (it processes it when the tool call in course ends, within that same turn — verified live: it replaces the instruction that turn was still holding). " +
 			"blocked or starting → error (D27: no queue — the sender decides whether to retry or tell a human); the error says the receiver's state. " +
 			"With a `requestId` (NUT-190) the call is idempotent: a repeated one is answered `duplicate` with the time of the first delivery, nothing typed again; a gone target is `not_found`. " +
-			"A target of another session — neither launched nor opened by this one, nor seated in your cwd — is refused before anything is typed: ask its orchestrator to relay (there is no force). " +
+			"A target of another session — neither launched nor opened by this one, nor seated in your cwd, nor the launcher of this one — is refused before anything is typed: ask its orchestrator to relay (there is no force). " +
 			"It is not RPC: the other one decides what to do with the message.",
 		promptSnippet: "leave a message to another herdr agent without waiting for an answer",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
@@ -724,7 +724,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Outcomes: the answer; `blocked` (it got blocked waiting for a human: its last lines); `timeout` (`timeoutMs` cuts any deadlock: current state and last lines; the question stays in its turn). " +
 			"If it is ALREADY blocked → immediate error, no queue. Two questions to the same receiver are both accepted (the second enters as steering behind the first). " +
 			"With a `requestId` (NUT-190) the ask is idempotent: a repeated one (a retry after a timeout, a reloaded session) is answered at once, outcome `duplicate`, with the time of the first delivery — nothing typed or waited again; a gone target is `not_found`. " +
-			"A target of another session — neither launched nor opened by this one, nor seated in your cwd — is refused before anything is typed: ask its orchestrator to relay (there is no force).",
+			"A target of another session — neither launched nor opened by this one, nor seated in your cwd, nor the launcher of this one — is refused before anything is typed: ask its orchestrator to relay (there is no force).",
 		promptSnippet: "ask another herdr agent and get its answer",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: AskParams,
