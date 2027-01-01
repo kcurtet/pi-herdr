@@ -134,7 +134,6 @@ export async function deleteBranch(git: Git, repoRoot: string, branch: string): 
 	return { deleted: false, reason };
 }
 
-/** What `git worktree remove` (unforced) said: the checkout removed, or git's reason for keeping it (first line). */
 /** Whether a worktree directory of that name is already there (left by an earlier launch, or mounted). */
 export function worktreeDirExists(path: string): boolean {
 	return existsSync(path);
