@@ -2,7 +2,7 @@
 // (wherever it lives), then the worktree's workspace and the checkout (D7). A working or blocked agent refuses the
 // close; a pane gone already is no error.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -142,6 +142,21 @@ describe("NUT-241: herdr_close of a worktree launch moved out of its workspace",
 			expect(r.asked("worktree.remove")).toHaveLength(2);
 			expect(r.rec.status).toBe("closed");
 			expect(existsSync(r.path)).toBe(false);
+		} finally {
+			await r.fake.close();
+		}
+	});
+
+	it("an unclean checkout with a moved working agent → the D7 refusal («worktree kept»), not the pane's; nothing is asked of pane.close", async () => {
+		const r = await movedLaunch();
+		try {
+			r.settle("working");
+			writeFileSync(join(r.path, "scratch.txt"), "uncommitted\n");
+			expect(await r.close()).toMatch(/^wk NOT closed — worktree kept: the checkout has uncommitted changes \(1 entry in /);
+			expect(r.asked("pane.close")).toEqual([]);
+			expect(r.asked("worktree.remove")).toEqual([]);
+			expect((await r.client.snapshot()).agents.map((a) => a.name)).toContain("wk");
+			expect(r.rec.status).toBe("live");
 		} finally {
 			await r.fake.close();
 		}
