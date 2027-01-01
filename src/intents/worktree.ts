@@ -153,6 +153,21 @@ export async function deleteBranch(git: Git, repoRoot: string, branch: string): 
 	return { deleted: false, reason };
 }
 
+/** What `git worktree remove <path>` said: the checkout removed, or git's reason for keeping it (first line). */
+export type WorktreeRemoval = { removed: true } | { removed: false; reason: string };
+
+/**
+ * Removes a worktree by its path from the main checkout (`git worktree remove`, never `--force`: a dirty or a locked
+ * checkout stays) — NUT-243, for a launch whose herdr workspace is gone already, so `worktree.remove` has nothing
+ * to act on. A refusal is an answer, not a throw.
+ */
+export async function removeWorktreeByPath(git: Git, repoRoot: string, path: string): Promise<WorktreeRemoval> {
+	const res = await git.run(["worktree", "remove", path], { cwd: repoRoot });
+	if (res.code === 0) return { removed: true };
+	const reason = res.stderr.trim().split("\n")[0] || res.stdout.trim().split("\n")[0] || `git exited with code ${res.code}`;
+	return { removed: false, reason };
+}
+
 /** Whether a worktree directory of that name is already there (left by an earlier launch, or mounted). */
 export function worktreeDirExists(path: string): boolean {
 	return existsSync(path);

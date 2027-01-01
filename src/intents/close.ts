@@ -23,7 +23,7 @@ import { describeAgents, describeAvailable } from "./format.ts";
 import type { AgentInfo, PaneInfo, SessionSnapshot, Topology } from "../herdr-types.ts";
 import type { LaunchRecord, LaunchRegistry } from "../session/launches.ts";
 import type { OwnedRecord, OwnedRegistry, PaneOfOpening } from "../session/owned.ts";
-import { checkoutState, deleteBranch, isMergedInto, mainCheckoutOf, type Git } from "./worktree.ts";
+import { checkoutState, deleteBranch, isMergedInto, mainCheckoutOf, removeWorktreeByPath, type Git } from "./worktree.ts";
 
 export interface CloseArgs {
 	targets?: string[];
@@ -422,6 +422,9 @@ async function runClose({ deps, launches, rec, target = rec }: CloseLaunchArgs):
  * NUT-241: an agent moved OUT of the worktree's workspace would survive the removal on a deleted cwd — that pane
  * closes first, wherever it lives; only `idle` or `done` goes, a working or blocked one refuses the close, and a
  * pane gone already is no error.
+ * NUT-243: when herdr no longer has the workspace (dropped with its last pane, a restart), the checkout that is still
+ * there is removed **by its path** — `git worktree remove <path>` from the main checkout, unforced, judged by D7 as
+ * above — then the branch as today; a refused removal keeps both with the two commands.
  */
 export async function closeWorktree({ deps, launches, rec, target = rec }: CloseLaunchArgs): Promise<string> {
 	const { client, git } = deps;
@@ -468,6 +471,7 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: Close
 			return `${rec.name} NOT closed — worktree kept: ${describeAgents(beside)} live${beside.length === 1 ? "s" : ""} there — the checkout is ${beside.length === 1 ? "its" : "their"} cwd; its workspace stays open (${where}) and is still this session's; close ${names} first, then ${rec.name} again`;
 		}
 		let gone: string | undefined;
+		let byPath = false;
 		// NUT-204: from the first removal step until markClosed the record is `closing` — the watcher does not follow it, so a poll already out never tells GONE for this pane; a refusal below makes it what it was (live, or gone) again.
 		// NUT-241: the agent's pane outside the worktree's workspace goes first — refused while it works or waits for a human.
 		const moved = movedPane(around, rec.paneId, worktreeWorkspace);
@@ -490,13 +494,23 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: Close
 			if (!(err instanceof HerdrMethodError && err.code === "workspace_not_found")) throw err;
 			gone = worktreeWorkspace;
 		}
+		// NUT-243: the workspace is gone but the checkout is still mounted — nothing in herdr to remove it; git does, by its path.
+		if (gone !== undefined && existsSync(rec.cwd)) {
+			const removed = main !== undefined ? await removeWorktreeByPath(git, main, rec.cwd) : { removed: false, reason: "git did not say which the main checkout is" };
+			if (!removed.removed) {
+				launches.markNotClosed(rec, was);
+				return `${rec.name} NOT closed — worktree kept: workspace ${gone} no longer exists and git refused the removal: ${removed.reason}; it is still this session's; when you have reviewed it: by hand: git worktree remove --force ${rec.cwd} and git branch -d ${branch}`;
+			}
+			byPath = true;
+			gone = undefined;
+		}
 		const deleted = main !== undefined ? await deleteBranch(git, main, branch) : { deleted: false, reason: "git did not say which the main checkout is" };
 		launches.markClosed(rec);
 		const branchNote = deleted.deleted ? `branch ${branch} deleted` : `branch ${branch} kept: ${deleted.reason}`;
 		// D2 (NUT-151): the workspace herdr opened for the repository, if any — only while nothing lives in it (a note either way; never fails the close).
 		const emptied = rec.repoWorkspaceId !== undefined ? await closeEmptyWorkspace(client, rec.repoWorkspaceId, around) : "";
 		const paneNote = closedPane === "" ? "" : `${closedPane}; `;
-		return paneNote + (gone ? `workspace ${gone} no longer existed (the checkout may remain: git worktree remove --force ${rec.cwd}); ${branchNote}${emptied}; ${rec.name} closed (${where})` : `worktree ${rec.name} removed (${branchNote})${emptied}; ${rec.name} closed (${where})`);
+		return paneNote + (gone ? `workspace ${gone} no longer existed and the checkout is gone already; ${branchNote}${emptied}; ${rec.name} closed (${where})` : `worktree ${rec.name} removed${byPath ? " by its path" : ""} (${branchNote})${emptied}; ${rec.name} closed (${where})`);
 	} catch (err) {
 		launches.markNotClosed(rec, was);
 		// NUT-241: the pane went before the removal failed — said in front, so a retry (or the remedy) knows it is gone.
