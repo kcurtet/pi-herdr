@@ -470,7 +470,8 @@ describe("extension glue", () => {
 		const send = f.tools.get("herdr_send")!;
 		expect(send.parameters.$id).toBe("HerdrSendParams");
 		expect(send.parameters.required).toEqual(["to", "text"]);
-		expect(Object.keys(send.parameters.properties).sort()).toEqual(["text", "to"]);
+		// NUT-190: `requestId` is optional on both — nothing else is required, nothing else is known.
+		expect(Object.keys(send.parameters.properties).sort()).toEqual(["requestId", "text", "to"]);
 		// The honest contract, in the description: not RPC, what a working receiver does, what a blocked one gets (D27: an error, no queue).
 		expect(send.description).toMatch(/WITHOUT waiting for an answer/);
 		expect(send.description).toMatch(/\[Message from /);
@@ -489,6 +490,8 @@ describe("extension glue", () => {
 		const ask = f.tools.get("herdr_ask")!;
 		expect(ask.parameters.$id).toBe("HerdrAskParams");
 		expect(ask.parameters.required).toEqual(["to", "text"]);
+		expect(ask.parameters.properties.requestId).toMatchObject({ type: "string" });
+		expect(ask.parameters.required).not.toContain("requestId");
 		expect(ask.parameters.properties.timeoutMs).toMatchObject({ minimum: 1, maximum: 300_000 });
 		expect(ask.description).toMatch(/NOT RPC/);
 		expect(ask.description).toMatch(/last turn/);
@@ -559,6 +562,15 @@ describe("extension glue", () => {
 		const answered = await asking;
 		expect(answered.content).toEqual([{ type: "text", text: "Answer from beta (w2:p1, done):\n\n4" }]);
 		expect(answered.details).toMatchObject({ to: "beta", outcome: "answered", state: "done", answer: "4" });
+		// NUT-190: a `requestId` makes both idempotent — through the glue, the ledger is the pane's file under the cache root.
+		const again = await f.tools.get("herdr_send")!.execute("s2", { to: "beta", text: "para cuando", requestId: "w1:p1:report-1" });
+		const typed = fake.requests.filter((r) => r.method === "agent.prompt").length;
+		const dup = await f.tools.get("herdr_send")!.execute("s3", { to: "beta", text: "para cuando", requestId: "w1:p1:report-1" });
+		expect(fake.requests.filter((r) => r.method === "agent.prompt").length).toBe(typed);
+		expect(dup.details).toMatchObject({ delivery: "duplicate", deliveredAt: (again.details as { deliveredAt: string }).deliveredAt });
+		expect((dup.content[0] as { text: string }).text).toMatch(/duplicate/);
+		// A different id is a first delivery.
+		expect((await f.tools.get("herdr_send")!.execute("s4", { to: "beta", text: "para cuando", requestId: "w1:p1:report-2" })).details).toMatchObject({ delivery: "delivered" });
 		// D27: a blocked receiver is an error of the call — nothing typed, no job, no recipe.
 		fake.setStatus("w2:p1", "blocked");
 		const promptsBefore = fake.requests.filter((r) => r.method === "agent.prompt").length;
