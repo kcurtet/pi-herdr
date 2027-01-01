@@ -55,6 +55,16 @@ export interface LaunchRecord {
 	timeoutMs?: number;
 	/** #92: `close` on the launch — a clean settle closes what was launched. */
 	close?: boolean;
+	/** NUT-237: the agent's kind at launch (default pi) — only pi is revived: a record of another kind names it and is refused. */
+	kind?: string;
+	/** NUT-237: a record written by `herdr_revive` over a worktree's dead record — it carries the branch, but its rollback only closes the pane it opened: the worktree existed before it. */
+	revived?: boolean;
+	/** NUT-237: the id pi was opened with (`--session-id <id>`), for `herdr_revive` to resume it; absent for a kind ≠ pi and on records older than this. */
+	sessionId?: string;
+	/** NUT-237: the argv the agent was started with (after the kind's binary) — what a revive reuses, so the role's flags come back with the session. */
+	piArgs?: string[];
+	/** NUT-237: the dead run's child carried this extension (its task had the mailbox trailer) — what a revived run's task gets too. */
+	carriesSelf?: boolean;
 	createdAt: number;
 	/** `live`: followed by the watcher and closable. `gone` (NUT-169): herdr no longer has the agent — the watcher never polls it again, but it stays this session's, closable by name without `force`, so its worktree and workspace go through `herdr_close`. `closing` (NUT-204): `herdr_close`'s removal step is out — never polled, never told GONE (the pane is going away on purpose), a second close waits for the first; written as such but never launched: the load makes it `live` again and names it in its report (`closingAtLoad`), for `herdr_close` to finish. `closed`: ended. */
 	status: "live" | "closing" | "gone" | "closed";
@@ -134,6 +144,33 @@ export class LaunchRegistry {
 		rec.prompted = at !== undefined;
 		if (at !== undefined) rec.promptedAt = at;
 		this.persist();
+	}
+
+	/** NUT-237: the argv the agent was started with, once final — what a revive reuses. */
+	markPiArgs(rec: LaunchRecord, args: readonly string[], carriesSelf: boolean): void {
+		rec.piArgs = [...args];
+		rec.carriesSelf = carriesSelf;
+		this.persist();
+	}
+
+	/**
+	 * NUT-237: a dead record makes room for the revive that takes its name — ended like a close, but its prompt file stays (the revived
+	 * agent's argv still names it; the new record adopts it). Undone by `unreplace` when the revive fails, so a retry finds the record.
+	 */
+	replace(rec: LaunchRecord): void {
+		if (rec.status === "closed") return;
+		rec.status = "closed";
+		this.persist();
+	}
+
+	unreplace(rec: LaunchRecord, was: "live" | "gone"): void {
+		rec.status = was;
+		this.persist();
+	}
+
+	/** NUT-237: the record `name` ended (closed, still in memory until the instance goes) — what a revive refuses with what it knows of the end; `undefined` when the name has no closed record. */
+	closed(name: string): LaunchRecord | undefined {
+		return this.records.find((r) => r.name === name && r.status === "closed");
 	}
 
 	/** NUT-187: the file the prompt text was written to — in the record, so the instance that closes it after a `/reload` finds it too. */

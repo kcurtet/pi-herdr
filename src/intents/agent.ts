@@ -58,7 +58,7 @@ export async function agent(client: HerdrClient, args: AgentArgs, env: AgentEnv)
 	const profile = args.profile === undefined ? preset.profile : args.profile.trim();
 	// A role the preset names is checked here, naming the preset: the launch would refuse it too, but as a call's — without the file that named it.
 	if (args.profile === undefined && profile !== undefined) readProfile(profile, env.agentDir, `${what} "${args.preset}"`);
-	return launch(client, launchArgs(preset, args, env.cwd, profile), env, "herdr_agent");
+	return launch(client, launchArgs(preset, args, env.cwd, profile), env, { tool: "herdr_agent" });
 }
 
 /**

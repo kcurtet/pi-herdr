@@ -11,7 +11,7 @@ import { launch, type LaunchEnv, type LaunchResult } from "../src/intents/launch
 import { status } from "../src/intents/status.ts";
 import { LaunchRegistry } from "../src/session/launches.ts";
 import { OwnedRegistry } from "../src/session/owned.ts";
-import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+import { sampleSnapshot, startFakeHerdr, withoutSession, type FakeHerdr } from "./fake-herdr.ts";
 import { basename } from "node:path";
 import { SETUP_LINES, SETUP_OUTPUT_TAIL_CHARS, type Git } from "../src/intents/worktree.ts";
 import { rawWindowFor } from "../src/readclean.ts";
@@ -96,7 +96,9 @@ describe("herdr_launch: tracer bullet (topology workspace, asked explicitly)", (
 		});
 		expect(methods(fake).slice(0, 6)).toEqual(["ping", "session.snapshot", "workspace.create", "agent.start", "agent.get", "agent.prompt"]);
 		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "responde-solo", focus: false });
-		expect(fake.requests[3]?.params).toEqual({ name: "responde-solo", kind: "pi", pane_id: result.paneId, args: ["--no-skills", "--no-extensions", "-e", r.selfDir, "--no-context-files"], timeout_ms: 60_000 });
+		// NUT-237: the argv without the session flag every launch begins with (pinned in revive.test.ts).
+		expect(withoutSession(fake.requests[3]?.params.args as string[])).toEqual(["--no-skills", "--no-extensions", "-e", r.selfDir, "--no-context-files"]);
+		expect(fake.requests[3]?.params).toMatchObject({ name: "responde-solo", kind: "pi", pane_id: result.paneId, timeout_ms: 60_000 });
 		expect(fake.requests[4]?.params).toEqual({ target: "responde-solo" });
 		// Every pi child gets the mailbox trailer (R1): the fake's snapshot names this session's agent (w1:p1) `alpha`.
 		expect(fake.requests[5]?.params).toEqual({
@@ -780,7 +782,7 @@ describe("herdr_launch: trailer", () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		await r.run({ task: "x", extensions: true });
-		expect(fake.requests.find((q) => q.method === "agent.start")?.params.args).toEqual(["--no-skills", "--no-context-files"]); // no `-e`: nothing injected
+		expect(withoutSession(fake.requests.find((q) => q.method === "agent.start")?.params.args as string[])).toEqual(["--no-skills", "--no-context-files"]); // no `-e`: nothing injected
 		const text = fake.requests.find((q) => q.method === "agent.prompt")?.params.text as string;
 		expect(text).toMatch(/^x\n\n---\n\[herdr\] Orchestrator: alpha — to ask, herdr_ask\(\{ to: "alpha" \}\)/);
 	});
@@ -797,7 +799,7 @@ describe("herdr_launch: trailer", () => {
 		mkdirSync(dirname(dev), { recursive: true });
 		writeFileSync(dev, "// dev build\n");
 		await r.run({ task: "x", extensions: [dev] });
-		expect(fake.requests.find((q) => q.method === "agent.start")?.params.args).toEqual(["--no-skills", "--no-extensions", "-e", dev, "--no-context-files"]);
+		expect(withoutSession(fake.requests.find((q) => q.method === "agent.start")?.params.args as string[])).toEqual(["--no-skills", "--no-extensions", "-e", dev, "--no-context-files"]);
 	});
 
 	it("extensions: [devPath] → the task has no mailbox trailer: the child does not carry this extension", async () => {
@@ -818,7 +820,7 @@ describe("herdr_launch: trailer", () => {
 		const r = rig(fake);
 		withSelfExtension(r);
 		await r.run({ task: "x", extensions: [r.selfDir] });
-		expect(fake.requests.find((q) => q.method === "agent.start")?.params.args).toEqual(["--no-skills", "--no-extensions", "-e", r.selfDir, "--no-context-files"]);
+		expect(withoutSession(fake.requests.find((q) => q.method === "agent.start")?.params.args as string[])).toEqual(["--no-skills", "--no-extensions", "-e", r.selfDir, "--no-context-files"]);
 		const text = fake.requests.find((q) => q.method === "agent.prompt")?.params.text as string;
 		expect(text).toMatch(/^x\n\n---\n\[herdr\] Orchestrator: alpha — to ask, herdr_ask\(\{ to: "alpha" \}\)/);
 	});

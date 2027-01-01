@@ -9,7 +9,7 @@ import { agent, launchArgs, type AgentEnv } from "../src/intents/agent.ts";
 import type { Git } from "../src/intents/worktree.ts";
 import { loadPresets, parsePreset, presetsDirFor, type Preset, userPresetsFile } from "../src/presets.ts";
 import { LaunchRegistry } from "../src/session/launches.ts";
-import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+import { sampleSnapshot, startFakeHerdr, withoutSession, type FakeHerdr } from "./fake-herdr.ts";
 
 /** The shipped presets, as the extension finds them from its entry file. */
 const PRESETS_DIR = presetsDirFor(join(import.meta.dirname, "..", "index.ts"));
@@ -96,7 +96,7 @@ function rig(server: FakeHerdr, names: { extensions?: string[]; skills?: string[
 
 const methods = (): string[] => fake!.requests.map((r) => r.method);
 /** The child's argv, as the fake recorded it at `agent.start`. */
-const childArgs = (): string[] => (fake!.requests.find((r) => r.method === "agent.start")?.params as { args: string[] }).args;
+const childArgs = (): string[] => withoutSession((fake!.requests.find((r) => r.method === "agent.start")?.params as { args: string[] }).args);
 /** The `--skill` flag and path the child's argv carries for a skill of the rig's agent dir. */
 const skill = (r: Rig, name: string): string[] => ["--skill", join(r.agentDir, "skills", name, "SKILL.md")];
 /** The same for a list of skills, in order. */
@@ -120,7 +120,7 @@ describe("herdr_agent: the preset becomes the launch's argument object (#93)", (
 		const result = await r.run({ preset: "reviewer", task: "revisa src/x.ts", name: "rev", cwd: "/tmp" });
 		expect(methods().slice(0, 6)).toEqual(["ping", "session.snapshot", "tab.create", "agent.start", "agent.get", "agent.prompt"]);
 		expect(fake.requests[2]?.params).toEqual({ cwd: "/tmp", label: "rev", workspace_id: "w1", focus: false });
-		expect(fake.requests[3]?.params).toEqual({
+		expect({ ...fake.requests[3]?.params, args: withoutSession(fake.requests[3]?.params.args as string[]) }).toEqual({
 			name: "rev",
 			kind: "pi",
 			pane_id: result.paneId,

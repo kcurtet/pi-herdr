@@ -8,7 +8,7 @@ import { launch, type LaunchEnv } from "../src/intents/launch.ts";
 import type { Git } from "../src/intents/worktree.ts";
 import { buildPiArgs, type PiArgsContext } from "../src/piargs.ts";
 import { LaunchRegistry } from "../src/session/launches.ts";
-import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+import { startFakeHerdr, withoutSession, type FakeHerdr } from "./fake-herdr.ts";
 
 /** NUT-199: a role is launched by name — `profile` reads `profiles/<role>.md` under the agent directory and composes what it declares. */
 const FIXTURES = join(import.meta.dirname, "fixtures", "profiles");
@@ -56,7 +56,7 @@ function rig(server: FakeHerdr, opts: { profiles?: boolean } = {}): Rig {
 	const client = createClient({ env });
 	const promptsDir = join(base, "prompts");
 	const launchEnv: LaunchEnv = { env, cwd: "/tmp", launches: new LaunchRegistry(), agentDir, selfExtension, git: noRepo(), promptsDir };
-	return { run: (args) => launch(client, args, launchEnv, "herdr_launch"), agentDir, promptsDir };
+	return { run: (args) => launch(client, args, launchEnv, { tool: "herdr_launch" }), agentDir, promptsDir };
 }
 
 /** Writes a role file in the rig's profiles dir. */
@@ -71,7 +71,7 @@ const methods = (): string[] => fake!.requests.map((r) => r.method);
 /** The child's argv of the LAST launch, as the fake recorded it at `agent.start`. */
 const childArgs = (): string[] => {
 	const starts = fake!.requests.filter((r) => r.method === "agent.start");
-	return (starts[starts.length - 1]?.params as { args: string[] }).args;
+	return withoutSession((starts[starts.length - 1]?.params as { args: string[] }).args);
 };
 const skill = (r: Rig, name: string): string[] => ["--skill", join(r.agentDir, "skills", name, "SKILL.md")];
 const body = (name: string): string => readFileSync(join(FIXTURES, `${name}.md`), "utf8").split("\n---\n").slice(1).join("\n---\n").trim();
@@ -267,7 +267,7 @@ describe("herdr_launch: a profile that cannot be read is a refusal naming the fi
 		fake.requests.length = 0;
 		const client = createClient({ env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath } });
 		const launchEnv: LaunchEnv = { env: { ...IN_HERDR, HERDR_SOCKET_PATH: fake.socketPath }, cwd: "/tmp", launches: new LaunchRegistry(), agentDir: r.agentDir, selfExtension: join(r.agentDir, "..", "self", "index.ts"), git: noRepo(), promptsDir: r.promptsDir };
-		expect(await error(() => launch(client, { profile: "builder", task: "t", cwd: "/tmp" }, launchEnv, "herdr_agent"))).toMatch(/^herdr_agent profile — .* does not exist — /);
+		expect(await error(() => launch(client, { profile: "builder", task: "t", cwd: "/tmp" }, launchEnv, { tool: "herdr_agent" }))).toMatch(/^herdr_agent profile — .* does not exist — /);
 	});
 });
 

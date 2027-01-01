@@ -152,6 +152,16 @@ export interface FakeHerdrOptions {
 	repoWorkspace?: boolean;
 }
 
+/**
+ * NUT-237: a child's argv as the fake recorded it, without the session flag every pi launch begins with (`--session-id <id>` on a
+ * launch, `--session <id>` on a revive) — the tests that pin the flags of a role wrap their argv with it; the session flag
+ * itself is pinned once, in revive.test.ts.
+ */
+export function withoutSession(args: readonly string[]): string[] {
+	const at = args.findIndex((a) => a === "--session-id" || a === "--session");
+	return at < 0 ? [...args] : [...args.slice(0, at), ...args.slice(at + 2)];
+}
+
 /** Sample snapshot: two workspaces, three panes with agents (one unnamed), one bare pane. */
 export function sampleSnapshot(): SessionSnapshot {
 	return {
