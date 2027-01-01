@@ -22,6 +22,7 @@ import { defaultPiFlags, launch, type LaunchEnv, type LaunchOverride, type Launc
 import { assertValidName } from "./names.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import { identityLabel, orchestratorIdentity } from "./identity.ts";
 import type { LaunchRecord, LaunchRegistry } from "../session/launches.ts";
 
@@ -102,7 +103,8 @@ export async function revive(client: HerdrClient, args: ReviveArgs, env: ReviveE
 	env.launches.replace(rec);
 	let result: LaunchResult;
 	try {
-		result = await launch(client, { task: text, name, cwd: rec.cwd, ...(timeoutMs !== undefined ? { timeout: args.timeout } : {}) }, env, { tool: TOOL, override: { piArgs, workspaceId, frame, sessionId: id, carriesSelf: rec.carriesSelf === true, ...(rec.branch !== undefined ? { worktree: { branch: rec.branch, base: rec.base ?? "main", mainCheckout: rec.mainCheckout } } : {}) } });
+		result = await launch(client, { task: text, name, cwd: rec.cwd, ...(timeoutMs !== undefined ? { timeout: args.timeout } : {}) }, env, { tool: TOOL, override: { piArgs, workspaceId, frame, sessionId: id, // A record older than NUT-237 has no `carriesSelf`: its default argv injects `-e <self>` when the file exists — the trailer then, as at its launch.
+carriesSelf: rec.carriesSelf ?? base.some((a, i) => a === "-e" && base[i + 1] !== undefined && env.selfExtension !== undefined && resolve(base[i + 1]!) === resolve(env.selfExtension)), ...(rec.branch !== undefined ? { worktree: { branch: rec.branch, base: rec.base ?? "main", mainCheckout: rec.mainCheckout } } : {}) } });
 	} catch (err) {
 		env.launches.unreplace(rec, was);
 		throw err;

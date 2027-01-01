@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { HerdrToolsError } from "../src/errors.ts";
 import { gitRunner } from "../src/git.ts";
@@ -177,6 +177,20 @@ describe("NUT-237: the session is exact, never guessed", () => {
 		expect(result.session?.kind).toBe("fresh");
 		expect(result.text).toContain("Revived without a session: the record has none");
 		expect(lastPrompt()).toContain("[revived by alpha — your previous run stopped; you start without your previous context]");
+	});
+
+	it("a pre-NUT-237 record (no carriesSelf, no argv) whose default argv injects -e <self> gets the trailer as at its launch", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		// A self extension that exists, so the default argv names it.
+		mkdirSync(dirname(r.selfDir), { recursive: true });
+		writeFileSync(r.selfDir, "// self\n");
+		const { first } = await deadBuilder(r);
+		delete first.carriesSelf;
+		delete first.piArgs;
+		await r.revive({ name: "builder", text: "continue" });
+		expect(lastStarted().some((a, i, all) => a === "-e" && all[i + 1] === r.selfDir)).toBe(true);
+		expect(lastPrompt()).toMatch(/\n\n---\n\[herdr\] Orchestrator: alpha/);
 	});
 
 	it("session:false → a fresh session id, the same checkout, the old one left alone", async () => {
