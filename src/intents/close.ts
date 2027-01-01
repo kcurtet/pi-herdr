@@ -435,10 +435,11 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: Close
 			return `${rec.name} NOT closed — ${withoutPrefix(err)}; it is still this session's: retry`;
 		}
 		const beside = neighbours(around, worktreeWorkspace, rec.paneId);
-		// The checkout is a working neighbour's cwd: it stays until that agent is closed (its record, by name).
-		const working = beside.find((a) => a.agent_status === "working");
-		if (working) {
-			return `${rec.name} NOT closed — worktree kept: ${describeAgents([working])} works in the checkout; its workspace stays open (${where}) and is still this session's; close ${working.name ?? working.pane_id} first, then ${rec.name} again`;
+		// NUT-238: the checkout is any neighbour's cwd — working, idle, done or blocked — and a settled agent can still be steered on its
+		// next turn: it stays until every one of them is closed (their records, by name).
+		if (beside.length > 0) {
+			const names = beside.map((a) => a.name ?? a.pane_id).join(", ");
+			return `${rec.name} NOT closed — worktree kept: ${describeAgents(beside)} live${beside.length === 1 ? "s" : ""} there — the checkout is ${beside.length === 1 ? "its" : "their"} cwd; its workspace stays open (${where}) and is still this session's; close ${names} first, then ${rec.name} again`;
 		}
 		let gone: string | undefined;
 		let alone = "";
