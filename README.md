@@ -165,7 +165,7 @@ With `worktree: true` (what the `worker` preset passes; never by default, NUT-17
 
 | | |
 |---|---|
-| branch = directory = label = agent name | `<name>` (the task's slug, `pi` without a task, or `name`; no `hd/` prefix). An existing branch **or** directory counts like a live agent: the next free `-2…-99` is taken for all four together. |
+| branch = directory = label = agent name | `<name>` (the task's slug, `pi` without a task, or `name`; no `hd/` prefix). An existing branch **or** directory counts like a live agent: the next free `-2…-99` is taken for all four together. Names are reserved one launch at a time (NUT-181): two worktree launches with one slug in one message take `<slug>` and `<slug>-2`, never the same branch, directory and agent. |
 | path | `~/.local/share/herdr/worktrees/<repo>/<name>` — `<repo>` is the **main checkout's** directory name (`git rev-parse --git-common-dir`). A `cwd` that is itself a linked worktree is refused before anything is created (`linked_worktree_source`: herdr does not nest a worktree inside another): launch from the main checkout, or pass `worktree: false` |
 | base | the repository's `origin/HEAD` (`git symbolic-ref refs/remotes/origin/HEAD`), else `main` |
 | `topology` | does not apply: the worktree's pane lives in its own workspace (the result says so) |
