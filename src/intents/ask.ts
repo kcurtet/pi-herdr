@@ -23,7 +23,7 @@
 import { readWithWorkingFallback, type HerdrClient } from "../client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
 import type { AgentStatus } from "../herdr-types.ts";
-import { mayReach, readSessionRecords } from "../session/admission.ts";
+import { admitOrThrow } from "../session/admission.ts";
 import { lastCleanLines, rawWindowFor } from "../readclean.ts";
 import { WORKING_MARKER } from "./format.ts";
 import { QUESTION_FRAME_PREFIX, orchestratorIdentity, questionFrame } from "./identity.ts";
@@ -85,8 +85,7 @@ export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Prom
 	const snapshot = await client.snapshot();
 	const receiver = resolveReceiver(snapshot, { to, tool: "herdr_ask", env: env.env });
 	// NUT-192: who may reach whom, asked before anything else — the refusal is the answer at once, nothing typed, nothing asked of the receiver.
-	const admission = mayReach({ paneId: (env.env.HERDR_PANE_ID ?? "").trim(), cwd: env.cwd ?? process.cwd(), ownPanes: env.ownPanes }, receiver.agent, readSessionRecords(env.cacheRoot), snapshot);
-	if (!admission.admitted) throw HerdrToolsError.validation(what, admission.refusal);
+	admitOrThrow(env, receiver.agent, snapshot, what);
 	// NUT-192: the admission refused a caller without a pane already — the identity here always has one.
 	const question = questionFrame(orchestratorIdentity(snapshot, env.env), args.text.trim());
 	const { paneId, target } = { paneId: receiver.agent.pane_id, target: receiver.target };

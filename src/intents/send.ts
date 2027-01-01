@@ -18,7 +18,7 @@
 import { type HerdrClient } from "../client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError } from "../errors.ts";
 import type { AgentInfo, AgentStatus } from "../herdr-types.ts";
-import { mayReach, readSessionRecords } from "../session/admission.ts";
+import { admitOrThrow } from "../session/admission.ts";
 import { describeState, resolveReceiver, type Receiver } from "./receiver.ts";
 import { messageFrame, orchestratorIdentity } from "./identity.ts";
 
@@ -63,8 +63,7 @@ export async function send(client: HerdrClient, args: SendArgs, env: SendEnv): P
 	const snapshot = await client.snapshot();
 	const receiver = resolveReceiver(snapshot, { to, tool: "herdr_send", env: env.env });
 	// NUT-191: who may reach whom, asked before anything else — nothing typed, nothing asked of the receiver.
-	const admission = mayReach({ paneId: (env.env.HERDR_PANE_ID ?? "").trim(), cwd: env.cwd ?? process.cwd(), ownPanes: env.ownPanes }, receiver.agent, readSessionRecords(env.cacheRoot), snapshot);
-	if (!admission.admitted) throw HerdrToolsError.validation(what, admission.refusal);
+	admitOrThrow(env, receiver.agent, snapshot, what);
 	// NUT-191: the admission refused a caller without a pane already — the identity here always has one.
 	const sent = messageFrame(orchestratorIdentity(snapshot, env.env), args.text.trim());
 	const identity = { target: receiver.target, paneId: receiver.agent.pane_id, sent };
