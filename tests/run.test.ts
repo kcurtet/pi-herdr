@@ -346,6 +346,54 @@ describe("herdr_run", () => {
 	});
 });
 
+describe("herdr_run: the command never reaches the own pane (NUT-182)", () => {
+	it("pane.send_text fails → the own pane is closed, its record ends, and the error names the pane as closed", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.failOnce("pane.send_text", { code: "pane_not_found", message: "pane w1:p3 gone" });
+		await expect(r.run({ command: "ls" })).rejects.toThrow(/^herdr-tools: herdr pane\.send_text: pane_not_found — pane w1:p3 gone; own pane w1:p3 closed$/);
+		expect(calls(fake, "pane.close")).toEqual([{ pane_id: "w1:p3" }]);
+		expect(calls(fake, "pane.send_keys")).toEqual([]);
+		expect(r.owned.live()).toEqual([]);
+	});
+
+	it("pane.send_keys fails with waitOutput → the same: closed once, never twice, the record ends", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.failOnce("pane.send_keys", { code: "internal_error", message: "boom" });
+		await expect(r.run({ command: "ls", waitOutput: { match: "x" } })).rejects.toThrow(/^herdr-tools: herdr pane\.send_keys: internal_error — boom; own pane w1:p3 closed$/);
+		expect(calls(fake, "pane.close")).toEqual([{ pane_id: "w1:p3" }]);
+		expect(r.owned.live()).toEqual([]);
+	});
+
+	it("keep: true → the pane is kept, and the error names it as still open and this session's", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.failOnce("pane.send_text", { code: "internal_error", message: "boom" });
+		await expect(r.run({ command: "ls", keep: true })).rejects.toThrow(/^herdr-tools: herdr pane\.send_text: internal_error — boom; own pane w1:p3 is still open \(keep\) — nothing was typed in it; close it with herdr_close$/);
+		expect(calls(fake, "pane.close")).toEqual([]);
+		expect(r.owned.find("w1:p3")).toMatchObject({ kind: "run", status: "live" });
+	});
+
+	it("the close fails too → the pane stays this session's and the error says so, naming it", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		fake.failOnce("pane.send_text", { code: "internal_error", message: "boom" });
+		fake.failOnce("pane.close", { code: "internal_error", message: "nope" });
+		await expect(r.run({ command: "ls" })).rejects.toThrow(/^herdr-tools: herdr pane\.send_text: internal_error — boom; ⚠ the own pane w1:p3 was NOT closed — herdr pane\.close: internal_error — nope; it is still this session's: close it with herdr_close$/);
+		expect(r.owned.find("w1:p3")).toMatchObject({ kind: "run", status: "live" });
+	});
+
+	it("a given pane → nothing to close: the error travels as it came", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const given = await r.client.splitPane({ cwd: "/home/kx/dev/nyx", targetPaneId: "w1:p1" });
+		fake.failOnce("pane.send_text", { code: "internal_error", message: "boom" });
+		await expect(r.run({ command: "ls", pane: given.paneId })).rejects.toThrow(/^herdr-tools: herdr pane\.send_text: internal_error — boom$/);
+		expect(calls(fake, "pane.close")).toEqual([]);
+	});
+});
+
 describe("herdr_run on a pane that was moved with its agent (NUT-64)", () => {
 	/** The fake's `beta` (w2:p1) as a pane launch of this session: a record whose agent the move renumbers. */
 	function launchedBeta(r: Rig) {

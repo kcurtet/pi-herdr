@@ -15,10 +15,9 @@
  * agent, launched by this session, was moved (NUT-64): that one is answered `MOVED <old> <new>` with where
  * the agent is, before anything is typed or as soon as the wait finds the pane gone.
  *
- * A pane this call opened is closed when the call is over (success, timeout or a
- * failed wait), unless `keep:true`; a failed close is reported and the pane stays
- * registered as this session's so `herdr_close` can retry — a pane that is already
- * gone is «was already closed», never a failure.
+ * A pane this call opened is closed when the call is over (success, timeout or a failed send or wait), unless `keep:true`; a failed
+ * close is reported and the pane stays registered as this session's so `herdr_close` can retry — a pane that is already
+ * gone is «was already closed», never a failure (NUT-182: the send is inside that cleanup too).
  *
  * NUT-193 (spec NUT-61): a GIVEN pane is asked the admission question of src/session/admission.ts first — this session
  * launched or opened it, or it is seated in this session's cwd; nobody else, nothing typed, and no `force`. The own
@@ -189,8 +188,17 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 		});
 	}
 
-	await client.sendText(paneId, plan.command);
-	await client.sendKeys(paneId, ["enter"]);
+	try {
+		await client.sendText(paneId, plan.command);
+		await client.sendKeys(paneId, ["enter"]);
+	} catch (err) {
+		// NUT-182: nothing or half the command reached the own pane — it goes like after a failed wait, and the error says what became of it.
+		if (!own) throw err;
+		const kept = plan.keep ? `own pane ${paneId} is still open (keep) — nothing was typed in it; close it with herdr_close` : undefined;
+		const closedPane = kept ? { ok: false, note: kept } : await closeOwn(client, deps.owned, record);
+		if (closedPane.ok) throw withNote(err, closedPane.note);
+		throw withNote(err, closedPane.note, paneId);
+	}
 
 	const output: string[] = [];
 	const base = { paneId, own, matchedLine: null, output };
@@ -267,6 +275,15 @@ function movedFrom(launches: RunDeps["launches"], snapshot: SessionSnapshot, pan
 	if (!rec || !now || now.pane_id === paneId) return undefined;
 	if (rec.paneId === paneId) launches.markMoved(rec, { paneId: now.pane_id, tabId: now.tab_id, workspaceId: now.workspace_id });
 	return `MOVED ${paneId} ${now.pane_id} — the pane was moved (herdr_layout move); the agent ${rec.name} is at ${now.pane_id}`;
+}
+
+/**
+ * The original error with a note on its `herdrMessage`. `paneId` given: an error that is not herdr's own is wrapped too, so the pane the note names is never lost.
+ */
+function withNote(err: unknown, note: string, paneId?: string): Error {
+	if (err instanceof HerdrMethodError) return new HerdrMethodError(err.method, err.code, `${err.herdrMessage}; ${note}`);
+	if (paneId === undefined) return err as Error;
+	return new HerdrToolsError(`${withoutPrefix(err)}; ${note}`);
 }
 
 /**
