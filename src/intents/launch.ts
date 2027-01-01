@@ -515,44 +515,21 @@ export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchE
 	return launchResult(name, { record, plan, wt, created, blocked, inWorkspaceOf });
 }
 
-/** A launch up to an interactive agent, before anything is submitted — the first half of `launchAgent`, which then prompts. */
-interface PreparedLaunch {
-	name: string;
-	created: CreatedTopology;
-	plan: LaunchPlan;
-	/** The agent's cwd: the worktree's checkout when it launched in one (#59), else `plan.cwd`. */
-	cwd: string;
-	/** #59: the worktree it launched in (absent: a normal launch). */
-	wt?: WorktreePlan;
+/** What a launch reserves while it holds the registry's turn (NUT-181): the name, its record and what follows from them. */
+interface ReservedLaunch {
 	record: LaunchRecord;
-	/** The task with the mailbox trailer when the child carries this extension ("" without a task). */
-	text: string;
-	/** NUT-234: whose workspace the tab opened in (absent: a split, a workspace of its own, a worktree or a shared one). */
+	wt?: WorktreePlan;
+	shared?: SharedWorktree;
+	snapshot: SessionSnapshot;
 	inWorkspaceOf?: Placement;
 }
 
 /**
- * The launch steps up to an interactive, un-prompted agent: validate → detect the repo → snapshot →
- * name → create the worktree or the topology → setup → start → wait. A failed step undoes what the
- * previous ones created. The session's record is taken when the name is resolved — before anything
- * is created — so a concurrent launch never takes the same name. Every launch prompts from here:
- * `herdr_launch`, and `herdr_agent`, which signs its refusals with its own `tool` (#93).
+ * The repo is detected first (R-59b), when the worktree is asked: a `worktree:true` outside one never reaches herdr; then the
+ * snapshot, the name and the record that reserves it. Runs whole inside `LaunchRegistry.oneAtATime`: nothing here must outlive
+ * that turn awaited — a sibling launch resolves its name against the registry as this leaves it.
  */
-export interface LaunchCommand {
-	client: HerdrClient;
-	args: LaunchArgs;
-	env: LaunchEnv;
-	tool?: string;
-}
-
-async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }: LaunchCommand): Promise<PreparedLaunch> {
-	const plan = planLaunch(args, env, tool);
-	// NUT-187: a prompt text needs its dir — the extension's, derived once in index.ts (`<cacheRoot>/herdr-tools/prompts`); without a cache root there is none, and the launch says so.
-	// Created before anything else, so a cache that cannot hold it fails the launch with nothing to undo.
-	const promptsDir = plan.promptText === undefined ? undefined : env.promptsDir;
-	if (plan.promptText !== undefined && promptsDir === undefined) throw HerdrToolsError.validation(`${tool} appendSystemPrompt`, "no cache root (XDG_CACHE_HOME, else HOME/.cache) — nowhere to write the prompt file");
-	if (promptsDir !== undefined) ensurePromptsDir(promptsDir, tool);
-	// The repo is detected first (R-59b), when the worktree is asked: a `worktree:true` outside one never reaches herdr.
+async function reserveLaunch({ plan, client, env, tool = "herdr_launch" }: Omit<LaunchCommand, "args"> & { plan: LaunchPlan }): Promise<ReservedLaunch> {
 	const place = await resolveWorktree(plan, env, tool);
 	const wt = place.worktree;
 	const shared = place.shared;
@@ -579,6 +556,54 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 		timeoutMs: plan.timeoutMs,
 		close: plan.close || undefined,
 	});
+	return { record, snapshot, ...(wt ? { wt } : {}), ...(shared ? { shared } : {}), ...(inWorkspaceOf ? { inWorkspaceOf } : {}) };
+}
+
+/** A launch up to an interactive agent, before anything is submitted — the first half of `launchAgent`, which then prompts. */
+interface PreparedLaunch {
+	name: string;
+	created: CreatedTopology;
+	plan: LaunchPlan;
+	/** The agent's cwd: the worktree's checkout when it launched in one (#59), else `plan.cwd`. */
+	cwd: string;
+	/** #59: the worktree it launched in (absent: a normal launch). */
+	wt?: WorktreePlan;
+	record: LaunchRecord;
+	/** The task with the mailbox trailer when the child carries this extension ("" without a task). */
+	text: string;
+	/** NUT-234: whose workspace the tab opened in (absent: a split, a workspace of its own, a worktree or a shared one). */
+	inWorkspaceOf?: Placement;
+}
+
+/**
+ * The launch steps up to an interactive, un-prompted agent: validate → detect the repo → snapshot →
+ * name → create the worktree or the topology → setup → start → wait. A failed step undoes what the
+ * previous ones created. The session's record is taken when the name is resolved — before anything
+ * is created — and that stretch runs one launch at a time (NUT-181), so a concurrent launch never takes the same name. Every launch prompts from here:
+ * `herdr_launch`, and `herdr_agent`, which signs its refusals with its own `tool` (#93).
+ */
+export interface LaunchCommand {
+	client: HerdrClient;
+	args: LaunchArgs;
+	env: LaunchEnv;
+	tool?: string;
+}
+
+async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }: LaunchCommand): Promise<PreparedLaunch> {
+	const plan = planLaunch(args, env, tool);
+	// NUT-187: a prompt text needs its dir — the extension's, derived once in index.ts (`<cacheRoot>/herdr-tools/prompts`); without a cache root there is none, and the launch says so.
+	// Created before anything else, so a cache that cannot hold it fails the launch with nothing to undo.
+	const promptsDir = plan.promptText === undefined ? undefined : env.promptsDir;
+	if (plan.promptText !== undefined && promptsDir === undefined) throw HerdrToolsError.validation(`${tool} appendSystemPrompt`, "no cache root (XDG_CACHE_HOME, else HOME/.cache) — nowhere to write the prompt file");
+	if (promptsDir !== undefined) ensurePromptsDir(promptsDir, tool);
+	// NUT-181: from the first awaited git call to the record that reserves the name, one launch at a time (LaunchRegistry.oneAtATime).
+	// A refusal inside that turn leaves no record: nothing to clear.
+	const reserved = await env.launches.oneAtATime(() => reserveLaunch({ plan, client, env, tool }));
+	const { wt, shared, record, inWorkspaceOf } = reserved;
+	const name = record.name;
+	const snapshot = reserved.snapshot;
+	const cwd = record.cwd;
+	const topology = record.topology;
 	let created: CreatedTopology;
 	try {
 		created = wt

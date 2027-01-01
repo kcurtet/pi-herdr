@@ -103,6 +103,20 @@ export class LaunchRegistry {
 		return full;
 	}
 
+	private settling: Promise<unknown> = Promise.resolve();
+
+	/**
+	 * NUT-181: `step` runs one at a time across the launches of this session, in call order. A name is free only while nobody
+	 * else takes it, and a worktree's is decided through awaited git calls — so the stretch from the first of them to `add`
+	 * (the reservation) is queued here: a sibling launch in the same message resolves its name against a registry that already
+	 * holds the previous one, and gets `-2` instead of the same branch, directory and agent name.
+	 */
+	async oneAtATime<T>(step: () => Promise<T>): Promise<T> {
+		const run = this.settling.then(step);
+		this.settling = run.catch(() => undefined);
+		return run;
+	}
+
 	/** Where herdr put it (the creation's answer): what `herdr_close` closes follows the topology. */
 	markCreated(rec: LaunchRecord, created: { paneId: string; tabId: string; workspaceId: string }): void {
 		Object.assign(rec, created, { targetId: targetFor(rec.topology, created) });
