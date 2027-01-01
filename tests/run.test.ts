@@ -370,7 +370,7 @@ describe("herdr_run: the command never reaches the own pane (NUT-182)", () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
 		fake.failOnce("pane.send_text", { code: "internal_error", message: "boom" });
-		await expect(r.run({ command: "ls", keep: true })).rejects.toThrow(/^herdr-tools: herdr pane\.send_text: internal_error — boom; own pane w1:p3 is still open \(keep\) — nothing was typed in it; close it with herdr_close$/);
+		await expect(r.run({ command: "ls", keep: true })).rejects.toThrow(/^herdr-tools: herdr pane\.send_text: internal_error — boom; own pane w1:p3 is still open \(keep\) — the command was not submitted in it; close it with herdr_close$/);
 		expect(calls(fake, "pane.close")).toEqual([]);
 		expect(r.owned.find("w1:p3")).toMatchObject({ kind: "run", status: "live" });
 	});

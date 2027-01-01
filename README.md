@@ -284,7 +284,7 @@ The wait matches the last `lines` **clean** lines of the pane (the cleaning of `
 
 In a pane that has just opened, the shell's own greeting (a banner, the last login line…) is part of the recent output the `lines` come from: raise `lines`, or anchor what you wait for.
 
-A failed send (the command, or its `enter`) gets the own pane the same cleanup as a failed wait ([NUT-182](https://linear.app/issue/NUT-182)): the pane is closed and the error ends `; own pane w1:p3 closed`; with `keep: true` it stays open and the error names it (`; own pane w1:p3 is still open (keep) — nothing was typed in it; close it with herdr_close`); a given pane is never closed and the error travels as it came.
+A failed send (the command, or its `enter`) gets the own pane the same cleanup as a failed wait ([NUT-182](https://linear.app/issue/NUT-182)): the pane is closed and the error ends `; own pane w1:p3 closed`; with `keep: true` it stays open and the error names it (`; own pane w1:p3 is still open (keep) — the command was not submitted in it; close it with herdr_close`); a given pane is never closed and the error travels as it came.
 **Gotcha (verified live):** the typed command line (`❯ echo FIN`) is part of the pane's recent output — a `match` that appears in the command itself matches at once. Use an anchored regex (`^FIN$`) or a text that is not in the command.
 
 ### `herdr_keys({ target, keys: string[] })`

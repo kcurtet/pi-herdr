@@ -192,9 +192,9 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 		await client.sendText(paneId, plan.command);
 		await client.sendKeys(paneId, ["enter"]);
 	} catch (err) {
-		// NUT-182: nothing or half the command reached the own pane — it goes like after a failed wait, and the error says what became of it.
+		// NUT-182: the command did not get submitted (nothing or half of it reached the own pane) — it goes like after a failed wait, and the error says what became of it.
 		if (!own) throw err;
-		const kept = plan.keep ? `own pane ${paneId} is still open (keep) — nothing was typed in it; close it with herdr_close` : undefined;
+		const kept = plan.keep ? `own pane ${paneId} is still open (keep) — the command was not submitted in it; close it with herdr_close` : undefined;
 		const closedPane = kept ? { ok: false, note: kept } : await closeOwn(client, deps.owned, record);
 		if (closedPane.ok) throw withNote(err, closedPane.note);
 		throw withNote(err, closedPane.note, paneId);
