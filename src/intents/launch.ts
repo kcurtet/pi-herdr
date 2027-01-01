@@ -26,6 +26,7 @@ import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { isTopology, peek, TOPOLOGIES, type AgentInfo, type SessionSnapshot, type Topology } from "../herdr-types.ts";
 import { mkdirSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
 import { buildPiArgs, type PiFlagsInput, withPromptFile } from "../piargs.ts";
 import { composeProfile, type ComposedProfile, INHERIT_ALL, profileSummary, readProfile } from "../profiles.ts";
 import { effectiveTiers } from "../tiers.ts";
@@ -205,6 +206,34 @@ interface LaunchPlan {
 	promptText: string | undefined;
 	/** NUT-199: the role applied — its name and the sentence the result says about it; `undefined` without one. */
 	profile: { name: string; summary: string } | undefined;
+	/** NUT-237: the id pi is opened with (`--session-id`), on the record so a revive resumes it; never with a kind ≠ pi. */
+	sessionId: string | undefined;
+}
+
+/**
+ * NUT-237: what `herdr_revive` fixes on a launch — the argv of the dead run (the session flag swapped), the workspace its
+ * tab opens in (the record's), the line in front of the task and the session id the new record carries.
+ */
+export interface LaunchOverride {
+	piArgs: string[];
+	workspaceId: string;
+	/** The line in front of the task ("" without one). */
+	frame: string;
+	sessionId: string | undefined;
+}
+
+/** NUT-237: the argv with the session flag replaced — `--session <id>` resumes, `--session-id <id>` opens or creates; `undefined` strips both. */
+export function withSessionArg(args: readonly string[], flag: "--session" | "--session-id" | undefined, id: string | undefined): string[] {
+	const kept: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		if (args[i] === "--session" || args[i] === "--session-id") {
+			i++;
+			continue;
+		}
+		kept.push(args[i]);
+	}
+	// First in the argv: the flags that carry a value are pinned by the tests at the end of it.
+	return flag !== undefined && id !== undefined ? [flag, id, ...kept] : kept;
 }
 
 /**
@@ -217,7 +246,7 @@ interface LaunchPlan {
 type LaunchFailure = { kind: "setup"; cause: unknown } | { kind: "start"; cause: unknown };
 
 /** Everything checked before any side effect: a bad input never reaches herdr. */
-function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan {
+function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string, override?: LaunchOverride): LaunchPlan {
 	const kind = parseKind(args.kind, tool);
 	assertNoPiFlags(args, kind, tool);
 	const topologyGiven = args.topology !== undefined && args.topology.trim() !== "";
@@ -242,7 +271,10 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan 
 		kind === DEFAULT_KIND
 			? buildPiArgs(flags, { agentDir: env.agentDir, home: env.env.HOME, cwd: env.cwd, selfExtension: env.selfExtension, tool })
 			: { args: [], carriesSelf: false };
-	const piArgs = piFlags.args;
+	const generated = kind === DEFAULT_KIND ? randomUUID() : undefined;
+	// NUT-237: every pi child opens a session of its own (`--session-id <uuid>`), on the record for a revive; a revive passes the dead run's argv, its session flag swapped.
+	const piArgs = override ? override.piArgs : withSessionArg(piFlags.args, generated !== undefined ? "--session-id" : undefined, generated);
+	const sessionId = override ? override.sessionId : generated;
 	// NUT-187: every prompt text goes through a file — herdr refuses a multi-line `--append-system-prompt` argument in a worktree pane ("cannot be encoded safely for the target shell"), and pi reads a path as the file's content. A path that exists is the user's own file: it travels as it came and is never touched.
 	const appended = composed?.appendSystemPrompt ?? args.appendSystemPrompt;
 	const promptText = kind === DEFAULT_KIND && appended !== undefined && !promptIsFile(appended, cwd) ? appended : undefined;
@@ -252,7 +284,7 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan 
 	const carriesSelf = piFlags.carriesSelf;
 	const task = hasTask(args) ? effectiveTask(args, { cwd: env.cwd, home: env.env.HOME }, tool) : "";
 	const name = args.name === undefined || args.name.trim() === "" ? undefined : assertValidName(args.name.trim(), `${tool} name "${args.name.trim()}"`);
-	const timeoutMs = args.timeout === undefined ? undefined : parseTimeout(args.timeout, tool);
+	const timeoutMs = args.timeout === undefined ? undefined : parseLaunchTimeout(args.timeout, tool);
 	const label = args.label === undefined || args.label.trim() === "" ? undefined : args.label.trim();
 	return {
 		task,
@@ -271,6 +303,7 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string): LaunchPlan 
 		label,
 		promptText,
 		profile: profile !== undefined && composed !== undefined ? { name: profile.name, summary: profileSummary(profile, composed) } : undefined,
+		sessionId,
 	};
 }
 
@@ -331,7 +364,7 @@ function ensurePromptsDir(dir: string, tool: string): void {
 }
 
 /** #92: a given `timeout` is a duration or the shared refusal (the forms, and what was received); nothing is created before it is checked. */
-function parseTimeout(raw: string, tool: string): number {
+export function parseLaunchTimeout(raw: string, tool: string): number {
 	const ms = parseDuration(raw);
 	if (ms === undefined) throw durationError(`${tool} timeout`, raw);
 	return ms;
@@ -498,8 +531,8 @@ async function resolveWorktree(plan: LaunchPlan, env: LaunchEnv, tool: string): 
  * created; the error names the step, herdr's reason and what was undone.
  */
 /** `tool` signs every refusal of the launch: herdr_launch by default, herdr_agent when a preset is behind it (#93). */
-export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchEnv, tool = "herdr_launch"): Promise<LaunchResult> {
-	const { name, created, plan, record, text, wt, inWorkspaceOf } = await launchWithoutPrompt({ client, args, env, tool });
+export async function launch(client: HerdrClient, args: LaunchArgs, env: LaunchEnv, tool = "herdr_launch", override?: LaunchOverride): Promise<LaunchResult> {
+	const { name, created, plan, record, text, wt, inWorkspaceOf } = await launchWithoutPrompt({ client, args, env, tool, override });
 	let blocked = false;
 	if (text) {
 		try {
@@ -529,7 +562,7 @@ interface ReservedLaunch {
  * snapshot, the name and the record that reserves it. Runs whole inside `LaunchRegistry.oneAtATime`: nothing here must outlive
  * that turn awaited — a sibling launch resolves its name against the registry as this leaves it.
  */
-async function reserveLaunch({ plan, client, env, tool = "herdr_launch" }: Omit<LaunchCommand, "args"> & { plan: LaunchPlan }): Promise<ReservedLaunch> {
+async function reserveLaunch({ plan, client, env, tool = "herdr_launch", override }: Omit<LaunchCommand, "args"> & { plan: LaunchPlan }): Promise<ReservedLaunch> {
 	const place = await resolveWorktree(plan, env, tool);
 	const wt = place.worktree;
 	const shared = place.shared;
@@ -542,8 +575,8 @@ async function reserveLaunch({ plan, client, env, tool = "herdr_launch" }: Omit<
 	// NUT-234: a normal launch with no `topology` opens a tab — in the workspace of the live agent that owns the cwd when
 	// that cwd is a linked worktree (the builder's), else in the launcher's; never a split, never a workspace of its own.
 	// An explicit `topology` wins.
-	const inWorkspaceOf = wt || shared || plan.topologyGiven ? undefined : await resolveInWorkspaceOf(snapshot, plan.cwd, env.env.HERDR_PANE_ID ?? "", env);
-	const topology: Topology = wt ? "workspace" : shared || inWorkspaceOf?.kind === "builder" ? "tab" : plan.topology;
+	const inWorkspaceOf = wt || shared || plan.topologyGiven || override ? undefined : await resolveInWorkspaceOf(snapshot, plan.cwd, env.env.HERDR_PANE_ID ?? "", env);
+	const topology: Topology = wt ? "workspace" : shared || inWorkspaceOf?.kind === "builder" || override ? "tab" : plan.topology;
 	const cwd = wt ? conventionWorktreePathFor(wt.repo.name, name) : shared ? shared.cwd : plan.cwd;
 	// The record is the watcher's source (#92): a prompted launch is followed, with its clock and its close — every launch is, so there is no flag.
 	const record = env.launches.add({
@@ -555,6 +588,8 @@ async function reserveLaunch({ plan, client, env, tool = "herdr_launch" }: Omit<
 		createdAt: Date.now(),
 		timeoutMs: plan.timeoutMs,
 		close: plan.close || undefined,
+		// NUT-237: the session pi opens with, for a revive to resume; the argv is stored once it is final (below, after the prompt file).
+		...(plan.sessionId !== undefined ? { sessionId: plan.sessionId } : {}),
 	});
 	return { record, snapshot, ...(wt ? { wt } : {}), ...(shared ? { shared } : {}), ...(inWorkspaceOf ? { inWorkspaceOf } : {}) };
 }
@@ -573,6 +608,8 @@ interface PreparedLaunch {
 	text: string;
 	/** NUT-234: whose workspace the tab opened in (absent: a split, a workspace of its own, a worktree or a shared one). */
 	inWorkspaceOf?: Placement;
+	/** NUT-237: present for a revive — the tab opens in the record's workspace, the dead run's argv is reused. */
+	override?: LaunchOverride;
 }
 
 /**
@@ -587,10 +624,12 @@ export interface LaunchCommand {
 	args: LaunchArgs;
 	env: LaunchEnv;
 	tool?: string;
+	/** NUT-237: a revive's fixed points (LaunchOverride); absent for a plain launch. */
+	override?: LaunchOverride;
 }
 
-async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }: LaunchCommand): Promise<PreparedLaunch> {
-	const plan = planLaunch(args, env, tool);
+async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch", override }: LaunchCommand): Promise<PreparedLaunch> {
+	const plan = planLaunch(args, env, tool, override);
 	// NUT-187: a prompt text needs its dir — the extension's, derived once in index.ts (`<cacheRoot>/herdr-tools/prompts`); without a cache root there is none, and the launch says so.
 	// Created before anything else, so a cache that cannot hold it fails the launch with nothing to undo.
 	const promptsDir = plan.promptText === undefined ? undefined : env.promptsDir;
@@ -598,7 +637,7 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 	if (promptsDir !== undefined) ensurePromptsDir(promptsDir, tool);
 	// NUT-181: from the first awaited git call to the record that reserves the name, one launch at a time (LaunchRegistry.oneAtATime).
 	// A refusal inside that turn leaves no record: nothing to clear.
-	const reserved = await env.launches.oneAtATime(() => reserveLaunch({ plan, client, env, tool }));
+	const reserved = await env.launches.oneAtATime(() => reserveLaunch({ plan, client, env, tool, override }));
 	const { wt, shared, record, inWorkspaceOf } = reserved;
 	const name = record.name;
 	const snapshot = reserved.snapshot;
@@ -610,8 +649,10 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 			? await client.createWorktree({ cwd: wt.repo.root, branch: name, base: wt.base, path: cwd, label: name, trustRepository: true })
 			: shared
 				? await client.createTab({ cwd, label: plan.label ?? name, workspaceId: shared.owner.workspaceId })
-				: inWorkspaceOf?.kind === "builder"
-					? await client.createTab({ cwd: plan.cwd, label: plan.label ?? name, workspaceId: inWorkspaceOf.agent.workspaceId })
+				: override
+					? await client.createTab({ cwd: plan.cwd, label: name, workspaceId: override.workspaceId })
+					: inWorkspaceOf?.kind === "builder"
+						? await client.createTab({ cwd: plan.cwd, label: plan.label ?? name, workspaceId: inWorkspaceOf.agent.workspaceId })
 					: await createTopology(client, { cwd: plan.cwd, topology }, { name, env: env.env, label: plan.label, ...(topology === "pane" ? { ratio: BESIDE_RATIO } : {}) });
 	} catch (cause) {
 		// #69: the creation RAN but its answer cannot be parsed — a workspace / tab / pane may exist. Undo what the answer lets us locate.
@@ -643,6 +684,8 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 		env.launches.markPromptFile(record, file);
 		piArgs = withPromptFile(plan.piArgs, file);
 	}
+	// NUT-237: the final argv on the record — what a revive reuses, its session flag swapped.
+	env.launches.markPiArgs(record, piArgs);
 	// D7: the dependency is installed in the checkout before any agent runs there (R-59a: a failed setup undoes everything and the agent never starts).
 	const setup = wt?.setup;
 	if (setup && "command" in setup) {
@@ -657,8 +700,10 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch" }:
 		await waitInteractive(client, { name, waitMs: env.readyWaitMs ?? AGENT_READY_WAIT_MS, pollMs: env.readyPollMs ?? READY_POLL_MS, tool });
 		// The trailer names the orchestrator as herdr sees it now; ruling #40 as in v1: no pane of its own, no trailer.
 		const self = orchestratorIdentity(snapshot, env.env);
-		const text = plan.carriesSelf && self.paneId && plan.task ? `${plan.task}\n\n${launchTrailer(self)}` : plan.task;
-		return { name, created, plan, cwd, record, text, ...(wt ? { wt } : {}), ...(inWorkspaceOf ? { inWorkspaceOf } : {}) };
+		// NUT-237: a revive's line in front of the task — the frame that says the previous run stopped.
+		const framed = override !== undefined && override.frame !== "" ? `${override.frame}\n${plan.task}` : plan.task;
+		const text = plan.carriesSelf && self.paneId && plan.task ? `${framed}\n\n${launchTrailer(self)}` : framed;
+		return { name, created, plan, cwd, record, text, ...(override ? { override } : {}), ...(wt ? { wt } : {}), ...(inWorkspaceOf ? { inWorkspaceOf } : {}) };
 	} catch (cause) {
 		return rollbackLaunch({ client, env, record, failure: { kind: "start", cause }, repoRoot: wt?.repo.root, tool }); // always throws: the error says what was undone
 	}

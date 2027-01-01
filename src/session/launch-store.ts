@@ -177,6 +177,8 @@ function parseRecords(rawRecords: unknown): LaunchRecord[] {
 				promptedAt: number(raw.promptedAt),
 				timeoutMs: number(raw.timeoutMs),
 				close: bool(raw.close),
+				sessionId: optional(raw.sessionId),
+				piArgs: Array.isArray(raw.piArgs) ? raw.piArgs.filter((v): v is string => typeof v === "string") : undefined,
 			}),
 		});
 	}

@@ -8,7 +8,7 @@ import { launch, type LaunchEnv } from "../src/intents/launch.ts";
 import type { Git } from "../src/intents/worktree.ts";
 import { buildPiArgs, type PiArgsContext } from "../src/piargs.ts";
 import { LaunchRegistry } from "../src/session/launches.ts";
-import { startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
+import { startFakeHerdr, withoutSession, type FakeHerdr } from "./fake-herdr.ts";
 
 /** NUT-199: a role is launched by name — `profile` reads `profiles/<role>.md` under the agent directory and composes what it declares. */
 const FIXTURES = join(import.meta.dirname, "fixtures", "profiles");
@@ -71,7 +71,7 @@ const methods = (): string[] => fake!.requests.map((r) => r.method);
 /** The child's argv of the LAST launch, as the fake recorded it at `agent.start`. */
 const childArgs = (): string[] => {
 	const starts = fake!.requests.filter((r) => r.method === "agent.start");
-	return (starts[starts.length - 1]?.params as { args: string[] }).args;
+	return withoutSession((starts[starts.length - 1]?.params as { args: string[] }).args);
 };
 const skill = (r: Rig, name: string): string[] => ["--skill", join(r.agentDir, "skills", name, "SKILL.md")];
 const body = (name: string): string => readFileSync(join(FIXTURES, `${name}.md`), "utf8").split("\n---\n").slice(1).join("\n---\n").trim();
