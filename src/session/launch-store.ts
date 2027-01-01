@@ -80,14 +80,7 @@ export function fileLaunchStore(file: string): LaunchStore {
 				rmSync(file, { force: true });
 				return;
 			}
-			mkdirSync(dirname(file), { recursive: true });
-			const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-			try {
-				writeFileSync(tmp, JSON.stringify({ version: LAUNCH_FILE_VERSION, records: next.records, openings: next.openings }, null, "\t"));
-				renameSync(tmp, file);
-			} finally {
-				rmSync(tmp, { force: true });
-			}
+			writeAtomically(file, JSON.stringify({ version: LAUNCH_FILE_VERSION, records: next.records, openings: next.openings }, null, "\t"));
 		} catch {
 			// Swallowed on purpose: an unwritable cache is no reason for a launch to fail — the registry works in memory, as before.
 		}
@@ -110,6 +103,22 @@ export function fileLaunchStore(file: string): LaunchStore {
 			write(next);
 		},
 	};
+}
+
+/**
+ * A file replaced whole: the text goes to a temporary sibling, renamed over the file — a reader never sees half of it — and
+ * the temporary goes in any case. Throws when it cannot; the caller decides what an unwritable cache means. The session's
+ * per-pane files (this store, the delivery ledger of NUT-190) are the only writers, one per file.
+ */
+export function writeAtomically(file: string, contents: string): void {
+	mkdirSync(dirname(file), { recursive: true });
+	const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+	try {
+		writeFileSync(tmp, contents);
+		renameSync(tmp, file);
+	} finally {
+		rmSync(tmp, { force: true });
+	}
 }
 
 function readOrEmpty(file: string): string {

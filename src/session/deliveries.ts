@@ -11,9 +11,10 @@
  * The id is claimed BEFORE anything is typed and released when nothing was: a prompt herdr refuses left the receiver untouched, so the
  * retry is a first delivery.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { isRecord } from "../herdr-types.ts";
+import { writeAtomically } from "./launch-store.ts";
 
 export const DELIVERIES_KEPT = 128;
 /** Under the cache root: where the per-pane ledgers live. */
@@ -85,10 +86,7 @@ export function fileDeliveries(file: string, clock: () => Date = () => new Date(
 	};
 	const write = (entries: Map<string, string>): void => {
 		try {
-			mkdirSync(dirname(file), { recursive: true });
-			const tmp = `${file}.${process.pid}.tmp`;
-			writeFileSync(tmp, JSON.stringify({ version: VERSION, entries: [...entries] }));
-			renameSync(tmp, file);
+			writeAtomically(file, JSON.stringify({ version: VERSION, entries: [...entries] }));
 		} catch {
 			// Unwritable cache: the ledger stays memory-less for this call; the tools work without it.
 		}
