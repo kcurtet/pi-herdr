@@ -438,6 +438,8 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: Close
 		return `${rec.name} NOT closed — worktree shared with ${names} (living in its ${where}) and herdr would take ${one ? "it" : "them"} with the worktree; close ${one ? "it" : "them"} first (herdr_close ${names}); the worktree and its workspace stay there and are still this session's`;
 	}
 	const was = beforeClosing(rec);
+	// NUT-241: the moved pane once it is closed — before the worktree goes, so a failed removal still says it.
+	let closedPane = "";
 	try {
 		// The checkout can be gone already (closed by hand): nothing to judge then.
 		const present = existsSync(rec.cwd);
@@ -466,7 +468,6 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: Close
 			return `${rec.name} NOT closed — worktree kept: ${describeAgents(beside)} live${beside.length === 1 ? "s" : ""} there — the checkout is ${beside.length === 1 ? "its" : "their"} cwd; its workspace stays open (${where}) and is still this session's; close ${names} first, then ${rec.name} again`;
 		}
 		let gone: string | undefined;
-		let closedPane = "";
 		// NUT-204: from the first removal step until markClosed the record is `closing` — the watcher does not follow it, so a poll already out never tells GONE for this pane; a refusal below makes it what it was (live, or gone) again.
 		// NUT-241: the agent's pane outside the worktree's workspace goes first — refused while it works or waits for a human.
 		const moved = movedPane(around, rec.paneId, worktreeWorkspace);
@@ -478,7 +479,7 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: Close
 			if (moved.pane) {
 				try {
 					await client.closePane(moved.pane.pane_id);
-					closedPane = `pane ${moved.pane.pane_id} closed in ${moved.pane.workspace_id}; `;
+					closedPane = `pane ${moved.pane.pane_id} closed in ${moved.pane.workspace_id}`;
 				} catch (err) {
 					// Gone already (closed by hand): not an error — the workspace and the checkout go on as today.
 					if (!(err instanceof HerdrMethodError && NOT_FOUND.has(err.code))) throw err;
@@ -494,10 +495,12 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: Close
 		const branchNote = deleted.deleted ? `branch ${branch} deleted` : `branch ${branch} kept: ${deleted.reason}`;
 		// D2 (NUT-151): the workspace herdr opened for the repository, if any — only while nothing lives in it (a note either way; never fails the close).
 		const emptied = rec.repoWorkspaceId !== undefined ? await closeEmptyWorkspace(client, rec.repoWorkspaceId, around) : "";
-		return closedPane + (gone ? `workspace ${gone} no longer existed (the checkout may remain: git worktree remove --force ${rec.cwd}); ${branchNote}${emptied}; ${rec.name} closed (${where})` : `worktree ${rec.name} removed (${branchNote})${emptied}; ${rec.name} closed (${where})`);
+		const paneNote = closedPane === "" ? "" : `${closedPane}; `;
+		return paneNote + (gone ? `workspace ${gone} no longer existed (the checkout may remain: git worktree remove --force ${rec.cwd}); ${branchNote}${emptied}; ${rec.name} closed (${where})` : `worktree ${rec.name} removed (${branchNote})${emptied}; ${rec.name} closed (${where})`);
 	} catch (err) {
 		launches.markNotClosed(rec, was);
-		return `${rec.name} NOT closed — ${withoutPrefix(err)}; it is still this session's; if it persists: ${byHand}`;
+		// NUT-241: the pane went before the removal failed — said in front, so a retry (or the remedy) knows it is gone.
+		return `${closedPane === "" ? "" : `${closedPane} — `}${rec.name} NOT closed — ${withoutPrefix(err)}; it is still this session's; if it persists: ${byHand}`;
 	}
 }
 

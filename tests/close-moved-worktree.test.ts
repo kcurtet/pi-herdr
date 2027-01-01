@@ -33,6 +33,8 @@ interface Rig {
 	path: string;
 	/** The pane the agent is in NOW, outside the worktree's workspace. */
 	now: string;
+	/** The launch's record. */
+	rec: ReturnType<LaunchRegistry["add"]>;
 	close(): Promise<string>;
 	/** Answers `session.snapshot` with the launch's agent in the given state. */
 	settle(status: AgentStatus): void;
@@ -64,6 +66,7 @@ async function movedLaunch(): Promise<Rig> {
 		ws,
 		path,
 		now,
+		rec,
 		close: () => closeTargets({ client, owned: new OwnedRegistry(), launches, env: { HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1" }, git: { run: gitRunner } }, { targets: ["wk"] }),
 		settle: (status) => {
 			const snap: SessionSnapshot = fake.snapshot();
@@ -118,6 +121,25 @@ describe("NUT-241: herdr_close of a worktree launch moved out of its workspace",
 			const after = await r.client.snapshot();
 			expect(after.agents.map((a) => a.name)).toContain("wk");
 			expect(after.workspaces.map((w) => w.workspace_id)).toContain(r.ws);
+		} finally {
+			await r.fake.close();
+		}
+	});
+
+	it("the pane closed and then `worktree.remove` failing → the line keeps the pane prefix, the record is live again and a retry finishes the close", async () => {
+		const r = await movedLaunch();
+		try {
+			r.settle("done");
+			r.fake.failOnce("worktree.remove", { code: "internal_error", message: "boom" });
+			expect(await r.close()).toBe(`pane ${r.now} closed in w1 — wk NOT closed — herdr worktree.remove: internal_error — boom; it is still this session's; if it persists: by hand: herdr worktree remove --force --workspace ${r.ws} and git branch -d wk`);
+			expect(r.rec.status).toBe("live");
+			expect(existsSync(r.path)).toBe(true);
+			// The retry: the pane is gone already, nothing is asked of it twice.
+			expect(await r.close()).toBe(removed(r.ws));
+			expect(r.asked("pane.close")).toEqual([{ pane_id: r.now }]);
+			expect(r.asked("worktree.remove")).toHaveLength(2);
+			expect(r.rec.status).toBe("closed");
+			expect(existsSync(r.path)).toBe(false);
 		} finally {
 			await r.fake.close();
 		}
