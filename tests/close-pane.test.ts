@@ -214,6 +214,37 @@ describe("NUT-150: herdr_layout move updates the record (a cross-workspace move 
 	});
 });
 
+describe("NUT-214: a launched agent moved with herdr_layout is closed where it lives now", () => {
+	/** The fake's idle `beta` (w2:p1) as a tab launch of this session — the record a watcher never corrects: launched idle, nothing polls it. */
+	function launchedBeta(r: Rig, topology: "tab" | "pane" = "tab") {
+		const rec = r.launches.add({ name: "beta", topology, cwd: "/tmp", createdAt: 1 });
+		r.launches.markCreated(rec, { paneId: "w2:p1", tabId: "w2:t1", workspaceId: "w2" });
+		return rec;
+	}
+
+	it("moved by hand (no watcher): herdr_close by name closes the pane the agent is in now, the record follows and ends — never «closed by hand?» for an agent the tree still shows", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const rec = launchedBeta(r);
+		const now = fake.movePane("w2:p1", "w1");
+		expect(await r.close({ targets: ["beta"] })).toBe(`beta closed (pane ${now})`);
+		expect(closes(fake)).toEqual([{ method: "pane.close", id: now }]);
+		expect(fake.snapshot().agents.some((a) => a.name === "beta")).toBe(false);
+		expect(r.launches.find("beta")).toBeUndefined();
+		expect(rec.status).toBe("closed");
+	});
+
+	it("an agent the tree no longer lists, its pane gone, is gone as before: one close of its recorded pane, answered not found — marked closed", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const rec = launchedBeta(r, "pane");
+		fake.removePane("w2:p1");
+		expect(await r.close({ targets: ["beta"] })).toBe("beta no longer exists in herdr (closed by hand?) — marked closed");
+		expect(closes(fake)).toEqual([{ method: "pane.close", id: "w2:p1" }]);
+		expect(rec.status).toBe("closed");
+	});
+});
+
 describe("NUT-150: the openings live in the launch file (one file, one loader) and survive a /reload", () => {
 	it("`openings` next to `records`: a launch's save keeps the openings and an opening's save keeps the records; the file goes when both are empty", async () => {
 		fake = await startFakeHerdr();

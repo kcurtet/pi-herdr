@@ -141,6 +141,7 @@ export async function closeTargets(deps: CloseAllDeps, args: CloseArgs): Promise
 		// 2. An agent this session launched (#56): closed by name, whatever `force` says.
 		const launched = deps.launches.find(target);
 		if (launched) {
+			await followMoved(deps, launched, snapshotOf);
 			lines.push(await closeLaunch({ deps: { client, git: deps.git }, launches: deps.launches, rec: launched }));
 			continue;
 		}
@@ -206,6 +207,27 @@ function freedUnlocated(launches: LaunchRegistry, found: Found, ownWorkspace: st
 	if (rec === undefined) return "";
 	launches.markClosed(rec);
 	return `; ${rec.name} marked closed (launched without an id: its creation answered malformed)`;
+}
+
+/**
+ * NUT-214: a launched agent that was moved with `herdr_layout` after its record was written — an idle one has no
+ * watcher to tell `MOVED`, so the record still names the pane it left. When that pane is gone from the tree and an
+ * agent of the record's name lives elsewhere (the name is unique among live agents), the record follows through
+ * `markMoved`, as the watcher makes it: what gets closed is the pane it is in now, its tab and workspace too. A
+ * snapshot that cannot be read corrects nothing — the close goes on with what the record says.
+ */
+async function followMoved(deps: CloseAllDeps, rec: LaunchRecord, snapshotOf: () => Promise<SessionSnapshot>): Promise<void> {
+	if (rec.paneId === "") return;
+	let snapshot: SessionSnapshot;
+	try {
+		snapshot = await snapshotOf();
+	} catch {
+		return;
+	}
+	if (snapshot.panes.some((p) => p.pane_id === rec.paneId)) return;
+	const now = snapshot.agents.find((a) => a.name === rec.name);
+	if (!now || now.pane_id === rec.paneId) return;
+	deps.launches.markMoved(rec, { paneId: now.pane_id, tabId: now.tab_id, workspaceId: now.workspace_id });
 }
 
 /** Panes an owned record closes: its own pane, every pane of its tab, or of its workspace — what `closeTopology` will take. */
