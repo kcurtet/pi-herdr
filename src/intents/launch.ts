@@ -56,6 +56,7 @@ import {
 	noSlash,
 	sameCheckout,
 	mainCheckoutOf,
+	NO_MAIN_CHECKOUT,
 	removeWorktreeByPath,
 	setupCommandLine,
 	setupOutputTail,
@@ -885,7 +886,7 @@ async function rollbackLaunch({ client, env, record, failure, tool = "herdr_laun
 			// NUT-244: nothing in herdr to remove the checkout that is still mounted — git does, by its path (unforced, as the close does since NUT-243).
 			if (gone !== undefined && existsSync(record.cwd)) {
 				const main = repoRoot ?? record.mainCheckout ?? (await mainCheckoutOf(env.git, record.cwd));
-				const removed = main !== undefined ? await removeWorktreeByPath(env.git, main, record.cwd) : { removed: false, reason: "git did not say which the main checkout is" };
+				const removed = main !== undefined ? await removeWorktreeByPath(env.git, main, record.cwd) : { removed: false, reason: NO_MAIN_CHECKOUT };
 				if (!removed.removed) throw new Error(`workspace ${gone} no longer exists and git refused the removal of the checkout by its path: ${removed.reason}`);
 				byPath = true;
 			}

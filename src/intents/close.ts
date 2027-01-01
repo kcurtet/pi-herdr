@@ -23,7 +23,7 @@ import { describeAgents, describeAvailable } from "./format.ts";
 import type { AgentInfo, PaneInfo, SessionSnapshot, Topology } from "../herdr-types.ts";
 import type { LaunchRecord, LaunchRegistry } from "../session/launches.ts";
 import type { OwnedRecord, OwnedRegistry, PaneOfOpening } from "../session/owned.ts";
-import { checkoutState, deleteBranch, isMergedInto, mainCheckoutOf, removeWorktreeByPath, type Git } from "./worktree.ts";
+import { checkoutState, deleteBranch, isMergedInto, mainCheckoutOf, NO_MAIN_CHECKOUT, removeWorktreeByPath, type Git } from "./worktree.ts";
 
 export interface CloseArgs {
 	targets?: string[];
@@ -510,7 +510,7 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: Close
 		}
 		// NUT-243: the workspace is gone but the checkout is still mounted — nothing in herdr to remove it; git does, by its path.
 		if (gone !== undefined && existsSync(rec.cwd)) {
-			const removed = main !== undefined ? await removeWorktreeByPath(git, main, rec.cwd) : { removed: false, reason: "git did not say which the main checkout is" };
+			const removed = main !== undefined ? await removeWorktreeByPath(git, main, rec.cwd) : { removed: false, reason: NO_MAIN_CHECKOUT };
 			if (!removed.removed) {
 				launches.markNotClosed(rec, was);
 				return `${rec.name} NOT closed — worktree kept: workspace ${gone} no longer exists and git refused the removal: ${removed.reason}; it is still this session's; when you have reviewed it: ${byHand(GIT_REMOVE)}`;
@@ -518,7 +518,7 @@ export async function closeWorktree({ deps, launches, rec, target = rec }: Close
 			byPath = true;
 			gone = undefined;
 		}
-		const deleted = main !== undefined ? await deleteBranch(git, main, branch) : { deleted: false, reason: "git did not say which the main checkout is" };
+		const deleted = main !== undefined ? await deleteBranch(git, main, branch) : { deleted: false, reason: NO_MAIN_CHECKOUT };
 		launches.markClosed(rec);
 		const branchNote = deleted.deleted ? `branch ${branch} deleted` : `branch ${branch} kept: ${deleted.reason}`;
 		// D2 (NUT-151): the workspace herdr opened for the repository, if any — only while nothing lives in it (a note either way; never fails the close).

@@ -153,6 +153,9 @@ export async function deleteBranch(git: Git, repoRoot: string, branch: string): 
 	return { deleted: false, reason };
 }
 
+/** Git's reason when the main checkout cannot be named: nothing can be removed from it nor deleted in it. */
+export const NO_MAIN_CHECKOUT = "git did not say which the main checkout is";
+
 /** What `git worktree remove <path>` said: the checkout removed, or git's reason for keeping it (first line). */
 export type WorktreeRemoval = { removed: true } | { removed: false; reason: string };
 
