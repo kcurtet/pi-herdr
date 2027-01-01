@@ -11,6 +11,7 @@
 import { existsSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import type { HerdrClient } from "../client/herdr.ts";
+import { refuseSecondWorkspace } from "./worktree.ts";
 import { HerdrToolsError } from "../errors.ts";
 import type { Topology } from "../herdr-types.ts";
 import { OwnedRegistry } from "../session/owned.ts";
@@ -69,6 +70,8 @@ export async function openPanel(client: HerdrClient, args: OpenArgs, deps: OpenD
 	const plan = planOpen(args, deps);
 	// Spec §4: every tool fails with `no herdr` outside herdr, even when its answer would not need herdr.
 	await client.ensureAvailable();
+	// NUT-235: a folder holds one workspace — the second one on it is refused before anything is created.
+	if (plan.topology === "workspace") refuseSecondWorkspace(await client.snapshot(), plan.cwd);
 	const ids =
 		plan.topology === "pane"
 			? await client.splitPane({ cwd: plan.cwd, targetPaneId: deps.env.HERDR_PANE_ID ?? "", direction: plan.direction })

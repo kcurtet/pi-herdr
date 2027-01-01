@@ -1397,11 +1397,12 @@ describe("herdr_launch: timeout, close and label (#92)", () => {
 		const r = rig(fake);
 		await r.run({ task: "responde solo OK", cwd: "/tmp", label: "revision 1" });
 		expect(fake.requests.find((q) => q.method === "tab.create")?.params).toEqual({ cwd: "/tmp", label: "revision 1", workspace_id: "w1", focus: false });
-		await r.run({ task: "responde solo OK", cwd: "/tmp", label: "revision 2", topology: "workspace" });
-		expect(fake.requests.find((q) => q.method === "workspace.create")?.params).toEqual({ cwd: "/tmp", label: "revision 2", focus: false });
-		// Without a label the agent's name: the third launch takes -3 (the first two are live, whatever their labels), in a cwd no agent lives in (NUT-234).
+		// NUT-235: the tab put this session's workspace in /tmp too — a workspace asks for a cwd no workspace holds; a tab on it is never refused.
 		const other = mkdtempSync(join(tmpdir(), "herdr-launch-cwd-"));
 		tmpDirs.push(other);
+		await r.run({ task: "responde solo OK", cwd: other, label: "revision 2", topology: "workspace" });
+		expect(fake.requests.find((q) => q.method === "workspace.create")?.params).toEqual({ cwd: other, label: "revision 2", focus: false });
+		// Without a label the agent's name: the third launch takes -3 (the first two are live, whatever their labels).
 		await r.run({ task: "responde solo OK", cwd: other });
 		expect(fake.requests.filter((q) => q.method === "tab.create").map((q) => q.params.label)).toEqual(["revision 1", "responde-solo-3"]);
 	});
@@ -1672,7 +1673,7 @@ const builders = (ws: string, cwd: string, panes: { paneId: string; name: string
 	const sample = sampleSnapshot();
 	return {
 		...sample,
-		workspaces: [...sample.workspaces, { workspace_id: ws, number: 9, label: ws, focused: false, pane_count: newPanes.length, tab_count: 1, active_tab_id: tabId, agent_status: "working" }],
+		workspaces: [...sample.workspaces, { workspace_id: ws, number: 9, label: `${ws}-label`, focused: false, pane_count: newPanes.length, tab_count: 1, active_tab_id: tabId, agent_status: "working" }],
 		tabs: [...sample.tabs, { tab_id: tabId, workspace_id: ws, number: 1, label: "nut-177", focused: false, pane_count: newPanes.length, agent_status: "working" }],
 		panes: [...sample.panes, ...newPanes],
 		agents: [...sample.agents, ...(agentsReversed ? newAgents.reverse() : newAgents)],
@@ -1784,10 +1785,53 @@ describe("herdr_launch: where an agent opens (NUT-234)", () => {
 		expect(split).toMatchObject({ workspaceId: "w1", tabId: "w1:t1" });
 		expect(split).not.toHaveProperty("inWorkspaceOf");
 		expect(split.text).toContain(`(pane ${split.paneId} beside yours · cwd ${dir})`);
-		const workspace = await r.run({ task: "review NUT-177", name: "rev-ws", cwd: dir, worktree: false, topology: "workspace" });
-		expect(creations(fake)[1]).toEqual(["workspace.create", { cwd: dir, label: "rev-ws", focus: false }]);
+		// NUT-235: a workspace of its own needs a cwd no workspace holds — never the builder's folder, which would be refused.
+		const free = checkout();
+		const workspace = await r.run({ task: "review NUT-177", name: "rev-ws", cwd: free, worktree: false, topology: "workspace" });
+		expect(creations(fake)[1]).toEqual(["workspace.create", { cwd: free, label: "rev-ws", focus: false }]);
 		expect(workspace.workspaceId).not.toBe("w9X");
-		expect(workspace.text).toContain(`(workspace ${workspace.workspaceId} "rev-ws" · tab ${workspace.tabId} · cwd ${dir})`);
+		expect(workspace.text).toContain(`(workspace ${workspace.workspaceId} "rev-ws" · tab ${workspace.tabId} · cwd ${free})`);
+	});
+});
+
+// ---- NUT-235: a folder holds one workspace — the second topology:workspace launch on that cwd is refused
+describe("herdr_launch: one workspace per folder (NUT-235)", () => {
+	it("topology workspace on a cwd a live workspace already sits in → refused, nothing created, the error names the workspace and its label", async () => {
+		const dir = checkout();
+		// The live workspace's pane cwd as herdr reports it carries a trailing slash: normalized on both sides.
+		fake = await rigged(builders("w9X", `${dir}/`, [{ paneId: "w9X:p1", name: "nut-177" }]));
+		const r = rig(fake);
+		await expect(r.run({ task: "second orchestrator", name: "orch-2", cwd: dir, topology: "workspace", worktree: false })).rejects.toThrow(
+			`herdr-tools: workspace for ${dir} already exists: w9X "w9X-label" — launch a tab there (no topology) or close it first`,
+		);
+		expect(creations(fake)).toEqual([]);
+		expect(r.launches.live()).toEqual([]);
+	});
+
+	it("through a symlink: the workspace sits in the real folder, the launch asks for a link to it → refused (the paths compared by their realpath)", async () => {
+		const dir = checkout();
+		const linked = join(tmpdir(), `herdr-launch-link-${process.pid}`);
+		tmpDirs.push(linked);
+		symlinkSync(dir, linked, "dir");
+		fake = await rigged(builders("w9X", dir, [{ paneId: "w9X:p1", name: "nut-177" }]));
+		const r = rig(fake);
+		await expect(r.run({ task: "third orchestrator", name: "orch-3", cwd: linked, topology: "workspace", worktree: false })).rejects.toThrow(
+			`herdr-tools: workspace for ${linked} already exists: w9X "w9X-label" — launch a tab there (no topology) or close it first`,
+		);
+		expect(creations(fake)).toEqual([]);
+		expect(r.launches.live()).toEqual([]);
+	});
+
+	it("topology workspace on a DIFFERENT cwd → created; topology tab on the taken cwd → never refused", async () => {
+		const taken = checkout();
+		const other = checkout();
+		fake = await rigged(builders("w9X", taken, [{ paneId: "w9X:p1", name: "nut-177" }]));
+		const r = rig(fake);
+		const fresh = await r.run({ task: "orchestrator elsewhere", name: "orch", cwd: other, topology: "workspace", worktree: false });
+		expect(fresh.workspaceId).not.toBe("w9X");
+		const tab = await r.run({ task: "review", name: "review", cwd: taken, topology: "tab", worktree: false });
+		expect(tab.workspaceId).toBe("w1");
+		expect(creations(fake).map(([method]) => method)).toEqual(["workspace.create", "tab.create"]);
 	});
 });
 
