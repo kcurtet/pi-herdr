@@ -133,6 +133,23 @@ describe("NUT-237: herdr_revive, case 1 — the agent stopped but its pane is st
 	});
 });
 
+describe("NUT-245: a reused pane names its own workspace", () => {
+	it("the dead pane moved to another workspace: the agent starts there and the note names that workspace, not the record's", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const { first, result: old } = await deadBuilder(r);
+		const snap = fake.snapshot();
+		const recWs = snap.panes.find((p) => p.pane_id === old.paneId)!.workspace_id;
+		const other = snap.workspaces.find((w) => w.workspace_id !== recWs);
+		expect(other).toBeDefined();
+		fake.setSnapshot({ ...snap, panes: snap.panes.map((p) => (p.pane_id === old.paneId ? { ...p, workspace_id: other!.workspace_id } : p)) });
+		const result = await r.revive({ name: "builder", text: "continue" });
+		expect(result.paneId).toBe(old.paneId);
+		expect(result.text).toContain(`Revived builder in ${old.paneId} (tab ${result.tabId} in workspace ${other!.workspace_id} · cwd /tmp)`);
+		expect(result.text).not.toContain("is gone)");
+	});
+});
+
 describe("NUT-237: herdr_revive, case 2 — the pane is closed and the checkout is on disk", () => {
 	it("record gone, its pane id absent: a new pane, said (NUT-245); the same name in the worktree's workspace; the old clock does not carry over, `timeout` is the new one", async () => {
 		fake = await startFakeHerdr();

@@ -76,10 +76,11 @@ export async function revive(client: HerdrClient, args: ReviveArgs, env: ReviveE
 	if (oldPane !== undefined && holder !== undefined && holder.name !== name) throw HerdrToolsError.validation(`${TOOL} name "${name}"`, `pane ${rec.paneId} is ${holder.name}'s: not revived — herdr renumbers ids, another agent sits where ${name} was; close it or launch ${name} anew`);
 	const reusePane = oldPane === undefined ? undefined : { paneId: oldPane.pane_id, tabId: oldPane.tab_id, workspaceId: oldPane.workspace_id };
 	const paneNote = reusePane === undefined ? `pane ${rec.paneId} was gone: new pane` : `started in its pane ${rec.paneId}`;
+	// A reused pane is where it is (its workspace in the snapshot, not the record's); a new pane opens in the record's workspace, the launcher's when that one is gone.
 	const ownWorkspace = snapshot.workspaces.some((w) => w.workspace_id === rec.workspaceId);
-	const workspaceId = ownWorkspace ? rec.workspaceId : env.env.HERDR_WORKSPACE_ID?.trim() || "";
+	const workspaceId = reusePane?.workspaceId ?? (ownWorkspace ? rec.workspaceId : env.env.HERDR_WORKSPACE_ID?.trim() || "");
 	if (workspaceId === "") throw HerdrToolsError.validation(`${TOOL} name "${name}"`, `the record's workspace ${rec.workspaceId} is gone and this session has none to open the tab in`);
-	const where = ownWorkspace ? `workspace ${workspaceId}` : `the launcher's workspace ${workspaceId} (its own, ${rec.workspaceId}, is gone)`;
+	const where = reusePane !== undefined ? `workspace ${workspaceId}` : ownWorkspace ? `workspace ${workspaceId}` : `the launcher's workspace ${workspaceId} (its own, ${rec.workspaceId}, is gone)`;
 	// The session is exact, never guessed: the record's id resumed, or a fresh one — never `--continue`.
 	const resumed = args.session !== false && rec.sessionId !== undefined;
 	const fresh = randomUUID();
