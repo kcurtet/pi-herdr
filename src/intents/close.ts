@@ -213,7 +213,8 @@ function freedUnlocated(launches: LaunchRegistry, found: Found, ownWorkspace: st
  * NUT-214: a launched agent that was moved with `herdr_layout` after its record was written — an idle one has no
  * watcher to tell `MOVED`, so the record still names the pane it left. When that pane is gone from the tree and an
  * agent of the record's name lives elsewhere (the name is unique among live agents), the record follows through
- * `markMoved`, as the watcher makes it: what gets closed is the pane it is in now, its tab and workspace too. A
+ * `markMoved`, as the watcher makes it: what gets closed is the pane it is in now. A worktree launch keeps D7's path:
+ * only its pane id follows — the worktree's workspace and checkout are what close. A
  * snapshot that cannot be read corrects nothing — the close goes on with what the record says.
  */
 async function followMoved(deps: CloseAllDeps, rec: LaunchRecord, snapshotOf: () => Promise<SessionSnapshot>): Promise<void> {
