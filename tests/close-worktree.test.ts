@@ -38,10 +38,12 @@ function repoWithWorktree(): { repo: string; path: string } {
 	return { repo, path };
 }
 
-/** The snapshot with only the worktree's workspace `w9` in it, its first pane (beta, `w9:p1`) the launch's own: nothing beside it (NUT-212: the close reads the snapshot first). */
+/** The snapshot with only the worktree's workspace `w9` in it, its first pane (beta, `w9:p1`) the launch's own: nothing beside it (NUT-212: the close reads the snapshot first). The sample has no `w9`: its second workspace (`w2`, beta's) is read under that id — ids and the label go together. */
 function aloneIn(): SessionSnapshot {
+	// The sample's `w2` under the worktree's id: every `w2…` id of a workspace, tab, pane or agent becomes `w9…`.
+	const asW9 = <T>(p: T): T => JSON.parse(JSON.stringify(p).replaceAll("w2:", "w9:").replaceAll('"workspace_id":"w2"', '"workspace_id":"w9"')) as T;
 	const one = (p: { workspace_id: string }) => p.workspace_id === "w9";
-	const s = sampleSnapshot();
+	const s = asW9(sampleSnapshot());
 	return {
 		...s,
 		workspaces: s.workspaces.filter(one),
