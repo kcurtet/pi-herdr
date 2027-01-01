@@ -197,7 +197,7 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 		const kept = plan.keep ? `own pane ${paneId} is still open (keep) — the command was not submitted in it; close it with herdr_close` : undefined;
 		const closedPane = kept ? { ok: false, note: kept } : await closeOwn(client, deps.owned, record);
 		if (closedPane.ok) throw withNote(err, closedPane.note);
-		throw withNote(err, closedPane.note, paneId);
+		throw withNoteNaming(err, closedPane.note);
 	}
 
 	const output: string[] = [];
@@ -277,13 +277,15 @@ function movedFrom(launches: RunDeps["launches"], snapshot: SessionSnapshot, pan
 	return `MOVED ${paneId} ${now.pane_id} — the pane was moved (herdr_layout move); the agent ${rec.name} is at ${now.pane_id}`;
 }
 
-/**
- * The original error with a note on its `herdrMessage`. `paneId` given: an error that is not herdr's own is wrapped too, so the pane the note names is never lost.
- */
-function withNote(err: unknown, note: string, paneId?: string): Error {
+/** The original error with a note on its `herdrMessage`; an error that is not herdr's own travels untouched. */
+function withNote(err: unknown, note: string): Error {
 	if (err instanceof HerdrMethodError) return new HerdrMethodError(err.method, err.code, `${err.herdrMessage}; ${note}`);
-	if (paneId === undefined) return err as Error;
-	return new HerdrToolsError(`${withoutPrefix(err)}; ${note}`);
+	return err as Error;
+}
+
+/** The same, and an error that is not herdr's own is wrapped with the note: for a pane that STAYS open, which the note names and must not be lost. */
+function withNoteNaming(err: unknown, note: string): Error {
+	return err instanceof HerdrMethodError ? withNote(err, note) : new HerdrToolsError(`${withoutPrefix(err)}; ${note}`);
 }
 
 /**
