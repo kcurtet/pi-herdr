@@ -109,9 +109,11 @@ describe("herdr_layout asks who may reach whom (NUT-194, spec NUT-61)", () => {
 		expect(await messageOf(r.call({ action: "focus", pane: "w1:p1" }))).toBe('herdr-tools: herdr_layout focus pane "w1:p1" — NOT admitted — alpha (w1:p1) was launched by hand; ask the user');
 		expect(await messageOf(r.call({ action: "split", pane: "w1:p2" }))).toBe('herdr-tools: herdr_layout split pane "w1:p2" — NOT admitted — w1:p2 was launched by hand; ask the user');
 		expect(commands(server)).toEqual([]);
+		// On the wire: the tab and the workspace go without a snapshot; the one read belongs to the pane rename that follows.
+		const mark = server.requests.length;
 		expect(await r.call({ action: "rename", tab: "w1:t1", label: "x" })).toBe('tab w1:t1 renamed "x"');
 		expect(await r.call({ action: "focus", workspace: "w1" })).toBe("focus on workspace w1");
 		expect(await r.call({ action: "rename", pane: "beta", label: "b" })).toBe('pane w2:p1 renamed "b"');
-		expect(commands(server)).toEqual(["tab.rename", "workspace.focus", "pane.rename"]);
+		expect(server.requests.slice(mark).map((r) => r.method)).toEqual(["tab.rename", "workspace.focus", "session.snapshot", "pane.rename"]);
 	});
 });
