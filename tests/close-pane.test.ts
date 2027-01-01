@@ -69,7 +69,7 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}): R
 		owned,
 		launches,
 		open: (args) => openPanel(client, args, { env: herdrEnv, cwd: "/tmp", owned }),
-		layout: (args: LayoutArgs) => layout(client, args, { env: herdrEnv, owned }).then((r) => r.text),
+		layout: (args: LayoutArgs) => layout(client, args, { env: herdrEnv, owned, launches }).then((r) => r.text),
 		close: (args) => closeTargets({ client, owned, launches, env: herdrEnv, git: NO_GIT }, args),
 	};
 }
@@ -211,6 +211,77 @@ describe("NUT-150: herdr_layout move updates the record (a cross-workspace move 
 		await r.open({ topology: "workspace", cwd: "/tmp" });
 		await r.layout({ action: "move", pane: "w3:p1", tab: "w3:t1" });
 		expect(r.owned.findPane("w3:p1")).toMatchObject({ pane: { paneId: "w3:p1", origin: "open" } });
+	});
+});
+
+describe("NUT-214: a launched agent moved with herdr_layout is closed where it lives now", () => {
+	/** The fake's idle `beta` (w2:p1) as a tab launch of this session — the record a watcher never corrects: launched idle, nothing polls it. */
+	function launchedBeta(r: Rig, topology: "tab" | "pane" = "tab") {
+		const rec = r.launches.add({ name: "beta", topology, cwd: "/tmp", createdAt: 1 });
+		r.launches.markCreated(rec, { paneId: "w2:p1", tabId: "w2:t1", workspaceId: "w2" });
+		return rec;
+	}
+
+	it("moved by hand (no watcher): herdr_close by name closes the pane the agent is in now, the record follows and ends — never «closed by hand?» for an agent the tree still shows", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const rec = launchedBeta(r);
+		const now = fake.movePane("w2:p1", "w1");
+		expect(await r.close({ targets: ["beta"] })).toBe(`beta closed (pane ${now})`);
+		expect(closes(fake)).toEqual([{ method: "pane.close", id: now }]);
+		expect(fake.snapshot().agents.some((a) => a.name === "beta")).toBe(false);
+		expect(r.launches.find("beta")).toBeUndefined();
+		expect(rec.status).toBe("closed");
+	});
+
+	it("an agent the tree no longer lists, its pane gone, is gone as before: one close of its recorded pane, answered not found — marked closed", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const rec = launchedBeta(r, "pane");
+		fake.removePane("w2:p1");
+		expect(await r.close({ targets: ["beta"] })).toBe("beta no longer exists in herdr (closed by hand?) — marked closed");
+		expect(closes(fake)).toEqual([{ method: "pane.close", id: "w2:p1" }]);
+		expect(rec.status).toBe("closed");
+	});
+
+	it("herdr_layout move updates the record from the reply: the pane it is in now is what gets closed, tab and workspace follow, and the close by name finds it at once", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		launchedBeta(r);
+		let now = "";
+		let tabId = "";
+		fake.on("pane.move", (req) => {
+			now = fake!.movePane(String(req.params.pane_id), "w1");
+			tabId = fake!.snapshot().panes.find((p) => p.pane_id === now)!.tab_id;
+			return { result: moveResult(now, tabId, "w2:p1") };
+		});
+		expect(await r.layout({ action: "move", pane: "beta", newTab: true })).toBe(`pane ${now} moved to new tab ${tabId} (workspace w1) (before w2:p1)`);
+		expect(r.launches.find("beta")).toMatchObject({ topology: "pane", targetId: now, paneId: now, tabId, workspaceId: "w1" });
+		expect(await r.close({ targets: ["beta"] })).toBe(`beta closed (pane ${now})`);
+		expect(closes(fake)).toEqual([{ method: "pane.close", id: now }]);
+	});
+
+	it("a swap through this session touches no record — a swap never renumbers a pane — and the close by name still finds the agent", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const rec = launchedBeta(r);
+		const before = { ...rec };
+		fake.on("pane.swap", () => ({ result: { type: "pane_swap", swap: { changed: true, source_pane_id: "w2:p1", target_pane_id: "w2:p2" } } }));
+		expect(await r.layout({ action: "swap", pane: "beta", direction: "right" })).toBe("pane w2:p1 swapped with w2:p2");
+		expect({ ...rec }).toEqual(before);
+		expect(await r.close({ targets: ["beta"] })).toBe("beta closed (tab w2:t1)");
+	});
+
+	it("the record's pane still in the tree (its agent left, the pane reused by a shell; a new agent carries the name elsewhere) → no follow: what closes is what the record says", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const rec = launchedBeta(r);
+		fake.removeAgent("w2:p1");
+		await r.client.startAgent({ name: "beta", kind: "pi", paneId: "w1:p2", args: [], timeoutMs: 3000 });
+		expect(await r.close({ targets: ["beta"] })).toBe("beta closed (tab w2:t1)");
+		expect(closes(fake)).toEqual([{ method: "tab.close", id: "w2:t1" }]);
+		expect(rec).toMatchObject({ topology: "tab", targetId: "w2:t1", paneId: "w2:p1", status: "closed" });
+		expect(fake.snapshot().agents.some((a) => a.name === "beta" && a.pane_id === "w1:p2")).toBe(true);
 	});
 });
 

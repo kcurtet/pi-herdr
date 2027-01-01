@@ -584,7 +584,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: LayoutParams,
 		async execute(_id, params) {
-			const result = await layout(client, params, { env, owned });
+			const result = await layout(client, params, { env, owned, launches });
 			return { content: [{ type: "text", text: result.text }], details: { action: result.action } };
 		},
 	});
