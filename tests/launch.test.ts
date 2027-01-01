@@ -1673,7 +1673,7 @@ const builders = (ws: string, cwd: string, panes: { paneId: string; name: string
 	const sample = sampleSnapshot();
 	return {
 		...sample,
-		workspaces: [...sample.workspaces, { workspace_id: ws, number: 9, label: ws, focused: false, pane_count: newPanes.length, tab_count: 1, active_tab_id: tabId, agent_status: "working" }],
+		workspaces: [...sample.workspaces, { workspace_id: ws, number: 9, label: `${ws}-label`, focused: false, pane_count: newPanes.length, tab_count: 1, active_tab_id: tabId, agent_status: "working" }],
 		tabs: [...sample.tabs, { tab_id: tabId, workspace_id: ws, number: 1, label: "nut-177", focused: false, pane_count: newPanes.length, agent_status: "working" }],
 		panes: [...sample.panes, ...newPanes],
 		agents: [...sample.agents, ...(agentsReversed ? newAgents.reverse() : newAgents)],
@@ -1802,7 +1802,7 @@ describe("herdr_launch: one workspace per folder (NUT-235)", () => {
 		fake = await rigged(builders("w9X", `${dir}/`, [{ paneId: "w9X:p1", name: "nut-177" }]));
 		const r = rig(fake);
 		await expect(r.run({ task: "second orchestrator", name: "orch-2", cwd: dir, topology: "workspace", worktree: false })).rejects.toThrow(
-			`herdr-tools: workspace for ${dir} already exists: w9X "w9X" — launch a tab there (no topology) or close it first`,
+			`herdr-tools: workspace for ${dir} already exists: w9X "w9X-label" — launch a tab there (no topology) or close it first`,
 		);
 		expect(creations(fake)).toEqual([]);
 		expect(r.launches.live()).toEqual([]);
