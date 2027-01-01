@@ -24,6 +24,7 @@
  */
 import { readdirSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { HerdrToolsError } from "../errors.ts";
 import type { AgentInfo, SessionSnapshot } from "../herdr-types.ts";
 import { fileLaunchStore, LAUNCHES_DIR } from "./launch-store.ts";
 import type { LaunchRecord } from "./launches.ts";
@@ -97,6 +98,24 @@ export function mayReach(caller: ReachCaller, target: ReachTarget, sessions: rea
 	if (owner === undefined || owner === caller.paneId) return { admitted: false, refusal: `NOT admitted — ${label} was launched by hand; ask the user` };
 	if (!snapshot.agents.some((a) => a.pane_id === owner)) return { admitted: false, refusal: `NOT admitted — ${label} was launched by ${owner}, which is gone; ask the user` };
 	return { admitted: false, refusal: `NOT admitted — ${label} was launched by ${owner}; ask it to relay, or its orchestrator` };
+}
+
+/** The environment a tool is given: the pi's env (`HERDR_PANE_ID` is the caller) and the admission's sources (`cwd`, `cacheRoot`, `ownPanes` — `SendEnv` / `AskEnv`). */
+export interface ReachEnv {
+	env: Record<string, string | undefined>;
+	cwd?: string;
+	cacheRoot?: string;
+	ownPanes?: readonly string[];
+}
+
+/**
+ * The admission question as a mutating tool asks it (NUT-191 on `herdr_send`, NUT-192 on `herdr_ask`): the caller is read from the environment — never an argument — the session files
+ * are read now, and a refusal is the error of the call under `what` (`herdr_send to "x"`): one line, nothing typed, nothing asked of the target. Returns when admitted.
+ */
+export function admitOrThrow(env: ReachEnv, target: ReachTarget, snapshot: SessionSnapshot, what: string): void {
+	const caller = { paneId: (env.env.HERDR_PANE_ID ?? "").trim(), cwd: env.cwd ?? process.cwd(), ownPanes: env.ownPanes };
+	const admission = mayReach(caller, target, readSessionRecords(env.cacheRoot), snapshot);
+	if (!admission.admitted) throw HerdrToolsError.validation(what, admission.refusal);
 }
 
 /** How a file holds the target, best first: the pane it sits in now (a launch record, then an opening), then its name. */
