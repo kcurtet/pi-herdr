@@ -73,13 +73,6 @@ export interface AskResult {
 	echoFound?: boolean;
 }
 
-/** The sender: this pi's identity; without a pane the admission refuses the call before (NUT-192: nobody is admitted without `HERDR_PANE_ID`), so the identity here always has one. */
-function senderOf(snapshot: Parameters<typeof orchestratorIdentity>[0], env: Record<string, string | undefined>, what: string) {
-	const identity = orchestratorIdentity(snapshot, env);
-	if (!identity.paneId) throw HerdrToolsError.validation(what, "HERDR_PANE_ID absent — this pi does not know which pane it speaks from");
-	return identity;
-}
-
 export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Promise<AskResult> {
 	// Spec §4: outside herdr every tool fails with `no herdr`, before any other validation.
 	await client.ensureAvailable();
@@ -94,7 +87,8 @@ export async function ask(client: HerdrClient, args: AskArgs, env: AskEnv): Prom
 	// NUT-192: who may reach whom, asked before anything else — the refusal is the answer at once, nothing typed, nothing asked of the receiver.
 	const admission = mayReach({ paneId: (env.env.HERDR_PANE_ID ?? "").trim(), cwd: env.cwd ?? process.cwd(), ownPanes: env.ownPanes }, receiver.agent, readSessionRecords(env.cacheRoot), snapshot);
 	if (!admission.admitted) throw HerdrToolsError.validation(what, admission.refusal);
-	const question = questionFrame(senderOf(snapshot, env.env, what), args.text.trim());
+	// NUT-192: the admission refused a caller without a pane already — the identity here always has one.
+	const question = questionFrame(orchestratorIdentity(snapshot, env.env), args.text.trim());
 	const { paneId, target } = { paneId: receiver.agent.pane_id, target: receiver.target };
 	const before = await client.getAgent(target);
 	const shown = (): Promise<string> => lastLines(client, receiver, lines);
