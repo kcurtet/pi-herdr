@@ -481,6 +481,10 @@ describe("extension glue", () => {
 		expect(send.description).toMatch(/ask its orchestrator to relay/);
 		expect(send.description).toMatch(/no force/);
 		expect(send.parameters.additionalProperties).toBe(false);
+		// NUT-192: the same sentence and the same closed schema on herdr_ask.
+		const askTool = f.tools.get("herdr_ask")!;
+		expect(askTool.description).toMatch(/ask its orchestrator to relay/);
+		expect(askTool.parameters.additionalProperties).toBe(false);
 		expect(send.parameters.properties).not.toHaveProperty("force");
 		const ask = f.tools.get("herdr_ask")!;
 		expect(ask.parameters.$id).toBe("HerdrAskParams");
@@ -588,6 +592,23 @@ describe("extension glue", () => {
 		const call = (args: ToolCall["arguments"]): ToolCall => ({ type: "toolCall", id: "c", name: "herdr_send", arguments: args });
 		expect(() => validateToolArguments(tool, call({ to: "beta", text: "hola", force: true }))).toThrow(/force/);
 		expect(validateToolArguments(tool, call({ to: "beta", text: "hola" }))).toEqual({ to: "beta", text: "hola" });
+	});
+
+
+	it("NUT-192: herdr_ask through the glue — a target of another session is refused before anything is typed (no wait, nothing asked of it beyond the snapshot), and `force: true` is rejected by pi as an unknown argument", async () => {
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake);
+		const dir = join(cacheRootOf!, "herdr-tools", "launches");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "w2:p2.json"), JSON.stringify({ version: 1, records: [{ name: "beta", topology: "tab", targetId: "w2:p1", paneId: "w2:p1", tabId: "w2:t1", workspaceId: "w2", cwd: "/home/kx/dev/nyx", createdAt: 1, status: "live" }], openings: [] }));
+		const before = fake.requests.length;
+		await expect(f.tools.get("herdr_ask")!.execute("a1", { to: "beta", text: "¿hola?" })).rejects.toThrow('herdr-tools: herdr_ask to "beta" — NOT admitted — beta (w2:p1) was launched by w2:p2; ask it to relay, or its orchestrator');
+		expect(fake.requests.slice(before).filter((r) => r.method !== "ping" && r.method !== "session.snapshot")).toEqual([]);
+		const ask = f.tools.get("herdr_ask")!;
+		const tool: Tool = JSON.parse(JSON.stringify({ name: ask.name, description: ask.description, parameters: ask.parameters }));
+		const call = (args: ToolCall["arguments"]): ToolCall => ({ type: "toolCall", id: "c", name: "herdr_ask", arguments: args });
+		expect(() => validateToolArguments(tool, call({ to: "beta", text: "¿hola?", force: true }))).toThrow(/force/);
+		expect(validateToolArguments(tool, call({ to: "beta", text: "¿hola?" }))).toEqual({ to: "beta", text: "¿hola?" });
 	});
 
 	it("NUT-193: who may reach whom through the glue on herdr_keys and herdr_run — a pane this session opened is reached, another session's opening and a shell by hand are refused before anything is typed, `force: true` is rejected by pi as an unknown argument", async () => {

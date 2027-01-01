@@ -28,7 +28,7 @@
  * Who may reach whom (the spec NUT-61): a mutating tool asks `src/session/admission.ts` whether its caller —
  * the session's pane, `HERDR_PANE_ID` — may reach its target, read live at every call from the session files under
  * the cache root and the herdr tree: what this session launched or opened, and who is seated in its cwd; nobody
- * else, and no `force`. `herdr_send` asks it since NUT-191, `herdr_keys` and `herdr_run` (with a `pane`) since NUT-193; `herdr_close` keeps its own rule.
+ * else, and no `force`. `herdr_send` asks it since NUT-191, `herdr_ask` since NUT-192, `herdr_keys` and `herdr_run` (with a `pane`) since NUT-193; `herdr_close` keeps its own rule.
  */
 import { join } from "node:path";
 import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -39,6 +39,7 @@ import { listSavedMachines, type MachineLister } from "./src/machine.ts";
 import type { Transport } from "./src/transport/socket.ts";
 import { closeTargets } from "./src/intents/close.ts";
 import { sendKeys } from "./src/intents/keys.ts";
+import type { ReachEnv } from "./src/session/admission.ts";
 import { ASK_LINES, ASK_TIMEOUT_MAX_MS, ASK_TIMEOUT_MS, ask } from "./src/intents/ask.ts";
 import { send } from "./src/intents/send.ts";
 import { openPanel } from "./src/intents/open.ts";
@@ -392,7 +393,8 @@ const AskParams = Type.Object(
 		),
 		lines: Type.Optional(Type.Integer({ minimum: 1, description: `The last N clean lines of its answer (default ${ASK_LINES}; min 1).` })),
 	},
-	{ $id: "HerdrAskParams" },
+	// NUT-192: closed on purpose, as herdr_send's — there is no `force` on ask (spec NUT-61, D-B), and pi rejects an unknown argument only when the schema says so.
+	{ $id: "HerdrAskParams", additionalProperties: false },
 );
 
 const CloseParams = Type.Object(
@@ -457,6 +459,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 	const store = launchFile === undefined ? undefined : fileLaunchStore(launchFile);
 	// Panes without an agent that this session opened (#37): herdr_open's and herdr_run's own. The openings outlive the instance (NUT-150); the run panes are memory only.
 	const owned = new OwnedRegistry(store);
+	// The admission's sources beyond the environment and this session's cwd (NUT-191/193): the cache root of the session files, and the run panes (memory only: in no file).
+	const admissionSources = (): Pick<ReachEnv, "cacheRoot" | "ownPanes"> => ({ cacheRoot, ownPanes: owned.live().filter((r) => r.kind === "run").map((r) => r.paneId) });
 	// Agents this session launched with herdr_launch (#56). Memory, and the launch file: the records outlive the instance.
 	const launches = new LaunchRegistry(store);
 	// #92: the extension's own watcher — one timer over the live launches it prompted; a settle, a blocked, a gone or a timeout is a message that starts this session's turn.
@@ -646,9 +650,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: RunParams,
 		async execute(_id, params) {
-			// NUT-193: the admission's sources for a given pane — this session's cwd, the cache root of the session files, and its run panes (memory only).
-			const ownRunPanes = (): string[] => owned.live().filter((r) => r.kind === "run").map((r) => r.paneId);
-			const result = await runCommand(client, params, { env, cwd, owned, launches, cacheRoot, ownPanes: ownRunPanes() });
+			const result = await runCommand(client, params, { env, cwd, owned, launches, ...admissionSources() });
 			return {
 				content: [{ type: "text", text: result.text }],
 				details: { paneId: result.paneId, own: result.own, closed: result.closed, timedOut: result.timedOut, settled: result.settled, waitedMs: result.waitedMs, matchedLine: result.matchedLine },
@@ -668,9 +670,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: KeysParams,
 		async execute(_id, params) {
-			// NUT-193: the admission's sources — this session's cwd, the cache root of the session files, and its run panes (memory only).
-			const ownRunPanes = (): string[] => owned.live().filter((r) => r.kind === "run").map((r) => r.paneId);
-			const text = await sendKeys(client, params, { env, cwd, cacheRoot, ownPanes: ownRunPanes() });
+			const text = await sendKeys(client, params, { env, cwd, ...admissionSources() });
 			return { content: [{ type: "text", text }], details: { target: params.target, keys: params.keys } };
 		},
 	});
@@ -689,9 +689,7 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: SendParams,
 		async execute(_id, params) {
-			// NUT-191: the admission's sources — this session's cwd, the cache root of the session files, and its run panes (memory only: in no file).
-			const ownRunPanes = (): string[] => owned.live().filter((r) => r.kind === "run").map((r) => r.paneId);
-			const result = await send(client, params, { env, cwd, cacheRoot, ownPanes: ownRunPanes() });
+			const result = await send(client, params, { env, cwd, ...admissionSources() });
 			return { content: [{ type: "text", text: result.text }], details: { to: params.to, target: result.target, paneId: result.paneId, sent: result.sent } };
 		},
 	});
@@ -705,12 +703,13 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"It is NOT RPC: the answer is the other one's last turn, approximated by its last `lines` clean lines after the echo of the question (it may include its reasoning); if the echo does not appear in the read or there is nothing after it, the output says so with ⚠ (it may be the previous turn, or an answer not yet painted). " +
 			"Receiver idle|done → prompt with a server-side wait; working → the question enters as steering and is answered at its next settle (verified: it replaces the instruction pending in that turn). " +
 			"Outcomes: the answer; `blocked` (it got blocked waiting for a human: its last lines); `timeout` (`timeoutMs` cuts any deadlock: current state and last lines; the question stays in its turn). " +
-			"If it is ALREADY blocked → immediate error, no queue. Two questions to the same receiver are both accepted (the second enters as steering behind the first).",
+			"If it is ALREADY blocked → immediate error, no queue. Two questions to the same receiver are both accepted (the second enters as steering behind the first). " +
+			"A target of another session — neither launched nor opened by this one, nor seated in your cwd — is refused before anything is typed: ask its orchestrator to relay (there is no force).",
 		promptSnippet: "ask another herdr agent and get its answer",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: AskParams,
 		async execute(_id, params) {
-			const result = await ask(client, params, { env });
+			const result = await ask(client, params, { env, cwd, cacheRoot, ownPanes: owned.live().filter((r) => r.kind === "run").map((r) => r.paneId) });
 			return { content: [{ type: "text", text: result.text }], details: { to: params.to, outcome: result.outcome, target: result.target, paneId: result.paneId, state: result.state, answer: result.answer, ...(result.echoFound !== undefined ? { echoFound: result.echoFound } : {}) } };
 		},
 	});

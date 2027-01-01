@@ -21,7 +21,7 @@
 import type { HerdrClient } from "../client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { looksLikePaneId } from "../herdr-types.ts";
-import { mayReach, readSessionRecords, reachTargetOf } from "../session/admission.ts";
+import { admitOrThrow, reachTargetOf, type ReachEnv } from "../session/admission.ts";
 import { describeAvailable } from "./format.ts";
 
 export const KEY_NAMES = ["enter", "return", "esc", "escape", "tab", "backspace", "bs", "space", "up", "down", "left", "right", "minus", "plus", "comma", "period", "semicolon", "slash", "backslash", "quote"] as const;
@@ -39,16 +39,8 @@ export interface KeysArgs {
 	keys?: string[];
 }
 
-export interface KeysDeps {
-	/** This pi's environment: `HERDR_PANE_ID` is refused as a target (the model would be typing to itself), and is the caller the admission answers for. */
-	env: Record<string, string | undefined>;
-	/** NUT-193: this session's cwd — the admission's rule (2) compares it with the target's (default: the process cwd). */
-	cwd?: string;
-	/** NUT-193: the cache root the session files live under; absent → no file is read, only the cwd rule and `ownPanes` admit. */
-	cacheRoot?: string;
-	/** NUT-193: the panes this session created that no file holds (its run panes, memory only): its own, by rule (1). */
-	ownPanes?: readonly string[];
-}
+/** NUT-193: the admission's `ReachEnv` — this pi's environment, its cwd, the cache root of the session files and its run panes (memory only). */
+export interface KeysDeps extends ReachEnv {}
 
 const NAMED = new Set<string>(KEY_NAMES);
 const MODS = new Set<string>(KEY_MODIFIERS);
@@ -105,8 +97,7 @@ export async function sendKeys(client: HerdrClient, args: KeysArgs, deps: KeysDe
 	// NUT-193: who may reach whom, before anything is typed — a pane counts the same as an agent. What the tree does not have is «does not exist», below, as before.
 	const reached = reachTargetOf(snapshot, target);
 	if (reached) {
-		const admission = mayReach({ paneId: (deps.env.HERDR_PANE_ID ?? "").trim(), cwd: deps.cwd ?? process.cwd(), ownPanes: deps.ownPanes }, reached, readSessionRecords(deps.cacheRoot), snapshot);
-		if (!admission.admitted) throw HerdrToolsError.validation(what, admission.refusal);
+		admitOrThrow(deps, reached, snapshot, what);
 	}
 	try {
 		if (byPaneId) await client.sendKeys(target, keys);

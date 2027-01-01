@@ -33,7 +33,7 @@ import { isRecord, type OutputMatch, type SessionSnapshot } from "../herdr-types
 import { OwnedRegistry } from "../session/owned.ts";
 import type { LaunchRegistry } from "../session/launches.ts";
 import { describeAvailable, parseLines } from "./format.ts";
-import { mayReach, readSessionRecords, reachTargetOf } from "../session/admission.ts";
+import { admitOrThrow, reachTargetOf, type ReachEnv } from "../session/admission.ts";
 
 export const RUN_WAIT_DEFAULT_LINES = 40;
 
@@ -46,9 +46,9 @@ export interface RunArgs {
 }
 
 export interface RunDeps {
-	/** This pi's environment: `HERDR_PANE_ID` is where a throwaway pane is split from. */
+	/** This pi's environment: `HERDR_PANE_ID` is where a throwaway pane is split from, and the caller the admission answers for (NUT-193). */
 	env: Record<string, string | undefined>;
-	/** The orchestrator's cwd: default `cwd` of the throwaway pane. */
+	/** The orchestrator's cwd: default `cwd` of the throwaway pane, and the admission's rule 2 for a given pane. */
 	cwd: string;
 	owned: OwnedRegistry;
 	/** NUT-64: the agents this session launched — a given pane that no longer exists because its agent was moved is answered MOVED, with where it is (absent → «no existe» before, the wire's error mid-wait, as before). */
@@ -166,8 +166,7 @@ export async function runCommand(client: HerdrClient, args: RunArgs, deps: RunDe
 		// NUT-193: who may reach whom, before anything is typed — the agent seated there, or the bare pane itself.
 		const reached = reachTargetOf(snapshot, paneId);
 		if (reached) {
-			const admission = mayReach({ paneId: (deps.env.HERDR_PANE_ID ?? "").trim(), cwd: deps.cwd, ownPanes: deps.ownPanes }, reached, readSessionRecords(deps.cacheRoot), snapshot);
-			if (!admission.admitted) throw HerdrToolsError.validation(`herdr_run pane "${paneId}"`, admission.refusal);
+			admitOrThrow({ env: deps.env, cwd: deps.cwd, cacheRoot: deps.cacheRoot, ownPanes: deps.ownPanes }, reached, snapshot, `herdr_run pane "${paneId}"`);
 		}
 		// The agent as it is BEFORE the command is typed: a settle that ends the wait must come after it (client/pane.ts).
 		baseline = paneAgentOf(snapshot, paneId);

@@ -24,6 +24,7 @@
  */
 import { readdirSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { HerdrToolsError } from "../errors.ts";
 import type { AgentInfo, SessionSnapshot } from "../herdr-types.ts";
 import { fileLaunchStore, LAUNCHES_DIR } from "./launch-store.ts";
 import type { LaunchRecord } from "./launches.ts";
@@ -107,6 +108,24 @@ export function reachTargetOf(snapshot: SessionSnapshot, target: string): ReachT
 	if (agent) return { pane_id: agent.pane_id, name: agent.name ?? "", cwd: agent.cwd };
 	const pane = snapshot.panes.find((p) => p.pane_id === target);
 	return pane ? { pane_id: pane.pane_id, name: "", cwd: pane.cwd } : undefined;
+}
+
+/** The environment a tool is given: the pi's env (`HERDR_PANE_ID` is the caller) and the admission's sources (`cwd`, `cacheRoot`, `ownPanes` — `SendEnv` / `AskEnv`). */
+export interface ReachEnv {
+	env: Record<string, string | undefined>;
+	cwd?: string;
+	cacheRoot?: string;
+	ownPanes?: readonly string[];
+}
+
+/**
+ * The admission question as a mutating tool asks it (NUT-191 on `herdr_send`, NUT-192 on `herdr_ask`): the caller is read from the environment — never an argument — the session files
+ * are read now, and a refusal is the error of the call under `what` (`herdr_send to "x"`): one line, nothing typed, nothing asked of the target. Returns when admitted.
+ */
+export function admitOrThrow(env: ReachEnv, target: ReachTarget, snapshot: SessionSnapshot, what: string): void {
+	const caller = { paneId: (env.env.HERDR_PANE_ID ?? "").trim(), cwd: env.cwd ?? process.cwd(), ownPanes: env.ownPanes };
+	const admission = mayReach(caller, target, readSessionRecords(env.cacheRoot), snapshot);
+	if (!admission.admitted) throw HerdrToolsError.validation(what, admission.refusal);
 }
 
 /** How a file holds the target, best first: the pane it sits in now (a launch record, then an opening), then its name. */
