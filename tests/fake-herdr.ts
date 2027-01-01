@@ -77,6 +77,9 @@ export const GLOBAL_EVENT_KINDS = [
 	"worktree.removed",
 ] as const;
 
+/** The error the live server answers to `agent.start` under a name a live agent carries (NUT-246). */
+export const NAME_TAKEN = "agent_name_taken";
+
 export interface FakeHerdr {
 	readonly socketPath: string;
 	/** Every request received, in order (subscriptions included). */
@@ -570,12 +573,13 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		if (!target) return { error: { code: "pane_not_found", message: `pane ${paneId} not found` } };
 		const name = String(params.name);
 		const kind = String(params.kind);
-		// NUT-245: a start in the pane of the agent that died or settled there restarts that one — its name is not taken by another pane.
-		const same = state.snapshot.agents.find((a) => a.pane_id === paneId);
-		if (state.snapshot.agents.some((a) => a.name === name && a !== same)) {
-			return { error: { code: "agent_name_taken", message: `agent name ${name} already in use` } };
+		// NUT-246: like the live server — a start under a name a live agent carries is refused, whatever pane it sits in; the settled one is not replaced (it gets a new turn instead).
+		// The one exception is NUT-245's dead shell: the agent of that very pane under status `unknown` (pi sitting on the error) makes room for the restart.
+		const holder = state.snapshot.agents.find((a) => a.name === name);
+		if (holder && !(holder.pane_id === paneId && holder.agent_status === "unknown")) {
+			return { error: { code: NAME_TAKEN, message: `agent name ${name} already used; status=${holder.agent_status}` } };
 		}
-		if (same) state.snapshot.agents = state.snapshot.agents.filter((a) => a !== same);
+		if (holder) state.snapshot.agents = state.snapshot.agents.filter((a) => a !== holder);
 		const args = Array.isArray(params.args) ? params.args.map(String) : [];
 		const info = agent(name, kind, paneId, target.workspace_id, target.tab_id, target.cwd ?? null, "idle", null);
 		// Default: ready at once. `holdLaunch()` models the live socket answer (launch pending until the agent reports).

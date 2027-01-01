@@ -12,6 +12,7 @@ import { LaunchRegistry } from "../src/session/launches.ts";
 import { OwnedRegistry } from "../src/session/owned.ts";
 import { startFakeHerdr, withoutSession, type FakeHerdr } from "./fake-herdr.ts";
 import { createWatcher } from "../src/watcher/watcher.ts";
+import type { LaunchRecord } from "../src/session/launches.ts";
 
 let fake: FakeHerdr | undefined;
 const tmpDirs: string[] = [];
@@ -50,6 +51,11 @@ const lastStarted = (): string[] => (fake!.requests.filter((r) => r.method === "
 const methods = (server: FakeHerdr): string[] => server.requests.map((r) => r.method);
 const lastPrompt = (): string => String(fake!.requests.filter((r) => r.method === "agent.prompt").at(-1)?.params.text);
 const TRAILER = '---\n[herdr] Orchestrator: alpha — to ask, herdr_ask({ to: "alpha" }); to report without blocking, herdr_send({ to: "alpha" }). Answer briefly, only the answer.';
+
+const settledBuilder = async (r: Rig): Promise<{ first: LaunchRecord; result: Awaited<ReturnType<typeof launch>> }> => {
+	const result = await r.run({ task: "build NUT-215", name: "builder", cwd: "/tmp" });
+	return { first: r.launches.live()[0], result };
+};
 
 /** A builder that launched, then died the way `death` says. */
 async function deadBuilder(r: Rig, death: "agent gone, pane open" | "pi on the error" | "pane closed" = "agent gone, pane open"): Promise<{ first: Awaited<ReturnType<LaunchEnv["launches"]["live"]>>[number]; result: Awaited<ReturnType<typeof launch>> }> {
@@ -130,6 +136,20 @@ describe("NUT-237: herdr_revive, case 1 — the agent stopped but its pane is st
 		expect(fake.requests.filter((q) => q.method === "pane.close" || q.method === "tab.close")).toEqual([]);
 		expect(lastStarted().slice(0, 2)).toEqual(["--session", first.sessionId]);
 		expect(result.name).toBe("builder");
+	});
+});
+
+describe("NUT-246: the fake refuses agent.start under a live name, as the real server does", () => {
+	it("a start in the pane of a live agent carrying the name answers agent_name_taken, whatever its status, and replaces nothing", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const { first, result: old } = await settledBuilder(r);
+		for (const state of ["idle", "done"] as const) {
+			fake.setStatus(old.paneId, state);
+			await expect(r.client.startAgent({ name: "builder", kind: "pi", paneId: old.paneId, args: [], timeoutMs: 60_000 })).rejects.toThrow(/agent_name_taken/);
+		}
+		expect(fake.snapshot().agents.filter((a) => a.name === "builder")).toHaveLength(1);
+		expect(r.launches.live()).toEqual([first]);
 	});
 });
 
@@ -265,20 +285,55 @@ describe("NUT-237: herdr_revive refusals — nothing closed, nothing launched", 
 		expect(first.status).toBe("live");
 	});
 
-	it("R4: a settled agent (idle, done) is revivable: the agent starts in its pane, nothing closed, the session resumes", async () => {
+	it("R4 (NUT-246): a settled agent (idle, done) gets a NEW TURN in its pane — one agent.prompt with the frame, no agent.start, no pane.close, the record kept and followed, SETTLED after the turn", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
-		const { first } = await deadBuilder(r, "pi on the error");
-		for (const state of ["idle", "done"] as const) {
-			const current = r.launches.live()[0];
-			fake.setStatus(current.paneId, state);
-			const result = await r.revive({ name: "builder", text: "continue" });
-			expect(fake.requests.filter((q) => q.method === "agent.start").at(-1)?.params).toMatchObject({ pane_id: current.paneId });
-			expect(result.paneId).toBe(current.paneId);
-			expect(fake.requests.filter((q) => q.method === "pane.close" || q.method === "tab.close")).toEqual([]);
-			expect(lastStarted().slice(0, 2)).toEqual(["--session", first.sessionId]);
-			expect(result.text).toContain(`started in its pane ${current.paneId}. Session ${first.sessionId} resumed`);
+		const delivered: string[] = [];
+		const watcher = createWatcher({ client: r.client, launches: r.launches, deliver: (text) => delivered.push(text), git: { run: gitRunner }, pollMs: 20 });
+		watcher.start();
+		try {
+			const { first, result: old } = await settledBuilder(r);
+			const recId = first.sessionId;
+			for (const state of ["idle", "done"] as const) {
+				fake.setStatus(first.paneId, state);
+				await new Promise((resolve) => setTimeout(resolve, 60)); // the launch's own settle is told first; it is not the turn's
+				delivered.length = 0;
+				const before = fake.requests.length;
+				const result = await r.revive({ name: "builder", text: `continue (${state})`, ...(state === "done" ? { timeout: "45m" } : {}) });
+				const sent = fake.requests.slice(before).filter((q) => q.method !== "session.snapshot");
+				expect(sent.map((q) => q.method)).toEqual(["agent.prompt"]);
+				expect(sent[0]!.params).toMatchObject({ target: "builder" });
+				expect(String(sent[0]!.params.text)).toBe(`[revived by alpha — your previous run settled; the text below is a new turn in this pane]\ncontinue (${state})\n\n${TRAILER}`);
+				expect(fake.requests.filter((q) => q.method === "agent.start").length).toBe(1); // the original launch's, only
+				expect(fake.requests.filter((q) => q.method === "pane.close" || q.method === "tab.close" || q.method === "tab.create")).toEqual([]);
+				expect(result).toMatchObject({ name: "builder", paneId: old.paneId, tabId: old.tabId, workspaceId: "w1", cwd: "/tmp", blocked: false, session: { kind: "resumed", id: recId } });
+				expect(result.text).toContain(`Revived builder in ${old.paneId} (tab ${old.tabId} in workspace w1 · cwd /tmp). new turn in its pane ${old.paneId}.`);
+				expect(result.text).toContain("its own context, nothing restarted");
+				if (state === "done") expect(result.text).toContain("Timeout 45m");
+				// The record is the same object, live, followed again: the old clock replaced by the call's.
+				const live = r.launches.live();
+				expect(live).toEqual([first]);
+				expect(first).toMatchObject({ prompted: true, status: "live", sessionId: recId, ...(state === "done" ? { timeoutMs: 45 * 60_000 } : {}) });
+				expect(first.promptedAt).toBeGreaterThanOrEqual(Date.now() - 5_000);
+				// The turn is short (shorter than the poll): SETTLED arrives for the settled state.
+				fake.setStatus(first.paneId, state);
+				await new Promise((resolve) => setTimeout(resolve, 100));
+				expect(delivered.filter((d) => d.startsWith("SETTLED "))).toEqual([expect.stringMatching(new RegExp(`^SETTLED ${state} builder ${old.paneId}\\n`))]);
+			}
+		} finally {
+				watcher.stop();
 		}
+	});
+
+	it("R4 (NUT-246): a refused turn (the state changed under the call) leaves the record as it was — nothing started, nothing closed", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const { first, result: old } = await settledBuilder(r);
+		fake.setStatus(old.paneId, "idle");
+		fake.failOnce("agent.prompt", { code: "agent_blocked", message: "blocked under the call" });
+		await expect(r.revive({ name: "builder", text: "continue" })).rejects.toThrow(/blocked under the call/);
+		expect(r.launches.live()).toEqual([first]);
+		expect(fake.requests.filter((q) => q.method === "agent.start" || q.method === "pane.close" || q.method === "tab.close").length).toBe(1);
 	});
 
 	it("a closing record is refused with its reason", async () => {
