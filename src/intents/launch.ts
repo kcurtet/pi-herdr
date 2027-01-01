@@ -227,6 +227,8 @@ export interface LaunchOverride {
 	worktree?: { branch: string; base: string; mainCheckout: string | undefined };
 	/** NUT-237: whether the dead run's child carried this extension (on the record) — the argv alone cannot tell: `extensions: false` claims the trailer even when the file is absent, so no `-e` names it. */
 	carriesSelf: boolean;
+	/** NUT-245: a revive whose record's pane is still in herdr — the agent starts there; nothing is created, and a rollback closes nothing of it. */
+	reusePane?: { paneId: string; tabId: string; workspaceId: string };
 }
 
 /** NUT-237: the argv with the session flag replaced — `--session <id>` resumes, `--session-id <id>` opens or creates; `undefined` strips both. */
@@ -464,6 +466,16 @@ interface NameCommand {
 	tool: string;
 }
 
+/** The name of the launch: a worktree's convention, a revive's own (NUT-245: it replaces the settled agent in its pane, so the name is not «taken»), a shared checkout's, else explicit or slugged. */
+async function nameOf(ctx: { plan: LaunchPlan; snapshot: SessionSnapshot; env: LaunchEnv; tool: string; wt?: WorktreePlan; shared?: SharedWorktree; override?: LaunchOverride }): Promise<string> {
+	const { plan, snapshot, env, tool, wt, shared, override } = ctx;
+	if (wt) return resolveWorktreeName({ plan, snapshot, env, tool, wt });
+	// NUT-245: a revive in the dead pane keeps its name — a settled agent there is the one it replaces (revive() refused any other holder).
+	if (override?.reusePane) return plan.name ?? LAUNCH_DEFAULT_NAME;
+	if (shared?.key !== undefined) return freeName(shared.key, liveNames(snapshot.agents, env), `${tool} name "${shared.key}"`);
+	return resolveName({ plan, snapshot, env, tool });
+}
+
 /** Explicit: validated, and a collision is an error with the `-2` suggestion. Default: slug of the task (or `pi`), then `-2`..`-99`. */
 function resolveName({ plan, snapshot, env, tool }: NameCommand): string {
 	const taken = liveNames(snapshot.agents, env);
@@ -582,7 +594,7 @@ async function reserveLaunch({ plan, client, env, tool = "herdr_launch", overrid
 	// NUT-235: a folder holds one workspace — a `topology: "workspace"` on a cwd a live workspace already sits in is refused
 	// before anything is created (a worktree lives in a checkout of its own, never in a folder that exists).
 	if (!wt && !shared && plan.topology === "workspace") refuseSecondWorkspace(snapshot, plan.cwd);
-	const name = wt ? await resolveWorktreeName({ plan, snapshot, env, tool, wt }) : shared?.key !== undefined ? freeName(shared.key, liveNames(snapshot.agents, env), `${tool} name "${shared.key}"`) : resolveName({ plan, snapshot, env, tool });
+	const name = await nameOf({ plan, snapshot, env, tool, wt, shared, override });
 	// A worktree always lives in a workspace of its own; an agent joining one lives in a tab of that workspace (NUT-149).
 	// NUT-234: a normal launch with no `topology` opens a tab — in the workspace of the live agent that owns the cwd when
 	// that cwd is a linked worktree (the builder's), else in the launcher's; never a split, never a workspace of its own.
@@ -602,6 +614,7 @@ async function reserveLaunch({ plan, client, env, tool = "herdr_launch", overrid
 		// NUT-237: a revived builder keeps its worktree's branch — and its rollback keeps the worktree (only the pane it opened closes).
 		...(override?.worktree ?? {}),
 		...(override?.worktree ? { revived: true } : {}),
+		...(override?.reusePane ? { reusedPane: true } : {}),
 		timeoutMs: plan.timeoutMs,
 		close: plan.close || undefined,
 		// NUT-237: the session pi opens with, for a revive to resume; the argv is stored once it is final (below, after the prompt file).
@@ -661,7 +674,8 @@ async function launchWithoutPrompt({ client, args, env, tool = "herdr_launch", o
 	const topology = record.topology;
 	let created: CreatedTopology;
 	try {
-		created = wt
+		// NUT-245: a revive in the record's pane that is still there — no tab to create (its shell is the agent's).
+		created = override?.reusePane ? override.reusePane : wt
 			? await client.createWorktree({ cwd: wt.repo.root, branch: name, base: wt.base, path: cwd, label: name, trustRepository: true })
 			: shared
 				? await client.createTab({ cwd, label: plan.label ?? name, workspaceId: shared.owner.workspaceId })
@@ -895,6 +909,9 @@ async function rollbackLaunch({ client, env, record, failure, tool = "herdr_laun
 			// D2 (NUT-151): the repo workspace, if herdr opened one — closed only while nothing lives in it (a note either way; never fails the undo).
 			const emptied = record.repoWorkspaceId !== undefined ? await closeEmptyWorkspace(client, record.repoWorkspaceId) : "";
 			undone = gone ? `workspace ${gone} no longer existed and the checkout ${byPath ? "was removed by its path" : "is gone already"}; ${branchNote}${emptied}, ${where} closed` : `worktree ${record.name} removed (${branchNote})${emptied}, ${where} closed`;
+		} else if (record.reusedPane) {
+			// NUT-245: the pane existed before the launch — a revive closes nothing, not even on a failure.
+			undone = `${where} kept: its pane is not this launch's`;
 		} else {
 			await closeTopology(client, record);
 			undone = `${where} closed`;
