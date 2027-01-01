@@ -78,7 +78,7 @@ export const GLOBAL_EVENT_KINDS = [
 ] as const;
 
 /** The error the live server answers to `agent.start` under a name a live agent carries (NUT-246). */
-export const NAME_TAKEN = "agent_name_taken";
+const NAME_TAKEN = "agent_name_taken";
 
 export interface FakeHerdr {
 	readonly socketPath: string;
@@ -573,13 +573,10 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		if (!target) return { error: { code: "pane_not_found", message: `pane ${paneId} not found` } };
 		const name = String(params.name);
 		const kind = String(params.kind);
-		// NUT-246: like the live server — a start under a name a live agent carries is refused, whatever pane it sits in; the settled one is not replaced (it gets a new turn instead).
-		// The one exception is NUT-245's dead shell: the agent of that very pane under status `unknown` (pi sitting on the error) makes room for the restart.
+		// NUT-246: like the live server — a start needs a pane at its shell prompt, so a live agent carrying the name refuses it whatever its status
+		// and whatever pane it sits in (verified live: status=Done refused); the settled one is not replaced, it gets a new turn instead.
 		const holder = state.snapshot.agents.find((a) => a.name === name);
-		if (holder && !(holder.pane_id === paneId && holder.agent_status === "unknown")) {
-			return { error: { code: NAME_TAKEN, message: `agent name ${name} already used; status=${holder.agent_status}` } };
-		}
-		if (holder) state.snapshot.agents = state.snapshot.agents.filter((a) => a !== holder);
+		if (holder) return { error: { code: NAME_TAKEN, message: `agent name ${name} already used; status=${holder.agent_status}` } };
 		const args = Array.isArray(params.args) ? params.args.map(String) : [];
 		const info = agent(name, kind, paneId, target.workspace_id, target.tab_id, target.cwd ?? null, "idle", null);
 		// Default: ready at once. `holdLaunch()` models the live socket answer (launch pending until the agent reports).
