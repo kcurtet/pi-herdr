@@ -121,8 +121,9 @@ function defaultPiArgs(env: ReviveEnv, tool: string): string[] {
 	return buildPiArgs({ skills: false, extensions: false, contextFiles: false, tiers: effectiveTiers() }, { agentDir: env.agentDir, home: env.env.HOME, cwd: env.cwd, selfExtension: env.selfExtension, tool }).args;
 }
 
-/** Why a name cannot be revived when its record ended: a worktree's removal is the merge (D7), said as such. */
+/** Why a name cannot be revived when its record ended. A closed record is only «closed» — what its close found (clean, merged) is not on the record; a checkout that is gone names the branch and its base, where the work went if it went anywhere. */
 function endedText(rec: LaunchRecord, checkoutGone = false): string {
-	const merge = rec.branch !== undefined ? `its worktree was removed at close — the checkout was clean and branch ${rec.branch} merged into ${rec.base ?? "its base"}: nothing to return to` : "it was closed: nothing is left to return to";
-	return checkoutGone ? `${rec.name}'s checkout ${rec.cwd} is gone — ${merge}; launch a new agent if the work goes on` : `${rec.name} is closed — ${merge}; launch a new agent if the work goes on`;
+	const branch = rec.branch !== undefined ? ` (a worktree launch: branch ${rec.branch}, base ${rec.base ?? "its base"} — the merge, if it was merged, is there)` : "";
+	if (checkoutGone) return `${rec.name}'s checkout ${rec.cwd} is gone — nothing to return to${branch}; launch a new agent if the work goes on`;
+	return `${rec.name} is closed — nothing is left to return to${branch}; launch a new agent if the work goes on`;
 }

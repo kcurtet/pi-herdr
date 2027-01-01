@@ -245,9 +245,9 @@ describe("NUT-237: herdr_revive refusals — nothing closed, nothing launched", 
 		await refusal(r, { name: "nobody", text: "continue" }, /no launch of this session is named "nobody"/);
 		const { first } = await deadBuilder(r);
 		r.launches.markClosed(first);
-		await refusal(r, { name: "builder", text: "continue" }, /builder is closed — it was closed: nothing is left to return to/);
+		await refusal(r, { name: "builder", text: "continue" }, /builder is closed — nothing is left to return to; launch a new agent/);
 		Object.assign(first, { status: "closed", branch: "builder", base: "main" });
-		await refusal(r, { name: "builder", text: "continue" }, /builder is closed — its worktree was removed at close — the checkout was clean and branch builder merged into main: nothing to return to/);
+		await refusal(r, { name: "builder", text: "continue" }, /builder is closed — nothing is left to return to \(a worktree launch: branch builder, base main — the merge, if it was merged, is there\)/);
 	});
 
 	it("a record whose checkout is gone → the worktree's merge named, nothing launched", async () => {
@@ -259,7 +259,7 @@ describe("NUT-237: herdr_revive refusals — nothing closed, nothing launched", 
 		const first = r.launches.live()[0];
 		Object.assign(first, { branch: "builder", base: "main" });
 		rmSync(dir, { recursive: true, force: true });
-		await refusal(r, { name: "builder", text: "continue" }, /builder's checkout .* is gone — its worktree was removed at close — the checkout was clean and branch builder merged into main: nothing to return to/);
+		await refusal(r, { name: "builder", text: "continue" }, /builder's checkout .* is gone — nothing to return to \(a worktree launch: branch builder, base main — the merge, if it was merged, is there\)/);
 		expect(first.status).toBe("live");
 	});
 
