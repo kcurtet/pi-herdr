@@ -302,6 +302,7 @@ describe("NUT-237: herdr_revive refusals — nothing closed, nothing launched", 
 		watcher.start();
 		try {
 			const { first, result: old } = await settledBuilder(r);
+			fake.worksOnPrompt(old.paneId);
 			const recId = first.sessionId;
 			for (const state of ["idle", "done"] as const) {
 				fake.setStatus(first.paneId, state);
@@ -313,8 +314,9 @@ describe("NUT-237: herdr_revive refusals — nothing closed, nothing launched", 
 				// (the watcher's own polls are agent.get)
 				expect(sent.map((q) => q.method).filter((m) => m !== "agent.get")).toEqual(["agent.prompt"]);
 				const prompt = sent.find((q) => q.method === "agent.prompt")!;
-				expect(prompt.params).toMatchObject({ target: "builder" });
-				expect(String(prompt.params.text)).toBe(`[revived by alpha — your previous run settled; the text below is a new turn in this pane]\ncontinue (${state})\n\n${TRAILER}`);
+				// Exactly the prompt herdr takes, no `wait`: the watch is the watcher's, never a held request.
+				expect(prompt.params).toEqual({ target: "builder", text: `[revived by alpha — your previous run settled; the text below is a new turn in this pane]\ncontinue (${state})\n\n${TRAILER}` });
+				expect((await r.client.getAgent("builder")).agent_status).toBe("working");
 				expect(fake.requests.filter((q) => q.method === "agent.start").length).toBe(1); // the original launch's, only
 				expect(fake.requests.slice(before).filter((q) => q.method === "pane.close" || q.method === "tab.close" || q.method === "tab.create")).toEqual([]);
 				expect(fake.requests.filter((q) => q.method === "pane.close" || q.method === "tab.close")).toEqual([]);
@@ -327,7 +329,9 @@ describe("NUT-237: herdr_revive refusals — nothing closed, nothing launched", 
 				expect(live).toEqual([first]);
 				expect(first).toMatchObject({ prompted: true, status: "live", sessionId: recId, ...(state === "done" ? { timeoutMs: 45 * 60_000 } : {}) });
 				expect(first.promptedAt).toBeGreaterThanOrEqual(Date.now() - 5_000);
-				// The turn is short (shorter than the poll): SETTLED arrives for the settled state.
+				// The turn runs: two polls at least, no SETTLED yet; then the state settles and SETTLED arrives — after the turn.
+				await new Promise((resolve) => setTimeout(resolve, 60));
+				expect(delivered.filter((d) => d.startsWith("SETTLED "))).toEqual([]);
 				fake.setStatus(first.paneId, state);
 				await new Promise((resolve) => setTimeout(resolve, 100));
 				expect(delivered.filter((d) => d.startsWith("SETTLED ")).map((d) => d.split("\n")[0])).toEqual([`SETTLED ${state} builder ${old.paneId}`]);

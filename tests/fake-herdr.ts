@@ -119,6 +119,8 @@ export interface FakeHerdr {
 	editorText(paneId: string): string | undefined;
 	/** The texts that started a turn in that pane (#40): a prompt to an idle|done agent, or the `enter` that submitted the editor's text. */
 	turnsOf(paneId: string): string[];
+	/** NUT-246: from then on, a prompt to the agent in `paneId` (idle, done, unknown) makes it working until `setStatus` settles it. */
+	worksOnPrompt(paneId: string): void;
 	/** Pushes a raw `{event, data}` line: to the connections subscribed to that (underscored) kind, or to every connection (`to: "all"`, e.g. `events_lost`). */
 	emitEvent(event: string, data: Record<string, unknown>, opts?: { to: "subscribers" | "all" }): void;
 	/** Kills every open subscription connection (herdr restarted, socket dropped). */
@@ -611,7 +613,14 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		// pi 1.12 (verified live, #40): a prompt typed while the agent works is steering inside the turn — the text
 		// the `esc` of an interrupt leaves in the editor; typed while idle|done it starts a turn of its own.
 		if (found.agent_status === "working") steering.set(found.pane_id, text);
-		else turnStarted(found.pane_id, text);
+		else {
+			turnStarted(found.pane_id, text);
+			// NUT-246: a pane told so takes the prompt as a working phase, like a real agent's — its settle comes from `setStatus`, not at once.
+			if (turnWorks.has(found.pane_id)) {
+				setStatus(found.pane_id, "working");
+				found.agent_status = "working";
+			}
+		}
 		// With `wait` (#40) the live server holds the request until the agent reaches one of `until` and
 		// answers the agent as it is THEN; the caller's deadline first is the ERROR `timeout`.
 		// Unlike `agent.wait`, the wait of a prompt only observes changes AFTER the submission: a receiver
@@ -702,6 +711,8 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 	/** pi's editor per pane: what the `esc` left unsent, until an `enter` submits it. */
 	const editor = new Map<string, string>();
 	const turns = new Map<string, string[]>();
+	/** The panes whose prompt starts a working phase (NUT-246): `worksOnPrompt()`. */
+	const turnWorks = new Set<string>();
 
 	function turnStarted(paneId: string, text: string): void {
 		turns.set(paneId, [...(turns.get(paneId) ?? []), text]);
@@ -986,6 +997,7 @@ export async function startFakeHerdr(opts: FakeHerdrOptions = {}): Promise<FakeH
 		failWorktreeCreate: (code, message) => void state.createFailures.push({ code, message }),
 		editorText: (paneId) => editor.get(paneId),
 		turnsOf: (paneId) => [...(turns.get(paneId) ?? [])],
+		worksOnPrompt: (paneId) => void turnWorks.add(paneId),
 		close: () =>
 			new Promise<void>((resolve) => {
 				for (const timer of deadlines) clearTimeout(timer);
