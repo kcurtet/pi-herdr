@@ -342,6 +342,29 @@ describe("herdr_close of a worktree launch with a neighbour in its workspace (NU
 		}
 	});
 
+	it("a bare pane beside the launch (no agent) is not a neighbour: the workspace closes with the checkout, as if nothing were there", async () => {
+		const { repo, path } = repoAlone();
+		const fake = await startFakeHerdr({ worktreesOnDisk: true });
+		try {
+			const { c } = herdrOver(fake, path);
+			const created = await c.createWorktree({ cwd: repo, path, branch: "wk", label: "wk" });
+			const ws = created.workspaceId;
+			await c.startAgent({ name: "wk", kind: "pi", paneId: created.paneId, args: [], timeoutMs: 3000 });
+			const shell = await c.createTab({ workspaceId: ws, cwd: path, label: "shell" });
+			const { launches, rec } = launched(path, ws);
+
+			expect(await closeLaunch({ deps: { client: c, git: gitReal }, launches, rec })).toBe(`worktree wk removed (branch wk deleted); wk closed (workspace ${ws} · wk)`);
+			expect(asked(fake, "worktree.remove")).toEqual([{ workspace_id: ws }]);
+			expect(asked(fake, "pane.close")).toEqual([]);
+			expect((await c.snapshot()).panes.map((p) => p.pane_id)).not.toContain(shell.paneId);
+			expect(existsSync(path)).toBe(false);
+			expect(branchExists(repo)).toBe("");
+			expect(rec.status).toBe("closed");
+		} finally {
+			await fake.close();
+		}
+	});
+
 	it("nothing beside the launch → as before: `worktree.remove` closes the workspace with it", async () => {
 		const { repo, path } = repoAlone();
 		const fake = await startFakeHerdr({ worktreesOnDisk: true });
