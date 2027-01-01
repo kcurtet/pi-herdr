@@ -11,7 +11,7 @@ import { createClient, ASK_WIRE_TIMEOUT_MS, type HerdrClient } from "../src/clie
 import { HerdrMethodError, HerdrToolsError } from "../src/errors.ts";
 import { ask, ASK_LINES, ASK_TIMEOUT_MAX_MS, ASK_TIMEOUT_MS, type AskEnv } from "../src/intents/ask.ts";
 import { deliveryFileFor, DELIVERIES_KEPT, fileDeliveries, memoryDeliveries, type Deliveries } from "../src/session/deliveries.ts";
-import { identityAddress, identityLabel, messageFrame, orchestratorIdentity, questionFrame, taskTrailer } from "../src/intents/identity.ts";
+import { identityAddress, identityLabel, messageFrame, orchestratorIdentity, questionFrame } from "../src/intents/identity.ts";
 import { send, type SendEnv } from "../src/intents/send.ts";
 import type { AgentInfo, PaneInfo, SessionSnapshot } from "../src/herdr-types.ts";
 import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
@@ -97,15 +97,6 @@ describe("identidad y trama (puras)", () => {
 		const anon = { paneId: "w1:p1", name: undefined };
 		expect(messageFrame(anon, "hola")).toBe("[Message from w1:p1] hola");
 		expect(questionFrame(anon, "¿2+2?")).toBe("[Question from w1:p1 — answer briefly now; your answer is delivered to w1:p1] ¿2+2?");
-	});
-
-	it("trailer del encargo (§5.5), tal cual, nombrando al orquestador por su nombre o por su pane", () => {
-		expect(taskTrailer({ paneId: "w1:p1", name: "alpha" })).toBe(
-			"---\n[herdr] Orchestrator: alpha. To ask something without blocking a human: herdr_ask({to: \"alpha\"}). To report without waiting for an answer: herdr_send({to: \"alpha\"}).",
-		);
-		expect(taskTrailer({ paneId: "w1:p1", name: undefined })).toBe(
-			"---\n[herdr] Orchestrator: pane w1:p1. To ask something without blocking a human: herdr_ask({to: \"w1:p1\"}). To report without waiting for an answer: herdr_send({to: \"w1:p1\"}).",
-		);
 	});
 });
 

@@ -57,16 +57,6 @@ export function withSuffix(base: string, suffix: string): string {
 	return base.slice(0, room) + suffix;
 }
 
-export interface NameInput {
-	task: string;
-	/** Explicit name, when the caller passed one. */
-	explicit?: string;
-	/** Live agent names (herdr) + the names of this session's live launches. */
-	taken: Set<string>;
-	/** Fallback when the task yields no slug: `task-<id>`. */
-	taskId: string;
-}
-
 /** herdr's rule, checked before anything is created. Returns the name for chaining. */
 export function assertValidName(name: string, what = `herdr_launch name "${name}"`): string {
 	if (!AGENT_NAME_RE.test(name)) {
@@ -76,23 +66,6 @@ export function assertValidName(name: string, what = `herdr_launch name "${name}
 		);
 	}
 	return name;
-}
-
-/**
- * Resolves the agent name. Explicit: validated, and a collision is an error with
- * the `-2` suggestion. Default: the slug, then `-2`..`-99`; no slug at all →
- * `task-<taskId>`.
- */
-export function resolveAgentName(input: NameInput): string {
-	if (input.explicit !== undefined) {
-		const name = assertValidName(input.explicit);
-		if (input.taken.has(name)) {
-			throw HerdrToolsError.validation(`herdr_launch name "${name}"`, `a live agent with that name already exists; try "${withSuffix(name, "-2")}"`);
-		}
-		return name;
-	}
-	const base = slugify(input.task) || `task-${input.taskId}`;
-	return freeName(base, input.taken, `herdr_launch name "${base}"`);
 }
 
 /**
