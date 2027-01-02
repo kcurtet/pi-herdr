@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { HerdrToolsError } from "../src/errors.ts";
 import { gitRunner } from "../src/git.ts";
+import { fakeRegistry } from "./fake-model-registry.ts";
 import { launch, type LaunchEnv } from "../src/intents/launch.ts";
 import { revive } from "../src/intents/revive.ts";
 import { status } from "../src/intents/status.ts";
@@ -43,7 +44,7 @@ function rig(server: FakeHerdr): Rig {
 	mkdirSync(join(base, "self"), { recursive: true });
 	const client = createClient({ env: herdrEnv });
 	const launches = new LaunchRegistry();
-	const env: LaunchEnv = { env: herdrEnv, cwd: "/tmp", launches, git: { run: gitRunner }, agentDir: join(base, "agent"), selfExtension: selfDir, promptsDir: join(base, "prompts") };
+	const env: LaunchEnv = { env: herdrEnv, cwd: "/tmp", launches, git: { run: gitRunner }, agentDir: join(base, "agent"), selfExtension: selfDir, promptsDir: join(base, "prompts"), modelRegistry: fakeRegistry() };
 	return { client, launches, env: herdrEnv, selfDir, run: (args) => launch(client, args, env), revive: (args) => revive(client, args as never, env) };
 }
 

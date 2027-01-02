@@ -36,6 +36,7 @@ import { Type } from "typebox";
 import { createClient, type HerdrClient } from "./src/client/herdr.ts";
 import { machineReadClientFor } from "./src/client/machine.ts";
 import { listSavedMachines, type MachineLister } from "./src/machine.ts";
+import type { ModelLookup } from "./src/models.ts";
 import type { Transport } from "./src/transport/socket.ts";
 import { closeTargets } from "./src/intents/close.ts";
 import { sendKeys } from "./src/intents/keys.ts";
@@ -101,6 +102,10 @@ const ReadParams = Type.Object(
 	{ $id: "HerdrReadParams" },
 );
 
+/** NUT-48: the rule of a `model`, said once wherever the model reads about it (the parameter and the descriptions of both launch tools): the check comes before the launch. */
+const MODEL_RULE =
+	"A `model` is resolved through pi's model registry before anything is created (the call's, the role's or the preset's): an unknown provider, an id its provider does not carry or a bare id is refused naming the known models — nothing is launched, no pane, no worktree, no record. ";
+
 /**
  * NUT-148, NUT-179: how a builder is launched — the rule, said once wherever the model reads about the worktree (herdr_launch's
  * parameter and description, herdr_agent's parameter and description). The presets are the rule (D7 of the decision log); a raw
@@ -162,7 +167,7 @@ const AGENT_PARAMS = {
 				"Only for kind pi. The agent's tier: frontier = thinking high (architecture, research), standard = no flags (execution), fast = thinking low (mechanical tasks). Builtin tiers only — nothing is read from a config file; explicit `model`/`thinking` win field by field.",
 		}),
 	),
-	model: Type.Optional(Type.String({ description: "Only for kind pi. Explicit `provider/id` (wins over the tier's model)." })),
+	model: Type.Optional(Type.String({ description: "Only for kind pi. Explicit `provider/id` (wins over the tier's model, and over a role's). " + MODEL_RULE })),
 	thinking: Type.Optional(
 		Type.Union(
 			[Type.Literal("off"), Type.Literal("minimal"), Type.Literal("low"), Type.Literal("medium"), Type.Literal("high"), Type.Literal("xhigh"), Type.Literal("max")],
@@ -457,6 +462,8 @@ export interface HerdrToolsDeps {
 	watchPollMs?: number;
 	/** Wire seam (live demos, tests): default to the unix socket at `env.HERDR_SOCKET_PATH`. */
 	transport?: Transport;
+	/** NUT-48: a stand-in for pi's model registry (tests); default: the one pi hands each tool call (`ctx.modelRegistry`). Absent both → a `model` is refused, never passed on unchecked. */
+	modelRegistry?: ModelLookup;
 }
 
 /** Seam for tests: pi calls the default export with one argument. */
@@ -631,15 +638,16 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 			"Without a task (neither task nor taskRef) the agent starts idle. Default: a tab — in this session's workspace, or in the workspace of the live agent whose linked worktree is the cwd — with label = agent name (a slug of the task; without a task, pi); a new workspace only if you ask for topology workspace (never on a cwd a live workspace already holds: refused, launch a tab there instead); also pane (split to the right of yours). " +
 			"Returns its ids (name, paneId, tabId, workspaceId, cwd) and `blocked`: true when herdr refused the task with agent_blocked — nothing was sent and the agent stays, waiting for a human in its pane. If a step fails, what was created is undone and the error names the step and herdr's reason. " +
 			"How the child pi starts is controlled with skills, extensions, contextFiles, appendSystemPrompt, tier/model/thinking and tools (with kind ≠ pi they are errors; builtin tiers only), with a `profile` (a role by name: its file under the agent directory fixes thinking, tools, model, skills, extensions and the role's prompt; the explicit lists only narrow it) and with worktree/setupCommand. " +
-			BUILDER_RECIPE + " — `herdr_launch` is the exception, for a role without a preset: a tab of this session's workspace, and a worktree only when the call says `worktree: true`. " +
+			MODEL_RULE +
+				BUILDER_RECIPE + " — `herdr_launch` is the exception, for a role without a preset: a tab of this session's workspace, and a worktree only when the call says `worktree: true`. " +
 			"With worktree: it is created, the setup runs (setupCommand, lockfile or \"none\") BEFORE the start and its cwd is the worktree; the topology is ignored. " +
 			"What was launched is registered by this session (in its memory and in ~/.cache/herdr-tools/launches/<your pane>.json: it survives a /reload): herdr_close closes it by name without force and herdr_status marks it (launched by this session). " +
 			"With a task, the extension's watcher tells you as soon as it settles (SETTLED <state> <name> <pane> + its last lines), and also with BLOCKED, GONE or TIMEOUT — no need to wait with a job; `timeout` sets a clock, `close` closes on a clean settle.",
 		promptSnippet: "launch an agent in herdr without waiting (in a tab of this workspace, without a task if you want)",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: LaunchParams,
-		async execute(_id, params) {
-			const result = await launch(client, params, { env, cwd, agentDir, selfExtension, launches, promptsDir, git: { run: gitRunner } });
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			const result = await launch(client, params, { env, cwd, agentDir, selfExtension, launches, promptsDir, git: { run: gitRunner }, modelRegistry: ctx?.modelRegistry ?? inject.modelRegistry });
 			armWatcher();
 			return { content: [{ type: "text", text: result.text }], details: launchDetails(result) };
 		},
@@ -651,13 +659,14 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		description:
 			"Launches an agent with a preset (D26) and returns at once, like herdr_launch: `preset` required — master, orchestrator, worker, reviewer or scratch, or one from the user's file ~/.pi/agent/herdr-tools/presets.json (read on every call: no reload; an unknown one is an error with the available ones and nothing is launched). " +
 			"Every shipped preset names its role (worker → builder, reviewer → reviewer, orchestrator → orchestrator, master → master, scratch → general): the role's file (`profiles/<role>.md` under the agent directory, read on the call) is the base of the child's flags — thinking, tools, model, skills, extensions and the role's prompt, the role's body — and the preset keeps only the launch shape: worktree, topology, label, timeout and contextFiles; `profile` on the call replaces the preset's role, and `skills` then only narrows the role's. The role file is the one home of the thinking level; a preset's own `model` overrides the role's and its `thinking` may only equal the role's. A preset without a role (the user's own, in ~/.pi/agent/herdr-tools/presets.json) launches as it stands: its extensions and skills (closed lists; absent inherits the whole profile), contextFiles, model/thinking and its prompt. What you pass explicitly (worktree, timeout) wins; `skills` is added to the preset's without a role, and narrows the role's with one. " +
+			MODEL_RULE +
 			BUILDER_RECIPE + " (the worker preset carries it on). " +
 			"Without a task (neither task nor taskRef) the agent starts idle. cwd and name as in herdr_launch; the result is herdr_launch's (ids, blocked, rollback) and what was launched stays in this session's memory and in its launch file (it survives a /reload): herdr_close closes it by name without force.",
 		promptSnippet: "launch an agent with a preset (master, orchestrator, worker, reviewer, scratch) without waiting",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: AgentParams,
-		async execute(_id, params) {
-			const result = await agent(client, params, { env, cwd, agentDir, selfExtension, launches, promptsDir, git: { run: gitRunner }, presetsDir });
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			const result = await agent(client, params, { env, cwd, agentDir, selfExtension, launches, promptsDir, git: { run: gitRunner }, presetsDir, modelRegistry: ctx?.modelRegistry ?? inject.modelRegistry });
 			armWatcher();
 			return { content: [{ type: "text", text: result.text }], details: launchDetails(result) };
 		},

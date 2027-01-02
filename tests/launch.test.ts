@@ -19,6 +19,7 @@ import { SETUP_LINES, SETUP_OUTPUT_TAIL_CHARS, type Git } from "../src/intents/w
 import { rawWindowFor } from "../src/readclean.ts";
 import { createWatcher } from "../src/watcher/watcher.ts";
 import { slugify } from "../src/intents/names.ts";
+import { fakeRegistry } from "./fake-model-registry.ts";
 
 let fake: FakeHerdr | undefined;
 const tmpDirs: string[] = [];
@@ -51,7 +52,7 @@ function tmpAgentDir(): { agentDir: string; selfExtension: string } {
 	return { agentDir: join(base, "agent"), selfExtension: join(base, "self", "index.ts") };
 }
 
-function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: Partial<Pick<LaunchEnv, "paneReadyWaitMs" | "readyWaitMs" | "promptWaitMs" | "paneReadyRetryMs" | "readyPollMs" | "promptRetryMs" | "git" | "setupTimeoutMs" | "setupClock" | "promptsDir" | "cwd">> = {}): Rig {
+function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: Partial<Pick<LaunchEnv, "paneReadyWaitMs" | "readyWaitMs" | "promptWaitMs" | "paneReadyRetryMs" | "readyPollMs" | "promptRetryMs" | "git" | "setupTimeoutMs" | "setupClock" | "promptsDir" | "cwd" | "modelRegistry">> = {}): Rig {
 	const herdrEnv = { ...IN_HERDR, ...env, HERDR_SOCKET_PATH: server.socketPath };
 	const pi = tmpAgentDir();
 	const promptsDir = opts.promptsDir ?? join(mkdtempSync(join(tmpdir(), "herdr-prompts-")), "prompts");
@@ -60,7 +61,7 @@ function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, op
 	const launches = new LaunchRegistry();
 	const owned = new OwnedRegistry();
 	const git = opts.git ?? fakeGit({});
-	const launchEnv = { env: herdrEnv, cwd: "/tmp", launches, owned, git, ...pi, promptsDir, ...opts };
+	const launchEnv = { env: herdrEnv, cwd: "/tmp", launches, owned, git, ...pi, promptsDir, modelRegistry: fakeRegistry(), ...opts };
 	return {
 		client,
 		launches,
@@ -1121,6 +1122,69 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		await expect(r.run({ task: "x", cwd: r.repo, setupCommand: "npm ci" })).rejects.toThrow(/^herdr-tools: herdr_launch setupCommand "npm ci" — only applies with a worktree \(pass worktree:true to launch in one\)$/);
 		expect(methods(fake)).toEqual([]);
 		expect(r.git.calls).toEqual([]);
+	});
+
+	// NUT-48: pi exits at start on an unknown provider or an ambiguous id — the launch would answer «launched» over an agent already gone. The model is resolved through pi's registry first, like every other bad value.
+	describe("herdr_launch: `model` is resolved through pi's model registry before anything is created", () => {
+		const KNOWN = "acme/one, acme/two, other/two, p/m, q/n";
+
+		it("an unknown provider → refusal naming the model and the known ones; no tab, no agent, no record", async () => {
+			fake = await startFakeHerdr();
+			const r = rig(fake);
+			await expect(r.run({ task: "x", cwd: "/tmp", model: "nope/xyz" })).rejects.toThrow(new RegExp(`^herdr-tools: herdr_launch model — nope/xyz is not known to pi: unknown provider "nope" \\(known: ${KNOWN}\\) — nothing was launched$`));
+			expect(methods(fake)).toEqual([]);
+			expect(r.launches.live()).toEqual([]);
+		});
+
+		it("a known provider with an id it does not carry → refused; the refusal names who carries the id, or says it is nowhere (known: the first few)", async () => {
+			fake = await startFakeHerdr();
+			const r = rig(fake);
+			await expect(r.run({ task: "x", cwd: "/tmp", model: "acme/m" })).rejects.toThrow(`herdr-tools: herdr_launch model — acme/m is not known to pi: unknown id "m" for provider "acme" — the id "m" is carried by p: write p/m (known: ${KNOWN}) — nothing was launched`);
+			await expect(r.run({ task: "x", cwd: "/tmp", model: "acme/zzz" })).rejects.toThrow(new RegExp(`^herdr-tools: herdr_launch model — acme/zzz is not known to pi: unknown id "zzz" for provider "acme" \\(known: ${KNOWN}\\) — nothing was launched$`));
+			expect(methods(fake)).toEqual([]);
+		});
+
+		// The hint compares the way pi does (lowercased) and names the carriers as the registry spells them.
+		it("an id the provider does not carry is found on another provider whatever the case: the hint names it as the registry spells it", async () => {
+			fake = await startFakeHerdr();
+			const r = rig(fake, {}, { modelRegistry: fakeRegistry(["P/ONE", "acme/two"]) });
+			await expect(r.run({ task: "x", cwd: "/tmp", model: "acme/one" })).rejects.toThrow(`herdr-tools: herdr_launch model — acme/one is not known to pi: unknown id "one" for provider "acme" — the id "one" is carried by P: write P/ONE (known: P/ONE, acme/two) — nothing was launched`);
+			await expect(r.run({ task: "x", cwd: "/tmp", model: "TWO" })).rejects.toThrow(`herdr-tools: herdr_launch model — "TWO" is not a \`provider/id\` pair — the id "TWO" is carried by acme: write provider/id — nothing was launched`);
+			expect(methods(fake)).toEqual([]);
+		});
+
+		it("not a `provider/id` pair → refused, naming who carries the bare id", async () => {
+			fake = await startFakeHerdr();
+			const r = rig(fake);
+			await expect(r.run({ task: "x", cwd: "/tmp", model: "two" })).rejects.toThrow(/^herdr-tools: herdr_launch model — "two" is not a `provider\/id` pair — the id "two" is carried by acme, other: write provider\/id — nothing was launched$/);
+			expect(methods(fake)).toEqual([]);
+		});
+
+		it("a model the registry knows → launched as before, `--model` on the argv as given", async () => {
+			fake = await startFakeHerdr();
+			const r = rig(fake);
+			const result = await r.run({ task: "build x", cwd: "/tmp", model: "acme/one" });
+			expect(withoutSession(fake.requests.find((q) => q.method === "agent.start")?.params.args as string[])).toEqual(["--no-skills", "--no-extensions", "--no-context-files", "--model", "acme/one"]);
+			expect(r.launches.live().map((rec) => rec.name)).toEqual(["build"]);
+			expect(result.blocked).toBe(false);
+		});
+
+		// pi's command line lowercases both before it resolves (`resolveCliModel`): `ACME/one` and `acme/ONE` start a child. The registry itself is exact — the compare is the launch's.
+		it.each(["ACME/one", "acme/ONE", "ACME/ONE"])("%s → launched: provider and id are compared lowercased against an exact registry", async (model) => {
+			fake = await startFakeHerdr();
+			const r = rig(fake);
+			await r.run({ task: "build x", cwd: "/tmp", model });
+			expect(withoutSession(fake.requests.find((q) => q.method === "agent.start")?.params.args as string[]).slice(-2)).toEqual(["--model", model]);
+			expect(r.launches.live().map((rec) => rec.name)).toEqual(["build"]);
+		});
+
+		it("with worktree: true the refusal comes first: no git call, no worktree", async () => {
+			fake = await startFakeHerdr();
+			const r = worktreeRig(fake);
+			await expect(r.run({ task: "x", cwd: r.repo, worktree: true, model: "nope/xyz" })).rejects.toThrow(/is not known to pi.*nothing was launched$/);
+			expect(methods(fake)).toEqual([]);
+			expect(r.git.calls).toEqual([]);
+		});
 	});
 
 	it("a branch <name> already exists → branch, directory, label and agent name are <name>-2 (AC3)", async () => {

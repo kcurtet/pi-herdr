@@ -207,6 +207,8 @@ The child pi starts **clean** by default: `--no-skills --no-extensions -e <herdr
 | `appendSystemPrompt` | absent | — | text or path handed to `--append-system-prompt` (pi reads the file if it exists). A text is always written to `<cacheRoot>/herdr-tools/prompts/<paneId>.txt` (`XDG_CACHE_HOME`, else `~/.cache`) and the child gets the path (NUT-187: herdr 0.9.5 refuses a multi-line argument in a worktree pane); the file goes when the record closes. A path that exists is the user's own file — judged as pi judges it, absolute or existing from the child's cwd: passed as it came, never touched |
 | `tier` | — | — | `frontier` = `--thinking high`, `standard` = no flags, `fast` = `--thinking low` (builtin only) |
 | `model`, `thinking` | — | — | `provider/id` and `off…max`, explicit; they win over the tier field by field |
+
+A `model` — the call's, a role's (`model:` in its file) or a preset's — is resolved through pi's model registry **before anything is created** (NUT-48): an unknown provider, an id its provider does not carry, or a bare id (the form pi finds ambiguous across providers) is refused naming the known models, and nothing is launched — no pane, no worktree, no record (`herdr_launch model — nope/xyz is not known to pi: unknown provider "nope" (known: …) — nothing was launched`; a bare id names who carries it: `herdr_launch model — "two" is not a \`provider/id\` pair — the id "two" is carried by acme, other: write provider/id — nothing was launched`). A role's model names its file (`herdr_launch profile — <agentDir>/profiles/<role>.md — model … is not known to pi …`). Before this, pi exited at start on such a model and the launch answered «launched» over an agent already gone.
 | `tools` | — | — | a list of tool names or patterns (`read`, `bash`, `herdr_*`) → `--tools read,bash,herdr_*`, pi's allowlist: the child gets those only (MCP tools stay unless an entry starts with `mcp__`). Absent: untouched, pi's own selection |
 
 Flag order on the child's argv: skills → extensions → context → append → `--model X --thinking Y` → `--tools a,b`.
@@ -219,7 +221,7 @@ A role is one file under the agent directory the session runs from — `profiles
 |---|---|
 | `thinking` (required) | `--thinking <level>` — one of pi's levels (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`); fixed at launch — in session only a human `/thinking` changes it |
 | `tools` | `--tools read,bash,herdr_*` — an allowlist of names or patterns; absent = every tool |
-| `model` | `--model provider/id`; absent = the session's default model |
+| `model` | `--model provider/id`; absent = the session's default model. Resolved through pi's registry before anything is created — an unknown one is refused naming this file ([above](#pi-flags-of-the-child-skills-extensions-contextfiles-appendsystemprompt-tiermodelthinking)) |
 | `skills`, `extensions` | lists — `--skill <path>` / `-e <path>` each, resolved as the flags above resolve them; absent = none; `all` = inherit the user's profile (no `--no-skills` / `--no-extensions` at all) |
 | `name`, `description` | the role's name (its file's) and what it is for — what the refusal of an unknown role lists |
 | the body | the role's prompt, as `--append-system-prompt` (through the prompt file, as above); an explicit `appendSystemPrompt` goes after it — a path that exists as its file's content, read on the call |

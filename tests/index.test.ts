@@ -3,13 +3,15 @@ import { waitUntil } from "./wait.ts";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import extension, { BUILDER_RECIPE, PROFILE_RULE } from "../index.ts";
 import { validateToolArguments, type Tool, type ToolCall } from "@earendil-works/pi-ai";
 import { HerdrUnavailableError } from "../src/errors.ts";
+import { userPresetsFile } from "../src/presets.ts";
 import { socketTransport, type Transport } from "../src/transport/socket.ts";
 import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 
+import { fakeRegistry } from "./fake-model-registry.ts";
 import { fakePi, type Registered } from "./fake-pi.ts";
 
 let fake: FakeHerdr | undefined;
@@ -35,10 +37,10 @@ const AGENT: Record<string, string> = { agentDir: AGENT_DIR, selfExtension: join
 const LAUNCH_FILE = join(CACHE_ROOT, "herdr-tools", "launches", "w1:p1.json");
 
 /** An extension in herdr over the fake: its own cache root (NUT-169), so no launch file leaks from one test into the next. */
-function inHerdr(server: FakeHerdr, transport?: Transport) {
+function inHerdr(server: FakeHerdr, transport?: Transport, extra: Record<string, unknown> = {}) {
 	const f = fakePi();
 	cacheRootOf = freshCache();
-	extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath }, cwd: "/tmp", ...AGENT, cacheRoot: cacheRootOf, transport });
+	extension(f.pi, { env: { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath }, cwd: "/tmp", ...AGENT, cacheRoot: cacheRootOf, transport, ...extra });
 	return f;
 }
 
@@ -179,6 +181,28 @@ describe("the tool list (#65): stateless", () => {
 		expect(text(closed)).toBe(`${name} closed (workspace ${workspaceId})`);
 		expect(fake.requests.filter((q) => q.method === "workspace.close").map((q) => q.params)).toEqual([{ workspace_id: workspaceId }]);
 		expect(existsSync(launchFile(cacheRoot))).toBe(false);
+	});
+
+	// NUT-48: the registry is pi's own, through the tool's execution context (`ctx.modelRegistry`) — the extension runs inside pi, nothing shells out.
+	it("NUT-48: `model` is resolved through ctx.modelRegistry before anything is created; without a reachable registry a model is refused, never passed on unchecked", async () => {
+		fake = await startFakeHerdr();
+		const f = inHerdr(fake, undefined, { presetsDir: join(import.meta.dirname, "..", "presets") });
+		const methods = (): string[] => fake!.requests.map((r) => r.method);
+		await expect(f.tools.get("herdr_launch")!.execute("l1", { task: "x", cwd: "/tmp", model: "nope/xyz" }, undefined, undefined, { modelRegistry: fakeRegistry() })).rejects.toThrow(/model — nope\/xyz is not known to pi.*nothing was launched$/);
+		await expect(f.tools.get("herdr_launch")!.execute("l0", { task: "build x", cwd: "/tmp", model: "acme/one" })).rejects.toThrow(/^herdr-tools: herdr_launch model — pi's model registry is not reachable from this session: acme\/one cannot be checked — nothing was launched$/);
+		expect(methods()).toEqual([]);
+		const launched = await f.tools.get("herdr_launch")!.execute("l2", { task: "build x", cwd: "/tmp", model: "acme/one" }, undefined, undefined, { modelRegistry: fakeRegistry() });
+		expect((launched.details as { name: string }).name).toBe("build");
+	});
+
+	// The seam of the registry in the injection (`HerdrToolsDeps.modelRegistry`): a preset without a role hands its own `model` to the launch, and the launch checks it.
+	it("NUT-48: through the injected registry, a user preset's unknown model is refused by herdr_agent before anything is created", async () => {
+		fake = await startFakeHerdr();
+		mkdirSync(dirname(userPresetsFile(AGENT_DIR)), { recursive: true });
+		writeFileSync(userPresetsFile(AGENT_DIR), JSON.stringify({ mine: { description: "mine", model: "nope/xyz" } }));
+		const f = inHerdr(fake, undefined, { presetsDir: join(import.meta.dirname, "..", "presets"), modelRegistry: fakeRegistry() });
+		await expect(f.tools.get("herdr_agent")!.execute("a1", { preset: "mine", task: "build x", cwd: "/tmp" })).rejects.toThrow(/^herdr-tools: herdr_agent model — nope\/xyz is not known to pi: unknown provider "nope" \(known: acme\/one, acme\/two, other\/two, p\/m, q\/n\) — nothing was launched$/);
+		expect(fake.requests.map((r) => r.method)).toEqual([]);
 	});
 
 	it("NUT-169: the same for a worktree launch — after the /reload herdr_close by name removes the worktree and closes its workspace, without force, and the file goes", async () => {

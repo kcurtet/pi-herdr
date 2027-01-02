@@ -19,6 +19,7 @@
 
 import { AGENT_BLOCKED, AGENT_READY_WAIT_MS, type HerdrClient } from "../client/herdr.ts";
 import { isLinkedWorktree } from "../git.ts";
+import { assertKnownModel, type ModelLookup } from "../models.ts";
 import { type CreatedTopology, MalformedCreateError, carried, closeTopology, createTopology } from "../client/topology.ts";
 import { hasWorktree } from "../client/worktree.ts";
 import { durationError, parseDuration } from "../duration.ts";
@@ -114,6 +115,8 @@ export interface LaunchEnv {
 	launches: LaunchRegistry;
 	/** pi's agent dir of this session (`getAgentDir()`): the skills/extensions a list names. */
 	agentDir: string;
+	/** NUT-48: pi's model registry of this session (`ctx.modelRegistry`), through which a `model` is resolved before anything is created; absent when pi hands none — a `model` is then refused, never passed on unchecked. */
+	modelRegistry?: ModelLookup;
 	/** This extension's entry file as it was loaded: injected into the child that does not name its extensions, so it gets the herdr tools; with a list, only the list decides whether it carries it. */
 	selfExtension: string;
 	/** How long `agent.start` is retried while the pane's shell is not up yet (tests shorten it). */
@@ -280,6 +283,13 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string, override?: L
 		kind === DEFAULT_KIND
 			? buildPiArgs(flags, { agentDir: env.agentDir, home: env.env.HOME, cwd: env.cwd, selfExtension: env.selfExtension, tool })
 			: { args: [], carriesSelf: false };
+	// NUT-48: the model the child starts with — the call's, else the role's — resolved through pi's registry before any pane or worktree exists: an unknown provider makes pi exit at start, and the launch would answer «launched» over an agent already gone.
+	const model = composed?.model ?? (typeof args.model === "string" && args.model.trim() !== "" ? args.model : undefined);
+	if (model !== undefined) {
+		// The role's model names its file; the call's is the call's.
+		const fromRole = composed !== undefined && (typeof args.model !== "string" || args.model.trim() === "");
+		assertKnownModel(model, env.modelRegistry, fromRole ? `${tool} profile` : `${tool} model`, fromRole ? join(env.agentDir, "profiles", `${profile!.name}.md`) : undefined);
+	}
 	const generated = kind === DEFAULT_KIND ? randomUUID() : undefined;
 	// NUT-237: every pi child opens a session of its own (`--session-id <uuid>`), on the record for a revive; a revive passes the dead run's argv, its session flag swapped.
 	const piArgs = override ? override.piArgs : withSessionArg(piFlags.args, generated !== undefined ? "--session-id" : undefined, generated);
