@@ -1,10 +1,11 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildTsconfig, compareVersions, findInstallDir, runTypecheck } from "../scripts/typecheck-pi.mjs";
+import { waitUntil } from "./wait.ts";
 
 /** A fake pi install: `<home>/.pi/agent/install/releases/<version>/node_modules/<pkg>` with the `package.json` fields that carry the types. */
 function fakeHome(versions: Record<string, Record<string, object>>): string {
@@ -115,26 +116,22 @@ describe("typecheck:pi — the temporary tsconfig on a signal", () => {
 			return false;
 		}
 	})();
-	/** The `typecheck-pi-*` dirs of the temp dir created after `since`. */
-	const tempDirsSince = (since: number) => readdirSync(tmpdir()).filter((n) => n.startsWith("typecheck-pi-")).map((n) => join(tmpdir(), n)).filter((p) => statSync(p).mtimeMs >= since);
+	/** The script runs with its own TMPDIR (the temp dir follows it): only ITS `typecheck-pi-*` is seen, never another run's. */
+	const ownTmp = () => {
+		const dir = mkdtempSync(join(tmpdir(), "typecheck-pi-test-"));
+		homes.push(dir);
+		return dir;
+	};
+	const tempDirsIn = (dir: string) => readdirSync(dir).filter((n) => n.startsWith("typecheck-pi-")).map((n) => join(dir, n));
 
-	it.skipIf(!hasInstall)("SIGINT while tsc runs: the script dies with 130 and the temporary tsconfig is gone", async () => {
-		const since = Date.now() - 1000;
-		const child = spawn(process.execPath, [join(repo, "scripts", "typecheck-pi.mjs"), ], { cwd: repo, stdio: "ignore" });
-		// Let the script create its temp dir (tsc is still starting: the typecheck of this tree takes seconds).
-		await new Promise<void>((resolve, reject) => {
-			const until = Date.now() + 10_000;
-			const poll = () => {
-				if (tempDirsSince(since).length > 0) return resolve();
-				if (Date.now() > until) return reject(new Error("the script created no temp tsconfig"));
-				setTimeout(poll, 20); // unconditional: the 20 ms step of the poll above, not a wait for something
-			};
-			poll();
-		});
-		const dirs = tempDirsSince(since);
+	it.skipIf(!hasInstall)("SIGINT while tsc runs: the script dies with 130 and its temporary tsconfig is gone", async () => {
+		const tmp = ownTmp();
+		const child = spawn(process.execPath, [join(repo, "scripts", "typecheck-pi.mjs")], { cwd: repo, stdio: "ignore", env: { ...process.env, TMPDIR: tmp } });
+		// The script creates its temp dir before it starts tsc; the typecheck of this tree takes seconds, so the signal lands while tsc runs.
+		await waitUntil(() => tempDirsIn(tmp).length > 0, "the script's temp tsconfig", 30_000);
 		child.kill("SIGINT");
 		const code = await new Promise<number | null>((resolve) => child.on("exit", (c) => resolve(c)));
 		expect(code).toBe(130);
-		expect(dirs.every((d) => !existsSync(d))).toBe(true);
+		expect(tempDirsIn(tmp)).toEqual([]);
 	}, 60_000); // unconditional: only a bound on tsc's start under load
 });
