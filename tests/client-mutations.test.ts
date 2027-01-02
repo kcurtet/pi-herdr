@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { waitUntil } from "./wait.ts";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
 import { HerdrMethodError, HerdrToolsError } from "../src/errors.ts";
 import { MalformedCreateError } from "../src/client/topology.ts";
@@ -16,13 +17,9 @@ function client(server: FakeHerdr): HerdrClient {
 	return createClient({ env: { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath } });
 }
 
-/** Waits (≤ 2 s, polled every 10 ms) until the fake received `count` requests of that method: an observable condition, never a fixed sleep. */
-async function requested(server: FakeHerdr, method: string, count = 1): Promise<void> {
-	const deadline = Date.now() + 2000;
-	while (server.requests.filter((r) => r.method === method).length < count) {
-		if (Date.now() > deadline) throw new Error(`timeout waiting for ${method}`);
-		await new Promise((r) => setTimeout(r, 10));
-	}
+/** Waits (≤ 2 s) until the fake received `count` requests of that method: an observable condition, never a fixed sleep. */
+function requested(server: FakeHerdr, method: string, count = 1): Promise<void> {
+	return waitUntil(() => server.requests.filter((r) => r.method === method).length >= count, method);
 }
 
 describe("topology mutations against the fake server", () => {

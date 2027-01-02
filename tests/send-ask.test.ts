@@ -14,15 +14,8 @@ import { deliveryFileFor, DELIVERIES_KEPT, fileDeliveries, memoryDeliveries, typ
 import { identityAddress, identityLabel, messageFrame, orchestratorIdentity, questionFrame } from "../src/intents/identity.ts";
 import { send, type SendEnv } from "../src/intents/send.ts";
 import type { AgentInfo, PaneInfo, SessionSnapshot } from "../src/herdr-types.ts";
+import { waitUntil } from "./wait.ts";
 import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
-/** Polls `check` every 10 ms for up to 2 s (was tests/feed-harness.ts; the feed itself is gone since #65). */
-async function waitUntil(check: () => boolean, what = "condition"): Promise<void> {
-	const deadline = Date.now() + 2000;
-	while (!check()) {
-		if (Date.now() > deadline) throw new Error(`timeout waiting for ${what}`);
-		await new Promise((r) => setTimeout(r, 10));
-	}
-}
 
 let fake: FakeHerdr | undefined;
 afterEach(async () => {
