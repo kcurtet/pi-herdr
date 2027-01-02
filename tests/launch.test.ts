@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { pollUntil, tick } from "./wait.ts";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1071,7 +1072,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		const r = worktreeRig(fake);
 		const run = r.git.run;
 		r.git.run = async (args, opts) => {
-			await new Promise<void>((resolve) => setTimeout(resolve, 0));
+			await tick(); // the fake's own timer, not a wait: git answers one macrotask later, as the test's title says
 			return run(args, opts);
 		};
 		const args = { task: "parallel", cwd: r.repo, setupCommand: "none", worktree: true } as const;
@@ -1092,7 +1093,7 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 		const r = worktreeRig(fake);
 		const run = r.git.run;
 		r.git.run = async (args, opts) => {
-			await new Promise<void>((resolve) => setTimeout(resolve, 0));
+			await tick(); // the fake's own timer, not a wait: git answers one macrotask later, as the test's title says
 			return run(args, opts);
 		};
 		const args = { task: "x", name: "same", cwd: r.repo, setupCommand: "none", worktree: true } as const;
@@ -1496,9 +1497,7 @@ describe("herdr_launch: timeout, close and label (#92)", () => {
 
 	/** On real timers: waits for `cond`, failing with the evidence if `ms` passes first. */
 	const waitFor = async (cond: () => boolean, evidence: () => string, ms = 3000): Promise<void> => {
-		const until = Date.now() + ms;
-		while (!cond() && Date.now() < until) await new Promise<void>((resolve) => setTimeout(resolve, 5));
-		expect(cond(), evidence()).toBe(true);
+		expect(await pollUntil(cond, ms), evidence()).toBe(true);
 	};
 
 	/** A watcher on the rig's launches, polling every 20 ms; its notices land in the array it returns. */
@@ -1550,7 +1549,7 @@ describe("herdr_launch: timeout, close and label (#92)", () => {
 			fake.setStatus(slow.paneId, "idle");
 			await waitFor(() => w.delivered.length >= 2, () => JSON.stringify(w.delivered));
 			expect(w.delivered[1]).toMatch(new RegExp(`^SETTLED idle slow ${slow.paneId}\\n`));
-			await new Promise<void>((resolve) => setTimeout(resolve, 60));
+			await tick(60); // unconditional: it asserts that nothing more arrives, and «nothing» has no condition to wait on (3 polls of the 20 ms watcher)
 			expect(w.delivered).toHaveLength(2);
 		} finally {
 			w.stop();

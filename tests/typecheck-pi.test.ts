@@ -127,7 +127,7 @@ describe("typecheck:pi — the temporary tsconfig on a signal", () => {
 			const poll = () => {
 				if (tempDirsSince(since).length > 0) return resolve();
 				if (Date.now() > until) return reject(new Error("the script created no temp tsconfig"));
-				setTimeout(poll, 20);
+				setTimeout(poll, 20); // unconditional: the 20 ms step of the poll above, not a wait for something
 			};
 			poll();
 		});

@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { pollUntil } from "./wait.ts";
 import { gitRunner } from "../src/git.ts";
 import { HerdrMethodError } from "../src/errors.ts";
 import { createClient, type HerdrClient } from "../src/client/herdr.ts";
@@ -226,9 +227,7 @@ describe("herdr_close of a worktree launch: the D7 rule (#94)", () => {
 
 /** Lets the close's awaits run (git runs for real here) until `reached` is true — bounded at 5 s; `flush(() => true)` is one turn of the event loop. */
 const flush = async (reached: () => boolean): Promise<void> => {
-	const until = Date.now() + 5_000;
-	while (!reached() && Date.now() < until) await new Promise<void>((resolve) => setTimeout(resolve, 1));
-	expect(reached()).toBe(true);
+	expect(await pollUntil(reached, 5_000, 1)).toBe(true);
 };
 
 describe("the `closing` status of a close (NUT-204)", () => {

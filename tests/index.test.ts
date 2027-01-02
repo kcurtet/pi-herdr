@@ -1,4 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { waitUntil } from "./wait.ts";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -41,13 +42,8 @@ function inHerdr(server: FakeHerdr, transport?: Transport) {
 	return f;
 }
 
-async function until(check: () => boolean): Promise<void> {
-	const deadline = Date.now() + 2000;
-	while (!check()) {
-		if (Date.now() > deadline) throw new Error("timeout waiting for the notifications");
-		await new Promise((r) => setTimeout(r, 10));
-	}
-}
+/** The notifications reached the extension: an observable condition (≤ 2 s), never a fixed sleep. */
+const until = (check: () => boolean): Promise<void> => waitUntil(check, "the notifications");
 
 /** Every method the fake has answered, in order. */
 const methods = (): string[] => fake!.requests.map((r) => r.method);

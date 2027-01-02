@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { tick, waitUntil } from "./wait.ts";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -118,7 +119,7 @@ describe("NUT-237: herdr_revive, case 1 — the agent stopped but its pane is st
 			expect(live[0]).toMatchObject({ name: "builder", paneId: result.paneId, prompted: true, sessionId: first.sessionId, status: "live" });
 			expect(first.status).toBe("closed");
 			// The watcher follows the new record: the fake's agent is idle, so a settle is told.
-			await new Promise((resolve) => setTimeout(resolve, 80));
+			await waitUntil(() => delivered.some((d) => d.startsWith(`SETTLED idle builder ${result.paneId}\n`)), "the revived agent's SETTLED");
 			expect(delivered.some((d) => d.startsWith(`SETTLED idle builder ${result.paneId}\n`))).toBe(true);
 			// herdr_status still answers on the name.
 			expect(await status(r.client, { scope: "builder" }, { home: "/home/u", launched: live })).toContain("builder");
@@ -306,7 +307,9 @@ describe("NUT-237: herdr_revive refusals — nothing closed, nothing launched", 
 			const recId = first.sessionId;
 			for (const state of ["idle", "done"] as const) {
 				fake.setStatus(first.paneId, state);
-				await new Promise((resolve) => setTimeout(resolve, 60)); // the launch's own settle is told first; it is not the turn's
+				// Unconditional: the state is set again to what it already was, so nothing observable follows (the watcher polls agent.get
+				// whatever the status); the 60 ms lets the launch's own settle be told first — it is not the turn's — before the array is dropped.
+				await tick(60);
 				delivered.length = 0;
 				const before = fake.requests.length;
 				const result = await r.revive({ name: "builder", text: `continue (${state})`, ...(state === "done" ? { timeout: "45m" } : {}) });
@@ -330,10 +333,10 @@ describe("NUT-237: herdr_revive refusals — nothing closed, nothing launched", 
 				expect(first).toMatchObject({ prompted: true, status: "live", sessionId: recId, ...(state === "done" ? { timeoutMs: 45 * 60_000 } : {}) });
 				expect(first.promptedAt).toBeGreaterThanOrEqual(Date.now() - 5_000);
 				// The turn runs: two polls at least, no SETTLED yet; then the state settles and SETTLED arrives — after the turn.
-				await new Promise((resolve) => setTimeout(resolve, 60));
+				await tick(60); // unconditional: it asserts that no SETTLED arrives while the turn runs — a negative, with no condition to wait on (3 polls of the 20 ms watcher)
 				expect(delivered.filter((d) => d.startsWith("SETTLED "))).toEqual([]);
 				fake.setStatus(first.paneId, state);
-				await new Promise((resolve) => setTimeout(resolve, 100));
+				await waitUntil(() => delivered.some((d) => d.startsWith("SETTLED ")), "the turn's SETTLED");
 				expect(delivered.filter((d) => d.startsWith("SETTLED ")).map((d) => d.split("\n")[0])).toEqual([`SETTLED ${state} builder ${old.paneId}`]);
 			}
 		} finally {
