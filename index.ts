@@ -36,6 +36,7 @@ import { Type } from "typebox";
 import { createClient, type HerdrClient } from "./src/client/herdr.ts";
 import { machineReadClientFor } from "./src/client/machine.ts";
 import { listSavedMachines, type MachineLister } from "./src/machine.ts";
+import type { ModelLookup } from "./src/models.ts";
 import type { Transport } from "./src/transport/socket.ts";
 import { closeTargets } from "./src/intents/close.ts";
 import { sendKeys } from "./src/intents/keys.ts";
@@ -457,6 +458,8 @@ export interface HerdrToolsDeps {
 	watchPollMs?: number;
 	/** Wire seam (live demos, tests): default to the unix socket at `env.HERDR_SOCKET_PATH`. */
 	transport?: Transport;
+	/** NUT-48: a stand-in for pi's model registry (tests); default: the one pi hands each tool call (`ctx.modelRegistry`). Absent both → a `model` is refused, never passed on unchecked. */
+	modelRegistry?: ModelLookup;
 }
 
 /** Seam for tests: pi calls the default export with one argument. */
@@ -638,8 +641,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		promptSnippet: "launch an agent in herdr without waiting (in a tab of this workspace, without a task if you want)",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: LaunchParams,
-		async execute(_id, params) {
-			const result = await launch(client, params, { env, cwd, agentDir, selfExtension, launches, promptsDir, git: { run: gitRunner } });
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			const result = await launch(client, params, { env, cwd, agentDir, selfExtension, launches, promptsDir, git: { run: gitRunner }, modelRegistry: ctx?.modelRegistry ?? inject.modelRegistry });
 			armWatcher();
 			return { content: [{ type: "text", text: result.text }], details: launchDetails(result) };
 		},
@@ -656,8 +659,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		promptSnippet: "launch an agent with a preset (master, orchestrator, worker, reviewer, scratch) without waiting",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: AgentParams,
-		async execute(_id, params) {
-			const result = await agent(client, params, { env, cwd, agentDir, selfExtension, launches, promptsDir, git: { run: gitRunner }, presetsDir });
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			const result = await agent(client, params, { env, cwd, agentDir, selfExtension, launches, promptsDir, git: { run: gitRunner }, presetsDir, modelRegistry: ctx?.modelRegistry ?? inject.modelRegistry });
 			armWatcher();
 			return { content: [{ type: "text", text: result.text }], details: launchDetails(result) };
 		},
@@ -675,8 +678,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		promptSnippet: "bring a dead builder back in its worktree, with its session and the watch re-armed",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: ReviveParams,
-		async execute(_id, params) {
-			const result = await revive(client, params, { env, cwd, agentDir, selfExtension, launches, promptsDir, git: { run: gitRunner } });
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			const result = await revive(client, params, { env, cwd, agentDir, selfExtension, launches, promptsDir, git: { run: gitRunner }, modelRegistry: ctx?.modelRegistry ?? inject.modelRegistry });
 			armWatcher();
 			return { content: [{ type: "text", text: result.text }], details: { ...launchDetails(result), session: result.session } };
 		},

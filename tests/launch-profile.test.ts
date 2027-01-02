@@ -9,6 +9,7 @@ import type { Git } from "../src/intents/worktree.ts";
 import { buildPiArgs, type PiArgsContext } from "../src/piargs.ts";
 import { LaunchRegistry } from "../src/session/launches.ts";
 import { startFakeHerdr, withoutSession, type FakeHerdr } from "./fake-herdr.ts";
+import { fakeRegistry } from "./fake-model-registry.ts";
 
 /** NUT-199: a role is launched by name — `profile` reads `profiles/<role>.md` under the agent directory and composes what it declares. */
 const FIXTURES = join(import.meta.dirname, "fixtures", "profiles");
@@ -55,7 +56,7 @@ function rig(server: FakeHerdr, opts: { profiles?: boolean } = {}): Rig {
 	const env = { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath };
 	const client = createClient({ env });
 	const promptsDir = join(base, "prompts");
-	const launchEnv: LaunchEnv = { env, cwd: "/tmp", launches: new LaunchRegistry(), agentDir, selfExtension, git: noRepo(), promptsDir };
+	const launchEnv: LaunchEnv = { env, cwd: "/tmp", launches: new LaunchRegistry(), agentDir, selfExtension, git: noRepo(), promptsDir, modelRegistry: fakeRegistry() };
 	return { run: (args) => launch(client, args, launchEnv, { tool: "herdr_launch" }), agentDir, promptsDir };
 }
 
@@ -149,6 +150,15 @@ describe("herdr_launch: a role by name — the profile composes the child's argv
 		expect(childArgs().slice(-6)).toEqual(["--append-system-prompt", expect.stringMatching(/\.txt$/), "--model", "p/m", "--thinking", "medium"]);
 		await r.run({ profile: "pinned", task: "t", name: "p2", cwd: "/tmp", model: "q/n" });
 		expect(childArgs().slice(-4)).toEqual(["--model", "q/n", "--thinking", "medium"]);
+	});
+
+	// NUT-48: the role's `model` takes the same check as the call's, naming the role file.
+	it("a role file with a model pi does not know → refused naming the role file and the known models; nothing is created", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const file = roleFile(r, "lost", "---\nname: lost\ndescription: pins a model pi does not know\nthinking: medium\nmodel: nope/xyz\n---\nLost.\n");
+		expect(await error(() => r.run({ profile: "lost", task: "t", cwd: "/tmp" }))).toBe(`herdr_launch profile — ${file} — model nope/xyz is not known to pi: unknown provider "nope" (known: acme/one, acme/two, other/two, p/m, q/n) — nothing was launched`);
+		expect(methods()).toEqual([]);
 	});
 
 	it("the call's skills narrow the profile's (its order kept); a name the profile does not carry is refused naming the profile's — the same for extensions and tools; nothing is created", async () => {

@@ -7,6 +7,7 @@ import { createClient } from "../src/client/herdr.ts";
 import { withoutPrefix } from "../src/errors.ts";
 import { agent, launchArgs, type AgentEnv } from "../src/intents/agent.ts";
 import type { Git } from "../src/intents/worktree.ts";
+import { fakeRegistry } from "./fake-model-registry.ts";
 import { loadPresets, parsePreset, presetsDirFor, type Preset, userPresetsFile } from "../src/presets.ts";
 import { LaunchRegistry } from "../src/session/launches.ts";
 import { sampleSnapshot, startFakeHerdr, withoutSession, type FakeHerdr } from "./fake-herdr.ts";
@@ -90,7 +91,7 @@ function rig(server: FakeHerdr, names: { extensions?: string[]; skills?: string[
 	const env = { ...IN_HERDR, HERDR_SOCKET_PATH: server.socketPath };
 	const client = createClient({ env });
 	const promptsDir = join(base, "prompts");
-	const agentEnv: AgentEnv = { env, cwd: "/tmp", launches: new LaunchRegistry(), agentDir, selfExtension, git, presetsDir: PRESETS_DIR, promptsDir };
+	const agentEnv: AgentEnv = { env, cwd: "/tmp", launches: new LaunchRegistry(), agentDir, selfExtension, git, presetsDir: PRESETS_DIR, promptsDir, modelRegistry: fakeRegistry() };
 	return { run: (args) => agent(client, args, agentEnv), agentDir, selfExtension, promptsDir };
 }
 
