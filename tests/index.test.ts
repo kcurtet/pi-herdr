@@ -2,10 +2,11 @@ import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import extension, { BUILDER_RECIPE, PROFILE_RULE } from "../index.ts";
 import { validateToolArguments, type Tool, type ToolCall } from "@earendil-works/pi-ai";
 import { HerdrUnavailableError } from "../src/errors.ts";
+import { userPresetsFile } from "../src/presets.ts";
 import { socketTransport, type Transport } from "../src/transport/socket.ts";
 import { sampleSnapshot, startFakeHerdr, type FakeHerdr } from "./fake-herdr.ts";
 
@@ -196,6 +197,16 @@ describe("the tool list (#65): stateless", () => {
 		expect(methods()).toEqual([]);
 		const launched = await f.tools.get("herdr_launch")!.execute("l2", { task: "build x", cwd: "/tmp", model: "acme/one" }, undefined, undefined, { modelRegistry: fakeRegistry() });
 		expect((launched.details as { name: string }).name).toBe("build");
+	});
+
+	// The seam of the registry in the injection (`HerdrToolsDeps.modelRegistry`): a preset without a role hands its own `model` to the launch, and the launch checks it.
+	it("NUT-48: through the injected registry, a user preset's unknown model is refused by herdr_agent before anything is created", async () => {
+		fake = await startFakeHerdr();
+		mkdirSync(dirname(userPresetsFile(AGENT_DIR)), { recursive: true });
+		writeFileSync(userPresetsFile(AGENT_DIR), JSON.stringify({ mine: { description: "mine", model: "nope/xyz" } }));
+		const f = inHerdr(fake, undefined, { presetsDir: join(import.meta.dirname, "..", "presets"), modelRegistry: fakeRegistry() });
+		await expect(f.tools.get("herdr_agent")!.execute("a1", { preset: "mine", task: "build x", cwd: "/tmp" })).rejects.toThrow(/^herdr-tools: herdr_agent model — nope\/xyz is not known to pi: unknown provider "nope" \(known: acme\/one, acme\/two, other\/two, p\/m, q\/n\) — nothing was launched$/);
+		expect(fake.requests.map((r) => r.method)).toEqual([]);
 	});
 
 	it("NUT-169: the same for a worktree launch — after the /reload herdr_close by name removes the worktree and closes its workspace, without force, and the file goes", async () => {
