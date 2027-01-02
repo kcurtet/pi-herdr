@@ -11,6 +11,9 @@ import { resolve } from "node:path";
 
 import { HerdrToolsError } from "../errors.ts";
 
+/** NUT-49: a task file larger than this is refused — the whole text goes into the launch record and the child's context. */
+export const TASK_REF_MAX_BYTES = 64 * 1024;
+
 export interface TaskInput {
 	task?: string;
 	taskRef?: string;
@@ -40,12 +43,39 @@ export function effectiveTask(input: TaskInput, env: TaskEnv, what = "herdr_laun
 	const path = resolve(cwd, expanded);
 	let base: string;
 	try {
-		base = readFileSync(path, "utf8").trim();
+		base = readTaskFile(path, `${what} taskRef`).trim();
 	} catch (err) {
+		if (err instanceof HerdrToolsError) throw err;
 		throw HerdrToolsError.validation(`${what} taskRef`, `unreadable (${path}): ${err instanceof Error ? err.message : String(err)}`);
 	}
 	if (!base) throw HerdrToolsError.validation(`${what} taskRef`, `empty (${path}) — the task cannot be empty`);
 	return notes ? `${base}${NOTES_HEADER}${notes}` : base;
+}
+
+/** The KiB a byte count rounds up to: 65 KiB and one byte over the limit reads «65 KiB», never «64». */
+function kib(bytes: number): number {
+	return Math.ceil(bytes / 1024);
+}
+
+/**
+ * NUT-49: the text of a task file — readable text, and not a huge one. The bytes are read first (never more than a
+ * little over the limit) so a giant file is refused by its size without loading it; then decoded as UTF-8, fatally:
+ * a binary or a legacy encoding is refused naming the encoding instead of being sent as garbage. Both refusals are
+ * validation errors of `what` taskRef, thrown before any pane or worktree exists.
+ */
+function readTaskFile(path: string, what: string): string {
+	const tooBig = (bytes: number): never => {
+		throw HerdrToolsError.validation(what, `\`${path}\`) is ${kib(bytes)} KiB; the limit is 64 KiB — pass the essentials in task`);
+	};
+	const file = statSync(path);
+	if (file.isFile() && file.size > TASK_REF_MAX_BYTES) tooBig(file.size);
+	const bytes = readFileSync(path);
+	if (bytes.length > TASK_REF_MAX_BYTES) tooBig(bytes.length);
+	try {
+		return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+	} catch {
+		throw HerdrToolsError.validation(what, `\`${path}\`) is not UTF-8 text (readable text only: UTF-8, at most 64 KiB)`);
+	}
 }
 
 /** The agent's working directory must exist before anything is created in it. `what` labels the error (the tool that asked). */
