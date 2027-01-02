@@ -51,7 +51,7 @@ function tmpAgentDir(): { agentDir: string; selfExtension: string } {
 	return { agentDir: join(base, "agent"), selfExtension: join(base, "self", "index.ts") };
 }
 
-function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: Partial<Pick<LaunchEnv, "paneReadyWaitMs" | "readyWaitMs" | "promptWaitMs" | "paneReadyRetryMs" | "readyPollMs" | "promptRetryMs" | "git" | "setupTimeoutMs" | "setupClock" | "promptsDir" | "modelRegistry">> = {}): Rig {
+function rig(server: FakeHerdr, env: Record<string, string | undefined> = {}, opts: Partial<Pick<LaunchEnv, "paneReadyWaitMs" | "readyWaitMs" | "promptWaitMs" | "paneReadyRetryMs" | "readyPollMs" | "promptRetryMs" | "git" | "setupTimeoutMs" | "setupClock" | "promptsDir" | "cwd" | "modelRegistry">> = {}): Rig {
 	const herdrEnv = { ...IN_HERDR, ...env, HERDR_SOCKET_PATH: server.socketPath };
 	const pi = tmpAgentDir();
 	const promptsDir = opts.promptsDir ?? join(mkdtempSync(join(tmpdir(), "herdr-prompts-")), "prompts");
@@ -425,6 +425,74 @@ describe("herdr_launch: error labels", () => {
 		const r = rig(fake);
 		await expect(r.run({ taskRef: "/no/such/file.md" })).rejects.toThrow(/^herdr-tools: herdr_launch taskRef — unreadable \(\/no\/such\/file\.md\)/);
 		expect(methods(fake)).toEqual([]);
+	});
+
+	it("a taskRef larger than 64 KiB → refused naming the size and the limit; nothing reaches herdr (NUT-49)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const dir = mkdtempSync(join(tmpdir(), "herdr-taskref-"));
+		tmpDirs.push(dir);
+		const big = join(dir, "big.md");
+		writeFileSync(big, "x".repeat(65 * 1024));
+		await expect(r.run({ taskRef: big })).rejects.toThrow(/65 KiB; the limit is 64 KiB — pass the essentials in task/);
+		expect(methods(fake)).toEqual([]);
+		expect(r.launches.live()).toEqual([]);
+	});
+
+	it("a binary taskRef → refused naming the encoding; nothing reaches herdr (NUT-49)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const dir = mkdtempSync(join(tmpdir(), "herdr-taskref-"));
+		tmpDirs.push(dir);
+		const bin = join(dir, "task.bin");
+		writeFileSync(bin, Buffer.alloc(2 * 1024, 0xff).fill(Buffer.from([0xff, 0xfe, 0x00])));
+		await expect(r.run({ taskRef: bin })).rejects.toThrow(/^herdr-tools: herdr_launch taskRef — .*is not UTF-8 text/);
+		expect(methods(fake)).toEqual([]);
+		expect(r.launches.live()).toEqual([]);
+	});
+
+	it("a taskRef with NUL bytes (BOM-less UTF-16LE decodes as text with interleaved U+0000) → the same not-UTF-8 refusal; nothing reaches herdr (NUT-49)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const dir = mkdtempSync(join(tmpdir(), "herdr-taskref-"));
+		tmpDirs.push(dir);
+		const utf16 = join(dir, "utf16.md");
+		writeFileSync(utf16, Buffer.from("h\0o\0l\0a\n\0", "latin1"));
+		await expect(r.run({ taskRef: utf16 })).rejects.toThrow(/^herdr-tools: herdr_launch taskRef — .*is not UTF-8 text/);
+		expect(methods(fake)).toEqual([]);
+		expect(r.launches.live()).toEqual([]);
+	});
+
+	it("a 63 KiB UTF-8 taskRef launches as today: its whole text is the task (NUT-49)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const dir = mkdtempSync(join(tmpdir(), "herdr-taskref-"));
+		tmpDirs.push(dir);
+		const text = `${"palabra ".repeat(8950)}fin`.slice(0, 63 * 1024 - 3) + "fin";
+		const ok = join(dir, "ok.md");
+		writeFileSync(ok, text);
+		const result = await r.run({ taskRef: ok, cwd: "/tmp" });
+		expect(result.name).toBe("palabra-palabra-palabra");
+		const sent = String(fake.requests.find((q) => q.method === "agent.prompt")?.params?.text);
+		expect(sent.startsWith(text.trim())).toBe(true);
+		expect(sent).toContain("fin");
+	});
+
+	it("a relative taskRef resolves against the launcher's cwd, not the agent's `cwd` (NUT-49)", async () => {
+		fake = await startFakeHerdr();
+		const launcher = mkdtempSync(join(tmpdir(), "herdr-launcher-"));
+		const agent = mkdtempSync(join(tmpdir(), "herdr-agent-"));
+		tmpDirs.push(launcher, agent);
+		// The same name in both: the agent's cwd holds the decoy.
+		mkdirSync(join(launcher, "docs"));
+		mkdirSync(join(agent, "docs"));
+		writeFileSync(join(launcher, "docs", "brief.md"), "Responde solo OK");
+		writeFileSync(join(agent, "docs", "brief.md"), "DECOY desde el cwd del agente");
+		const r = rig(fake, {}, { cwd: launcher });
+		await r.run({ taskRef: "docs/brief.md", cwd: agent });
+		const sent = String(fake.requests.find((q) => q.method === "agent.prompt")?.params?.text);
+		expect(sent.startsWith("Responde solo OK")).toBe(true);
+		expect(sent).not.toContain("DECOY");
 	});
 
 	it("topology given as whitespace → not given: no note, the default topology (lenient, as an absent one)", async () => {
