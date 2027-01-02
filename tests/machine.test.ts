@@ -181,13 +181,15 @@ describe("machine transport", () => {
 	it("a command still running at the deadline is killed and reported as unreachable", async () => {
 		fakeCli([{ args: [...REMOTE, "api", "snapshot"], stdout: SNAPSHOT, delayMs: 2_000 }]);
 		const t = transport(50);
+		const spawns = vi.mocked(spawn).mock.calls.length;
 		const started = Date.now();
 		const err = await t.request("session.snapshot", {}).catch((e: unknown) => e);
 		expect(message(err)).toBe("herdr-tools: machine panther (panther-wifi) unreachable — timeout after 50 ms without a reply");
 		// Contract: «at least one invocation, every invocation cut before its 2 s, the message names the deadline». The count is not exactly
 		// two: the retry starts only when the first invocation's 50 ms cut is over, and under load that can already be past the deadline.
+		// Counted at `spawn` (the transport's own act), not on the shim's log: under load the shim's node can boot slower than the deadline.
 		// Every invocation was cut: one that ran its 2 s would hold the request for at least that long.
-		expect(cli!.invocations().length).toBeGreaterThanOrEqual(1);
+		expect(vi.mocked(spawn).mock.calls.length - spawns).toBeGreaterThanOrEqual(1);
 		expect(Date.now() - started).toBeLessThan(1_500);
 	});
 

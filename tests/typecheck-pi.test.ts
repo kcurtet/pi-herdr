@@ -102,7 +102,7 @@ describe("typecheck:pi — against the real install", () => {
 		const result = await runTypecheck({ repo });
 		expect(result).toMatchObject({ exitCode: 0 });
 		expect(result.stdout).toContain("typecheck:pi");
-	}, 30_000);
+	}, 120_000); // unconditional: tsc on this tree takes seconds alone and far more beside other runs; the bound only names a hang
 });
 
 describe("typecheck:pi — the temporary tsconfig on a signal", () => {
@@ -136,5 +136,5 @@ describe("typecheck:pi — the temporary tsconfig on a signal", () => {
 		const code = await new Promise<number | null>((resolve) => child.on("exit", (c) => resolve(c)));
 		expect(code).toBe(130);
 		expect(dirs.every((d) => !existsSync(d))).toBe(true);
-	}, 30_000);
+	}, 60_000); // unconditional: only a bound on tsc's start under load
 });
