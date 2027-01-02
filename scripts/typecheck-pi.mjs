@@ -105,9 +105,9 @@ export async function runTypecheck({ repo = process.cwd(), env = process.env, ho
 	const installDir = findInstallDir({ env, home });
 	const version = JSON.parse(readFileSync(join(installDir, "node_modules", "@earendil-works", "pi-coding-agent", "package.json"), "utf8")).version;
 	const header = `typecheck:pi — against pi ${version} at ${installDir}\n`;
-	const dir = mkdtempSync(join(tmpdir(), "typecheck-pi-"));
 	// tsc runs asynchronously (not spawnSync) so that a SIGINT/SIGTERM is handled while it runs: the handler kills
-	// tsc, and the removal below runs before the process exits with the signal's conventional code.
+	// tsc, and the removal below runs before the process exits with the signal's conventional code. The handlers come
+	// before the directory exists: a signal in between would otherwise kill the process with nothing to clean up — or leave it.
 	const signalled = { code: 0 };
 	const onSignal = (code) => {
 		signalled.code = code;
@@ -116,6 +116,7 @@ export async function runTypecheck({ repo = process.cwd(), env = process.env, ho
 	const handlers = { SIGINT: () => onSignal(130), SIGTERM: () => onSignal(143) };
 	for (const [name, handler] of Object.entries(handlers)) process.on(name, handler);
 	let tsc;
+	const dir = mkdtempSync(join(tmpdir(), "typecheck-pi-"));
 	try {
 		const file = join(dir, "tsconfig.json");
 		writeFileSync(file, JSON.stringify(buildTsconfig({ repo, installDir, packages }), null, "\t"));
