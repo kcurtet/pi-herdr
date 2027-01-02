@@ -684,8 +684,8 @@ export default function herdrToolsExtension(pi: ExtensionAPI, inject: HerdrTools
 		promptSnippet: "bring a dead builder back in its worktree, with its session and the watch re-armed",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		parameters: ReviveParams,
-		async execute(_id, params, _signal, _onUpdate, ctx) {
-			const result = await revive(client, params, { env, cwd, agentDir, selfExtension, launches, promptsDir, git: { run: gitRunner }, modelRegistry: ctx?.modelRegistry ?? inject.modelRegistry });
+		async execute(_id, params) {
+			const result = await revive(client, params, { env, cwd, agentDir, selfExtension, launches, promptsDir, git: { run: gitRunner } });
 			armWatcher();
 			return { content: [{ type: "text", text: result.text }], details: { ...launchDetails(result), session: result.session } };
 		},

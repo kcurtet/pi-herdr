@@ -41,7 +41,7 @@ export interface ReviveArgs {
 }
 
 /** What the revive needs of the launch's environment: the registry (the record is the source), the pi dirs, the retries' seams. */
-export type ReviveEnv = Pick<LaunchEnv, "env" | "cwd" | "launches" | "agentDir" | "selfExtension" | "promptsDir" | "modelRegistry" | "promptRetryMs" | "promptWaitMs" | "paneReadyWaitMs" | "readyWaitMs" | "paneReadyRetryMs" | "readyPollMs" | "git">;
+export type ReviveEnv = Pick<LaunchEnv, "env" | "cwd" | "launches" | "agentDir" | "selfExtension" | "promptsDir" | "promptRetryMs" | "promptWaitMs" | "paneReadyWaitMs" | "readyWaitMs" | "paneReadyRetryMs" | "readyPollMs" | "git">;
 
 /** What the revive says beyond the launch's own result. */
 export interface ReviveResult extends LaunchResult {
