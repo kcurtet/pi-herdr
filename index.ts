@@ -134,7 +134,7 @@ const AGENT_PARAMS = {
 		}),
 	),
 	taskRef: Type.Optional(
-		Type.String({ description: "Path to a reusable task file (~ expanded; relative to YOUR cwd). Its content IS the task; task may add notes." }),
+		Type.String({ description: "Path to a reusable task file (~ expanded; relative to YOUR cwd, not the agent's). Its content IS the task; task may add notes. Readable UTF-8 text only, at most 64 KiB: a larger or a binary file is refused, nothing launched." }),
 	),
 	cwd: Type.Optional(Type.String({ description: CWD_TEXT })),
 	kind: Type.Optional(Type.String({ description: "Agent kind (default pi). With kind ≠ pi, the pi CLI flags are an error." })),
