@@ -1129,10 +1129,8 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 
 		it("an unknown provider → refusal naming the model and the known ones; no tab, no agent, no record", async () => {
 			fake = await startFakeHerdr();
-			const registry = fakeRegistry();
-			const r = rig(fake, {}, { modelRegistry: registry });
+			const r = rig(fake);
 			await expect(r.run({ task: "x", cwd: "/tmp", model: "nope/xyz" })).rejects.toThrow(new RegExp(`^herdr-tools: herdr_launch model — nope/xyz is not known to pi: unknown provider "nope" \\(known: ${KNOWN}\\) — nothing was launched$`));
-			expect(registry.findCalls).toEqual([["nope", "xyz"]]);
 			expect(methods(fake)).toEqual([]);
 			expect(r.launches.live()).toEqual([]);
 		});
@@ -1145,22 +1143,29 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 			expect(methods(fake)).toEqual([]);
 		});
 
-		it("not a `provider/id` pair → refused before the registry is asked", async () => {
+		it("not a `provider/id` pair → refused, naming who carries the bare id", async () => {
 			fake = await startFakeHerdr();
-			const registry = fakeRegistry();
-			const r = rig(fake, {}, { modelRegistry: registry });
+			const r = rig(fake);
 			await expect(r.run({ task: "x", cwd: "/tmp", model: "two" })).rejects.toThrow(/^herdr-tools: herdr_launch model — "two" is not a `provider\/id` pair — the id "two" is carried by acme, other: write provider\/id — nothing was launched$/);
-			expect(registry.findCalls).toEqual([]);
 			expect(methods(fake)).toEqual([]);
 		});
 
-		it("a model the registry resolves → launched as before, `--model` on the argv, as given (pi matches the provider case-insensitively)", async () => {
+		it("a model the registry knows → launched as before, `--model` on the argv as given", async () => {
 			fake = await startFakeHerdr();
 			const r = rig(fake);
-			const result = await r.run({ task: "build x", cwd: "/tmp", model: "ACME/one" });
-			expect(withoutSession(fake.requests.find((q) => q.method === "agent.start")?.params.args as string[])).toEqual(["--no-skills", "--no-extensions", "--no-context-files", "--model", "ACME/one"]);
+			const result = await r.run({ task: "build x", cwd: "/tmp", model: "acme/one" });
+			expect(withoutSession(fake.requests.find((q) => q.method === "agent.start")?.params.args as string[])).toEqual(["--no-skills", "--no-extensions", "--no-context-files", "--model", "acme/one"]);
 			expect(r.launches.live().map((rec) => rec.name)).toEqual(["build"]);
 			expect(result.blocked).toBe(false);
+		});
+
+		// pi's command line lowercases both before it resolves (`resolveCliModel`): `ACME/one` and `acme/ONE` start a child. The registry itself is exact — the compare is the launch's.
+		it.each(["ACME/one", "acme/ONE", "ACME/ONE"])("%s → launched: provider and id are compared lowercased against an exact registry", async (model) => {
+			fake = await startFakeHerdr();
+			const r = rig(fake);
+			await r.run({ task: "build x", cwd: "/tmp", model });
+			expect(withoutSession(fake.requests.find((q) => q.method === "agent.start")?.params.args as string[]).slice(-2)).toEqual(["--model", model]);
+			expect(r.launches.live().map((rec) => rec.name)).toEqual(["build"]);
 		});
 
 		it("with worktree: true the refusal comes first: no git call, no worktree", async () => {

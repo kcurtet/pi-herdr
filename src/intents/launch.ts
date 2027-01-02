@@ -285,7 +285,7 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string, override?: L
 			: { args: [], carriesSelf: false };
 	// NUT-48: the model the child starts with — the call's, else the role's — resolved through pi's registry before any pane or worktree exists: an unknown provider makes pi exit at start, and the launch would answer «launched» over an agent already gone.
 	const model = composed?.model ?? (typeof args.model === "string" && args.model.trim() !== "" ? args.model : undefined);
-		if (model !== undefined) {
+	if (model !== undefined) {
 		// The role's model names its file; the call's is the call's.
 		const fromRole = composed !== undefined && (typeof args.model !== "string" || args.model.trim() === "");
 		assertKnownModel(model, env.modelRegistry, fromRole ? `${tool} profile` : `${tool} model`, fromRole ? join(env.agentDir, "profiles", `${profile!.name}.md`) : undefined);

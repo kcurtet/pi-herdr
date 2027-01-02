@@ -11,11 +11,13 @@
  */
 import { HerdrToolsError } from "./errors.ts";
 
-/** What the launch reads of pi's `ModelRegistry`: `find(provider, id)` and every model as `provider`/`id`. */
+/** What the launch reads of pi's `ModelRegistry` (`getAll()`): every model as `provider`/`id`, as the registry holds them — exact in both. */
 export interface ModelLookup {
-	find(provider: string, id: string): unknown;
 	getAll(): { provider: string; id: string }[];
 }
+
+/** pi's command line compares both lowercased (`resolveCliModel`): the registry's `find` is exact, so the compare is made here. */
+const lower = (m: { provider: string; id: string }): { provider: string; id: string } => ({ provider: m.provider.toLowerCase(), id: m.id.toLowerCase() });
 
 /** How many known models a refusal names. */
 const KNOWN_SHOWN = 5;
@@ -33,7 +35,7 @@ export function assertKnownModel(model: string, registry: ModelLookup | undefine
 	if (registry === undefined) {
 		throw refuse(said(`pi's model registry is not reachable from this session: ${model} cannot be checked — nothing was launched`));
 	}
-	const all = registry.getAll();
+	const all = registry.getAll().map(lower);
 	const known = few(all.map((m) => `${m.provider}/${m.id}`).sort());
 	const slash = model.indexOf("/");
 	if (slash <= 0 || slash === model.length - 1) {
@@ -44,8 +46,8 @@ export function assertKnownModel(model: string, registry: ModelLookup | undefine
 	}
 	const provider = model.slice(0, slash);
 	const id = model.slice(slash + 1);
-	if (registry.find(provider, id) !== undefined) return;
-	if (!all.some((m) => m.provider.toLowerCase() === provider.toLowerCase())) {
+	if (all.some((m) => m.provider === provider.toLowerCase() && m.id === id.toLowerCase())) return;
+	if (!all.some((m) => m.provider === provider.toLowerCase())) {
 		throw refuse(said(`${model} is not known to pi: unknown provider "${provider}" (known: ${known}) — nothing was launched`));
 	}
 	const carriers = [...new Set(all.filter((m) => m.id === id).map((m) => m.provider))];
