@@ -1143,6 +1143,15 @@ describe("herdr_launch: the worktree when asked (#59, NUT-179)", () => {
 			expect(methods(fake)).toEqual([]);
 		});
 
+		// The hint compares the way pi does (lowercased) and names the carriers as the registry spells them.
+		it("an id the provider does not carry is found on another provider whatever the case: the hint names it as the registry spells it", async () => {
+			fake = await startFakeHerdr();
+			const r = rig(fake, {}, { modelRegistry: fakeRegistry(["P/ONE", "acme/two"]) });
+			await expect(r.run({ task: "x", cwd: "/tmp", model: "acme/one" })).rejects.toThrow(`herdr-tools: herdr_launch model — acme/one is not known to pi: unknown id "one" for provider "acme" — the id "one" is carried by P: write P/ONE (known: P/ONE, acme/two) — nothing was launched`);
+			await expect(r.run({ task: "x", cwd: "/tmp", model: "TWO" })).rejects.toThrow(`herdr-tools: herdr_launch model — "TWO" is not a \`provider/id\` pair — the id "TWO" is carried by acme: write provider/id — nothing was launched`);
+			expect(methods(fake)).toEqual([]);
+		});
+
 		it("not a `provider/id` pair → refused, naming who carries the bare id", async () => {
 			fake = await startFakeHerdr();
 			const r = rig(fake);
