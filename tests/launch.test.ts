@@ -450,6 +450,18 @@ describe("herdr_launch: error labels", () => {
 		expect(r.launches.live()).toEqual([]);
 	});
 
+	it("a taskRef with NUL bytes (BOM-less UTF-16LE decodes as text with interleaved U+0000) → the same not-UTF-8 refusal; nothing reaches herdr (NUT-49)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const dir = mkdtempSync(join(tmpdir(), "herdr-taskref-"));
+		tmpDirs.push(dir);
+		const utf16 = join(dir, "utf16.md");
+		writeFileSync(utf16, Buffer.from("h\0o\0l\0a\n\0", "latin1"));
+		await expect(r.run({ taskRef: utf16 })).rejects.toThrow(/^herdr-tools: herdr_launch taskRef — .*is not UTF-8 text/);
+		expect(methods(fake)).toEqual([]);
+		expect(r.launches.live()).toEqual([]);
+	});
+
 	it("a 63 KiB UTF-8 taskRef launches as today: its whole text is the task (NUT-49)", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);

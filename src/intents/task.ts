@@ -12,7 +12,7 @@ import { resolve } from "node:path";
 import { HerdrToolsError } from "../errors.ts";
 
 /** NUT-49: a task file larger than this is refused — the whole text goes into the launch record and the child's context. */
-export const TASK_REF_MAX_BYTES = 64 * 1024;
+const TASK_REF_MAX_BYTES = 64 * 1024;
 
 export interface TaskInput {
 	task?: string;
@@ -58,10 +58,12 @@ function kib(bytes: number): number {
 }
 
 /**
- * NUT-49: the text of a task file — readable text, and not a huge one. The bytes are read first (never more than a
- * little over the limit) so a giant file is refused by its size without loading it; then decoded as UTF-8, fatally:
- * a binary or a legacy encoding is refused naming the encoding instead of being sent as garbage. Both refusals are
- * validation errors of `what` taskRef, thrown before any pane or worktree exists.
+ * NUT-49: the text of a task file — readable text, and not a huge one. The size is judged from the stat first, the
+ * bytes are read only once it passes (a giant file is never loaded; the read's own length is checked again). Then a
+ * byte 0 refuses the file (text never carries U+0000: a BOM-less UTF-16 file would otherwise decode «as text» with
+ * interleaved NULs), and the bytes are decoded as UTF-8, fatally: a binary or a legacy encoding is refused naming
+ * the encoding instead of being sent as garbage. Both refusals are validation errors of `what`, thrown before any
+ * pane or worktree exists.
  */
 function readTaskFile(path: string, what: string): string {
 	const tooBig = (bytes: number): never => {
@@ -71,10 +73,16 @@ function readTaskFile(path: string, what: string): string {
 	if (file.isFile() && file.size > TASK_REF_MAX_BYTES) tooBig(file.size);
 	const bytes = readFileSync(path);
 	if (bytes.length > TASK_REF_MAX_BYTES) tooBig(bytes.length);
-	try {
-		return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-	} catch {
+	const notText = (): never => {
 		throw HerdrToolsError.validation(what, `\`${path}\`) is not UTF-8 text (readable text only: UTF-8, at most 64 KiB)`);
+	};
+	try {
+		if (bytes.includes(0)) notText();
+		// A UTF-8 BOM is not content: TextDecoder strips it, so the task starts at the first character.
+		return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
+	} catch (err) {
+		if (err instanceof HerdrToolsError) throw err;
+		notText();
 	}
 }
 
