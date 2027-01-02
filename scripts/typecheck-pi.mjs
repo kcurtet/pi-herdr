@@ -10,9 +10,10 @@
  * `@types/node` stays the one in use (`typeRoots`), since the temp file lives outside the repo.
  *
  * Which install: `PI_INSTALL_DIR` (the directory that holds `node_modules`), else the highest version under
- * `~/.pi/agent/install/releases`. No install: a clear message, exit 2. Otherwise the exit code is tsc's.
+ * `~/.pi/agent/install/releases`. No install: a clear message, exit 2. Otherwise the exit code is tsc's, or 130 / 143
+ * when SIGINT / SIGTERM interrupts it (tsc is killed, the temporary directory removed first).
  */
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { createRequire } from "node:module";
@@ -96,26 +97,47 @@ export function buildTsconfig({ repo, installDir, packages = PI_PACKAGES }) {
 	};
 }
 
-/** Runs tsc with that config. `{ exitCode, stdout }`: tsc's output follows one line naming the install and its version. */
-export function runTypecheck({ repo = process.cwd(), env = process.env, home = homedir(), packages = PI_PACKAGES } = {}) {
+/**
+ * Runs tsc with that config. `{ exitCode, stdout }`: tsc's output follows one line naming the install and its version.
+ * A SIGINT/SIGTERM that arrives meanwhile ends the wait with 130/143 and the temporary tsconfig removed.
+ */
+export async function runTypecheck({ repo = process.cwd(), env = process.env, home = homedir(), packages = PI_PACKAGES } = {}) {
 	const installDir = findInstallDir({ env, home });
 	const version = JSON.parse(readFileSync(join(installDir, "node_modules", "@earendil-works", "pi-coding-agent", "package.json"), "utf8")).version;
 	const header = `typecheck:pi — against pi ${version} at ${installDir}\n`;
 	const dir = mkdtempSync(join(tmpdir(), "typecheck-pi-"));
+	// tsc runs asynchronously (not spawnSync) so that a SIGINT/SIGTERM is handled while it runs: the handler kills
+	// tsc, and the removal below runs before the process exits with the signal's conventional code.
+	const signalled = { code: 0 };
+	const onSignal = (code) => {
+		signalled.code = code;
+		tsc?.kill();
+	};
+	const handlers = { SIGINT: () => onSignal(130), SIGTERM: () => onSignal(143) };
+	for (const [name, handler] of Object.entries(handlers)) process.on(name, handler);
+	let tsc;
 	try {
 		const file = join(dir, "tsconfig.json");
 		writeFileSync(file, JSON.stringify(buildTsconfig({ repo, installDir, packages }), null, "\t"));
-		const tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc");
-		const run = spawnSync(process.execPath, [tsc, "-p", file, "--noEmit"], { encoding: "utf8" });
-		return { exitCode: run.status ?? 1, stdout: header + (run.stdout ?? "") + (run.stderr ?? "") };
+		const bin = createRequire(import.meta.url).resolve("typescript/bin/tsc");
+		tsc = spawn(process.execPath, [bin, "-p", file, "--noEmit"], { stdio: ["ignore", "pipe", "pipe"] });
+		let stdout = "";
+		let stderr = "";
+		tsc.stdout.setEncoding("utf8").on("data", (chunk) => (stdout += chunk));
+		tsc.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
+		// One turn later: under a terminal's Ctrl+C the signal reaches tsc too, and this process's own handler must have run.
+		const status = await new Promise((resolve) => tsc.on("close", (code) => setImmediate(() => resolve(code))));
+		if (signalled.code) return { exitCode: signalled.code, stdout: header + `typecheck:pi: interrupted\n` };
+		return { exitCode: status ?? 1, stdout: header + stdout + stderr };
 	} finally {
+		for (const name of Object.keys(handlers)) process.off(name, handlers[name]);
 		rmSync(dir, { recursive: true, force: true });
 	}
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
 	try {
-		const result = runTypecheck();
+		const result = await runTypecheck();
 		process.stdout.write(result.stdout);
 		// Not process.exit(): it can cut a piped stdout right after the write.
 		process.exitCode = result.exitCode;

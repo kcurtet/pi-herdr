@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -101,5 +102,39 @@ describe("typecheck:pi — against the real install", () => {
 		const result = await runTypecheck({ repo });
 		expect(result).toMatchObject({ exitCode: 0 });
 		expect(result.stdout).toContain("typecheck:pi");
+	}, 30_000);
+});
+
+describe("typecheck:pi — the temporary tsconfig on a signal", () => {
+	const repo = dirname(dirname(fileURLToPath(import.meta.url)));
+	const hasInstall = (() => {
+		try {
+			findInstallDir();
+			return true;
+		} catch {
+			return false;
+		}
+	})();
+	/** The `typecheck-pi-*` dirs of the temp dir created after `since`. */
+	const tempDirsSince = (since: number) => readdirSync(tmpdir()).filter((n) => n.startsWith("typecheck-pi-")).map((n) => join(tmpdir(), n)).filter((p) => statSync(p).mtimeMs >= since);
+
+	it.skipIf(!hasInstall)("SIGINT while tsc runs: the script dies with 130 and the temporary tsconfig is gone", async () => {
+		const since = Date.now() - 1000;
+		const child = spawn(process.execPath, [join(repo, "scripts", "typecheck-pi.mjs"), ], { cwd: repo, stdio: "ignore" });
+		// Let the script create its temp dir (tsc is still starting: the typecheck of this tree takes seconds).
+		await new Promise<void>((resolve, reject) => {
+			const until = Date.now() + 10_000;
+			const poll = () => {
+				if (tempDirsSince(since).length > 0) return resolve();
+				if (Date.now() > until) return reject(new Error("the script created no temp tsconfig"));
+				setTimeout(poll, 20);
+			};
+			poll();
+		});
+		const dirs = tempDirsSince(since);
+		child.kill("SIGINT");
+		const code = await new Promise<number | null>((resolve) => child.on("exit", (c) => resolve(c)));
+		expect(code).toBe(130);
+		expect(dirs.every((d) => !existsSync(d))).toBe(true);
 	}, 30_000);
 });
