@@ -82,7 +82,7 @@ function readTaskFile(path: string, what: string): string {
 		return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
 	} catch (err) {
 		if (err instanceof HerdrToolsError) throw err;
-		notText();
+		return notText();
 	}
 }
 
