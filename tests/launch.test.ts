@@ -405,6 +405,43 @@ describe("herdr_launch: appendSystemPrompt goes through a file (NUT-187)", () =>
 	});
 });
 
+describe("herdr_launch: an appendSystemPrompt file goes through the guarded read (NUT-247)", () => {
+	// Same read as taskRef (NUT-49): at most 64 KiB, readable UTF-8 — refused before anything is created, with or without a role.
+	const bigOrBinary = async (content: Buffer): Promise<string> => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const dir = mkdtempSync(join(tmpdir(), "herdr-prompt-guard-"));
+		tmpDirs.push(dir);
+		const file = join(dir, "prompt.md");
+		writeFileSync(file, content);
+		return file;
+	};
+
+	it("a 65 KiB file → refused naming the size, the limit and the path; nothing reaches herdr", async () => {
+		const file = await bigOrBinary(Buffer.alloc(65 * 1024, 0x78));
+		const server = fake!;
+		const r = rig(server);
+		const err = await rejection(r.run({ task: "x", appendSystemPrompt: file, name: "p" }));
+		expect(err?.message).toBe(`herdr-tools: herdr_launch appendSystemPrompt — \`${file}\` is 65 KiB; the limit is 64 KiB — pass the essentials in the prompt`);
+		expect(methods(server)).toEqual([]);
+		expect(r.launches.live()).toEqual([]);
+	});
+
+	it("a binary file → refused as not UTF-8 text, naming the path; nothing reaches herdr", async () => {
+		const file = await bigOrBinary(Buffer.from([0x23, 0x20, 0xff, 0xfe, 0x00, 0xfd]));
+		await expect(rig(fake!).run({ task: "x", appendSystemPrompt: file, name: "p" })).rejects.toThrow(/^herdr-tools: herdr_launch appendSystemPrompt — `.*prompt\.md` is not UTF-8 text/);
+		expect(methods(fake!)).toEqual([]);
+	});
+
+	it("a file under the limit still travels as it came, untouched", async () => {
+		const file = await bigOrBinary(Buffer.from("\uFEFFmi prompt", "utf8"));
+		await rig(fake!).run({ task: "x", appendSystemPrompt: file, name: "p" });
+		const args = fake!.requests.find((q) => q.method === "agent.start")?.params.args as string[];
+		expect(args.slice(-2)).toEqual(["--append-system-prompt", file]);
+		expect(readFileSync(file, "utf8")).toBe("\uFEFFmi prompt");
+	});
+});
+
 describe("herdr_launch: error labels", () => {
 	// The shared validators (task.ts, piargs.ts) label their errors with the tool that asked: never herdr_dispatch from here.
 	it("an invalid cwd → herdr_launch cwd, zero herdr requests", async () => {
@@ -435,7 +472,7 @@ describe("herdr_launch: error labels", () => {
 		tmpDirs.push(dir);
 		const big = join(dir, "big.md");
 		writeFileSync(big, "x".repeat(65 * 1024));
-		await expect(r.run({ taskRef: big })).rejects.toThrow(/65 KiB; the limit is 64 KiB — pass the essentials in task/);
+		await expect(r.run({ taskRef: big })).rejects.toThrow(`\`${big}\` is 65 KiB; the limit is 64 KiB — pass the essentials in task`);
 		expect(methods(fake)).toEqual([]);
 		expect(r.launches.live()).toEqual([]);
 	});

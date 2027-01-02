@@ -25,7 +25,7 @@ import { hasWorktree } from "../client/worktree.ts";
 import { durationError, parseDuration } from "../duration.ts";
 import { HerdrMethodError, HerdrToolsError, withoutPrefix } from "../errors.ts";
 import { isTopology, peek, TOPOLOGIES, type AgentInfo, type SessionSnapshot, type Topology } from "../herdr-types.ts";
-import { mkdirSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, existsSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { buildPiArgs, type PiFlagsInput, withPromptFile } from "../piargs.ts";
@@ -40,7 +40,7 @@ import { formatDuration } from "./format.ts";
 import { launchTrailer, orchestratorIdentity } from "./identity.ts";
 import { assertValidName, freeName, slugify, suffixCandidates, withSuffix } from "./names.ts";
 import { runCommand, type RunDeps } from "./run.ts";
-import { assertDirectory, effectiveTask } from "./task.ts";
+import { assertDirectory, effectiveTask, readTaskFile } from "./task.ts";
 import {
 	branchExists,
 	conventionWorktreePathFor,
@@ -276,7 +276,10 @@ function planLaunch(args: LaunchArgs, env: LaunchEnv, tool: string, override?: L
 	// NUT-199: the role's file is read on this call — a blank name, a missing file or a malformed one is a refusal before anything else.
 	const profile = args.profile === undefined ? undefined : readProfile(parseProfileName(args.profile, tool), env.agentDir, tool);
 	// NUT-196: the profile is the base and the call's explicit fields sit on top — composed once, for the flags and for the result.
-	const composed = profile === undefined ? undefined : composeProfile(profile, profileCall(args, cwd), tool);
+	// NUT-247: an `appendSystemPrompt` that names an existing regular file is read here — the guarded read of `taskRef` (at most 64 KiB, readable
+	// UTF-8) — before anything is created, with or without a role; with one the text goes after the body, without one the path travels as it came.
+	const promptFileText = args.appendSystemPrompt === undefined ? undefined : readPromptFile(args.appendSystemPrompt, cwd, `${tool} appendSystemPrompt`);
+	const composed = profile === undefined ? undefined : composeProfile(profile, profileCall(args, promptFileText), tool);
 	// The builtin defaults (#65: no config file) — `false` for the three switches; with a role, its profile is the base (profiles.ts).
 	const flags = piFlagsInput(args, composed);
 	const piFlags =
@@ -335,22 +338,27 @@ function parseProfileName(value: unknown, tool: string): string {
 
 /**
  * What a call passes on top of a role: the pi-flag fields `composeProfile` checks against the profile. An explicit
- * `appendSystemPrompt` that is an existing file (pi's own rule for the flag, NUT-187) is read here: with a role the call's
- * prompt goes AFTER the body and the flag travels once, so it is the file's text that goes there — not its path.
+ * `appendSystemPrompt` that is an existing file (pi's own rule for the flag, NUT-187) arrives as its text (`readPromptFile`,
+ * NUT-247): with a role the call's prompt goes AFTER the body and the flag travels once, so it is the file's text that goes
+ * there — not its path.
  */
-function profileCall(args: LaunchArgs, cwd: string): Parameters<typeof composeProfile>[1] {
-	const explicit = args.appendSystemPrompt;
-	const fileText = explicit === undefined ? undefined : promptFileText(explicit, cwd);
-	return { skills: args.skills, extensions: args.extensions, tools: args.tools, tier: args.tier, thinking: args.thinking, model: args.model, appendSystemPrompt: fileText ?? explicit };
+function profileCall(args: LaunchArgs, fileText: string | undefined): Parameters<typeof composeProfile>[1] {
+	return { skills: args.skills, extensions: args.extensions, tools: args.tools, tier: args.tier, thinking: args.thinking, model: args.model, appendSystemPrompt: fileText ?? args.appendSystemPrompt };
 }
 
-/** The text of an `appendSystemPrompt` that names an existing regular file (absolute, or from the child's cwd); undefined when it is text. */
-function promptFileText(value: string, cwd: string): string | undefined {
+/** NUT-247: the text of an `appendSystemPrompt` that names an existing regular file (absolute, or from the child's cwd), through the guarded read of `taskRef` (`readTaskFile`: at most 64 KiB, readable UTF-8 — refused as `what`, naming the path); undefined when it is text or no regular file. */
+function readPromptFile(value: string, cwd: string, what: string): string | undefined {
 	const path = isAbsolute(value) ? value : resolve(cwd, value);
 	try {
-		return statSync(path).isFile() ? readFileSync(path, "utf8") : undefined;
+		if (!statSync(path).isFile()) return undefined;
 	} catch {
 		return undefined;
+	}
+	try {
+		return readTaskFile(path, what, "pass the essentials in the prompt");
+	} catch (err) {
+		if (err instanceof HerdrToolsError) throw err;
+		throw HerdrToolsError.validation(what, `unreadable (${path}): ${err instanceof Error ? err.message : String(err)}`);
 	}
 }
 

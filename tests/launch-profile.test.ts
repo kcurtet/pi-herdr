@@ -206,6 +206,19 @@ describe("herdr_launch: a role by name — the profile composes the child's argv
 		expect(readFileSync(join(r.promptsDir, `${result.paneId}.txt`), "utf8")).toBe(`${body("builder")}\n\nMore rules.\n- rule one`);
 	});
 
+	it("a 65 KiB file with a role → refused with the call's label, naming the path; nothing reaches herdr (NUT-247)", async () => {
+		fake = await startFakeHerdr();
+		const r = rig(fake);
+		const dir = mkdtempSync(join(tmpdir(), "herdr-launch-profile-prompt-"));
+		tmpDirs.push(dir);
+		const big = join(dir, "big.md");
+		writeFileSync(big, Buffer.alloc(65 * 1024, 0x78));
+		await expect(r.run({ profile: "builder", task: "t", name: "b", cwd: dir, appendSystemPrompt: "big.md" })).rejects.toThrow(
+			/^herdr-tools: herdr_launch appendSystemPrompt — `.*big\.md` is 65 KiB; the limit is 64 KiB — pass the essentials in the prompt$/,
+		);
+		expect(methods()).toEqual([]);
+	});
+
 	it("the role files are read on every call: an edit between two calls is seen by the second", async () => {
 		fake = await startFakeHerdr();
 		const r = rig(fake);
