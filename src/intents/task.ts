@@ -11,7 +11,7 @@ import { resolve } from "node:path";
 
 import { HerdrToolsError } from "../errors.ts";
 
-/** NUT-49: a task file larger than this is refused — the whole text goes into the launch record and the child's context. */
+/** NUT-49: a task file (and, NUT-247, an `appendSystemPrompt` file) larger than this is refused — the whole text goes into the launch record and the child's context. */
 const TASK_REF_MAX_BYTES = 64 * 1024;
 
 export interface TaskInput {
@@ -62,19 +62,20 @@ function kib(bytes: number): number {
  * bytes are read only once it passes (a giant file is never loaded; the read's own length is checked again). Then a
  * byte 0 refuses the file (text never carries U+0000: a BOM-less UTF-16 file would otherwise decode «as text» with
  * interleaved NULs), and the bytes are decoded as UTF-8, fatally: a binary or a legacy encoding is refused naming
- * the encoding instead of being sent as garbage. Both refusals are validation errors of `what`, thrown before any
- * pane or worktree exists.
+ * the encoding instead of being sent as garbage. Both refusals are validation errors of `what` — `… taskRef`, or
+ * `… appendSystemPrompt` for the file form of that parameter (NUT-247: the one guarded read for both) — thrown before
+ * any pane or worktree exists.
  */
-function readTaskFile(path: string, what: string): string {
+export function readTaskFile(path: string, what: string, hint = "pass the essentials in task"): string {
 	const tooBig = (bytes: number): never => {
-		throw HerdrToolsError.validation(what, `\`${path}\`) is ${kib(bytes)} KiB; the limit is 64 KiB — pass the essentials in task`);
+		throw HerdrToolsError.validation(what, `\`${path}\` is ${kib(bytes)} KiB; the limit is 64 KiB — ${hint}`);
 	};
 	const file = statSync(path);
 	if (file.isFile() && file.size > TASK_REF_MAX_BYTES) tooBig(file.size);
 	const bytes = readFileSync(path);
 	if (bytes.length > TASK_REF_MAX_BYTES) tooBig(bytes.length);
 	const notText = (): never => {
-		throw HerdrToolsError.validation(what, `\`${path}\`) is not UTF-8 text (readable text only: UTF-8, at most 64 KiB)`);
+		throw HerdrToolsError.validation(what, `\`${path}\` is not UTF-8 text (readable text only: UTF-8, at most 64 KiB)`);
 	};
 	try {
 		if (bytes.includes(0)) notText();

@@ -159,7 +159,7 @@ const AGENT_PARAMS = {
 		Type.Boolean({ description: "Only for kind pi. false (default): `--no-context-files` (the task carries the context). true: pi discovers AGENTS.md/CLAUDE.md natively." }),
 	),
 	appendSystemPrompt: Type.Optional(
-		Type.String({ description: "Only for kind pi. Text or path pi appends to the agent's system prompt (`--append-system-prompt`; when the path exists, its content). A text is written to a file under the cache and the child receives its path (NUT-187: herdr refuses a multi-line argument in a worktree pane); an existing path — absolute, or existing from the child's cwd, as pi judges it — passes as it came and is never touched." }),
+		Type.String({ description: "Only for kind pi. Text or path pi appends to the agent's system prompt (`--append-system-prompt`; when the path exists, its content). A text is written to a file under the cache and the child receives its path (NUT-187: herdr refuses a multi-line argument in a worktree pane); an existing path — absolute, or existing from the child's cwd, as pi judges it — passes as it came and is never touched; a file: readable text, at most 64 KiB (NUT-247: a larger or binary one is refused naming the path, nothing launched)." }),
 	),
 	tier: Type.Optional(
 		Type.Union([Type.Literal("frontier"), Type.Literal("standard"), Type.Literal("fast")], {
